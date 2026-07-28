@@ -28,6 +28,7 @@ import {
 } from '../services/namayehStore';
 import { setupFfmpeg, isFfmpegAvailable } from '../media/ffmpegSetup';
 import { getNamayehLikeCounts, toggleNamayehLike, userLikedNamayehIds } from '../services/namayehLikes';
+import { bumpCampaignMetric, touchCampaignUser } from '../services/campaignAnalytics';
 import {
   getNamayehViewCounts,
   recordNamayehView,
@@ -206,6 +207,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     if (!doc.items.some((i) => i.id === id)) return res.status(404).json({ error: 'not_found' });
     try {
       const viewCount = await recordNamayehView(store, id, username);
+      void bumpCampaignMetric(store, 'namayehViews', 1).catch(() => undefined);
+      if (username && username !== 'guest') void touchCampaignUser(store, username).catch(() => undefined);
       res.json({ viewCount });
     } catch (err) {
       console.error('[namayeh/view]', err);
@@ -222,6 +225,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     if (!doc.items.some((i) => i.id === id)) return res.status(404).json({ error: 'not_found' });
     try {
       const result = await toggleNamayehSave(store, id, username);
+      if (result.saved) void bumpCampaignMetric(store, 'namayehSaves', 1).catch(() => undefined);
+      void touchCampaignUser(store, username).catch(() => undefined);
       res.json(result);
     } catch (err) {
       console.error('[namayeh/save]', err);
@@ -254,6 +259,10 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     if (!doc.items.some((i) => i.id === id)) return res.status(404).json({ error: 'not_found' });
     try {
       const result = await toggleNamayehLike(store, id, username);
+      if ((result as { liked?: boolean }).liked) {
+        void bumpCampaignMetric(store, 'namayehLikes', 1).catch(() => undefined);
+      }
+      void touchCampaignUser(store, username).catch(() => undefined);
       res.json(result);
     } catch (err) {
       console.error('[namayeh/like]', err);
@@ -875,6 +884,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     if (!row) return res.status(404).json({ error: 'not_found' });
     try {
       const result = await followArtist(store, username, viewer);
+      void bumpCampaignMetric(store, 'follows', 1).catch(() => undefined);
+      void touchCampaignUser(store, viewer).catch(() => undefined);
       res.json(result);
     } catch (err) {
       console.error('[artists/follow POST]', err);

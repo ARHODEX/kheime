@@ -2276,9 +2276,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (!user?.username) return;
     const keepAlive = () => {
       void fetch('/api/auth/session', authFetchInit());
+      void fetch('/api/analytics/heartbeat', { ...authFetchInit(), method: 'POST' }).catch(() => undefined);
     };
     keepAlive();
-    const id = window.setInterval(keepAlive, 12 * 60 * 1000);
+    const id = window.setInterval(keepAlive, 2 * 60 * 1000);
     return () => window.clearInterval(id);
   }, [user?.username]);
 

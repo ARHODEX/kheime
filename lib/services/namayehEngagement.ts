@@ -26,6 +26,26 @@ export async function getNamayehViewCounts(store: MontiboxDataStore, ids: string
   return out;
 }
 
+/** Aggregate save counts per namayeh id from the userVotes map. */
+export async function getNamayehSaveCounts(
+  store: MontiboxDataStore,
+  ids: string[],
+): Promise<Record<string, number>> {
+  const raw = await store.loadAppDocument<SavesDoc | null>(SAVES_ID);
+  const votes = raw?.version === 1 && raw.userVotes ? raw.userVotes : {};
+  const out: Record<string, number> = {};
+  for (const id of ids) out[id] = 0;
+  const wanted = new Set(ids);
+  for (const [key, on] of Object.entries(votes)) {
+    if (!on) continue;
+    const sep = key.indexOf(':');
+    if (sep < 0) continue;
+    const itemId = key.slice(sep + 1);
+    if (wanted.has(itemId)) out[itemId] = (out[itemId] || 0) + 1;
+  }
+  return out;
+}
+
 export async function recordNamayehView(store: MontiboxDataStore, itemId: string, viewerKey: string): Promise<number> {
   const doc = await loadCounts(store, VIEWS_ID);
   const dedupeKey = `seen:${viewerKey}:${itemId}`;

@@ -72,6 +72,7 @@ import AdminLyricsPanel from './admin/AdminLyricsPanel';
 import AdminMusicCatalog from './admin/AdminMusicCatalog';
 import { AdminArtistsPanel } from './admin/AdminArtistsPanel';
 import { AdminNamayehPanel } from './admin/AdminNamayehPanel';
+import { AdminAnalyticsPanel } from './admin/AdminAnalyticsPanel';
 import { AdminHomeExplorePanel } from './admin/AdminHomeExplorePanel';
 import { AdminBackupPanel } from './admin/AdminBackupPanel';
 import { AdminUserReportsPanel } from './admin/AdminUserReportsPanel';
@@ -1605,6 +1606,12 @@ Response:
             <Users size={20} /> کاربران
           </button>
           <button
+            onClick={() => setActiveTab('analytics')}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'analytics' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' : 'text-slate-400 hover:bg-white/5'}`}
+          >
+            <BarChart2 size={20} /> آنالیز
+          </button>
+          <button
             onClick={() => setActiveTab('artists')}
             className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'artists' ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/20' : 'text-slate-400 hover:bg-white/5'}`}
           >
@@ -1663,12 +1670,6 @@ Response:
             className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'requests' ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-600/20' : 'text-slate-400 hover:bg-white/5'}`}
           >
             <BarChart2 size={20} /> درخواست‌های API
-          </button>
-          <button 
-            onClick={() => setActiveTab('analytics')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'analytics' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <BarChart2 size={20} /> آمار محصول
           </button>
           <button
             onClick={() => setActiveTab('incidents')}
@@ -2418,64 +2419,12 @@ Response:
             </div>
           ) : activeTab === 'analytics' ? (
             <div className="space-y-6">
-              <h2 className="text-2xl font-black text-white">آمار محصول (پنجره زمانی)</h2>
-              <p className="text-sm text-slate-400 max-w-3xl">{translateAnalyticsNote(analyticsBundle?.note)}</p>
-              {analyticsBundle?.totals ? (
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                  {[
-                    ['بازدید صفحه', analyticsBundle.totals.pageViews],
-                    ['ورودها', analyticsBundle.totals.logins],
-                    ['ثبت‌نام‌ها', analyticsBundle.totals.registrations],
-                    ['ساعت گوش (تقریبی)', (analyticsBundle.totals.listenSeconds / 3600).toFixed(1)],
-                    ['لیست‌پخش ساخته‌شده', analyticsBundle.totals.playlistsCreated],
-                    ['پسند نوحه', analyticsBundle.totals.likesAdded],
-                  ].map(([label, val]) => (
-                    <div key={String(label)} className="bg-[#1e293b] rounded-xl border border-white/5 p-4">
-                      <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">{label}</p>
-                      <p className="text-2xl font-black text-white mt-1">{val}</p>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-slate-500">در حال بارگذاری…</p>
-              )}
-              {analyticsBundle?.days ? (
-                <div className="bg-[#1e293b] rounded-2xl border border-white/5 overflow-hidden">
-                  <table className="w-full text-left text-sm">
-                    <thead className="text-xs uppercase text-slate-500 bg-black/20">
-                      <tr>
-                        <th className="py-3 px-4">روز (UTC)</th>
-                        <th className="py-3 px-4">بازدید</th>
-                        <th className="py-3 px-4">یکتا≈</th>
-                        <th className="py-3 px-4">ورودها</th>
-                        <th className="py-3 px-4">ثبت‌نام</th>
-                        <th className="py-3 px-4">ساعت گوش</th>
-                        <th className="py-3 px-4">لیست‌پخش‌ها</th>
-                        <th className="py-3 px-4">پسندها</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/5 text-slate-300">
-                      {analyticsBundle.days.map((d: any) => (
-                        <tr key={d.date}>
-                          <td className="py-2 px-4 font-mono text-xs">{d.date}</td>
-                          <td className="py-2 px-4">{d.row.pageViews}</td>
-                          <td className="py-2 px-4">{d.row.uniqueVisitors}</td>
-                          <td className="py-2 px-4">{d.row.logins}</td>
-                          <td className="py-2 px-4">{d.row.registrations}</td>
-                          <td className="py-2 px-4">{(d.row.listenSeconds / 3600).toFixed(2)}</td>
-                          <td className="py-2 px-4">{d.row.playlistsCreated}</td>
-                          <td className="py-2 px-4">{d.row.likesAdded}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
+              <AdminAnalyticsPanel adminFetch={adminFetch} />
               <div className="bg-[#1e293b] rounded-2xl border border-white/5 overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setVisitLogOpen((v) => !v)}
-                  className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/5 transition-colors"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     {visitLogOpen ? (
@@ -2486,8 +2435,7 @@ Response:
                     <div className="min-w-0">
                       <p className="text-sm font-black text-white">لاگ IP بازدید</p>
                       <p className="text-[11px] text-slate-500 truncate">
-                        زمان، IP، دستگاه/مرورگر و نام کاربر در صورت ورود. ثبت‌نام (پنجره):{' '}
-                        <span className="text-teal-300 font-black tabular-nums">{analyticsBundle?.totals?.registrations ?? '—'}</span>
+                        جزئیات بازدید پوسته برای بررسی کمپین
                       </p>
                     </div>
                   </div>

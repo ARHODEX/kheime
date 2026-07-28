@@ -23,7 +23,14 @@ import pdfThumbnail from 'pdf-thumbnail';
 import MongoStore from 'connect-mongo';
 import axios from 'axios';
 import { MontiboxDataStore } from './lib/persistence/montiboxDataStore';
-import { bumpPlatformMetric, recordShellPageView, summarizePlatformAnalytics } from './lib/services/platformAnalytics';
+import { bumpPlatformMetric, recordShellPageView } from './lib/services/platformAnalytics';
+import {
+    bumpCampaignMetric,
+    recordCampaignPlay,
+    touchCampaignUser,
+    getActiveNow,
+} from './lib/services/campaignAnalytics';
+import { registerAdminAnalyticsRoutes } from './lib/routes/registerAdminAnalyticsRoutes';
 import { createRequestMetricsMiddleware, summarizeRequestMetrics } from './lib/services/requestMetrics';
 import { appendShellVisitLog, listShellVisitLog } from './lib/services/shellVisitLog';
 import { catalogPathFromLyricsClientInput, findLyricsEntry } from './src/shared/lyricsPath';
@@ -539,7 +546,10 @@ async function startServer() {
             }
 
             await store.saveUserRow(row);
-            void bumpPlatformMetric(store, 'listenSeconds', Math.min(3600, Math.floor(d))).catch(() => undefined);
+            const secs = Math.min(3600, Math.floor(d));
+            void bumpPlatformMetric(store, 'listenSeconds', secs).catch(() => undefined);
+            void bumpCampaignMetric(store, 'listenSeconds', secs).catch(() => undefined);
+            void touchCampaignUser(store, username).catch(() => undefined);
         }).catch((err) => {
             console.error(`[Queue] Error processing update for ${username}:`, err);
         });
@@ -610,6 +620,7 @@ async function startServer() {
             if (now - prev < 75_000) return next();
             shellVisitDedupe.set(key, now);
             void recordShellPageView(store, key).catch(() => undefined);
+            void bumpCampaignMetric(store, 'pageViews', 1).catch(() => undefined);
             const ua = String(req.headers['user-agent'] || '').slice(0, 420);
             const uname = (req as express.Request & { session?: { user?: { username?: string } } }).session?.user?.username;
             void appendShellVisitLog(store, {
@@ -1668,7 +1679,8 @@ async function startServer() {
 
     const recordPlayWithRetry = async (trackPath: string, username: string, retries = 2): Promise<void> => {
         try {
-            await tryIncrementTrackPlayCount(store, trackPath, username);
+            const result = await tryIncrementTrackPlayCount(store, trackPath, username);
+            void recordCampaignPlay(store, username, !!result.counted).catch(() => undefined);
         } catch (e) {
             if (retries > 0) {
                 setTimeout(() => void recordPlayWithRetry(trackPath, username, retries - 1), 1000);
@@ -4607,7 +4619,22 @@ async function startServer() {
     app.get('/api/admin/online-users', (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
         res.setHeader('Cache-Control', 'private, no-store');
-        res.json({ users: [], count: 0, note: 'Live presence disabled (WebSocket removed)' });
+        void getActiveNow(store)
+            .then((data) => {
+                res.json({
+                    users: data.users.map((u) => ({
+                        username: u.username,
+                        lastSeenAt: u.lastSeenAt,
+                        id: u.username,
+                    })),
+                    count: data.count,
+                    note: `فعال در ${Math.round(data.windowMs / 60000)} دقیقهٔ اخیر (heartbeat / پخش / ورود)`,
+                });
+            })
+            .catch((e) => {
+                console.error('[admin/online-users]', e);
+                res.json({ users: [], count: 0, note: 'presence_unavailable' });
+            });
     });
 
     // Public: file manager no longer exposes the FM password (use POST /api/file-manager/unlock with session).
@@ -4792,6 +4819,13 @@ async function startServer() {
 
     registerAppVersionRoutes(app, { store, adminAuthenticate });
 
+    registerAdminAnalyticsRoutes(app, {
+        store,
+        adminAuthenticate,
+        authenticate,
+        getMusicIndex: () => musicIndex,
+    });
+
     registerPlaylistPlayRoutes(app, { store, authenticate });
 
     registerPlaylistShortLinkRoutes(app, { store, authenticate });
@@ -4961,16 +4995,8 @@ async function startServer() {
         res.json({ ok: true, page: doc });
     });
 
-    app.get('/api/admin/analytics', async (req, res) => {
-        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
-        res.setHeader('Cache-Control', 'private, no-store');
-        const days = Math.min(120, Math.max(1, Number(req.query.days) || 14));
-        const summary = await summarizePlatformAnalytics(store, days);
-        res.json({
-            ...summary,
-            note: 'بازدیدکنندگان یکتا با هش IP (محدود) شمارش می‌شوند؛ جمع روزها به‌معنای یکتا در کل دوره نیست.',
-        });
-    });
+    // Legacy product analytics moved to registerAdminAnalyticsRoutes
+    // (GET /api/admin/analytics + /overview + /series + /active-now)
 
     app.get('/api/admin/visit-log', async (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
@@ -5636,6 +5662,7 @@ async function startServer() {
             req.session.user = { username: mobile, displayName: displayName };
             await logActivity(req, 'Register (OTP)', { username: mobile });
             void bumpPlatformMetric(store, 'registrations', 1).catch(() => undefined);
+            void bumpCampaignMetric(store, 'registrations', 1).catch(() => undefined);
             const issued = await issueAccessToken(store, mobile);
             const refresh = await issueRefreshToken(store, mobile);
             res.json({
@@ -5739,6 +5766,7 @@ async function startServer() {
         req.session.user = { username, displayName: username };
         await logActivity(req, 'Register', { username });
         void bumpPlatformMetric(store, 'registrations', 1).catch(() => undefined);
+            void bumpCampaignMetric(store, 'registrations', 1).catch(() => undefined);
         const issued = await issueAccessToken(store, username);
         const refresh = await issueRefreshToken(store, username);
         res.json({
@@ -5785,6 +5813,8 @@ async function startServer() {
         req.session.user = { username, displayName: profile.displayName };
         void logActivity(req, 'Login', { username });
         void bumpPlatformMetric(store, 'logins', 1).catch(() => undefined);
+        void bumpCampaignMetric(store, 'logins', 1).catch(() => undefined);
+        void touchCampaignUser(store, username).catch(() => undefined);
         const issued = await issueAccessToken(store, username);
         const refresh = await issueRefreshToken(store, username);
         res.json({
@@ -6176,6 +6206,7 @@ async function startServer() {
         row.playlists = playlists;
         await store.saveUserRow(row);
         void bumpPlatformMetric(store, 'playlistsCreated', 1).catch(() => undefined);
+        void bumpCampaignMetric(store, 'playlistsCreated', 1).catch(() => undefined);
         res.json({ success: true, playlist: newPlaylist });
     });
 
@@ -6359,6 +6390,8 @@ async function startServer() {
         } else {
             favorites.push(track);
             void bumpPlatformMetric(store, 'likesAdded', 1).catch(() => undefined);
+            void bumpCampaignMetric(store, 'likesAdded', 1).catch(() => undefined);
+            void touchCampaignUser(store, req.session.user!.username).catch(() => undefined);
         }
         row.favorites = favorites;
         await store.saveUserRow(row);

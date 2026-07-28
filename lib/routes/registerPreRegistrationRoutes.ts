@@ -229,6 +229,12 @@ export async function completeOtpLoginResponse(
 
   void logActivity(req, 'Login (OTP)', { username: mobile });
   void bumpPlatformMetric(store, 'logins', 1).catch(() => undefined);
+  void import('../services/campaignAnalytics')
+    .then(({ bumpCampaignMetric, touchCampaignUser }) => {
+      void bumpCampaignMetric(store, 'logins', 1).catch(() => undefined);
+      void touchCampaignUser(store, mobile).catch(() => undefined);
+    })
+    .catch(() => undefined);
   const issued = await issueAccessToken(store, mobile);
   const refresh = await issueRefreshToken(store, mobile);
 
