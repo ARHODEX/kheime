@@ -99,11 +99,20 @@ export default defineConfig(({ mode }) => {
       ],
     },
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-router-dom', 'zustand', 'axios', '@tailwindcss/vite'],
-      exclude: ['@vite/client'],
+      include: ['react', 'react-dom', 'react-router-dom', 'zustand', 'axios'],
+      exclude: [
+        '@vite/client',
+        '@tailwindcss/vite',
+        '@tailwindcss/oxide',
+        '@tailwindcss/oxide-darwin-arm64',
+        'fsevents',
+      ],
       esbuildOptions: {
         target: 'es2020',
       },
+    },
+    ssr: {
+      external: ['@tailwindcss/oxide', '@tailwindcss/oxide-darwin-arm64', 'fsevents'],
     },
     esbuild: {
       target: 'es2020',

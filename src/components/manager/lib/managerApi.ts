@@ -82,6 +82,7 @@ export type AnalyticsTrack = {
   likeCount: number;
   uniqueListeners: number;
   createdDate: number | null;
+  playsByDevice?: { web: number; ios: number; android: number; unknown: number };
 };
 
 export type AnalyticsAlbum = {
@@ -101,6 +102,7 @@ export type AnalyticsNamayeh = {
 
 export type AnalyticsData = {
   range: 7 | 30 | 90;
+  device?: string;
   summary: {
     totalTracks: number;
     totalPlays: number;
@@ -111,6 +113,7 @@ export type AnalyticsData = {
     followerCount: number;
     tracksWithCovers: number;
     tracksWithLyrics: number;
+    playsByDevice?: { web: number; ios: number; android: number; unknown: number };
   };
   topTracks: AnalyticsTrack[];
   allTracks: AnalyticsTrack[];
@@ -139,6 +142,7 @@ async function mfetch(url: string, init?: RequestInit): Promise<Response> {
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
+      'X-Khime-Client': 'web',
       ...(init?.headers || {}),
     },
   });
@@ -371,8 +375,12 @@ export const managerApi = {
   },
 
   // ANALYTICS
-  async getAnalytics(range: 7 | 30 | 90 = 30, bust = false): Promise<AnalyticsData> {
-    const params = new URLSearchParams({ range: String(range) });
+  async getAnalytics(
+    range: 7 | 30 | 90 = 30,
+    bust = false,
+    device: 'all' | 'web' | 'ios' | 'android' | 'unknown' = 'all',
+  ): Promise<AnalyticsData> {
+    const params = new URLSearchParams({ range: String(range), device });
     if (bust) params.set('bust', '1');
     const r = await mfetch(`/api/manager/analytics?${params}`);
     return r.json();

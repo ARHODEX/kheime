@@ -37,6 +37,7 @@ export function authHeaders(extra?: HeadersInit): Headers {
 /** Default fetch init: cookie + Bearer token when available. */
 export function authFetchInit(init?: RequestInit): RequestInit {
   const headers = authHeaders(init?.headers);
+  if (!headers.has('X-Khime-Client')) headers.set('X-Khime-Client', 'web');
   return {
     credentials: 'include',
     cache: 'no-store',

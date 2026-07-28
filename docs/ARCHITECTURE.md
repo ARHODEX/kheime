@@ -31,7 +31,7 @@
 | جدول نوحه / لیست ترک | `features/khime/components/tracks/` |
 | آمار کاربر | `features/khime/components/views/StatsView.tsx` |
 | تلپَت / Jam | `features/khime/components/jam/` |
-| آمار محصول / آنالیز کمپین | `src/components/admin/AdminAnalyticsPanel.tsx` + `lib/services/campaignAnalytics.ts` + `lib/routes/registerAdminAnalyticsRoutes.ts` |
+| آمار محصول / آنالیز کمپین | `src/components/admin/AdminAnalyticsPanel.tsx` + `lib/services/campaignAnalytics.ts` + `lib/routes/registerAdminAnalyticsRoutes.ts` + `lib/services/userListeningLeaderboard.ts` |
 | پنل ادمین — آرتیست‌ها | `src/components/admin/AdminArtistsPanel.tsx` |
 | پنل ادمین — کاتالوگ | `AdminMusicCatalog.tsx` |
 | API نمایه / آرتیست | `lib/registerNamayehRoutes.ts` + `src/lib/namayehApi.ts` |

@@ -560,7 +560,15 @@ export function registerMusicRoutes(app: express.Express, deps: MusicRoutesDeps)
     const d = Number(duration);
     if (isNaN(d) || d <= 0) return;
     await store.incrementListeningDuration(username, songId, d);
-    void bumpPlatformMetric(store, 'listenSeconds', Math.min(3600, Math.floor(d))).catch(() => undefined);
+    const secs = Math.min(3600, Math.floor(d));
+    void bumpPlatformMetric(store, 'listenSeconds', secs).catch(() => undefined);
+    try {
+      const { bumpCampaignMetric, touchCampaignUser } = await import('../services/campaignAnalytics');
+      void bumpCampaignMetric(store, 'listenSeconds', secs, { username }).catch(() => undefined);
+      void touchCampaignUser(store, username, { kind: 'listen', isPlaying: true }).catch(() => undefined);
+    } catch {
+      /* optional while campaign analytics loads */
+    }
   };
 
   // Profile Temp Upload Config

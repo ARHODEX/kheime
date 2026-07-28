@@ -236,11 +236,16 @@ function TopTracksTable({ tracks }: { tracks: AnalyticsTrack[] }) {
                 <div className="text-xs font-semibold text-white truncate">{t.title || t.path.split('/').pop()}</div>
                 {t.album && <div className="text-[10px] text-gray-500 truncate">{t.album}</div>}
               </div>
-              <div className="flex flex-col items-end gap-0.5 shrink-0 text-right">
-                <span className="text-xs text-teal-400 font-bold">{t.playCount.toLocaleString('fa-IR')} پخش</span>
-                <span className="text-[10px] text-blue-400/70">{t.uniqueListeners.toLocaleString('fa-IR')} شنونده</span>
-                {engRate && <span className="text-[9px] text-pink-400/60">{engRate}٪ تعامل</span>}
-              </div>
+                  <div className="flex flex-col items-end gap-0.5 shrink-0 text-right">
+                    <span className="text-xs text-teal-400 font-bold">{t.playCount.toLocaleString('fa-IR')} پخش</span>
+                    <span className="text-[10px] text-blue-400/70">{t.uniqueListeners.toLocaleString('fa-IR')} شنونده</span>
+                    {t.playsByDevice ? (
+                      <span className="text-[9px] text-gray-500">
+                        وب {t.playsByDevice.web} · iOS {t.playsByDevice.ios} · اند {t.playsByDevice.android}
+                      </span>
+                    ) : null}
+                    {engRate && <span className="text-[9px] text-pink-400/60">{engRate}٪ تعامل</span>}
+                  </div>
             </div>
           );
         })}
@@ -428,12 +433,13 @@ export default function AnalyticsTab({ artistUsername }: { artistUsername: strin
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [range, setRange] = useState<7 | 30 | 90>(30);
+  const [device, setDevice] = useState<'all' | 'web' | 'ios' | 'android' | 'unknown'>('all');
 
-  const load = async (r: 7 | 30 | 90 = range, bust = false) => {
+  const load = async (r: 7 | 30 | 90 = range, bust = false, d = device) => {
     setLoading(true);
     setError(false);
     try {
-      const result = await managerApi.getAnalytics(r, bust);
+      const result = await managerApi.getAnalytics(r, bust, d);
       setData(result);
     } catch {
       setError(true);
@@ -442,7 +448,7 @@ export default function AnalyticsTab({ artistUsername }: { artistUsername: strin
     }
   };
 
-  useEffect(() => { void load(range); }, [artistUsername, range]);
+  useEffect(() => { void load(range, false, device); }, [artistUsername, range, device]);
 
   const handleRangeChange = (r: 7 | 30 | 90) => {
     setRange(r);
@@ -462,9 +468,7 @@ export default function AnalyticsTab({ artistUsername }: { artistUsername: strin
   }
 
   const { summary, topTracks, allTracks, playTrend, weeklyTrend, hourlyDist, dayOfWeekDist, peakDay, albums, namayehs } = data;
-
-  const coverPct = summary.totalTracks > 0 ? Math.round((summary.tracksWithCovers / summary.totalTracks) * 100) : 0;
-  const lyricsPct = summary.totalTracks > 0 ? Math.round((summary.tracksWithLyrics / summary.totalTracks) * 100) : 0;
+  const pd = summary.playsByDevice || { web: 0, ios: 0, android: 0, unknown: 0 };
 
   const hourlyItems = hourlyDist.map((h) => ({ label: `${h.hour}`, value: h.plays }));
   const dowItems = dayOfWeekDist.map((d) => ({ label: d.label.slice(0, 3), value: d.plays, sublabel: d.label }));
@@ -472,9 +476,27 @@ export default function AnalyticsTab({ artistUsername }: { artistUsername: strin
 
   return (
     <div className="space-y-4">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="text-xs text-gray-500">آمار به‌روز هر ۵ دقیقه</div>
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <div className="flex gap-1 flex-wrap">
+          {([
+            ['all', 'همه'],
+            ['web', 'وب'],
+            ['ios', 'iOS'],
+            ['android', 'اندروید'],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => setDevice(id)}
+              className={`text-[10px] px-2 py-0.5 rounded-full border transition-colors ${
+                device === id
+                  ? 'bg-teal-500/20 text-teal-400 border-teal-500/30'
+                  : 'text-gray-500 border-white/10 hover:text-gray-300'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <button
           onClick={() => void load(range, true)}
           className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl text-gray-400 hover:text-teal-400 hover:bg-teal-500/10 border border-white/8 transition-colors"
@@ -484,17 +506,22 @@ export default function AnalyticsTab({ artistUsername }: { artistUsername: strin
         </button>
       </div>
 
-      {/* Summary — 6 cards */}
       <div className="grid grid-cols-3 gap-2">
         <SummaryCard label="مجموع پخش" value={summary.totalPlays} />
         <SummaryCard label="شنوندگان یکتا" value={summary.uniqueListeners} />
         <SummaryCard label="دنبال‌کنندگان" value={summary.followerCount} />
         <SummaryCard label="مجموع لایک" value={summary.totalLikes} />
         <SummaryCard label="تعداد نواها" value={summary.totalTracks} accent={false} />
-        <SummaryCard label="نمایه‌ها" value={summary.totalNamayehs} accent={false} />
+        <SummaryCard label="نمایه‌ها" value={summary.totalNamayehs} sub={`${summary.totalNamayehViews.toLocaleString('fa-IR')} بازدید`} accent={false} />
       </div>
 
-      {/* Peak day badge */}
+      <div className="grid grid-cols-4 gap-2">
+        <SummaryCard label="پخش وب" value={pd.web} accent={false} />
+        <SummaryCard label="پخش iOS" value={pd.ios} accent={false} />
+        <SummaryCard label="پخش اندروید" value={pd.android} accent={false} />
+        <SummaryCard label="پخش نامشخص" value={pd.unknown} accent={false} />
+      </div>
+
       {peakDay && peakDay.plays > 0 && (
         <div className="bg-yellow-500/8 border border-yellow-500/20 rounded-xl px-4 py-2 flex items-center gap-3 text-xs">
           <span className="text-yellow-400">🏆</span>
@@ -504,12 +531,10 @@ export default function AnalyticsTab({ artistUsername }: { artistUsername: strin
         </div>
       )}
 
-      {/* Daily trend with range selector */}
       {playTrend.length > 0 && (
         <TrendChart trend={playTrend} range={range} onRangeChange={handleRangeChange} />
       )}
 
-      {/* Weekly trend */}
       {weeklyTrend.some((w) => w.plays > 0) && (
         <div className="bg-white/5 border border-white/8 rounded-2xl p-4">
           <div className="text-sm font-black text-gray-300 mb-3">روند هفتگی — ۱۲ هفته اخیر</div>
@@ -517,7 +542,6 @@ export default function AnalyticsTab({ artistUsername }: { artistUsername: strin
         </div>
       )}
 
-      {/* Time distribution side by side */}
       {(hourlyDist.some((h) => h.plays > 0) || dayOfWeekDist.some((d) => d.plays > 0)) && (
         <div className="grid grid-cols-2 gap-3">
           {hourlyDist.some((h) => h.plays > 0) && (
@@ -535,19 +559,10 @@ export default function AnalyticsTab({ artistUsername }: { artistUsername: strin
         </div>
       )}
 
-      {/* Top 10 tracks */}
       {topTracks.length > 0 && <TopTracksTable tracks={topTracks} />}
-
-      {/* Albums */}
       <AlbumsTable albums={albums} />
-
-      {/* Namayehs */}
       <NamayehTable namayehs={namayehs} />
-
-      {/* Catalog quality */}
       {summary.totalTracks > 0 && <CatalogQuality summary={summary} />}
-
-      {/* All tracks */}
       {allTracks.length > 0 && <AllTracksSection tracks={allTracks} />}
     </div>
   );

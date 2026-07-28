@@ -68,7 +68,6 @@ import {
   CloudDownload,
   RefreshCw,
   FileText,
-  Flag,
   Pencil,
   Lock,
   Reply,
@@ -2275,13 +2274,27 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   useEffect(() => {
     if (!user?.username) return;
     const keepAlive = () => {
+      const playing = !!(isPlaying && currentTrack);
       void fetch('/api/auth/session', authFetchInit());
-      void fetch('/api/analytics/heartbeat', { ...authFetchInit(), method: 'POST' }).catch(() => undefined);
+      void fetch('/api/analytics/heartbeat', {
+        ...authFetchInit({
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            device: 'web',
+            isPlaying: playing,
+            trackPath: currentTrack?.path || null,
+            trackTitle: currentTrack?.title || currentTrack?.name || null,
+            trackArtist: currentTrack?.artist || null,
+            progress: audioRef.current?.currentTime ?? null,
+          }),
+        }),
+      }).catch(() => undefined);
     };
     keepAlive();
     const id = window.setInterval(keepAlive, 2 * 60 * 1000);
     return () => window.clearInterval(id);
-  }, [user?.username]);
+  }, [user?.username, isPlaying, currentTrack]);
 
   const loadPublicPlaylists = async () => {
     try {
@@ -3992,7 +4005,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         
         if (isUnloading) {
           // Use fetch with keepalive for reliable delivery during unload
-          fetch('/api/music/duration', {
+          fetch('/api/music/duration', authFetchInit({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -4000,17 +4013,17 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               duration: diff
             }),
             keepalive: true
-          });
+          }));
         } else {
           // Use fetch for regular updates too for better reliability
-          fetch('/api/music/duration', {
+          fetch('/api/music/duration', authFetchInit({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               songId: trackToFlush.path,
               duration: diff
             })
-          }).catch(err => console.error('[Khime] Duration update failed:', err));
+          })).catch(err => console.error('[Khime] Duration update failed:', err));
         }
         
         // Update local stats immediately

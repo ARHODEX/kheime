@@ -1,22 +1,25 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
-  BarChart2,
   Clapperboard,
-  Heart,
+  Headphones,
   Loader2,
-  Music2,
   Play,
+  Radio,
   RefreshCw,
+  Smartphone,
   Users,
 } from 'lucide-react';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   Legend,
-  Line,
-  LineChart,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -24,18 +27,49 @@ import {
 } from 'recharts';
 
 type Props = { adminFetch: (url: string, init?: RequestInit) => Promise<Response> };
+type DeviceFilter = 'all' | 'web' | 'ios' | 'android' | 'unknown';
 
 type Overview = {
   range: { from: string; to: string; days: number };
+  device: string;
   generatedAt: number;
   live: {
     activeNow: number;
+    playingNow: number;
     activeWindowMinutes: number;
-    activeUsers: { username: string; lastSeenAt: number }[];
+    byDevice: Record<string, number>;
+    activeUsers: Array<{
+      username: string;
+      lastSeenAt: number;
+      device: string;
+      isPlaying: boolean;
+      trackTitle?: string | null;
+      trackArtist?: string | null;
+    }>;
+    playingUsers: Array<{
+      username: string;
+      device: string;
+      trackTitle?: string | null;
+      trackArtist?: string | null;
+      lastSeenAt: number;
+    }>;
+  };
+  activityWindow: {
+    windowMs: number;
+    uniqueUsers: number;
+    eventCount: number;
+    byDevice: Record<string, number>;
+    users: Array<{
+      username: string;
+      device: string;
+      lastSeenAt: number;
+      plays: number;
+      likes: number;
+      lastTrackTitle?: string;
+    }>;
   };
   catalog: {
     totalTracks: number;
-    totalTracksWithPlays: number;
     totalCatalogPlays: number;
     totalNamayehs: number;
     namayehViews: number;
@@ -48,8 +82,6 @@ type Overview = {
     totalFavorites: number;
     totalPlaylists: number;
     newInRange: number;
-    followerEdges: number;
-    personalPlayEvents: number;
     listenHoursLifetime: number;
   };
   period: {
@@ -57,17 +89,12 @@ type Overview = {
     logins: number;
     dau: number;
     plays: number;
-    playUsers: number;
     listenSeconds: number;
     listenHours: number;
     likesAdded: number;
-    playlistsCreated: number;
     namayehViews: number;
-    namayehLikes: number;
-    namayehSaves: number;
-    follows: number;
-    pageViews: number;
-    avgPlaysPerActiveDay: number;
+    playsByDevice?: Record<string, number>;
+    likesByDevice?: Record<string, number>;
   };
   series: Array<{
     date: string;
@@ -77,18 +104,61 @@ type Overview = {
     likesAdded: number;
     listenSeconds: number;
     namayehViews: number;
-    logins: number;
   }>;
-  topTracks: { path: string; title: string; artist: string; playCount: number }[];
-  topNamayehs: {
+  topTracks: Array<{
+    path: string;
+    title: string;
+    artist: string;
+    playCount: number;
+    playsByDevice: Record<string, number>;
+  }>;
+  topNamayehs: Array<{
     id: string;
     title: string;
     artistUsername: string;
     views: number;
     likes: number;
     saves: number;
-  }[];
+  }>;
   notes?: string[];
+  leaderboard?: {
+    lifetime: {
+      topByListenTime: Array<{
+        username: string;
+        displayName: string;
+        totalDurationSec: number;
+        totalPlays: number;
+        listenHours: number;
+      }>;
+      topByPlays: Array<{
+        username: string;
+        displayName: string;
+        totalDurationSec: number;
+        totalPlays: number;
+        listenHours: number;
+      }>;
+    };
+    inRange: {
+      from: string;
+      to: string;
+      topByListenTime: Array<{
+        username: string;
+        displayName: string;
+        totalDurationSec: number;
+        totalPlays: number;
+        rangeDurationSec?: number;
+        rangePlays?: number;
+      }>;
+      topByPlays: Array<{
+        username: string;
+        displayName: string;
+        totalDurationSec: number;
+        totalPlays: number;
+        rangeDurationSec?: number;
+        rangePlays?: number;
+      }>;
+    };
+  };
 };
 
 const PRESETS = [
@@ -97,7 +167,53 @@ const PRESETS = [
   { id: '15', label: '۱۵ روز' },
   { id: '30', label: '۳۰ روز' },
   { id: '90', label: '۹۰ روز' },
+  { id: '365', label: '۱ سال' },
 ] as const;
+
+const WINDOWS = [
+  { id: '1h', label: '۱س' },
+  { id: '6h', label: '۶س' },
+  { id: '24h', label: '۲۴س' },
+  { id: '7d', label: '۷ر' },
+  { id: '30d', label: '۳۰ر' },
+  { id: '90d', label: '۹۰ر' },
+  { id: '365d', label: '۱سال' },
+] as const;
+
+const DEVICES: { id: DeviceFilter; label: string }[] = [
+  { id: 'all', label: 'همه' },
+  { id: 'web', label: 'وب' },
+  { id: 'ios', label: 'iOS' },
+  { id: 'android', label: 'اندروید' },
+  { id: 'unknown', label: 'نامشخص' },
+];
+
+const DEVICE_LABEL: Record<string, string> = {
+  all: 'همه دستگاه‌ها',
+  web: 'وب',
+  ios: 'iOS',
+  android: 'اندروید',
+  unknown: 'نامشخص',
+};
+
+const DEVICE_COLORS = {
+  web: '#5eead4',
+  ios: '#93c5fd',
+  android: '#fcd34d',
+  unknown: '#94a3b8',
+};
+
+const CHART = {
+  grid: 'rgba(148,163,184,0.12)',
+  axis: '#64748b',
+  tooltipBg: 'rgba(15,23,42,0.96)',
+  tooltipBorder: 'rgba(212,175,120,0.25)',
+  plays: '#2dd4bf',
+  dau: '#d4af78',
+  reg: '#fbbf24',
+  like: '#fb7185',
+  namayeh: '#a8a29e',
+};
 
 function faNum(n: number | string | undefined | null) {
   const v = Number(n || 0);
@@ -105,67 +221,216 @@ function faNum(n: number | string | undefined | null) {
   return v.toLocaleString('fa-IR');
 }
 
-function Kpi({
-  label,
+function formatListen(sec: number) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s < 60) return `${faNum(s)} ثانیه`;
+  if (s < 3600) return `${faNum(Math.floor(s / 60))} دقیقه`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return m > 0 ? `${faNum(h)} ساعت و ${faNum(m)} دقیقه` : `${faNum(h)} ساعت`;
+}
+
+function formatFaDate(iso: string) {
+  try {
+    return new Date(`${iso}T12:00:00`).toLocaleDateString('fa-IR');
+  } catch {
+    return iso;
+  }
+}
+
+function Segmented({
+  options,
   value,
-  sub,
-  icon,
-  accent = 'teal',
+  onChange,
 }: {
-  label: string;
-  value: string | number;
-  sub?: string;
-  icon?: React.ReactNode;
-  accent?: 'teal' | 'indigo' | 'rose' | 'amber' | 'sky';
+  options: { id: string; label: string }[];
+  value: string;
+  onChange: (id: string) => void;
 }) {
-  const ring =
-    accent === 'indigo'
-      ? 'border-indigo-500/25'
-      : accent === 'rose'
-        ? 'border-rose-500/25'
-        : accent === 'amber'
-          ? 'border-amber-500/25'
-          : accent === 'sky'
-            ? 'border-sky-500/25'
-            : 'border-teal-500/25';
-  const val =
-    accent === 'indigo'
-      ? 'text-indigo-300'
-      : accent === 'rose'
-        ? 'text-rose-300'
-        : accent === 'amber'
-          ? 'text-amber-300'
-          : accent === 'sky'
-            ? 'text-sky-300'
-            : 'text-teal-300';
   return (
-    <div className={`rounded-2xl border bg-[#1e293b]/60 p-4 ${ring}`}>
-      <div className="flex items-start justify-between gap-2">
-        <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">{label}</p>
-        {icon ? <span className="text-slate-500">{icon}</span> : null}
-      </div>
-      <p className={`mt-2 text-2xl font-black tabular-nums ${val}`}>
-        {typeof value === 'number' ? faNum(value) : value}
-      </p>
-      {sub ? <p className="mt-1 text-[11px] text-slate-500">{sub}</p> : null}
+    <div className="inline-flex flex-wrap rounded-lg border border-white/[0.08] bg-black/25 p-0.5">
+      {options.map((o) => {
+        const active = value === o.id;
+        return (
+          <button
+            key={o.id}
+            type="button"
+            onClick={() => onChange(o.id)}
+            className={`rounded-md px-2.5 py-1.5 text-[11px] font-semibold tracking-wide transition ${
+              active
+                ? 'bg-[#d4af78]/15 text-[#f0d9a8] shadow-[inset_0_0_0_1px_rgba(212,175,120,0.35)]'
+                : 'text-slate-500 hover:text-slate-300'
+            }`}
+          >
+            {o.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
 
+function Panel({
+  children,
+  className = '',
+  title,
+  subtitle,
+  action,
+}: {
+  children: React.ReactNode;
+  className?: string;
+  title?: string;
+  subtitle?: string;
+  action?: React.ReactNode;
+}) {
+  return (
+    <section
+      className={`relative overflow-hidden rounded-2xl border border-white/[0.06] bg-gradient-to-b from-[#1a2332]/90 to-[#141c29]/95 shadow-[0_20px_50px_-28px_rgba(0,0,0,0.7)] ${className}`}
+    >
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-l from-transparent via-[#d4af78]/40 to-transparent" />
+      {(title || action) && (
+        <header className="flex items-start justify-between gap-3 border-b border-white/[0.04] px-5 py-4">
+          <div>
+            {title ? (
+              <h3 className="text-[13px] font-semibold tracking-wide text-slate-100">{title}</h3>
+            ) : null}
+            {subtitle ? <p className="mt-0.5 text-[11px] text-slate-500">{subtitle}</p> : null}
+          </div>
+          {action}
+        </header>
+      )}
+      <div className="p-5">{children}</div>
+    </section>
+  );
+}
+
+function HeroMetric({
+  label,
+  value,
+  hint,
+  tone = 'teal',
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+  tone?: 'teal' | 'gold' | 'sky' | 'rose' | 'slate';
+}) {
+  const toneCls =
+    tone === 'gold'
+      ? 'text-[#e8c99a]'
+      : tone === 'sky'
+        ? 'text-sky-300'
+        : tone === 'rose'
+          ? 'text-rose-300'
+          : tone === 'slate'
+            ? 'text-slate-200'
+            : 'text-teal-300';
+  return (
+    <div className="group relative min-w-0 overflow-hidden rounded-xl border border-white/[0.06] bg-black/20 px-4 py-3.5 transition hover:border-[#d4af78]/20">
+      <div className="pointer-events-none absolute -left-6 -top-8 h-20 w-20 rounded-full bg-[#d4af78]/[0.04] blur-2xl transition group-hover:bg-[#d4af78]/[0.08]" />
+      <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-500">{label}</p>
+      <p className={`mt-2 text-2xl font-semibold tabular-nums tracking-tight ${toneCls}`}>{value}</p>
+      {hint ? <p className="mt-1 text-[10px] text-slate-600">{hint}</p> : null}
+    </div>
+  );
+}
+
+function ChartTooltip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div
+      className="pointer-events-none rounded-xl border px-3 py-2 shadow-2xl backdrop-blur-md"
+      style={{ background: CHART.tooltipBg, borderColor: CHART.tooltipBorder }}
+    >
+      <p className="mb-1.5 text-[10px] font-medium text-slate-400">{label}</p>
+      {payload.map((p: any) => (
+        <div key={String(p.dataKey)} className="flex items-center justify-between gap-6 text-[11px]">
+          <span className="flex items-center gap-1.5 text-slate-400">
+            <span
+              className="inline-block h-1.5 w-1.5 rounded-full"
+              style={{ background: p.color || p.fill || '#94a3b8' }}
+            />
+            {p.name}
+          </span>
+          <span className="font-semibold tabular-nums text-slate-100">{faNum(p.value)}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RankRow({
+  rank,
+  title,
+  subtitle,
+  value,
+  barPct,
+  barColor,
+}: {
+  rank: number;
+  title: string;
+  subtitle?: string;
+  value: string;
+  barPct: number;
+  barColor: string;
+}) {
+  return (
+    <div className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/[0.04] text-[10px] font-semibold tabular-nums text-slate-500">
+            {faNum(rank)}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-[13px] font-medium text-slate-100">{title}</p>
+            {subtitle ? <p className="truncate text-[10px] text-slate-500">{subtitle}</p> : null}
+          </div>
+        </div>
+        <span className="shrink-0 text-[12px] font-semibold tabular-nums text-slate-200">{value}</span>
+      </div>
+      <div className="h-1 overflow-hidden rounded-full bg-white/[0.04]">
+        <div
+          className="h-full rounded-full transition-all duration-700"
+          style={{
+            width: `${Math.max(4, Math.min(100, barPct))}%`,
+            background: `linear-gradient(90deg, ${barColor}, ${barColor}88)`,
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function LiveDot({ on = true }: { on?: boolean }) {
+  return (
+    <span className="relative inline-flex h-2 w-2">
+      {on ? (
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-40" />
+      ) : null}
+      <span
+        className={`relative inline-flex h-2 w-2 rounded-full ${on ? 'bg-emerald-400' : 'bg-slate-600'}`}
+      />
+    </span>
+  );
+}
+
 export function AdminAnalyticsPanel({ adminFetch }: Props) {
-  const [preset, setPreset] = useState<string>('30');
+  const [preset, setPreset] = useState('30');
+  const [device, setDevice] = useState<DeviceFilter>('all');
+  const [windowId, setWindowId] = useState('24h');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
   const [useCustom, setUseCustom] = useState(false);
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [lbScope, setLbScope] = useState<'lifetime' | 'range'>('lifetime');
 
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({ device, window: windowId });
       if (useCustom && customFrom && customTo) {
         params.set('from', customFrom);
         params.set('to', customTo);
@@ -181,11 +446,11 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [adminFetch, preset, useCustom, customFrom, customTo]);
+  }, [adminFetch, preset, device, windowId, useCustom, customFrom, customTo]);
 
   useEffect(() => {
     void load();
-    const t = window.setInterval(() => void load(), 60_000);
+    const t = window.setInterval(() => void load(), 45_000);
     return () => window.clearInterval(t);
   }, [load]);
 
@@ -193,254 +458,639 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
     () =>
       (data?.series || []).map((d) => ({
         ...d,
-        label: d.date.slice(5),
-        listenMin: Math.round((d.listenSeconds || 0) / 60),
+        label: formatFaDate(d.date),
+        short: d.date.slice(5).replace('-', '/'),
       })),
     [data],
   );
 
-  return (
-    <div className="space-y-6" dir="rtl">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-black text-white flex items-center gap-2">
-            <BarChart2 className="text-indigo-400" /> آنالیز کمپین
-          </h2>
-          <p className="mt-1 text-sm text-slate-400 max-w-2xl">
-            آمار کاربران، پخش، لایک، نمایه و فعالیت زنده — مناسب تصمیم‌گیری تبلیغاتی.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void load()}
-          className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs font-bold text-slate-300 hover:bg-white/10"
-        >
-          <RefreshCw size={14} /> بازخوانی
-        </button>
-      </div>
+  const devicePie = useMemo(() => {
+    const p = data?.period.playsByDevice || {};
+    return [
+      { name: 'وب', key: 'web', value: Number(p.web || 0), color: DEVICE_COLORS.web },
+      { name: 'iOS', key: 'ios', value: Number(p.ios || 0), color: DEVICE_COLORS.ios },
+      { name: 'اندروید', key: 'android', value: Number(p.android || 0), color: DEVICE_COLORS.android },
+      { name: 'نامشخص', key: 'unknown', value: Number(p.unknown || 0), color: DEVICE_COLORS.unknown },
+    ].filter((x) => x.value > 0);
+  }, [data]);
 
-      <div className="flex flex-wrap items-center gap-2">
-        {PRESETS.map((p) => (
+  const engagementBars = useMemo(
+    () =>
+      chartData.map((d) => ({
+        short: d.short,
+        label: d.label,
+        ثبت‌نام: d.registrations,
+        لایک: d.likesAdded,
+        نمایه: d.namayehViews,
+      })),
+    [chartData],
+  );
+
+  const topTrackMax = Math.max(1, ...(data?.topTracks || []).map((t) => t.playCount));
+  const listenBoard =
+    lbScope === 'lifetime'
+      ? data?.leaderboard?.lifetime.topByListenTime || []
+      : data?.leaderboard?.inRange.topByListenTime || [];
+  const playBoard =
+    lbScope === 'lifetime'
+      ? data?.leaderboard?.lifetime.topByPlays || []
+      : data?.leaderboard?.inRange.topByPlays || [];
+  const listenMax = Math.max(
+    1,
+    ...listenBoard.map((u) =>
+      lbScope === 'lifetime' ? u.totalDurationSec : Number(u.rangeDurationSec || 0),
+    ),
+  );
+  const playMax = Math.max(
+    1,
+    ...playBoard.map((u) => (lbScope === 'lifetime' ? u.totalPlays : Number(u.rangePlays || 0))),
+  );
+
+  const generatedLabel = data?.generatedAt
+    ? new Date(data.generatedAt).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })
+    : '—';
+
+  return (
+    <div className="relative space-y-5" dir="rtl">
+      <div className="pointer-events-none absolute -inset-x-4 -top-6 h-48 bg-[radial-gradient(ellipse_at_top,_rgba(212,175,120,0.08),_transparent_60%)]" />
+
+      <div className="relative overflow-hidden rounded-2xl border border-white/[0.07] bg-gradient-to-bl from-[#1c2638] via-[#151d2b] to-[#101722] px-5 py-5 sm:px-6">
+        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(135deg,rgba(212,175,120,0.05)_0%,transparent_40%,rgba(45,212,191,0.04)_100%)]" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-l from-transparent via-[#d4af78]/30 to-transparent" />
+
+        <div className="relative flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="mb-2 flex items-center gap-2">
+              <span className="rounded border border-[#d4af78]/25 bg-[#d4af78]/10 px-2 py-0.5 text-[10px] font-semibold tracking-[0.16em] text-[#e8c99a]">
+                INTEL
+              </span>
+              <LiveDot on={!!data && data.live.activeNow > 0} />
+              <span className="text-[11px] text-slate-500">به‌روزرسانی {generatedLabel}</span>
+            </div>
+            <h2 className="text-[26px] font-semibold tracking-tight text-white sm:text-[28px]">
+              آنالیز عملکرد
+            </h2>
+            <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-slate-400">
+              نمای رسمی کمپین — پخش، دستگاه، حضور زنده و رتبه‌بندی شنوندگان برای تصمیم‌گیری دقیق.
+            </p>
+            {data ? (
+              <p className="mt-3 text-[11px] tabular-nums text-slate-500">
+                بازه {formatFaDate(data.range.from)} تا {formatFaDate(data.range.to)}
+                <span className="mx-2 text-slate-700">·</span>
+                {faNum(data.range.days)} روز
+                <span className="mx-2 text-slate-700">·</span>
+                {DEVICE_LABEL[device] || device}
+              </p>
+            ) : null}
+          </div>
+
           <button
-            key={p.id}
             type="button"
-            onClick={() => {
-              setUseCustom(false);
-              setPreset(p.id);
-            }}
-            className={`rounded-full border px-3 py-1.5 text-xs font-bold transition ${
-              !useCustom && preset === p.id
-                ? 'border-indigo-400/40 bg-indigo-500/20 text-indigo-200'
-                : 'border-white/10 text-slate-400 hover:text-white'
-            }`}
+            onClick={() => void load()}
+            className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2 text-[12px] font-semibold text-slate-300 transition hover:border-[#d4af78]/30 hover:bg-[#d4af78]/10 hover:text-[#f0d9a8]"
           >
-            {p.label}
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+            بازخوانی
           </button>
-        ))}
-        <button
-          type="button"
-          onClick={() => setUseCustom(true)}
-          className={`rounded-full border px-3 py-1.5 text-xs font-bold transition ${
-            useCustom
-              ? 'border-amber-400/40 bg-amber-500/20 text-amber-200'
-              : 'border-white/10 text-slate-400 hover:text-white'
-          }`}
-        >
-          سفارشی
-        </button>
-        {useCustom ? (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <input
-              type="date"
-              value={customFrom}
-              onChange={(e) => setCustomFrom(e.target.value)}
-              className="rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-white"
-            />
-            <span className="text-slate-500">تا</span>
-            <input
-              type="date"
-              value={customTo}
-              onChange={(e) => setCustomTo(e.target.value)}
-              className="rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-white"
+        </div>
+
+        <div className="relative mt-5 flex flex-col gap-3 border-t border-white/[0.05] pt-4">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span className="w-16 shrink-0 text-[10px] font-medium uppercase tracking-[0.12em] text-slate-600">
+              بازه
+            </span>
+            <Segmented
+              options={PRESETS.map((p) => ({ id: p.id, label: p.label }))}
+              value={useCustom ? '__custom' : preset}
+              onChange={(id) => {
+                setUseCustom(false);
+                setPreset(id);
+              }}
             />
             <button
               type="button"
-              onClick={() => void load()}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 font-bold text-white"
+              onClick={() => setUseCustom(true)}
+              className={`rounded-md px-2.5 py-1.5 text-[11px] font-semibold ${
+                useCustom
+                  ? 'bg-[#d4af78]/15 text-[#f0d9a8] shadow-[inset_0_0_0_1px_rgba(212,175,120,0.35)]'
+                  : 'text-slate-500 hover:text-slate-300'
+              }`}
             >
-              اعمال
+              سفارشی
             </button>
+            {useCustom ? (
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <input
+                  type="date"
+                  value={customFrom}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                  className="rounded-md border border-white/10 bg-black/40 px-2 py-1.5 text-slate-200 outline-none focus:border-[#d4af78]/40"
+                />
+                <span className="text-slate-600">تا</span>
+                <input
+                  type="date"
+                  value={customTo}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                  className="rounded-md border border-white/10 bg-black/40 px-2 py-1.5 text-slate-200 outline-none focus:border-[#d4af78]/40"
+                />
+                <button
+                  type="button"
+                  onClick={() => void load()}
+                  className="rounded-md bg-[#d4af78]/90 px-3 py-1.5 font-semibold text-[#1a1408] hover:bg-[#e0c08a]"
+                >
+                  اعمال
+                </button>
+              </div>
+            ) : null}
           </div>
-        ) : null}
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span className="flex w-16 shrink-0 items-center gap-1 text-[10px] font-medium uppercase tracking-[0.12em] text-slate-600">
+              <Smartphone size={10} /> دستگاه
+            </span>
+            <Segmented
+              options={DEVICES}
+              value={device}
+              onChange={(id) => setDevice(id as DeviceFilter)}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span className="w-16 shrink-0 text-[10px] font-medium uppercase tracking-[0.12em] text-slate-600">
+              فعالیت
+            </span>
+            <Segmented
+              options={WINDOWS.map((w) => ({ id: w.id, label: w.label }))}
+              value={windowId}
+              onChange={setWindowId}
+            />
+          </div>
+        </div>
       </div>
 
       {loading && !data ? (
-        <div className="flex items-center justify-center gap-2 py-20 text-slate-400">
-          <Loader2 className="animate-spin" /> در حال بارگذاری آنالیز…
+        <div className="flex items-center justify-center gap-3 py-24 text-slate-400">
+          <Loader2 className="animate-spin text-[#d4af78]" size={18} />
+          <span className="text-sm">در حال آماده‌سازی گزارش…</span>
         </div>
       ) : error && !data ? (
-        <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-rose-200">{error}</div>
+        <div className="rounded-2xl border border-rose-500/25 bg-rose-500/10 px-5 py-6 text-sm text-rose-200">
+          {error}
+        </div>
       ) : data ? (
         <>
-          <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-3 flex flex-wrap items-center gap-4">
-            <Activity className="text-emerald-300" size={18} />
-            <div>
-              <p className="text-sm font-black text-emerald-200">
-                {faNum(data.live.activeNow)} کاربر فعال همین الان
-              </p>
-              <p className="text-[11px] text-emerald-200/70">
-                پنجرهٔ {faNum(data.live.activeWindowMinutes)} دقیقه‌ای · بازه{' '}
-                {data.range.from} → {data.range.to}
-              </p>
-            </div>
-            {data.live.activeUsers.slice(0, 8).map((u) => (
-              <span
-                key={u.username}
-                className="rounded-full border border-emerald-500/20 bg-black/20 px-2 py-0.5 text-[10px] font-mono text-emerald-100/80"
-              >
-                {u.username}
-              </span>
-            ))}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+            <HeroMetric label="پخش‌ها" value={faNum(data.period.plays)} hint="در بازهٔ انتخابی" tone="teal" />
+            <HeroMetric
+              label="ساعت شنیدن"
+              value={faNum(data.period.listenHours)}
+              hint="مجموع مدت گوش دادن"
+              tone="sky"
+            />
+            <HeroMetric label="کاربران فعال ≈" value={faNum(data.period.dau)} hint="DAU تقریبی" tone="gold" />
+            <HeroMetric
+              label="ثبت‌نام"
+              value={faNum(data.period.registrations || data.users.newInRange)}
+              tone="gold"
+            />
+            <HeroMetric label="لایک" value={faNum(data.period.likesAdded)} tone="rose" />
+            <HeroMetric label="بازدید نمایه" value={faNum(data.period.namayehViews)} tone="slate" />
           </div>
 
-          <div>
-            <h3 className="mb-3 text-sm font-black text-slate-300">در این بازه</h3>
-            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-              <Kpi label="پخش‌ها" value={data.period.plays} icon={<Play size={14} />} />
-              <Kpi
-                label="ساعت شنیدن"
-                value={data.period.listenHours}
-                sub={`${faNum(data.period.listenSeconds)} ثانیه`}
-                accent="sky"
-              />
-              <Kpi label="کاربران فعال (DAU≈)" value={data.period.dau} icon={<Users size={14} />} accent="indigo" />
-              <Kpi label="ثبت‌نام جدید" value={data.period.registrations || data.users.newInRange} accent="amber" />
-              <Kpi label="لایک نوحه" value={data.period.likesAdded} icon={<Heart size={14} />} accent="rose" />
-              <Kpi label="بازدید نمایه" value={data.period.namayehViews} icon={<Clapperboard size={14} />} />
-            </div>
-          </div>
-
-          <div>
-            <h3 className="mb-3 text-sm font-black text-slate-300">وضعیت کل پلتفرم (lifetime)</h3>
-            <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-              <Kpi label="کل کاربران" value={data.users.totalUsers} accent="indigo" />
-              <Kpi label="آرتیست‌ها" value={data.users.totalArtists} />
-              <Kpi label="کل ترک‌ها" value={data.catalog.totalTracks} icon={<Music2 size={14} />} />
-              <Kpi label="کل پخش کاتالوگ" value={data.catalog.totalCatalogPlays} />
-              <Kpi label="ساعت شنیدن کل" value={data.users.listenHoursLifetime} accent="sky" />
-              <Kpi
-                label="نمایه‌ها"
-                value={data.catalog.totalNamayehs}
-                sub={`${faNum(data.catalog.namayehViews)} بازدید · ${faNum(data.catalog.namayehLikes)} لایک`}
-              />
-            </div>
-            <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-3">
-              <Kpi label="علاقه‌مندی‌ها" value={data.users.totalFavorites} accent="rose" />
-              <Kpi label="پلی‌لیست کاربران" value={data.users.totalPlaylists} />
-              <Kpi label="فالو (یال)" value={data.users.followerEdges} accent="amber" />
-              <Kpi label="ورودها (بازه)" value={data.period.logins} />
-            </div>
-          </div>
-
-          <div className="grid lg:grid-cols-2 gap-4">
-            <div className="rounded-2xl border border-white/5 bg-[#1e293b] p-4">
-              <h3 className="mb-3 text-sm font-black text-slate-300">روند پخش و کاربران فعال</h3>
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={chartData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-                    <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 10 }} />
-                    <YAxis tick={{ fill: '#94a3b8', fontSize: 10 }} />
-                    <Tooltip
-                      contentStyle={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 12 }}
-                      labelStyle={{ color: '#e2e8f0' }}
-                    />
-                    <Legend />
-                    <Line type="monotone" dataKey="plays" name="پخش" stroke="#2dd4bf" strokeWidth={2} dot={false} />
-                    <Line type="monotone" dataKey="dau" name="فعال" stroke="#818cf8" strokeWidth={2} dot={false} />
-                  </LineChart>
-                </ResponsiveContainer>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Panel
+              title="حضور زنده"
+              subtitle={`پنجرهٔ ${faNum(data.live.activeWindowMinutes)} دقیقه`}
+              action={
+                <div className="flex items-center gap-2 text-[11px] text-emerald-300/90">
+                  <LiveDot />
+                  زنده
+                </div>
+              }
+            >
+              <div className="mb-4 grid grid-cols-2 gap-3">
+                <div className="rounded-xl border border-emerald-500/15 bg-emerald-500/[0.07] px-4 py-3">
+                  <div className="flex items-center gap-2 text-[10px] text-emerald-200/70">
+                    <Radio size={12} /> آنلاین
+                  </div>
+                  <p className="mt-1 text-3xl font-semibold tabular-nums text-emerald-200">
+                    {faNum(data.live.activeNow)}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-teal-500/15 bg-teal-500/[0.07] px-4 py-3">
+                  <div className="flex items-center gap-2 text-[10px] text-teal-200/70">
+                    <Headphones size={12} /> در حال پخش
+                  </div>
+                  <p className="mt-1 text-3xl font-semibold tabular-nums text-teal-200">
+                    {faNum(data.live.playingNow)}
+                  </p>
+                </div>
               </div>
-            </div>
-            <div className="rounded-2xl border border-white/5 bg-[#1e293b] p-4">
-              <h3 className="mb-3 text-sm font-black text-slate-300">ثبت‌نام · لایک · نمایه</h3>
-              <div className="h-64">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={chartData}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-                    <XAxis dataKey="label" tick={{ fill: '#94a3b8', fontSize: 10 }} />
-                    <YAxis tick={{ fill: '#94a3b8', fontSize: 10 }} />
-                    <Tooltip
-                      contentStyle={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 12 }}
-                    />
-                    <Legend />
-                    <Bar dataKey="registrations" name="ثبت‌نام" fill="#fbbf24" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="likesAdded" name="لایک" fill="#fb7185" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="namayehViews" name="نمایه" fill="#a78bfa" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
+              <div className="mb-3 flex flex-wrap gap-3 text-[10px] text-slate-500">
+                <span>وب {faNum(data.live.byDevice?.web)}</span>
+                <span>iOS {faNum(data.live.byDevice?.ios)}</span>
+                <span>اندروید {faNum(data.live.byDevice?.android)}</span>
               </div>
-            </div>
-          </div>
-
-          <div className="grid lg:grid-cols-2 gap-4">
-            <div className="rounded-2xl border border-white/5 bg-[#1e293b] p-4">
-              <h3 className="mb-3 text-sm font-black text-slate-300">برترین نوحه‌ها (کل پخش)</h3>
-              <div className="max-h-80 space-y-2 overflow-y-auto">
-                {data.topTracks.length === 0 ? (
-                  <p className="text-sm text-slate-500">هنوز پخش ثبت‌شده‌ای نیست</p>
+              <div className="max-h-44 space-y-2 overflow-y-auto pe-1">
+                {data.live.playingUsers.length === 0 ? (
+                  <p className="py-6 text-center text-[12px] text-slate-600">کسی الان در حال پخش نیست</p>
                 ) : (
-                  data.topTracks.map((t, i) => (
+                  data.live.playingUsers.map((u) => (
                     <div
-                      key={t.path}
-                      className="flex items-center gap-3 border-b border-white/5 py-2 last:border-0"
+                      key={u.username}
+                      className="flex items-center gap-3 rounded-lg border border-white/[0.04] bg-black/20 px-3 py-2"
                     >
-                      <span className="w-6 text-center text-xs text-slate-500">{faNum(i + 1)}</span>
+                      <Play size={12} className="shrink-0 text-teal-400" />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-bold text-white">{t.title}</p>
-                        <p className="truncate text-[11px] text-slate-500">{t.artist || '—'}</p>
+                        <p className="truncate font-mono text-[11px] text-slate-200">{u.username}</p>
+                        <p className="truncate text-[10px] text-slate-500">
+                          {u.trackTitle || '—'}
+                          {u.trackArtist ? ` · ${u.trackArtist}` : ''}
+                        </p>
                       </div>
-                      <span className="text-xs font-black text-teal-300 tabular-nums">
-                        {faNum(t.playCount)}
+                      <span className="shrink-0 text-[10px] text-slate-600">
+                        {DEVICE_LABEL[u.device] || u.device}
                       </span>
                     </div>
                   ))
                 )}
               </div>
-            </div>
-            <div className="rounded-2xl border border-white/5 bg-[#1e293b] p-4">
-              <h3 className="mb-3 text-sm font-black text-slate-300">برترین نمایه‌ها</h3>
-              <div className="max-h-80 space-y-2 overflow-y-auto">
-                {data.topNamayehs.length === 0 ? (
-                  <p className="text-sm text-slate-500">نمایه‌ای نیست</p>
+            </Panel>
+
+            <Panel
+              title="کاربران فعال در پنجره"
+              subtitle={`${faNum(data.activityWindow.eventCount)} رویداد ثبت‌شده`}
+              action={
+                <div className="flex items-center gap-1.5 text-[11px] text-sky-300/80">
+                  <Users size={12} />
+                  {faNum(data.activityWindow.uniqueUsers)} نفر
+                </div>
+              }
+            >
+              <div className="mb-3 flex flex-wrap gap-3 text-[10px] text-slate-500">
+                <span>وب {faNum(data.activityWindow.byDevice?.web)}</span>
+                <span>iOS {faNum(data.activityWindow.byDevice?.ios)}</span>
+                <span>اندروید {faNum(data.activityWindow.byDevice?.android)}</span>
+              </div>
+              <div className="max-h-[17.5rem] space-y-1.5 overflow-y-auto pe-1">
+                {data.activityWindow.users.length === 0 ? (
+                  <p className="py-6 text-center text-[12px] text-slate-600">فعالتی در این پنجره نیست</p>
                 ) : (
-                  data.topNamayehs.map((n, i) => (
+                  data.activityWindow.users.slice(0, 40).map((u) => (
                     <div
-                      key={n.id}
-                      className="flex items-center gap-3 border-b border-white/5 py-2 last:border-0"
+                      key={u.username}
+                      className="flex items-center justify-between gap-3 rounded-lg px-2 py-1.5 hover:bg-white/[0.03]"
                     >
-                      <span className="w-6 text-center text-xs text-slate-500">{faNum(i + 1)}</span>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-bold text-white">{n.title}</p>
-                        <p className="truncate text-[11px] text-slate-500">@{n.artistUsername}</p>
+                      <div className="min-w-0">
+                        <p className="truncate font-mono text-[11px] text-slate-200">{u.username}</p>
+                        <p className="truncate text-[10px] text-slate-600">
+                          {DEVICE_LABEL[u.device] || u.device}
+                          {u.lastTrackTitle ? ` · ${u.lastTrackTitle}` : ''}
+                        </p>
                       </div>
-                      <div className="text-right text-[10px] text-slate-400">
-                        <div>{faNum(n.views)} بازدید</div>
-                        <div className="text-rose-300/80">{faNum(n.likes)} لایک</div>
+                      <span className="shrink-0 text-[11px] font-semibold tabular-nums text-teal-300/90">
+                        {faNum(u.plays)} پخش
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </Panel>
+          </div>
+
+          <Panel
+            title="روند پخش و کاربران فعال"
+            subtitle="سری زمانی روزانه در بازهٔ انتخاب‌شده"
+            action={
+              <div className="hidden items-center gap-4 text-[10px] sm:flex">
+                <span className="flex items-center gap-1.5 text-teal-300/80">
+                  <span className="h-1.5 w-3 rounded-full bg-teal-400" /> پخش
+                </span>
+                <span className="flex items-center gap-1.5 text-[#e8c99a]/80">
+                  <span className="h-1.5 w-3 rounded-full bg-[#d4af78]" /> فعال
+                </span>
+              </div>
+            }
+          >
+            <div className="h-[300px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="axPlays" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={CHART.plays} stopOpacity={0.35} />
+                      <stop offset="100%" stopColor={CHART.plays} stopOpacity={0} />
+                    </linearGradient>
+                    <linearGradient id="axDau" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={CHART.dau} stopOpacity={0.28} />
+                      <stop offset="100%" stopColor={CHART.dau} stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid stroke={CHART.grid} vertical={false} />
+                  <XAxis
+                    dataKey="short"
+                    tick={{ fill: CHART.axis, fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                    minTickGap={28}
+                  />
+                  <YAxis
+                    tick={{ fill: CHART.axis, fontSize: 10 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={36}
+                  />
+                  <Tooltip
+                    content={<ChartTooltip />}
+                    cursor={{
+                      stroke: 'rgba(212,175,120,0.35)',
+                      strokeWidth: 1,
+                      strokeDasharray: '4 4',
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="plays"
+                    name="پخش"
+                    stroke={CHART.plays}
+                    strokeWidth={2.2}
+                    fill="url(#axPlays)"
+                    dot={false}
+                    activeDot={{ r: 4, strokeWidth: 0, fill: CHART.plays }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="dau"
+                    name="فعال"
+                    stroke={CHART.dau}
+                    strokeWidth={2}
+                    fill="url(#axDau)"
+                    dot={false}
+                    activeDot={{ r: 4, strokeWidth: 0, fill: CHART.dau }}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </Panel>
+
+          <div className="grid gap-4 lg:grid-cols-5">
+            <Panel className="lg:col-span-2" title="ترکیب دستگاه" subtitle="سهم پخش در بازه">
+              {devicePie.length === 0 ? (
+                <p className="py-16 text-center text-[12px] text-slate-600">داده‌ای برای دستگاه نیست</p>
+              ) : (
+                <div className="flex flex-col items-center gap-2 sm:flex-row">
+                  <div className="h-52 w-full sm:w-1/2">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={devicePie}
+                          dataKey="value"
+                          nameKey="name"
+                          innerRadius={52}
+                          outerRadius={78}
+                          paddingAngle={3}
+                          stroke="rgba(15,23,42,0.8)"
+                          strokeWidth={2}
+                        >
+                          {devicePie.map((d) => (
+                            <Cell key={d.key} fill={d.color} />
+                          ))}
+                        </Pie>
+                        <Tooltip content={<ChartTooltip />} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+                  <div className="w-full space-y-2.5 sm:w-1/2">
+                    {devicePie.map((d) => {
+                      const total = devicePie.reduce((s, x) => s + x.value, 0) || 1;
+                      const pct = Math.round((d.value / total) * 100);
+                      return (
+                        <div key={d.key} className="flex items-center justify-between gap-2 text-[12px]">
+                          <span className="flex items-center gap-2 text-slate-300">
+                            <span className="h-2 w-2 rounded-full" style={{ background: d.color }} />
+                            {d.name}
+                          </span>
+                          <span className="tabular-nums text-slate-400">
+                            {faNum(d.value)}
+                            <span className="mx-1 text-slate-700">·</span>
+                            {faNum(pct)}٪
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </Panel>
+
+            <Panel
+              className="lg:col-span-3"
+              title="ثبت‌نام، لایک و نمایه"
+              subtitle="مقایسهٔ روزانهٔ رشد و تعامل"
+            >
+              <div className="h-56 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={engagementBars} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
+                    <CartesianGrid stroke={CHART.grid} vertical={false} />
+                    <XAxis
+                      dataKey="short"
+                      tick={{ fill: CHART.axis, fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                      minTickGap={24}
+                    />
+                    <YAxis
+                      tick={{ fill: CHART.axis, fontSize: 10 }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={32}
+                    />
+                    <Tooltip
+                      content={<ChartTooltip />}
+                      cursor={{ fill: 'rgba(212, 175, 120, 0.08)', radius: 6 }}
+                      shared
+                    />
+                    <Legend
+                      wrapperStyle={{ fontSize: 11, color: '#94a3b8', paddingTop: 8 }}
+                      iconType="circle"
+                      iconSize={8}
+                    />
+                    <Bar
+                      dataKey="ثبت‌نام"
+                      fill={CHART.reg}
+                      radius={[3, 3, 0, 0]}
+                      maxBarSize={14}
+                      activeBar={{ fill: '#fcd34d', stroke: 'rgba(252,211,77,0.5)', strokeWidth: 1 }}
+                    />
+                    <Bar
+                      dataKey="لایک"
+                      fill={CHART.like}
+                      radius={[3, 3, 0, 0]}
+                      maxBarSize={14}
+                      activeBar={{ fill: '#fda4af', stroke: 'rgba(253,164,175,0.45)', strokeWidth: 1 }}
+                    />
+                    <Bar
+                      dataKey="نمایه"
+                      fill={CHART.namayeh}
+                      radius={[3, 3, 0, 0]}
+                      maxBarSize={14}
+                      activeBar={{ fill: '#cbd5e1', stroke: 'rgba(203,213,225,0.4)', strokeWidth: 1 }}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Panel>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <HeroMetric label="کاربران" value={faNum(data.users.totalUsers)} tone="gold" />
+            <HeroMetric label="آرتیست" value={faNum(data.users.totalArtists)} tone="slate" />
+            <HeroMetric label="ترک‌ها" value={faNum(data.catalog.totalTracks)} tone="slate" />
+            <HeroMetric label="پخش کاتالوگ" value={faNum(data.catalog.totalCatalogPlays)} tone="teal" />
+            <HeroMetric label="ساعت شنیدن کل" value={faNum(data.users.listenHoursLifetime)} tone="sky" />
+            <HeroMetric
+              label="نمایه"
+              value={faNum(data.catalog.totalNamayehs)}
+              hint={`${faNum(data.catalog.namayehViews)} بازدید`}
+              tone="slate"
+            />
+          </div>
+
+          <Panel
+            title="رتبه‌بندی شنوندگان"
+            subtitle="بر اساس تاریخچهٔ پخش و زمان گوش دادن واقعی"
+            action={
+              <Segmented
+                options={[
+                  { id: 'lifetime', label: 'کل عمر' },
+                  { id: 'range', label: 'این بازه' },
+                ]}
+                value={lbScope}
+                onChange={(id) => setLbScope(id as 'lifetime' | 'range')}
+              />
+            }
+          >
+            <div className="grid gap-8 lg:grid-cols-2">
+              <div>
+                <div className="mb-3 flex items-center gap-2 text-[12px] font-medium text-slate-300">
+                  <Activity size={13} className="text-[#d4af78]" />
+                  بیشترین زمان گوش دادن
+                </div>
+                {listenBoard.length === 0 ? (
+                  <p className="py-10 text-center text-[12px] text-slate-600">داده‌ای نیست</p>
+                ) : (
+                  listenBoard.slice(0, 8).map((u, i) => {
+                    const sec =
+                      lbScope === 'lifetime' ? u.totalDurationSec : Number(u.rangeDurationSec || 0);
+                    return (
+                      <RankRow
+                        key={u.username}
+                        rank={i + 1}
+                        title={u.displayName}
+                        subtitle={`@${u.username}`}
+                        value={formatListen(sec)}
+                        barPct={(sec / listenMax) * 100}
+                        barColor="#d4af78"
+                      />
+                    );
+                  })
+                )}
+              </div>
+              <div>
+                <div className="mb-3 flex items-center gap-2 text-[12px] font-medium text-slate-300">
+                  <Headphones size={13} className="text-teal-400" />
+                  فعال‌ترین کاربران (پخش)
+                </div>
+                {playBoard.length === 0 ? (
+                  <p className="py-10 text-center text-[12px] text-slate-600">داده‌ای نیست</p>
+                ) : (
+                  playBoard.slice(0, 8).map((u, i) => {
+                    const plays = lbScope === 'lifetime' ? u.totalPlays : Number(u.rangePlays || 0);
+                    return (
+                      <RankRow
+                        key={u.username}
+                        rank={i + 1}
+                        title={u.displayName}
+                        subtitle={`@${u.username}`}
+                        value={faNum(plays)}
+                        barPct={(plays / playMax) * 100}
+                        barColor="#2dd4bf"
+                      />
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </Panel>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Panel title="برترین نوحه‌ها" subtitle="همراه با تفکیک دستگاه">
+              <div className="max-h-[26rem] space-y-1 overflow-y-auto pe-1">
+                {data.topTracks.length === 0 ? (
+                  <p className="py-10 text-center text-[12px] text-slate-600">ترکی در کاتالوگ نیست</p>
+                ) : (
+                  data.topTracks.slice(0, 12).map((t, i) => (
+                    <div key={t.path} className="border-b border-white/[0.04] py-3 last:border-0">
+                      <RankRow
+                        rank={i + 1}
+                        title={t.title}
+                        subtitle={t.artist || '—'}
+                        value={faNum(t.playCount)}
+                        barPct={(t.playCount / topTrackMax) * 100}
+                        barColor="#2dd4bf"
+                      />
+                      <div className="mt-1 flex flex-wrap gap-3 pr-9 text-[10px] text-slate-600">
+                        <span style={{ color: DEVICE_COLORS.web }}>وب {faNum(t.playsByDevice?.web)}</span>
+                        <span style={{ color: DEVICE_COLORS.ios }}>iOS {faNum(t.playsByDevice?.ios)}</span>
+                        <span style={{ color: DEVICE_COLORS.android }}>
+                          اندروید {faNum(t.playsByDevice?.android)}
+                        </span>
                       </div>
                     </div>
                   ))
                 )}
               </div>
-            </div>
+            </Panel>
+
+            <Panel title="برترین نمایه‌ها" subtitle="بازدید و لایک">
+              <div className="max-h-[26rem] space-y-1 overflow-y-auto pe-1">
+                {data.topNamayehs.length === 0 ? (
+                  <p className="py-10 text-center text-[12px] text-slate-600">نمایه‌ای نیست</p>
+                ) : (
+                  data.topNamayehs.slice(0, 12).map((n, i) => {
+                    const maxV = Math.max(1, ...data.topNamayehs.map((x) => x.views));
+                    return (
+                      <div key={n.id} className="border-b border-white/[0.04] py-3 last:border-0">
+                        <div className="mb-1 flex items-center gap-2 text-[10px] text-slate-600">
+                          <Clapperboard size={11} />
+                          @{n.artistUsername}
+                        </div>
+                        <RankRow
+                          rank={i + 1}
+                          title={n.title}
+                          subtitle={`${faNum(n.likes)} لایک · ${faNum(n.saves)} ذخیره`}
+                          value={`${faNum(n.views)} بازدید`}
+                          barPct={(n.views / maxV) * 100}
+                          barColor="#94a3b8"
+                        />
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </Panel>
           </div>
 
           {data.notes?.length ? (
-            <ul className="space-y-1 text-[11px] text-slate-500">
-              {data.notes.map((n) => (
-                <li key={n}>· {n}</li>
-              ))}
-            </ul>
+            <div className="rounded-xl border border-white/[0.04] bg-black/20 px-4 py-3">
+              <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.14em] text-slate-600">
+                یادداشت‌های فنی
+              </p>
+              <ul className="space-y-1 text-[11px] leading-relaxed text-slate-500">
+                {data.notes.map((n) => (
+                  <li key={n}>— {n}</li>
+                ))}
+              </ul>
+            </div>
           ) : null}
         </>
       ) : null}

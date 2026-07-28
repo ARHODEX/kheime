@@ -9,7 +9,6 @@ import {
   buildOtpUserRow,
   finalizePreRegistrationAppLogin,
   signupSourceLabel,
-  summarizeListeningHistory,
   SIGNUP_SOURCE_PRE_REGISTRATION,
 } from '../services/otpUserRegistration';
 import type { MontiboxDataStore, UserRow } from '../persistence/montiboxDataStore';
@@ -109,43 +108,20 @@ export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) 
     }
   });
 
-  /** Top listeners / plays � admin dashboard cards. */
+  /** Top listeners / plays — admin dashboard cards (shared with analytics). */
   app.get('/api/admin/users/leaderboard', async (req, res) => {
     if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
     res.setHeader('Cache-Control', 'private, no-store');
     try {
+      const { buildUserListeningLeaderboard } = await import('../services/userListeningLeaderboard');
       const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 5));
-      const names = await store.listUsernames();
-      const scored: {
-        username: string;
-        displayName: string;
-        profilePic: unknown;
-        signupSource: string;
-        signupLabel: string;
-        totalDurationSec: number;
-        totalPlays: number;
-      }[] = [];
-
-      for (const username of names) {
-        const row = await store.getUserRow(username);
-        if (!row) continue;
-        const profile = row.profile as Record<string, unknown>;
-        const history = Array.isArray(row.listeningHistory) ? row.listeningHistory : [];
-        const { totalDurationSec, totalPlays } = summarizeListeningHistory(history);
-        scored.push({
-          username: String(profile.username || username),
-          displayName: String(profile.displayName || username),
-          profilePic: profile.profilePic ?? null,
-          signupSource: String(profile.signupSource || 'app'),
-          signupLabel: signupSourceLabel(String(profile.signupSource || 'app')),
-          totalDurationSec,
-          totalPlays,
-        });
-      }
-
+      const data = await buildUserListeningLeaderboard(store, { limit, includeZeros: false });
       res.json({
-        topByListenTime: [...scored].sort((a, b) => b.totalDurationSec - a.totalDurationSec).slice(0, limit),
-        topByPlays: [...scored].sort((a, b) => b.totalPlays - a.totalPlays).slice(0, limit),
+        scope: data.scope,
+        topByListenTime: data.topByListenTime,
+        topByPlays: data.topByPlays,
+        totals: data.totals,
+        generatedAt: data.generatedAt,
       });
     } catch (err) {
       console.error('[admin/users/leaderboard]', err);

@@ -1,6 +1,6 @@
 /**
- * Campaign / product analytics — daily time-series buckets + live presence.
- * Replaces ad-hoc platform_analytics reads for the Admin «آنالیز» dashboard.
+ * Unified product / campaign analytics (Admin + Manager + live presence).
+ * Daily series + device breakdown + activity history + currently-playing.
  */
 
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
@@ -10,12 +10,23 @@ import { loadNamayehCatalog } from './namayehStore';
 import { getNamayehViewCounts, getNamayehSaveCounts } from './namayehEngagement';
 import { getNamayehLikeCounts } from './namayehLikes';
 import { loadArtistFollows } from './artistFollows';
+import {
+  bumpDeviceCounter,
+  emptyDeviceCounters,
+  pickDeviceCount,
+  sumDeviceCounters,
+  type ClientDevice,
+  type DeviceCounters,
+  CLIENT_DEVICES,
+} from './analyticsDevice';
 
 const DOC_ID = 'campaign_analytics_v1';
 const PRESENCE_ID = 'user_presence_v1';
+const ACTIVITY_ID = 'analytics_activity_v1';
 const MAX_DAYS = 450;
 const MAX_DAU_KEYS = 12_000;
 const ACTIVE_WINDOW_MS = 5 * 60 * 1000;
+const MAX_ACTIVITY = 80_000;
 
 export type CampaignDailyRow = {
   registrations: number;
@@ -33,6 +44,11 @@ export type CampaignDailyRow = {
   namayehSaves: number;
   follows: number;
   pageViews: number;
+  playsByDevice: DeviceCounters;
+  likesByDevice: DeviceCounters;
+  loginsByDevice: DeviceCounters;
+  dauByDevice: DeviceCounters;
+  dauKeysByDevice: Record<ClientDevice, string[]>;
 };
 
 export type CampaignAnalyticsDoc = {
@@ -41,16 +57,47 @@ export type CampaignAnalyticsDoc = {
   updatedAt: number;
 };
 
+export type PresenceUser = {
+  lastSeenAt: number;
+  device: ClientDevice;
+  isPlaying: boolean;
+  trackPath?: string | null;
+  trackTitle?: string | null;
+  trackArtist?: string | null;
+  progress?: number | null;
+};
+
 export type PresenceDoc = {
-  version: 1;
-  /** username → lastSeenAt ms */
-  users: Record<string, number>;
+  version: 2;
+  users: Record<string, PresenceUser>;
   updatedAt: number;
 };
 
+export type ActivityKind = 'heartbeat' | 'play' | 'like' | 'login' | 'listen' | 'namayeh' | 'follow';
+
+export type ActivityEvent = {
+  at: number;
+  username: string;
+  device: ClientDevice;
+  kind: ActivityKind;
+  trackPath?: string;
+  trackTitle?: string;
+  isPlaying?: boolean;
+};
+
+type ActivityDoc = { version: 1; events: ActivityEvent[] };
+
 export type CampaignMetric = keyof Omit<
   CampaignDailyRow,
-  'dau' | 'dauKeys' | 'playUsers' | 'playUserKeys'
+  | 'dau'
+  | 'dauKeys'
+  | 'playUsers'
+  | 'playUserKeys'
+  | 'playsByDevice'
+  | 'likesByDevice'
+  | 'loginsByDevice'
+  | 'dauByDevice'
+  | 'dauKeysByDevice'
 >;
 
 function emptyDay(): CampaignDailyRow {
@@ -70,10 +117,35 @@ function emptyDay(): CampaignDailyRow {
     namayehSaves: 0,
     follows: 0,
     pageViews: 0,
+    playsByDevice: emptyDeviceCounters(),
+    likesByDevice: emptyDeviceCounters(),
+    loginsByDevice: emptyDeviceCounters(),
+    dauByDevice: emptyDeviceCounters(),
+    dauKeysByDevice: { web: [], ios: [], android: [], unknown: [] },
   };
 }
 
-/** Tehran calendar day YYYY-MM-DD (UTC+3:30) for product stats. */
+function normalizeDay(row: Partial<CampaignDailyRow> | undefined): CampaignDailyRow {
+  const base = emptyDay();
+  if (!row) return base;
+  return {
+    ...base,
+    ...row,
+    playsByDevice: { ...emptyDeviceCounters(), ...(row.playsByDevice || {}) },
+    likesByDevice: { ...emptyDeviceCounters(), ...(row.likesByDevice || {}) },
+    loginsByDevice: { ...emptyDeviceCounters(), ...(row.loginsByDevice || {}) },
+    dauByDevice: { ...emptyDeviceCounters(), ...(row.dauByDevice || {}) },
+    dauKeys: Array.isArray(row.dauKeys) ? row.dauKeys : [],
+    playUserKeys: Array.isArray(row.playUserKeys) ? row.playUserKeys : [],
+    dauKeysByDevice: {
+      web: Array.isArray(row.dauKeysByDevice?.web) ? row.dauKeysByDevice!.web : [],
+      ios: Array.isArray(row.dauKeysByDevice?.ios) ? row.dauKeysByDevice!.ios : [],
+      android: Array.isArray(row.dauKeysByDevice?.android) ? row.dauKeysByDevice!.android : [],
+      unknown: Array.isArray(row.dauKeysByDevice?.unknown) ? row.dauKeysByDevice!.unknown : [],
+    },
+  };
+}
+
 export function tehranDayKey(d = new Date()): string {
   const local = new Date(d.getTime() + (3 * 60 + 30) * 60 * 1000);
   return `${local.getUTCFullYear()}-${String(local.getUTCMonth() + 1).padStart(2, '0')}-${String(local.getUTCDate()).padStart(2, '0')}`;
@@ -107,107 +179,307 @@ async function saveDoc(store: MontiboxDataStore, doc: CampaignAnalyticsDoc): Pro
 }
 
 function ensureDay(doc: CampaignAnalyticsDoc, day: string): CampaignDailyRow {
-  if (!doc.days[day]) doc.days[day] = emptyDay();
+  doc.days[day] = normalizeDay(doc.days[day]);
   return doc.days[day];
+}
+
+async function appendActivity(store: MontiboxDataStore, ev: ActivityEvent): Promise<void> {
+  const raw = await store.loadAppDocument<ActivityDoc>(ACTIVITY_ID);
+  const prev = raw?.version === 1 && Array.isArray(raw.events) ? raw.events : [];
+  const next = [...prev, ev].slice(-MAX_ACTIVITY);
+  await store.saveAppDocument(ACTIVITY_ID, { version: 1, events: next } satisfies ActivityDoc);
+}
+
+function addDau(row: CampaignDailyRow, username: string, device: ClientDevice) {
+  if (!username) return;
+  if (!row.dauKeys.includes(username) && row.dauKeys.length < MAX_DAU_KEYS) {
+    row.dauKeys.push(username);
+    row.dau = row.dauKeys.length;
+  }
+  const list = row.dauKeysByDevice[device] || [];
+  if (!list.includes(username) && list.length < MAX_DAU_KEYS) {
+    list.push(username);
+    row.dauKeysByDevice[device] = list;
+    row.dauByDevice = bumpDeviceCounter(row.dauByDevice, device, 0);
+    row.dauByDevice[device] = list.length;
+  }
 }
 
 export async function bumpCampaignMetric(
   store: MontiboxDataStore,
   metric: CampaignMetric,
   amount = 1,
-  day = tehranDayKey(),
+  opts?: { device?: ClientDevice; username?: string; day?: string },
 ): Promise<void> {
   const n = Number(amount);
   if (!Number.isFinite(n) || n === 0) return;
+  const day = opts?.day || tehranDayKey();
+  const device = opts?.device || 'unknown';
   const doc = await loadDoc(store);
   const row = ensureDay(doc, day);
   (row as any)[metric] = Number((row as any)[metric] || 0) + Math.floor(n);
+
+  if (metric === 'plays') row.playsByDevice = bumpDeviceCounter(row.playsByDevice, device, n);
+  if (metric === 'likesAdded') row.likesByDevice = bumpDeviceCounter(row.likesByDevice, device, n);
+  if (metric === 'logins') row.loginsByDevice = bumpDeviceCounter(row.loginsByDevice, device, n);
+  if (opts?.username) addDau(row, opts.username, device);
+
   await saveDoc(store, doc);
 }
 
-/** Mark user active for DAU + live presence. */
 export async function touchCampaignUser(
   store: MontiboxDataStore,
   username: string,
-  opts?: { countLogin?: boolean },
+  opts?: {
+    device?: ClientDevice;
+    isPlaying?: boolean;
+    trackPath?: string | null;
+    trackTitle?: string | null;
+    trackArtist?: string | null;
+    progress?: number | null;
+    kind?: ActivityKind;
+    countLogin?: boolean;
+  },
 ): Promise<void> {
   const u = String(username || '').trim();
   if (!u) return;
+  const device = opts?.device || 'unknown';
   const day = tehranDayKey();
   const doc = await loadDoc(store);
   const row = ensureDay(doc, day);
-  if (!row.dauKeys.includes(u) && row.dauKeys.length < MAX_DAU_KEYS) {
-    row.dauKeys.push(u);
-    row.dau = row.dauKeys.length;
-  }
+  addDau(row, u, device);
   if (opts?.countLogin) {
     row.logins += 1;
+    row.loginsByDevice = bumpDeviceCounter(row.loginsByDevice, device, 1);
   }
   await saveDoc(store, doc);
 
   const presence = await loadPresence(store);
-  presence.users[u] = Date.now();
-  // prune stale (> 24h)
+  const prev = presence.users[u];
+  presence.users[u] = {
+    lastSeenAt: Date.now(),
+    device,
+    isPlaying: opts?.isPlaying ?? prev?.isPlaying ?? false,
+    trackPath: opts?.trackPath !== undefined ? opts.trackPath : prev?.trackPath ?? null,
+    trackTitle: opts?.trackTitle !== undefined ? opts.trackTitle : prev?.trackTitle ?? null,
+    trackArtist: opts?.trackArtist !== undefined ? opts.trackArtist : prev?.trackArtist ?? null,
+    progress: opts?.progress !== undefined ? opts.progress : prev?.progress ?? null,
+  };
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  for (const [k, ts] of Object.entries(presence.users)) {
-    if (ts < cutoff) delete presence.users[k];
+  for (const [k, v] of Object.entries(presence.users)) {
+    if ((v?.lastSeenAt || 0) < cutoff) delete presence.users[k];
   }
   presence.updatedAt = Date.now();
   await store.saveAppDocument(PRESENCE_ID, presence);
+
+  await appendActivity(store, {
+    at: Date.now(),
+    username: u,
+    device,
+    kind: opts?.kind || (opts?.isPlaying ? 'play' : 'heartbeat'),
+    trackPath: opts?.trackPath || undefined,
+    trackTitle: opts?.trackTitle || undefined,
+    isPlaying: opts?.isPlaying,
+  });
 }
 
 export async function recordCampaignPlay(
   store: MontiboxDataStore,
   username: string,
   counted: boolean,
+  device: ClientDevice = 'unknown',
+  meta?: { trackPath?: string; trackTitle?: string },
 ): Promise<void> {
+  const u = String(username || '').trim();
   if (!counted) {
-    void touchCampaignUser(store, username).catch(() => undefined);
+    void touchCampaignUser(store, u, {
+      device,
+      isPlaying: true,
+      trackPath: meta?.trackPath,
+      trackTitle: meta?.trackTitle,
+      kind: 'play',
+    }).catch(() => undefined);
     return;
   }
-  const u = String(username || '').trim();
   const day = tehranDayKey();
   const doc = await loadDoc(store);
   const row = ensureDay(doc, day);
   row.plays += 1;
+  row.playsByDevice = bumpDeviceCounter(row.playsByDevice, device, 1);
   if (u && !row.playUserKeys.includes(u) && row.playUserKeys.length < MAX_DAU_KEYS) {
     row.playUserKeys.push(u);
     row.playUsers = row.playUserKeys.length;
   }
-  if (u && !row.dauKeys.includes(u) && row.dauKeys.length < MAX_DAU_KEYS) {
-    row.dauKeys.push(u);
-    row.dau = row.dauKeys.length;
-  }
+  addDau(row, u, device);
   await saveDoc(store, doc);
-  void touchCampaignUser(store, u).catch(() => undefined);
+  void touchCampaignUser(store, u, {
+    device,
+    isPlaying: true,
+    trackPath: meta?.trackPath,
+    trackTitle: meta?.trackTitle,
+    kind: 'play',
+  }).catch(() => undefined);
 }
 
 async function loadPresence(store: MontiboxDataStore): Promise<PresenceDoc> {
-  const raw = await store.loadAppDocument<PresenceDoc>(PRESENCE_ID);
-  if (raw?.version === 1 && raw.users && typeof raw.users === 'object') return raw;
-  return { version: 1, users: {}, updatedAt: Date.now() };
+  const raw = await store.loadAppDocument<any>(PRESENCE_ID);
+  if (raw?.version === 2 && raw.users && typeof raw.users === 'object') {
+    return raw as PresenceDoc;
+  }
+  // migrate v1 { users: Record<string, number> }
+  if (raw?.users && typeof raw.users === 'object') {
+    const users: Record<string, PresenceUser> = {};
+    for (const [k, v] of Object.entries(raw.users)) {
+      if (typeof v === 'number') {
+        users[k] = { lastSeenAt: v, device: 'unknown', isPlaying: false };
+      } else if (v && typeof v === 'object') {
+        users[k] = {
+          lastSeenAt: Number((v as any).lastSeenAt || Date.now()),
+          device: ((v as any).device as ClientDevice) || 'unknown',
+          isPlaying: !!(v as any).isPlaying,
+          trackPath: (v as any).trackPath ?? null,
+          trackTitle: (v as any).trackTitle ?? null,
+          trackArtist: (v as any).trackArtist ?? null,
+          progress: (v as any).progress ?? null,
+        };
+      }
+    }
+    return { version: 2, users, updatedAt: Date.now() };
+  }
+  return { version: 2, users: {}, updatedAt: Date.now() };
 }
 
-export async function getActiveNow(store: MontiboxDataStore, windowMs = ACTIVE_WINDOW_MS) {
+export async function getActiveNow(
+  store: MontiboxDataStore,
+  opts?: { windowMs?: number; device?: ClientDevice | 'all' },
+) {
+  const windowMs = opts?.windowMs ?? ACTIVE_WINDOW_MS;
+  const deviceFilter = opts?.device || 'all';
   const presence = await loadPresence(store);
   const now = Date.now();
-  const active = Object.entries(presence.users)
-    .filter(([, ts]) => now - ts <= windowMs)
-    .map(([username, lastSeenAt]) => ({ username, lastSeenAt }))
+  let users = Object.entries(presence.users)
+    .filter(([, u]) => now - (u.lastSeenAt || 0) <= windowMs)
+    .map(([username, u]) => ({
+      username,
+      lastSeenAt: u.lastSeenAt,
+      device: u.device || 'unknown',
+      isPlaying: !!u.isPlaying,
+      trackPath: u.trackPath || null,
+      trackTitle: u.trackTitle || null,
+      trackArtist: u.trackArtist || null,
+      progress: u.progress ?? null,
+    }))
     .sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+
+  if (deviceFilter !== 'all') {
+    users = users.filter((u) => u.device === deviceFilter);
+  }
+
+  const playing = users.filter((u) => u.isPlaying);
+  const byDevice = emptyDeviceCounters();
+  for (const u of users) byDevice[u.device] = (byDevice[u.device] || 0) + 1;
+
   return {
-    count: active.length,
+    count: users.length,
+    playingCount: playing.length,
     windowMs,
-    users: active.slice(0, 200),
+    byDevice,
+    users: users.slice(0, 300),
+    playing: playing.slice(0, 200),
   };
 }
 
-function publicRow(row: CampaignDailyRow): Omit<CampaignDailyRow, 'dauKeys' | 'playUserKeys'> {
-  const { dauKeys: _d, playUserKeys: _p, ...rest } = row;
-  return { ...rest, dau: row.dau || row.dauKeys?.length || 0, playUsers: row.playUsers || row.playUserKeys?.length || 0 };
+export async function getActivityUsers(
+  store: MontiboxDataStore,
+  opts: { sinceMs: number; device?: ClientDevice | 'all'; limit?: number },
+) {
+  const raw = await store.loadAppDocument<ActivityDoc>(ACTIVITY_ID);
+  const events = raw?.version === 1 && Array.isArray(raw.events) ? raw.events : [];
+  const since = Date.now() - Math.max(0, opts.sinceMs);
+  const deviceFilter = opts?.device || 'all';
+  const filtered = events.filter((e) => {
+    if (e.at < since) return false;
+    if (deviceFilter !== 'all' && e.device !== deviceFilter) return false;
+    return true;
+  });
+
+  const byUser = new Map<
+    string,
+    {
+      username: string;
+      device: ClientDevice;
+      lastSeenAt: number;
+      plays: number;
+      likes: number;
+      heartbeats: number;
+      lastTrackTitle?: string;
+    }
+  >();
+
+  for (const e of filtered) {
+    const cur = byUser.get(e.username) || {
+      username: e.username,
+      device: e.device,
+      lastSeenAt: 0,
+      plays: 0,
+      likes: 0,
+      heartbeats: 0,
+    };
+    cur.lastSeenAt = Math.max(cur.lastSeenAt, e.at);
+    cur.device = e.device || cur.device;
+    if (e.kind === 'play') cur.plays += 1;
+    if (e.kind === 'like') cur.likes += 1;
+    if (e.kind === 'heartbeat') cur.heartbeats += 1;
+    if (e.trackTitle) cur.lastTrackTitle = e.trackTitle;
+    byUser.set(e.username, cur);
+  }
+
+  const users = [...byUser.values()].sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  const byDevice = emptyDeviceCounters();
+  for (const u of users) byDevice[u.device] = (byDevice[u.device] || 0) + 1;
+
+  return {
+    sinceMs: opts.sinceMs,
+    uniqueUsers: users.length,
+    eventCount: filtered.length,
+    byDevice,
+    users: users.slice(0, opts.limit ?? 500),
+  };
 }
 
-function sumRowsFixed(rows: Array<ReturnType<typeof publicRow> | CampaignDailyRow>) {
+function publicRow(row: CampaignDailyRow, device: ClientDevice | 'all' = 'all') {
+  const plays = device === 'all' ? row.plays : pickDeviceCount(row.playsByDevice, device);
+  const likesAdded = device === 'all' ? row.likesAdded : pickDeviceCount(row.likesByDevice, device);
+  const logins = device === 'all' ? row.logins : pickDeviceCount(row.loginsByDevice, device);
+  const dau =
+    device === 'all'
+      ? row.dau || row.dauKeys.length
+      : (row.dauKeysByDevice?.[device]?.length ?? pickDeviceCount(row.dauByDevice, device));
+  return {
+    registrations: row.registrations,
+    logins,
+    dau,
+    plays,
+    playUsers: row.playUsers || row.playUserKeys.length,
+    listenSeconds: row.listenSeconds,
+    likesAdded,
+    playlistsCreated: row.playlistsCreated,
+    namayehViews: row.namayehViews,
+    namayehLikes: row.namayehLikes,
+    namayehSaves: row.namayehSaves,
+    follows: row.follows,
+    pageViews: row.pageViews,
+    playsByDevice: row.playsByDevice,
+    likesByDevice: row.likesByDevice,
+    loginsByDevice: row.loginsByDevice,
+    dauByDevice: row.dauByDevice,
+  };
+}
+
+function sumRowsFixed(
+  rows: CampaignDailyRow[],
+  device: ClientDevice | 'all' = 'all',
+) {
   const t = {
     registrations: 0,
     logins: 0,
@@ -222,29 +494,49 @@ function sumRowsFixed(rows: Array<ReturnType<typeof publicRow> | CampaignDailyRo
     namayehSaves: 0,
     follows: 0,
     pageViews: 0,
+    playsByDevice: emptyDeviceCounters(),
+    likesByDevice: emptyDeviceCounters(),
+    loginsByDevice: emptyDeviceCounters(),
+    dauByDevice: emptyDeviceCounters(),
   };
   const dauUnion = new Set<string>();
   const playUnion = new Set<string>();
-  for (const r of rows) {
-    const full = r as CampaignDailyRow;
-    t.registrations += Number(full.registrations || 0);
-    t.logins += Number(full.logins || 0);
-    t.plays += Number(full.plays || 0);
-    t.listenSeconds += Number(full.listenSeconds || 0);
-    t.likesAdded += Number(full.likesAdded || 0);
-    t.playlistsCreated += Number(full.playlistsCreated || 0);
-    t.namayehViews += Number(full.namayehViews || 0);
-    t.namayehLikes += Number(full.namayehLikes || 0);
-    t.namayehSaves += Number(full.namayehSaves || 0);
-    t.follows += Number(full.follows || 0);
-    t.pageViews += Number(full.pageViews || 0);
-    if (Array.isArray(full.dauKeys)) full.dauKeys.forEach((k) => dauUnion.add(k));
-    else t.dau += Number(full.dau || 0);
-    if (Array.isArray(full.playUserKeys)) full.playUserKeys.forEach((k) => playUnion.add(k));
-    else t.playUsers += Number(full.playUsers || 0);
+  for (const full of rows) {
+    const r = normalizeDay(full);
+    t.registrations += r.registrations;
+    t.listenSeconds += r.listenSeconds;
+    t.playlistsCreated += r.playlistsCreated;
+    t.namayehViews += r.namayehViews;
+    t.namayehLikes += r.namayehLikes;
+    t.namayehSaves += r.namayehSaves;
+    t.follows += r.follows;
+    t.pageViews += r.pageViews;
+    t.playsByDevice = sumDeviceCounters(t.playsByDevice, r.playsByDevice);
+    t.likesByDevice = sumDeviceCounters(t.likesByDevice, r.likesByDevice);
+    t.loginsByDevice = sumDeviceCounters(t.loginsByDevice, r.loginsByDevice);
+
+    if (device === 'all') {
+      t.logins += r.logins;
+      t.plays += r.plays;
+      t.likesAdded += r.likesAdded;
+      r.dauKeys.forEach((k) => dauUnion.add(k));
+      r.playUserKeys.forEach((k) => playUnion.add(k));
+    } else {
+      t.logins += pickDeviceCount(r.loginsByDevice, device);
+      t.plays += pickDeviceCount(r.playsByDevice, device);
+      t.likesAdded += pickDeviceCount(r.likesByDevice, device);
+      (r.dauKeysByDevice[device] || []).forEach((k) => dauUnion.add(k));
+    }
   }
-  if (dauUnion.size) t.dau = dauUnion.size;
-  if (playUnion.size) t.playUsers = playUnion.size;
+  t.dau = dauUnion.size;
+  t.playUsers = playUnion.size;
+  for (const d of CLIENT_DEVICES) {
+    // approximate dauByDevice sum of daily uniques (not perfect across days)
+    t.dauByDevice[d] = rows.reduce(
+      (s, r) => s + (normalizeDay(r).dauKeysByDevice[d]?.length || 0),
+      0,
+    );
+  }
   return t;
 }
 
@@ -257,13 +549,16 @@ export function parseRangeQuery(query: {
   const preset = String(query.preset || '').trim();
   const presetDays: Record<string, number> = {
     today: 1,
+    '1h': 1,
     '7': 7,
     '15': 15,
     '30': 30,
     '90': 90,
+    '365': 365,
+    year: 365,
   };
   let days = presetDays[preset] || Math.max(1, Math.min(400, Number(query.days) || 30));
-  if (preset === 'today') days = 1;
+  if (preset === 'today' || preset === '1h') days = 1;
 
   let to = String(query.to || '').trim() || tehranDayKey();
   let from = String(query.from || '').trim();
@@ -277,20 +572,47 @@ export function parseRangeQuery(query: {
   return { from, to, days: span, preset: preset || `${span}` };
 }
 
+export function parseDeviceFilter(raw: unknown): ClientDevice | 'all' {
+  const s = String(raw || 'all').trim().toLowerCase();
+  if (s === 'all' || !s) return 'all';
+  if (s === 'web' || s === 'ios' || s === 'android' || s === 'unknown') return s;
+  return 'all';
+}
+
+/** Window presets for “online in last …” */
+export function parseActivityWindow(raw: unknown): number {
+  const s = String(raw || '').trim().toLowerCase();
+  const map: Record<string, number> = {
+    '1h': 3600_000,
+    '6h': 6 * 3600_000,
+    '24h': 24 * 3600_000,
+    '7d': 7 * 86400_000,
+    '15d': 15 * 86400_000,
+    '30d': 30 * 86400_000,
+    '90d': 90 * 86400_000,
+    '365d': 365 * 86400_000,
+    '1y': 365 * 86400_000,
+  };
+  if (map[s]) return map[s];
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return Math.min(n, 366 * 86400_000);
+  return 24 * 3600_000;
+}
+
 export async function buildCampaignSeries(
   store: MontiboxDataStore,
   from: string,
   to: string,
   granularity: 'day' | 'week' | 'month' = 'day',
+  device: ClientDevice | 'all' = 'all',
 ) {
   const doc = await loadDoc(store);
-  // Merge legacy platform analytics (UTC days) as fallback for listen/login/reg when campaign day empty
   const legacy = await summarizePlatformAnalytics(store, 400).catch(() => null);
   const legacyByDate = new Map((legacy?.days || []).map((d) => [d.date, d.row]));
 
   const keys = dayKeysBetween(from, to);
   const days = keys.map((date) => {
-    const row = doc.days[date] ? { ...doc.days[date] } : emptyDay();
+    const row = normalizeDay(doc.days[date]);
     const leg = legacyByDate.get(date) || legacyByDate.get(platformUtcDay(new Date(`${date}T12:00:00Z`)));
     if (leg) {
       if (!row.listenSeconds) row.listenSeconds = Number(leg.listenSeconds || 0);
@@ -301,14 +623,18 @@ export async function buildCampaignSeries(
       if (!row.pageViews) row.pageViews = Number(leg.pageViews || 0);
       if (!row.dau) row.dau = Number(leg.uniqueVisitors || 0);
     }
-    return { date, ...publicRow(row), _raw: row };
+    return { date, row, point: { date, ...publicRow(row, device) } };
   });
 
   if (granularity === 'day') {
     return {
       granularity,
-      points: days.map(({ _raw, ...p }) => p),
-      totals: sumRowsFixed(days.map((d) => d._raw)),
+      device,
+      points: days.map((d) => d.point),
+      totals: sumRowsFixed(
+        days.map((d) => d.row),
+        device,
+      ),
     };
   }
 
@@ -326,15 +652,23 @@ export async function buildCampaignSeries(
       key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
     }
     if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key)!.push(d._raw);
+    buckets.get(key)!.push(d.row);
   }
 
   const points = [...buckets.entries()].map(([date, rows]) => ({
     date,
-    ...sumRowsFixed(rows),
+    ...sumRowsFixed(rows, device),
   }));
 
-  return { granularity, points, totals: sumRowsFixed(days.map((d) => d._raw)) };
+  return {
+    granularity,
+    device,
+    points,
+    totals: sumRowsFixed(
+      days.map((d) => d.row),
+      device,
+    ),
+  };
 }
 
 export type MusicIndexTrack = {
@@ -353,11 +687,15 @@ export async function buildCampaignOverview(
     from: string;
     to: string;
     getMusicIndex: () => MusicIndexTrack[];
+    device?: ClientDevice | 'all';
+    activityWindowMs?: number;
   },
 ) {
-  const { from, to, getMusicIndex } = opts;
-  const series = await buildCampaignSeries(store, from, to, 'day');
-  const activeNow = await getActiveNow(store);
+  const device = opts.device || 'all';
+  const series = await buildCampaignSeries(store, opts.from, opts.to, 'day', device);
+  const activeNow = await getActiveNow(store, { device });
+  const activityWindowMs = opts.activityWindowMs ?? 24 * 3600_000;
+  const activity = await getActivityUsers(store, { sinceMs: activityWindowMs, device });
 
   const names = await store.listUsernames();
   let totalUsers = 0;
@@ -367,8 +705,8 @@ export async function buildCampaignOverview(
   let newUsersInRange = 0;
   let totalListenSecondsLifetime = 0;
   let totalPersonalPlays = 0;
-  const fromTs = Date.parse(`${from}T00:00:00+03:30`);
-  const toTs = Date.parse(`${to}T23:59:59+03:30`);
+  const fromTs = Date.parse(`${opts.from}T00:00:00+03:30`);
+  const toTs = Date.parse(`${opts.to}T23:59:59+03:30`);
 
   for (const username of names) {
     const row = await store.getUserRow(username).catch(() => null);
@@ -387,21 +725,35 @@ export async function buildCampaignOverview(
     }
   }
 
-  const musicIndex = getMusicIndex() || [];
+  const musicIndex = opts.getMusicIndex() || [];
   const playStats = await loadTrackPlayStats(store);
   let catalogPlayCount = 0;
-  const trackRows: { path: string; title: string; artist: string; playCount: number }[] = [];
+  const trackRows: {
+    path: string;
+    title: string;
+    artist: string;
+    playCount: number;
+    playsByDevice: DeviceCounters;
+  }[] = [];
+
   for (const t of musicIndex) {
     const p = String(t.path || '').replace(/\\/g, '/');
     if (!p) continue;
-    const count = playStats.tracks[trackStatsKey(p)]?.playCount ?? playStats.tracks[p]?.playCount ?? 0;
-    catalogPlayCount += count;
+    const st = playStats.tracks[trackStatsKey(p)] ?? playStats.tracks[p];
+    const byDevice = { ...emptyDeviceCounters(), ...(st?.playsByDevice || {}) };
+    const count =
+      device === 'all'
+        ? st?.playCount ?? 0
+        : pickDeviceCount(byDevice, device);
+    if (device === 'all') catalogPlayCount += st?.playCount ?? 0;
+    else catalogPlayCount += count;
     if (count > 0) {
       trackRows.push({
         path: p,
         title: String(t.title || t.name || p.split('/').pop() || p),
         artist: String(t.artist || ''),
         playCount: count,
+        playsByDevice: byDevice,
       });
     }
   }
@@ -446,16 +798,50 @@ export async function buildCampaignOverview(
   }
 
   const period = series.totals;
-  const listenHoursPeriod = period.listenSeconds / 3600;
-  const listenHoursLife = totalListenSecondsLifetime / 3600;
+
+  const { buildUserListeningLeaderboard } = await import('./userListeningLeaderboard');
+  const [leaderboardLifetime, leaderboardInRange] = await Promise.all([
+    buildUserListeningLeaderboard(store, { limit: 15, includeZeros: false }),
+    buildUserListeningLeaderboard(store, {
+      limit: 15,
+      includeZeros: false,
+      from: opts.from,
+      to: opts.to,
+    }),
+  ]);
 
   return {
-    range: { from, to, days: series.points.length },
+    range: { from: opts.from, to: opts.to, days: series.points.length },
+    device,
     generatedAt: Date.now(),
+    leaderboard: {
+      lifetime: {
+        topByListenTime: leaderboardLifetime.topByListenTime,
+        topByPlays: leaderboardLifetime.topByPlays,
+        totals: leaderboardLifetime.totals,
+      },
+      inRange: {
+        from: opts.from,
+        to: opts.to,
+        topByListenTime: leaderboardInRange.topByListenTime,
+        topByPlays: leaderboardInRange.topByPlays,
+        totals: leaderboardInRange.totals,
+      },
+    },
     live: {
       activeNow: activeNow.count,
+      playingNow: activeNow.playingCount,
       activeWindowMinutes: Math.round(ACTIVE_WINDOW_MS / 60000),
-      activeUsers: activeNow.users.slice(0, 50),
+      byDevice: activeNow.byDevice,
+      activeUsers: activeNow.users.slice(0, 80),
+      playingUsers: activeNow.playing.slice(0, 80),
+    },
+    activityWindow: {
+      windowMs: activityWindowMs,
+      uniqueUsers: activity.uniqueUsers,
+      eventCount: activity.eventCount,
+      byDevice: activity.byDevice,
+      users: activity.users.slice(0, 100),
     },
     catalog: {
       totalTracks: musicIndex.length,
@@ -474,23 +860,19 @@ export async function buildCampaignOverview(
       newInRange: newUsersInRange || period.registrations,
       followerEdges,
       personalPlayEvents: totalPersonalPlays,
-      listenHoursLifetime: Math.round(listenHoursLife * 10) / 10,
+      listenHoursLifetime: Math.round((totalListenSecondsLifetime / 3600) * 10) / 10,
     },
     period: {
       ...period,
-      listenHours: Math.round(listenHoursPeriod * 10) / 10,
-      avgPlaysPerActiveDay:
-        series.points.filter((p) => p.plays > 0).length > 0
-          ? Math.round((period.plays / series.points.filter((p) => p.plays > 0).length) * 10) / 10
-          : 0,
+      listenHours: Math.round((period.listenSeconds / 3600) * 10) / 10,
     },
     series: series.points,
-    topTracks: trackRows.slice(0, 25),
+    topTracks: trackRows.slice(0, 40),
     topNamayehs: namayehTop.slice(0, 25),
     notes: [
-      'سری زمانی پخش/DAU از زمان فعال‌شدن campaign_analytics_v1 دقیق است؛ قبل از آن از آمار قدیمی پر می‌شود (تقریبی).',
-      'کاربران فعال لحظه‌ای = آخرین فعالیت در ۵ دقیقهٔ اخیر (heartbeat / پخش / ورود).',
-      'uniqueVisitors قدیمی بر اساس IP بوده؛ DAU جدید بر اساس نام کاربری است.',
+      'تفکیک دستگاه از هدر X-Khime-Client (وب/ios/android) یا User-Agent است.',
+      'سری زمانی پخش+دستگاه از زمان فعال‌شدن این نسخه دقیق است؛ قبل از آن تقریبی/بدون دستگاه.',
+      'کاربران در حال پخش از heartbeat با isPlaying=true می‌آیند.',
     ],
   };
 }

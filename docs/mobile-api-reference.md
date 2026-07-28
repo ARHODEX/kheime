@@ -66,6 +66,17 @@ npm run openapi
 
 همان مسیرهای `/api/namayeh/*`, `/api/artists/*`, `/api/browse/*`, `/api/suggestions/*` — جزئیات در OpenAPI.
 
+## آمار کمپین (اجباری برای iOS/Android)
+
+برای تفکیک دستگاه، لایو «در حال پخش»، و رتبه‌بندی زمان گوش دادن:
+
+1. روی همهٔ درخواست‌ها: `X-Khime-Client: ios` یا `android`
+2. `POST /api/music/play` هنگام شروع پخش
+3. `POST /api/music/duration` برای ثانیه‌های شنیده‌شده
+4. `POST /api/analytics/heartbeat` هر ~۲ دقیقه با `isPlaying`
+
+جزئیات و نمونهٔ Dio: **[FLUTTER_ANALYTICS.md](FLUTTER_ANALYTICS.md)**
+
 ## Storage (مدیریت فایل)
 
 مسیرهای `/api/list`, `/api/upload`, `/api/file-manager/*` — فقط در فرایند storage-enabled.

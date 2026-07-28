@@ -30,6 +30,7 @@ import {
     touchCampaignUser,
     getActiveNow,
 } from './lib/services/campaignAnalytics';
+import { detectClientDevice } from './lib/services/analyticsDevice';
 import { registerAdminAnalyticsRoutes } from './lib/routes/registerAdminAnalyticsRoutes';
 import { createRequestMetricsMiddleware, summarizeRequestMetrics } from './lib/services/requestMetrics';
 import { appendShellVisitLog, listShellVisitLog } from './lib/services/shellVisitLog';
@@ -548,8 +549,8 @@ async function startServer() {
             await store.saveUserRow(row);
             const secs = Math.min(3600, Math.floor(d));
             void bumpPlatformMetric(store, 'listenSeconds', secs).catch(() => undefined);
-            void bumpCampaignMetric(store, 'listenSeconds', secs).catch(() => undefined);
-            void touchCampaignUser(store, username).catch(() => undefined);
+            void bumpCampaignMetric(store, 'listenSeconds', secs, { username }).catch(() => undefined);
+            void touchCampaignUser(store, username, { kind: 'listen', isPlaying: true }).catch(() => undefined);
         }).catch((err) => {
             console.error(`[Queue] Error processing update for ${username}:`, err);
         });
@@ -954,8 +955,9 @@ async function startServer() {
 
     // Music Play Event
     app.post('/api/music/play', authenticate, async (req, res) => {
-        const { songId, songName, artist, coverUrl } = req.body;
+        const { songId, songName, artist, coverUrl, device: bodyDevice } = req.body || {};
         const username = req.session.user.username;
+        const device = detectClientDevice(req, bodyDevice);
         const existing = await store.getUserRow(username);
         if (!existing) return res.status(404).json({ error: 'User not found' });
 
@@ -977,7 +979,7 @@ async function startServer() {
             row.listeningHistory = history;
             await store.saveUserRow(row);
             if (songId) {
-                void recordPlayWithRetry(String(songId), username);
+                void recordPlayWithRetry(String(songId), username, device, { trackTitle: songName });
             }
             // Bust per-user suggestion caches so the next fetch uses fresh DB history.
             try {
@@ -993,7 +995,7 @@ async function startServer() {
 
         nextUpdate
             .then(() => {
-                res.json({ success: true });
+                res.json({ success: true, device });
             })
             .catch(() => {
                 res.status(500).json({ error: 'Failed to log play' });
@@ -1005,6 +1007,7 @@ async function startServer() {
     // unique track's play with the same anti-abuse path as /api/music/play.
     app.post('/api/music/play/batch', authenticate, async (req, res) => {
         const username = req.session.user.username;
+        const device = detectClientDevice(req, req.body?.device);
         const rawPlays: any[] = Array.isArray(req.body?.plays) ? req.body.plays : [];
         if (!rawPlays.length) return res.status(400).json({ error: 'plays array required' });
 
@@ -1046,7 +1049,7 @@ async function startServer() {
             row.listeningHistory = history;
             await store.saveUserRow(row);
             for (const item of agg.values()) {
-                void recordPlayWithRetry(String(item.songId), username);
+                void recordPlayWithRetry(String(item.songId), username, device, { trackTitle: item.songName });
             }
             try {
                 const dayKey = todayKey();
@@ -1059,7 +1062,7 @@ async function startServer() {
 
         userUpdateQueues.set(username, nextUpdate);
         nextUpdate
-            .then(() => res.json({ success: true, recorded: agg.size }))
+            .then(() => res.json({ success: true, recorded: agg.size, device }))
             .catch(() => res.status(500).json({ error: 'Failed to log plays' }));
     });
 
@@ -1677,13 +1680,25 @@ async function startServer() {
     const PREFS_PLAYLIST_SIZE = 25;
     const TASTE_MIN_HISTORY = 5;                     // minimum unique songs for a personal taste playlist
 
-    const recordPlayWithRetry = async (trackPath: string, username: string, retries = 2): Promise<void> => {
+    const recordPlayWithRetry = async (
+        trackPath: string,
+        username: string,
+        device: import('./lib/services/analyticsDevice').ClientDevice = 'unknown',
+        meta?: { trackTitle?: string },
+        retries = 2,
+    ): Promise<void> => {
         try {
-            const result = await tryIncrementTrackPlayCount(store, trackPath, username);
-            void recordCampaignPlay(store, username, !!result.counted).catch(() => undefined);
+            const result = await tryIncrementTrackPlayCount(store, trackPath, username, device);
+            void recordCampaignPlay(store, username, !!result.counted, device, {
+                trackPath,
+                trackTitle: meta?.trackTitle,
+            }).catch(() => undefined);
         } catch (e) {
             if (retries > 0) {
-                setTimeout(() => void recordPlayWithRetry(trackPath, username, retries - 1), 1000);
+                setTimeout(
+                    () => void recordPlayWithRetry(trackPath, username, device, meta, retries - 1),
+                    1000,
+                );
             } else {
                 console.error('[play-stats] failed after retries:', e);
             }
@@ -4619,16 +4634,29 @@ async function startServer() {
     app.get('/api/admin/online-users', (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
         res.setHeader('Cache-Control', 'private, no-store');
-        void getActiveNow(store)
+        const device = String(req.query.device || 'all');
+        void getActiveNow(store, {
+            device: (['web', 'ios', 'android', 'unknown', 'all'].includes(device)
+                ? device
+                : 'all') as any,
+        })
             .then((data) => {
                 res.json({
                     users: data.users.map((u) => ({
                         username: u.username,
-                        lastSeenAt: u.lastSeenAt,
                         id: u.username,
+                        lastSeenAt: u.lastSeenAt,
+                        device: u.device,
+                        isPlaying: u.isPlaying,
+                        trackPath: u.trackPath,
+                        trackTitle: u.trackTitle,
+                        trackArtist: u.trackArtist,
                     })),
+                    playing: data.playing,
                     count: data.count,
-                    note: `فعال در ${Math.round(data.windowMs / 60000)} دقیقهٔ اخیر (heartbeat / پخش / ورود)`,
+                    playingCount: data.playingCount,
+                    byDevice: data.byDevice,
+                    note: `فعال در ${Math.round(data.windowMs / 60000)} دقیقهٔ اخیر`,
                 });
             })
             .catch((e) => {
@@ -6389,9 +6417,13 @@ async function startServer() {
             favorites.splice(index, 1);
         } else {
             favorites.push(track);
+            const device = detectClientDevice(req, (req.body as any)?.device);
             void bumpPlatformMetric(store, 'likesAdded', 1).catch(() => undefined);
-            void bumpCampaignMetric(store, 'likesAdded', 1).catch(() => undefined);
-            void touchCampaignUser(store, req.session.user!.username).catch(() => undefined);
+            void bumpCampaignMetric(store, 'likesAdded', 1, {
+                device,
+                username: req.session.user!.username,
+            }).catch(() => undefined);
+            void touchCampaignUser(store, req.session.user!.username, { device, kind: 'like' }).catch(() => undefined);
         }
         row.favorites = favorites;
         await store.saveUserRow(row);
@@ -6947,6 +6979,13 @@ async function startServer() {
                 allowedHosts: ALLOWED_HOSTS,
                 watch: {
                     usePolling: false,
+                    ignored: [
+                        '**/users/**',
+                        '**/storage/**',
+                        '**/node_modules/**',
+                        '**/.git/**',
+                        '**/.vite/**',
+                    ],
                 },
                 fs: {
                     cachedChecks: false,

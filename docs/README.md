@@ -16,6 +16,7 @@
 | [API_REFERENCE.md](API_REFERENCE.md) | مرجع API عمومی. منبعِ تولید OpenAPI (`scripts/generate-openapi.mjs`). |
 | [BACKEND_API_INTEGRATION.md](BACKEND_API_INTEGRATION.md) | راهنمای کامل یکپارچه‌سازیِ بک‌اند برای کلاینت‌ها. |
 | [mobile-api-reference.md](mobile-api-reference.md) | فهرستِ اندپوینت‌های موبایل (Auth / Music / Files / Admin). |
+| [FLUTTER_ANALYTICS.md](FLUTTER_ANALYTICS.md) | اتصال Flutter به آمار کمپین: `X-Khime-Client`، play، duration، heartbeat. |
 | [suggestions-and-downloads-api.md](suggestions-and-downloads-api.md) | API پیشنهادها (For You / روزانه) و دانلود. |
 | [spotify-telpat-mobile-api.md](spotify-telpat-mobile-api.md) | قراردادِ موبایلِ قابلیت Jam (هم‌نوازیِ بلادرنگ، Socket.IO). |
 

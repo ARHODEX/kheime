@@ -32,8 +32,10 @@ import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
 import { meili, LYRICS_INDEX } from '../services/meiliClient';
 import { invalidateCatalogArtistsCache } from './musicRoutes';
 import { followerCountFromDoc, loadArtistFollows } from '../services/artistFollows';
-import { getNamayehViewCounts } from '../services/namayehEngagement';
+import { getNamayehViewCounts, getNamayehSaveCounts } from '../services/namayehEngagement';
 import { getNamayehLikeCounts } from '../services/namayehLikes';
+import { emptyDeviceCounters, pickDeviceCount, type ClientDevice } from '../services/analyticsDevice';
+import { parseDeviceFilter } from '../services/campaignAnalytics';
 
 // ── Analytics cache (keyed by "username:range") ───────────────
 const analyticsCache = new Map<string, { data: unknown; ts: number }>();
@@ -1185,8 +1187,9 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     const rangeNorm: 7 | 30 | 90 = ([7, 30, 90] as const).includes(rawRange as 7 | 30 | 90)
       ? (rawRange as 7 | 30 | 90)
       : 30;
+    const device = parseDeviceFilter(req.query.device);
     const bust = req.query.bust === '1';
-    const cacheKey = `${artistUsername}:${rangeNorm}`;
+    const cacheKey = `${artistUsername}:${rangeNorm}:${device}`;
     const cached = analyticsCache.get(cacheKey);
     if (!bust && cached && Date.now() - cached.ts < ANALYTICS_CACHE_TTL) {
       return res.json(cached.data);
@@ -1232,7 +1235,11 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     const tracksWithStats = artistTracks.map((t) => {
       const p = String(t.path || '').replace(/\\/g, '/');
       const trackStat = statsDoc.tracks[trackStatsKey(p)] ?? statsDoc.tracks[p];
-      const playCount = trackStat?.playCount ?? 0;
+      const playsByDevice = { ...emptyDeviceCounters(), ...(trackStat?.playsByDevice || {}) };
+      const playCount =
+        device === 'all'
+          ? trackStat?.playCount ?? 0
+          : pickDeviceCount(playsByDevice, device as ClientDevice);
       const uniqueListeners = trackStat ? Object.keys(trackStat.userLastCountedAt).length : 0;
       if (trackStat) Object.keys(trackStat.userLastCountedAt).forEach((u) => totalListenerSet.add(u));
       const coverUrl = t.hasCover ? `/api/cover?file=${encodeURIComponent(String(t.path || ''))}` : null;
@@ -1242,6 +1249,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
         album: String(t.album || ''),
         coverUrl,
         playCount,
+        playsByDevice,
         uniqueListeners,
         createdDate: (t.createdDate ?? null) as number | null,
         likeCount: 0,
@@ -1392,24 +1400,54 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       .map(([name, s]) => ({ name, ...s }))
       .sort((a, b) => b.totalPlays - a.totalPlays);
 
-    // Namayeh stats (viewCount not tracked yet → 0)
+    // Namayeh stats with real view/like/save counts
     const namayehCatalog = await loadNamayehCatalog(store);
-    const namayehs = namayehCatalog.items
-      .filter((item) => item.artistUsername === artistUsername)
-      .map((item) => ({ id: item.id, title: item.title, viewCount: 0, likeCount: 0, saveCount: 0 }));
+    const artistNamayehs = namayehCatalog.items.filter((item) => item.artistUsername === artistUsername);
+    const namayehIds = artistNamayehs.map((i) => i.id);
+    let viewMap: Record<string, number> = {};
+    let namayehLikeMap: Record<string, number> = {};
+    let saveMap: Record<string, number> = {};
+    try {
+      [viewMap, namayehLikeMap, saveMap] = await Promise.all([
+        getNamayehViewCounts(store, namayehIds),
+        getNamayehLikeCounts(store, namayehIds),
+        getNamayehSaveCounts(store, namayehIds),
+      ]);
+    } catch { /* ok */ }
+    const namayehs = artistNamayehs.map((item) => ({
+      id: item.id,
+      title: item.title,
+      viewCount: viewMap[item.id] || 0,
+      likeCount: namayehLikeMap[item.id] || 0,
+      saveCount: saveMap[item.id] || 0,
+    }));
+    const totalNamayehViews = namayehs.reduce((s, n) => s + n.viewCount, 0);
+
+    const playsByDeviceTotal = tracksWithStats.reduce(
+      (acc, t) => {
+        acc.web += t.playsByDevice.web || 0;
+        acc.ios += t.playsByDevice.ios || 0;
+        acc.android += t.playsByDevice.android || 0;
+        acc.unknown += t.playsByDevice.unknown || 0;
+        return acc;
+      },
+      emptyDeviceCounters(),
+    );
 
     const data = {
       range: rangeNorm,
+      device,
       summary: {
         totalTracks: artistTracks.length,
         totalPlays,
         totalLikes,
         totalNamayehs: namayehs.length,
-        totalNamayehViews: 0,
+        totalNamayehViews,
         uniqueListeners: totalUniqueListeners,
         followerCount,
         tracksWithCovers,
         tracksWithLyrics,
+        playsByDevice: playsByDeviceTotal,
       },
       topTracks,
       allTracks: tracksWithStats,
