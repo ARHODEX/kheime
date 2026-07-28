@@ -1,0 +1,1169 @@
+import fs from 'fs';
+import path from 'path';
+import sharp from 'sharp';
+import multer from 'multer';
+import type { Express, Request, Response } from 'express';
+import { parseFile } from 'music-metadata';
+import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import {
+  applyOverrideToTrack,
+  bumpCatalogVersion,
+  loadCatalogVersion,
+  loadMetadataOverrides,
+  removeTrackOverride,
+  setTrackOverride,
+  stripFileFieldsFromTrackOverride,
+  type TrackMetadataOverride,
+} from '../services/musicMetadataOverrides';
+import {
+  loadBrowseCategoryPages,
+  saveBrowseCategoryPages,
+  slugifyCategoryId,
+  type BrowseCategoryPage,
+} from '../services/browseCategoryPages';
+import {
+  loadHomeExploreCuration,
+  normalizeCatalogArtistKey,
+  saveHomeExploreCuration,
+} from '../services/homeExploreCuration';
+import { loadArtistIndex, cleanupEmptyArtistsFromIndex } from '../services/artistIndex';
+import { getArtistVerification, isArtistUser, isVerifiedArtist, publicStageName } from '../services/namayehStore';
+import {
+  canEmbedMetadataInFile,
+  embedTrackMetadataInFile,
+  type EmbedTrackMetadataInput,
+} from '../media/embedTrackMetadata';
+import { syncManyTracksInAllUserLibraries, syncTrackFieldsInAllUserLibraries } from '../services/syncTrackFieldsInUserLibraries';
+import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
+import { catalogPathFromLyricsClientInput } from '../../src/shared/lyricsPath';
+
+type MusicIndexCacheFile = {
+  version: 1;
+  updatedAt: number;
+  tracks: Record<string, { size: number; modified: number; track: Record<string, unknown> }>;
+};
+
+export type CatalogAdminRouteDeps = {
+  store: MontiboxDataStore;
+  storageDir: string;
+  playlistsDir: string;
+  albumsDir: string;
+  usersMusicsDirName: string;
+  allowedAudioExts: string[];
+  sanitizeFileName: (raw: string) => string;
+  adminAuthenticate: (req: Request, res: Response, next: () => void) => void;
+  getMusicIndex: () => Record<string, unknown>[];
+  setMusicIndex: (tracks: Record<string, unknown>[]) => void;
+  rebuildMusicIndexPathMap: () => void;
+  loadMusicIndexCache: () => Promise<MusicIndexCacheFile>;
+  saveMusicIndexCache: (cache: MusicIndexCacheFile) => void;
+  lookupTrackByPath: (relativePath: string) => Record<string, unknown> | null;
+  scheduleMusicIndexSoon: () => void;
+  indexSingleTrackFromFile: (fullPath: string, relativePath: string) => Promise<Record<string, unknown>>;
+};
+
+function safeStoragePath(storageDir: string, relativeDir: string): string | null {
+  const full = path.resolve(path.join(storageDir, relativeDir || ''));
+  const root = path.resolve(storageDir);
+  if (!full.startsWith(root)) return null;
+  return full;
+}
+
+async function notifyCatalogUpdated(store: MontiboxDataStore) {
+  const version = await bumpCatalogVersion(store);
+  return version;
+}
+
+function mergeOverridesOnIndex(tracks: Record<string, unknown>[], byPath: Record<string, TrackMetadataOverride>) {
+  return tracks.map((t) => {
+    const p = String(t.path || '');
+    return applyOverrideToTrack(t, byPath[p]);
+  });
+}
+
+export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRouteDeps) {
+  const {
+    store,
+    storageDir,
+    playlistsDir,
+    albumsDir,
+    usersMusicsDirName,
+    allowedAudioExts,
+    sanitizeFileName,
+    adminAuthenticate,
+    getMusicIndex,
+    setMusicIndex,
+    rebuildMusicIndexPathMap,
+    loadMusicIndexCache,
+    saveMusicIndexCache,
+    lookupTrackByPath,
+    scheduleMusicIndexSoon,
+    indexSingleTrackFromFile,
+  } = deps;
+
+  const uploadTemp = path.join(storageDir, '..', 'uploads', 'catalog-admin-temp');
+  fs.mkdirSync(uploadTemp, { recursive: true });
+  const catalogUpload = multer({
+    storage: multer.diskStorage({
+      destination: (_req, _file, cb) => cb(null, uploadTemp),
+      filename: (_req, file, cb) =>
+        cb(null, `${Date.now().toString(36)}-${sanitizeFileName(file.originalname)}`),
+    }),
+    limits: { fileSize: Number(process.env.UPLOAD_MAX_BYTES || 50 * 1024 * 1024) },
+  });
+
+  app.get('/api/admin/catalog/version', adminAuthenticate, async (_req, res) => {
+    res.json({ version: await loadCatalogVersion(store) });
+  });
+
+  app.get('/api/admin/catalog/summary', adminAuthenticate, async (_req, res) => {
+    const tracks = getMusicIndex();
+    const overrides = await loadMetadataOverrides(store);
+    const playlistFolders: string[] = [];
+    const albumFolders: string[] = [];
+    try {
+      if (fs.existsSync(playlistsDir)) {
+        playlistFolders.push(
+          ...fs.readdirSync(playlistsDir).filter((n) => {
+            const p = path.join(playlistsDir, n);
+            return fs.statSync(p).isDirectory() && !n.startsWith('.');
+          }),
+        );
+      }
+      if (fs.existsSync(albumsDir)) {
+        albumFolders.push(
+          ...fs.readdirSync(albumsDir).filter((n) => {
+            const p = path.join(albumsDir, n);
+            return fs.statSync(p).isDirectory() && !n.startsWith('.');
+          }),
+        );
+      }
+    } catch {
+      /* ignore */
+    }
+    res.json({
+      version: await loadCatalogVersion(store),
+      trackCount: tracks.length,
+      overrideCount: Object.keys(overrides.byPath).length,
+      playlists: playlistFolders.sort((a, b) => a.localeCompare(b, 'fa')),
+      albums: albumFolders.sort((a, b) => a.localeCompare(b, 'fa')),
+    });
+  });
+
+  app.get('/api/admin/catalog/artist-albums', adminAuthenticate, (req, res) => {
+    const artistName = String(req.query.artist || '').trim();
+    if (!artistName) return res.json({ albums: [] });
+    const allTracks = getMusicIndex();
+    const seen = new Set<string>();
+    for (const t of allTracks) {
+      const ta = String((t as Record<string, unknown>).artist || '').trim();
+      const artists = Array.isArray((t as Record<string, unknown>).artists)
+        ? ((t as Record<string, unknown>).artists as unknown[]).map(String)
+        : [];
+      if (ta === artistName || artists.some((a) => a === artistName)) {
+        const album = String((t as Record<string, unknown>).album || '').trim();
+        if (album) seen.add(album);
+      }
+    }
+    return res.json({ albums: [...seen].sort((a, b) => a.localeCompare(b, 'fa')) });
+  });
+
+  // Delete an album entirely: clear the album field from every track of the artist that
+  // belongs to it. Uses an explicit empty-string override (honored on reindex).
+  app.post('/api/admin/catalog/album-delete', adminAuthenticate, async (req, res) => {
+    const artistName = String(req.body?.artist || '').trim();
+    const album = String(req.body?.album || '').trim();
+    if (!artistName || !album) return res.status(400).json({ error: 'artist_and_album_required' });
+    try {
+      const idx = getMusicIndex();
+      const matching = idx.filter((t) => {
+        const ta = String((t as Record<string, unknown>).artist || '').trim();
+        const artists = Array.isArray((t as Record<string, unknown>).artists)
+          ? ((t as Record<string, unknown>).artists as unknown[]).map(String)
+          : [];
+        const inArtist = ta === artistName || artists.some((a) => a === artistName);
+        return inArtist && String((t as Record<string, unknown>).album || '').trim() === album;
+      });
+      for (const t of matching) {
+        const rel = String((t as Record<string, unknown>).path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!rel) continue;
+        await setTrackOverride(store, rel, { album: '' });
+        (t as Record<string, unknown>).album = ''; // immediate in-memory clear
+      }
+      rebuildMusicIndexPathMap();
+      const version = await notifyCatalogUpdated(store);
+      scheduleMusicIndexSoon();
+      res.json({ success: true, version, cleared: matching.length });
+    } catch (err) {
+      console.error('[admin/catalog/album-delete]', err);
+      res.status(500).json({ error: 'album_delete_failed' });
+    }
+  });
+
+  app.get('/api/admin/catalog/browse', adminAuthenticate, async (req, res) => {
+    const dir = String(req.query.dir || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const full = safeStoragePath(storageDir, dir);
+    if (!full || !fs.existsSync(full)) {
+      return res.status(404).json({ error: 'not_found', dir, items: [] });
+    }
+    const stat = fs.statSync(full);
+    if (!stat.isDirectory()) return res.status(400).json({ error: 'not_a_directory' });
+
+    const entries = fs.readdirSync(full).filter((n) => !n.startsWith('.'));
+    const items = entries.map((name) => {
+      const fp = path.join(full, name);
+      const st = fs.statSync(fp);
+      const rel = dir ? `${dir}/${name}` : name;
+      const ext = path.extname(name).toLowerCase();
+      const isAudio = st.isFile() && allowedAudioExts.includes(ext);
+      let track: Record<string, unknown> | null = null;
+      if (isAudio) track = lookupTrackByPath(rel.replace(/\\/g, '/'));
+      return {
+        name,
+        path: rel.replace(/\\/g, '/'),
+        type: st.isDirectory() ? 'folder' : 'file',
+        isAudio,
+        size: st.isFile() ? st.size : null,
+        modified: st.mtimeMs,
+        track,
+      };
+    });
+    items.sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+      return a.name.localeCompare(b.name, 'fa');
+    });
+    res.json({ dir, parent: dir.includes('/') ? dir.split('/').slice(0, -1).join('/') : '', items });
+  });
+
+  app.get('/api/admin/catalog/tracks', adminAuthenticate, async (req, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const genre = String(req.query.genre || '').trim();
+    const category = String(req.query.category || '').trim();
+    const sortBy = String(req.query.sortBy || 'modified').trim() as 'modified' | 'created_date' | 'title' | 'artist' | 'playCount';
+    const sortOrder = String(req.query.sortOrder || 'desc').trim() as 'asc' | 'desc';
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 40));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+    let tracks = getMusicIndex();
+    if (category) {
+      tracks = tracks.filter((t) => String(t.category || '').trim() === category);
+    }
+    if (genre) {
+      tracks = tracks.filter(
+        (t) => Array.isArray(t.genres) && (t.genres as string[]).includes(genre),
+      );
+    }
+    if (q) {
+      tracks = tracks.filter((t) => {
+        const hay = [t.title, t.name, t.artist, t.album, t.path, t.category, ...(Array.isArray(t.genres) ? t.genres : [])]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    // Join play counts + hasLyrics flag
+    const [playStatsDoc, lyricsDoc] = await Promise.all([
+      loadTrackPlayStats(store),
+      store.loadAppDocument<{ entries?: Record<string, { text?: string }> }>('lyrics').catch(() => null),
+    ]);
+    const lyricsPathsWithText = new Set<string>();
+    for (const [k, v] of Object.entries(lyricsDoc?.entries ?? {})) {
+      if (String(v?.text || '').trim()) lyricsPathsWithText.add(catalogPathFromLyricsClientInput(k));
+    }
+    tracks = tracks.map((t) => ({
+      ...t,
+      playCount: playStatsDoc.tracks[trackStatsKey(String(t.path))]?.playCount ?? 0,
+      hasLyrics: lyricsPathsWithText.has(catalogPathFromLyricsClientInput(String(t.path))),
+    }));
+
+    // Sort tracks
+    tracks = [...tracks].sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === 'playCount') {
+        cmp = Number(a.playCount || 0) - Number(b.playCount || 0);
+      } else if (sortBy === 'created_date') {
+        const toTs = (t: Record<string, unknown>) => {
+          if (t.created_date) { const d = Date.parse(String(t.created_date)); if (Number.isFinite(d)) return d; }
+          return Number(t.createdDate || t.modified || 0);
+        };
+        cmp = toTs(a) - toTs(b);
+      } else if (sortBy === 'title') {
+        cmp = String(a.title || a.name || '').localeCompare(String(b.title || b.name || ''), 'fa');
+      } else if (sortBy === 'artist') {
+        cmp = String(a.artist || '').localeCompare(String(b.artist || ''), 'fa');
+      } else {
+        // modified (default)
+        cmp = Number(a.modified || 0) - Number(b.modified || 0);
+      }
+      return sortOrder === 'asc' ? cmp : -cmp;
+    });
+    const slice = tracks.slice(offset, offset + limit);
+    res.json({ total: tracks.length, offset, limit, tracks: slice });
+  });
+
+  app.get('/api/admin/catalog/track', adminAuthenticate, async (req, res) => {
+    const rel = String(req.query.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const track = lookupTrackByPath(rel);
+    if (!track) return res.status(404).json({ error: 'not_found' });
+    const overrides = await loadMetadataOverrides(store);
+    res.json({ track: applyOverrideToTrack(track, overrides.byPath[rel]), override: overrides.byPath[rel] || null });
+  });
+
+  app.patch('/api/admin/catalog/track', adminAuthenticate, async (req, res) => {
+    const rel = String(req.body?.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!rel) return res.status(400).json({ error: 'path_required' });
+    const patch = req.body?.metadata as TrackMetadataOverride | undefined;
+    if (!patch || typeof patch !== 'object') return res.status(400).json({ error: 'metadata_required' });
+
+    const fullPath = path.join(storageDir, rel);
+    if (!fs.existsSync(fullPath)) return res.status(404).json({ error: 'not_found' });
+
+    const filePatch: EmbedTrackMetadataInput = {};
+    if (patch.title != null) filePatch.title = String(patch.title).trim();
+    if (patch.artist != null) filePatch.artist = String(patch.artist).trim();
+    if (Array.isArray(patch.artists)) {
+      filePatch.artists = patch.artists.map((a) => String(a).trim()).filter(Boolean);
+    }
+    if (patch.album != null) filePatch.album = String(patch.album).trim();
+
+    const hasFileFields = Boolean(
+      filePatch.title || filePatch.artist || filePatch.artists?.length || filePatch.album,
+    );
+
+    try {
+      if (hasFileFields) {
+        if (!canEmbedMetadataInFile(fullPath)) {
+          return res.status(400).json({ error: 'embed_not_supported_for_format' });
+        }
+        await embedTrackMetadataInFile(fullPath, filePatch);
+        await stripFileFieldsFromTrackOverride(store, rel);
+      }
+
+      const serverOnly: TrackMetadataOverride = {};
+      if (Array.isArray(patch.genres)) serverOnly.genres = patch.genres;
+      if (patch.category != null) serverOnly.category = patch.category;
+      if (patch.year !== undefined) serverOnly.year = patch.year;
+      if (patch.trackNo !== undefined) serverOnly.trackNo = patch.trackNo;
+      if (patch.created_date !== undefined) serverOnly.created_date = patch.created_date ?? null;
+      if (Object.keys(serverOnly).length) await setTrackOverride(store, rel, serverOnly);
+
+      // Capture existing createdDate before re-indexing — will be restored if not explicitly changed
+      const cache = await loadMusicIndexCache();
+      const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
+      const createdDateExplicitlyChanged = 'created_date' in patch;
+
+      const track = await indexSingleTrackFromFile(fullPath, rel);
+
+      // createdDate must never be overwritten by a metadata edit unless the admin
+      // explicitly sent a new created_date in this patch request.
+      if (oldCreatedDate && !createdDateExplicitlyChanged) {
+        (track as Record<string, unknown>).createdDate = oldCreatedDate;
+      }
+
+      const st = fs.statSync(fullPath);
+      cache.tracks[rel] = { size: st.size, modified: st.mtimeMs, track };
+      cache.updatedAt = Date.now();
+      saveMusicIndexCache(cache);
+
+      // Apply current overrides so the in-memory index stays consistent immediately
+      // (before the next full reindex). Without this, server-only fields like
+      // created_date disappear from the live index until scheduleMusicIndexSoon fires.
+      const freshOverrides = await loadMetadataOverrides(store);
+      const trackWithOverrides = applyOverrideToTrack(track, freshOverrides.byPath[rel]);
+      const idx = getMusicIndex();
+      const i = idx.findIndex((t) => String(t.path) === rel);
+      if (i >= 0) idx[i] = trackWithOverrides;
+      else idx.push(trackWithOverrides);
+      setMusicIndex(idx);
+      rebuildMusicIndexPathMap();
+
+      const syncFields: Record<string, unknown> = {
+        title: trackWithOverrides.title,
+        artist: trackWithOverrides.artist,
+        artists: trackWithOverrides.artists,
+        album: trackWithOverrides.album,
+        duration: trackWithOverrides.duration,
+        hasCover: trackWithOverrides.hasCover,
+      };
+      const lib = await syncTrackFieldsInAllUserLibraries(store, rel, syncFields);
+
+      const version = await notifyCatalogUpdated(store);
+      scheduleMusicIndexSoon();
+      res.json({ success: true, version, track: trackWithOverrides, librarySync: lib });
+    } catch (err) {
+      console.error('[admin/catalog/track]', err);
+      res.status(500).json({ error: 'patch_failed' });
+    }
+  });
+
+  app.post('/api/admin/catalog/publish', adminAuthenticate, async (req, res) => {
+    try {
+      const rawPaths = Array.isArray(req.body?.paths) ? req.body.paths : null;
+      const cache = await loadMusicIndexCache();
+      const relPaths = rawPaths?.length
+        ? rawPaths.map((p: unknown) => String(p || '').replace(/\\/g, '/').replace(/^\/+/, '')).filter(Boolean)
+        : Object.keys(cache.tracks);
+
+      const tracksByPath = new Map<string, Record<string, unknown>>();
+      for (const rel of relPaths) {
+        const fullPath = path.join(storageDir, rel);
+        if (!fs.existsSync(fullPath)) continue;
+        const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
+        const track = await indexSingleTrackFromFile(fullPath, rel);
+        // Preserve createdDate across publish re-indexes
+        if (oldCreatedDate) (track as Record<string, unknown>).createdDate = oldCreatedDate;
+        const st = fs.statSync(fullPath);
+        cache.tracks[rel] = { size: st.size, modified: st.mtimeMs, track };
+        tracksByPath.set(rel, {
+          title: track.title,
+          artist: track.artist,
+          artists: track.artists,
+          album: track.album,
+          duration: track.duration,
+          hasCover: track.hasCover,
+        });
+      }
+      cache.updatedAt = Date.now();
+      saveMusicIndexCache(cache);
+
+      const idx = getMusicIndex();
+      for (const rel of tracksByPath.keys()) {
+        const track = cache.tracks[rel]?.track;
+        if (!track) continue;
+        const i = idx.findIndex((t) => String(t.path) === rel);
+        if (i >= 0) idx[i] = track;
+        else idx.push(track);
+      }
+      setMusicIndex(idx);
+      rebuildMusicIndexPathMap();
+
+      const lib = await syncManyTracksInAllUserLibraries(store, tracksByPath);
+      const version = await notifyCatalogUpdated(store);
+      scheduleMusicIndexSoon();
+      res.json({
+        success: true,
+        version,
+        tracks: tracksByPath.size,
+        librarySync: lib,
+      });
+    } catch (err) {
+      console.error('[admin/catalog/publish]', err);
+      res.status(500).json({ error: 'publish_failed' });
+    }
+  });
+
+  app.post('/api/admin/catalog/folder', adminAuthenticate, async (req, res) => {
+    const kind = String(req.body?.kind || '');
+    const name = sanitizeFileName(String(req.body?.name || ''));
+    if (!name) return res.status(400).json({ error: 'name_required' });
+    let relDir = '';
+    if (kind === 'playlist') relDir = `Playlists/${name}`;
+    else if (kind === 'album') relDir = `Albums/${name}`;
+    else return res.status(400).json({ error: 'invalid_kind' });
+
+    const full = safeStoragePath(storageDir, relDir);
+    if (!full) return res.status(403).json({ error: 'forbidden' });
+    fs.mkdirSync(full, { recursive: true });
+    const version = await notifyCatalogUpdated(store);
+    res.json({ success: true, path: relDir, version });
+  });
+
+  app.post(
+    '/api/admin/catalog/upload',
+    adminAuthenticate,
+    catalogUpload.single('file'),
+    async (req, res) => {
+      const file = req.file;
+      if (!file) return res.status(400).json({ error: 'no_file' });
+
+      try {
+        const ext = path.extname(file.originalname).toLowerCase();
+        if (!allowedAudioExts.includes(ext)) {
+          fs.existsSync(file.path) && fs.unlinkSync(file.path);
+          return res.status(400).json({ error: 'invalid_format' });
+        }
+
+        const destKind = String(req.body?.destKind || 'playlist');
+        const destName = sanitizeFileName(String(req.body?.destName || ''));
+        const title = String(req.body?.title || '').trim();
+        const artist = String(req.body?.artist || '').trim();
+        const album = String(req.body?.album || '').trim();
+        const genresRaw = String(req.body?.genres || '').trim();
+        const uploadGenres = genresRaw
+          ? genresRaw
+              .split(/[,?]/)
+              .map((g) => g.trim())
+              .filter(Boolean)
+          : [];
+
+        let relDir = '';
+        if (destKind === 'users-musics') {
+          relDir = `Playlists/${usersMusicsDirName}`;
+        } else if (destKind === 'album' && destName) {
+          relDir = `Albums/${destName}`;
+        } else if (destKind === 'playlist' && destName) {
+          relDir = `Playlists/${destName}`;
+        } else {
+          return res.status(400).json({ error: 'dest_required' });
+        }
+
+        const destFull = safeStoragePath(storageDir, relDir);
+        if (!destFull) return res.status(403).json({ error: 'forbidden' });
+        fs.mkdirSync(destFull, { recursive: true });
+
+        const base = sanitizeFileName(path.basename(file.originalname, ext)) || 'track';
+        const finalName = `${Date.now().toString(36)}_${base}${ext}`;
+        const destPath = path.join(destFull, finalName);
+        fs.renameSync(file.path, destPath);
+
+        const relativePath = `${relDir}/${finalName}`.replace(/\\/g, '/');
+        let track = await indexSingleTrackFromFile(destPath, relativePath);
+
+        const metaPatch: TrackMetadataOverride = {};
+        if (title) metaPatch.title = title;
+        if (artist) metaPatch.artist = artist;
+        if (album) metaPatch.album = album;
+        if (uploadGenres.length > 0) metaPatch.genres = uploadGenres;
+        if (Object.keys(metaPatch).length > 0) {
+          await setTrackOverride(store, relativePath, metaPatch);
+          track = applyOverrideToTrack(track, metaPatch);
+        }
+
+        const cache = await loadMusicIndexCache();
+        const st = fs.statSync(destPath);
+        cache.tracks[relativePath] = { size: st.size, modified: st.mtimeMs, track };
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+
+        const list = [...getMusicIndex(), track];
+        setMusicIndex(list);
+        rebuildMusicIndexPathMap();
+
+        const version = await notifyCatalogUpdated(store);
+        scheduleMusicIndexSoon();
+        res.json({ success: true, version, track });
+      } catch (err: unknown) {
+        console.error('[admin/catalog/upload]', err);
+        res.status(500).json({ error: 'upload_failed' });
+      }
+    },
+  );
+
+  app.post(
+    '/api/admin/catalog/cover',
+    adminAuthenticate,
+    catalogUpload.single('file'),
+    async (req, res) => {
+      const file = req.file;
+      const rel = String(req.body?.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      console.log('[catalog/cover] file:', file?.originalname, '| size:', file?.size, '| path:', rel);
+      if (!file || !rel) {
+        console.log('[catalog/cover] missing file or path — aborting');
+        if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        return res.status(400).json({ error: 'file_and_path_required' });
+      }
+      try {
+        const ext = path.extname(file.originalname).toLowerCase();
+        const imageExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
+        if (!imageExts.includes(ext)) {
+          fs.unlinkSync(file.path);
+          return res.status(400).json({ error: 'invalid_image' });
+        }
+
+        const parts = rel.split('/');
+        const fileName = parts.pop();
+        const dirRel = parts.join('/');
+        const dirFull = safeStoragePath(storageDir, dirRel);
+        if (!dirFull || !fileName) return res.status(400).json({ error: 'invalid_path' });
+
+        const audioFull = path.join(dirFull, fileName);
+        console.log('[catalog/cover] audioFull:', audioFull, '| exists:', fs.existsSync(audioFull));
+        if (!fs.existsSync(audioFull)) {
+          console.log('[catalog/cover] audio file not found');
+          fs.unlinkSync(file.path);
+          return res.status(400).json({ error: 'audio_file_not_found' });
+        }
+
+        // Save as sidecar .cover.webp — no ffmpeg needed
+        const audioBase = path.basename(fileName, path.extname(fileName));
+        const sidecarPath = path.join(dirFull, `${audioBase}.cover.webp`);
+        const coverBuf = await sharp(file.path).resize(500, 500, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 85 }).toBuffer();
+        fs.unlinkSync(file.path);
+        fs.writeFileSync(sidecarPath, coverBuf);
+        console.log('[catalog/cover] sidecar saved:', sidecarPath);
+
+        const cache = await loadMusicIndexCache();
+        const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
+
+        const track = await indexSingleTrackFromFile(audioFull, rel);
+        if (oldCreatedDate) (track as Record<string, unknown>).createdDate = oldCreatedDate;
+        // Sidecar doesn't update embedded metadata, so force hasCover true
+        (track as Record<string, unknown>).hasCover = true;
+
+        const st = fs.statSync(audioFull);
+        cache.tracks[rel] = { size: st.size, modified: st.mtimeMs, track };
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+
+        const freshOverrides = await loadMetadataOverrides(store);
+        const trackWithOverrides = applyOverrideToTrack(track, freshOverrides.byPath[rel]);
+        const idx = getMusicIndex();
+        const i = idx.findIndex((t) => String(t.path) === rel);
+        if (i >= 0) idx[i] = trackWithOverrides;
+        else idx.push(trackWithOverrides);
+        setMusicIndex(idx);
+        rebuildMusicIndexPathMap();
+
+        await syncTrackFieldsInAllUserLibraries(store, rel, { hasCover: true });
+
+        const version = await notifyCatalogUpdated(store);
+        scheduleMusicIndexSoon();
+        console.log('[catalog/cover] done, version:', version);
+        res.json({ success: true, version, track: trackWithOverrides, hasCover: true });
+      } catch (err) {
+        console.error('[admin/catalog/cover]', err);
+        res.status(500).json({ error: 'cover_failed' });
+      }
+    },
+  );
+
+  const countTracksByCategory = () => {
+    const counts: Record<string, number> = {};
+    for (const t of getMusicIndex()) {
+      const c = String(t.category || '').trim() || '???? ????';
+      counts[c] = (counts[c] || 0) + 1;
+    }
+    return counts;
+  };
+
+  const countGenres = () => {
+    const counts: Record<string, number> = {};
+    for (const t of getMusicIndex()) {
+      const gs = Array.isArray(t.genres) ? (t.genres as string[]) : [];
+      for (const g of gs) {
+        const key = String(g || '').trim();
+        if (!key) continue;
+        counts[key] = (counts[key] || 0) + 1;
+      }
+    }
+    return counts;
+  };
+
+  const readTrackGenres = (rel: string, overridesByPath: Record<string, TrackMetadataOverride>) => {
+    const key = rel.replace(/\\/g, '/').replace(/^\/+/, '');
+    const ov = overridesByPath[key];
+    if (Array.isArray(ov?.genres)) return ov.genres.map((g) => String(g).trim()).filter(Boolean);
+    const track = lookupTrackByPath(key);
+    if (Array.isArray(track?.genres)) {
+      return (track.genres as string[]).map((g) => String(g).trim()).filter(Boolean);
+    }
+    return [];
+  };
+
+  const applyGenresToTrack = async (
+    rel: string,
+    genres: string[],
+    mode: 'add' | 'replace' | 'remove',
+    overridesByPath: Record<string, TrackMetadataOverride>,
+  ) => {
+    const key = rel.replace(/\\/g, '/').replace(/^\/+/, '');
+    const incoming = genres.map((g) => String(g).trim()).filter(Boolean);
+    const existing = readTrackGenres(key, overridesByPath);
+    const merged =
+      mode === 'replace'
+        ? incoming
+        : mode === 'remove'
+          ? existing.filter((g) => !incoming.includes(g))
+          : [...new Set([...existing, ...incoming])];
+    await setTrackOverride(store, key, { genres: merged });
+    overridesByPath[key] = { ...(overridesByPath[key] || {}), genres: merged };
+
+    const cache = await loadMusicIndexCache();
+    const entry = cache.tracks[key];
+    if (entry?.track) {
+      entry.track = applyOverrideToTrack(entry.track, { genres: merged });
+      cache.updatedAt = Date.now();
+      saveMusicIndexCache(cache);
+    }
+
+    const idx = getMusicIndex();
+    const i = idx.findIndex((t) => String(t.path) === key);
+    if (i >= 0) {
+      idx[i] = applyOverrideToTrack(idx[i], { genres: merged });
+      setMusicIndex(idx);
+      rebuildMusicIndexPathMap();
+    }
+  };
+
+  const applyCategoryToTrack = async (rel: string, category: string) => {
+    const key = rel.replace(/\\/g, '/').replace(/^\/+/, '');
+    await setTrackOverride(store, key, { category });
+
+    const cache = await loadMusicIndexCache();
+    const entry = cache.tracks[key];
+    if (entry?.track) {
+      entry.track = applyOverrideToTrack(entry.track, { category });
+      cache.updatedAt = Date.now();
+      saveMusicIndexCache(cache);
+    }
+
+    const idx = getMusicIndex();
+    const i = idx.findIndex((t) => String(t.path) === key);
+    if (i >= 0) {
+      idx[i] = applyOverrideToTrack(idx[i], { category });
+      setMusicIndex(idx);
+      rebuildMusicIndexPathMap();
+    }
+  };
+
+  const GENRE_REGISTRY_ID = 'catalog_genre_registry';
+
+  const loadGenreRegistry = async (): Promise<string[]> => {
+    const raw = await store.loadAppDocument<{ version?: number; names?: string[] } | null>(GENRE_REGISTRY_ID);
+    if (!raw || !Array.isArray(raw.names)) return [];
+    return raw.names.map((n) => String(n).trim()).filter(Boolean);
+  };
+
+  const saveGenreRegistry = async (names: string[]) => {
+    const unique = [...new Set(names.map((n) => String(n).trim()).filter(Boolean))];
+    await store.saveAppDocument(GENRE_REGISTRY_ID, { version: 1, names: unique });
+    return unique;
+  };
+
+  const buildGenreList = async () => {
+    const counts = countGenres();
+    const registry = await loadGenreRegistry();
+    for (const name of registry) {
+      if (!(name in counts)) counts[name] = 0;
+    }
+    return Object.entries(counts)
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'fa'));
+  };
+
+  const renameGenreOnAllTracks = async (from: string, to: string) => {
+    const overridesDoc = await loadMetadataOverrides(store);
+    let updated = 0;
+    for (const t of getMusicIndex()) {
+      const rel = String(t.path || '');
+      if (!rel) continue;
+      const current = readTrackGenres(rel, overridesDoc.byPath);
+      if (!current.includes(from)) continue;
+      const next = [...new Set(current.map((g) => (g === from ? to : g)))];
+      await applyGenresToTrack(rel, next, 'replace', overridesDoc.byPath);
+      updated += 1;
+    }
+    return updated;
+  };
+
+  const removeGenreFromAllTracks = async (name: string) => {
+    const overridesDoc = await loadMetadataOverrides(store);
+    let updated = 0;
+    for (const t of getMusicIndex()) {
+      const rel = String(t.path || '');
+      if (!rel) continue;
+      const current = readTrackGenres(rel, overridesDoc.byPath);
+      if (!current.includes(name)) continue;
+      const next = current.filter((g) => g !== name);
+      await applyGenresToTrack(rel, next, 'replace', overridesDoc.byPath);
+      updated += 1;
+    }
+    return updated;
+  };
+
+  app.get('/api/admin/catalog/genres', adminAuthenticate, async (_req, res) => {
+    const genres = await buildGenreList();
+    res.json({ genres, total: genres.length });
+  });
+
+  app.post('/api/admin/catalog/genre', adminAuthenticate, async (req, res) => {
+    const name = String(req.body?.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'name_required' });
+    const registry = await loadGenreRegistry();
+    if (!registry.includes(name)) {
+      await saveGenreRegistry([...registry, name]);
+    }
+    res.json({ success: true, name });
+  });
+
+  app.patch('/api/admin/catalog/genre', adminAuthenticate, async (req, res) => {
+    const from = String(req.body?.from || '').trim();
+    const to = String(req.body?.to || '').trim();
+    if (!from || !to) return res.status(400).json({ error: 'from_to_required' });
+    if (from === to) return res.json({ success: true, updated: 0 });
+
+    const registry = await loadGenreRegistry();
+    await saveGenreRegistry(registry.map((n) => (n === from ? to : n)));
+
+    const updated = await renameGenreOnAllTracks(from, to);
+    const version = await notifyCatalogUpdated(store);
+    scheduleMusicIndexSoon();
+    res.json({ success: true, version, updated });
+  });
+
+  app.delete('/api/admin/catalog/genre', adminAuthenticate, async (req, res) => {
+    const name = String(req.body?.name || req.query?.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'name_required' });
+
+    const registry = await loadGenreRegistry();
+    await saveGenreRegistry(registry.filter((n) => n !== name));
+
+    const updated = await removeGenreFromAllTracks(name);
+    const version = await notifyCatalogUpdated(store);
+    scheduleMusicIndexSoon();
+    res.json({ success: true, version, updated });
+  });
+
+  app.post('/api/admin/catalog/batch-genres', adminAuthenticate, async (req, res) => {
+    const paths = Array.isArray(req.body?.paths)
+      ? req.body.paths.map((p: unknown) => String(p).trim()).filter(Boolean)
+      : [];
+    const genres = Array.isArray(req.body?.genres)
+      ? req.body.genres.map((g: unknown) => String(g).trim()).filter(Boolean)
+      : String(req.body?.genres || '')
+          .split(/[,?]/)
+          .map((g) => g.trim())
+          .filter(Boolean);
+    const modeRaw = String(req.body?.mode || 'add');
+    const mode: 'add' | 'replace' | 'remove' =
+      modeRaw === 'replace' ? 'replace' : modeRaw === 'remove' ? 'remove' : 'add';
+    if (!paths.length) return res.status(400).json({ error: 'paths_required' });
+    if (!genres.length) return res.status(400).json({ error: 'genres_required' });
+
+    const overridesDoc = await loadMetadataOverrides(store);
+    for (const rel of paths) {
+      await applyGenresToTrack(rel, genres, mode, overridesDoc.byPath);
+    }
+    const version = await notifyCatalogUpdated(store);
+    scheduleMusicIndexSoon();
+    res.json({ success: true, version, count: paths.length, mode });
+  });
+
+  app.get('/api/admin/catalog/categories', adminAuthenticate, async (_req, res) => {
+    const doc = await loadBrowseCategoryPages(store);
+    const counts = countTracksByCategory();
+    const byLabel = new Map<string, BrowseCategoryPage>();
+    for (const p of doc.pages) {
+      byLabel.set(p.label, p);
+    }
+    for (const label of Object.keys(counts)) {
+      if (!byLabel.has(label)) {
+        byLabel.set(label, { id: slugifyCategoryId(label), label });
+      }
+    }
+    const pages = Array.from(byLabel.values())
+      .map((p) => ({ ...p, trackCount: counts[p.label] || 0 }))
+      .sort((a, b) => b.trackCount - a.trackCount || a.label.localeCompare(b.label, 'fa'));
+    res.json({ pages });
+  });
+
+  app.post('/api/admin/catalog/category', adminAuthenticate, async (req, res) => {
+    const label = String(req.body?.label || '').trim();
+    if (!label) return res.status(400).json({ error: 'label_required' });
+    const doc = await loadBrowseCategoryPages(store);
+    if (doc.pages.some((p) => p.label === label)) {
+      return res.status(409).json({ error: 'exists' });
+    }
+    doc.pages.push({ id: slugifyCategoryId(label), label });
+    await saveBrowseCategoryPages(store, doc);
+    res.json({ success: true, page: doc.pages[doc.pages.length - 1] });
+  });
+
+  app.patch('/api/admin/catalog/category', adminAuthenticate, async (req, res) => {
+    const from = String(req.body?.from || '').trim();
+    const to = String(req.body?.to || '').trim();
+    if (!from || !to) return res.status(400).json({ error: 'from_to_required' });
+    if (from === to) return res.json({ success: true, updated: 0 });
+
+    const doc = await loadBrowseCategoryPages(store);
+    doc.pages = doc.pages.map((p) => (p.label === from ? { ...p, label: to, id: slugifyCategoryId(to) } : p));
+    if (!doc.pages.some((p) => p.label === to)) {
+      doc.pages.push({ id: slugifyCategoryId(to), label: to });
+    }
+    await saveBrowseCategoryPages(store, doc);
+
+    let updated = 0;
+    for (const t of getMusicIndex()) {
+      if (String(t.category || '').trim() !== from) continue;
+      await applyCategoryToTrack(String(t.path), to);
+      updated += 1;
+    }
+    const version = await notifyCatalogUpdated(store);
+    res.json({ success: true, version, updated });
+  });
+
+  app.delete('/api/admin/catalog/category', adminAuthenticate, async (req, res) => {
+    const label = String(req.body?.label || req.query?.label || '').trim();
+    if (!label) return res.status(400).json({ error: 'label_required' });
+    const reassign = String(req.body?.reassignTo || '???? ????').trim() || '???? ????';
+
+    const doc = await loadBrowseCategoryPages(store);
+    doc.pages = doc.pages.filter((p) => p.label !== label);
+    await saveBrowseCategoryPages(store, doc);
+
+    let updated = 0;
+    for (const t of getMusicIndex()) {
+      if (String(t.category || '').trim() !== label) continue;
+      await applyCategoryToTrack(String(t.path), reassign);
+      updated += 1;
+    }
+    const version = await notifyCatalogUpdated(store);
+    res.json({ success: true, version, updated });
+  });
+
+  app.post('/api/admin/catalog/batch-category', adminAuthenticate, async (req, res) => {
+    const category = String(req.body?.category || '').trim();
+    const paths = Array.isArray(req.body?.paths)
+      ? req.body.paths.map((p: unknown) => String(p).trim()).filter(Boolean)
+      : [];
+    if (!category) return res.status(400).json({ error: 'category_required' });
+    if (!paths.length) return res.status(400).json({ error: 'paths_required' });
+
+    const doc = await loadBrowseCategoryPages(store);
+    if (!doc.pages.some((p) => p.label === category)) {
+      doc.pages.push({ id: slugifyCategoryId(category), label: category });
+      await saveBrowseCategoryPages(store, doc);
+    }
+
+    for (const rel of paths) {
+      await applyCategoryToTrack(rel, category);
+    }
+    const version = await notifyCatalogUpdated(store);
+    scheduleMusicIndexSoon();
+    res.json({ success: true, version, count: paths.length });
+  });
+
+  app.post('/api/admin/catalog/batch-metadata', adminAuthenticate, async (req, res) => {
+    const paths = Array.isArray(req.body?.paths)
+      ? req.body.paths.map((p: unknown) => String(p).trim()).filter(Boolean)
+      : [];
+    if (!paths.length) return res.status(400).json({ error: 'paths_required' });
+
+    const patch: TrackMetadataOverride = {};
+    if (req.body?.title !== undefined && String(req.body.title).trim()) {
+      patch.title = String(req.body.title).trim();
+    }
+    if (req.body?.artist !== undefined && String(req.body.artist).trim()) {
+      patch.artist = String(req.body.artist).trim();
+    }
+    if (req.body?.album !== undefined && String(req.body.album).trim()) {
+      patch.album = String(req.body.album).trim();
+    }
+    if (req.body?.created_date !== undefined) {
+      const d = String(req.body.created_date || '').trim();
+      patch.created_date = d || null;
+    }
+    if (!Object.keys(patch).length) {
+      return res.status(400).json({ error: 'metadata_required' });
+    }
+
+    const overridesDoc = await loadMetadataOverrides(store);
+    for (const rel of paths) {
+      await setTrackOverride(store, rel, patch);
+      const key = rel.replace(/\\/g, '/').replace(/^\/+/, '');
+      overridesDoc.byPath[key] = { ...(overridesDoc.byPath[key] || {}), ...patch };
+
+      const cache = await loadMusicIndexCache();
+      const entry = cache.tracks[key];
+      if (entry?.track) {
+        entry.track = applyOverrideToTrack(entry.track, patch);
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+      }
+
+      const idx = getMusicIndex();
+      const i = idx.findIndex((t) => String(t.path) === key);
+      if (i >= 0) {
+        idx[i] = applyOverrideToTrack(idx[i], patch);
+        setMusicIndex(idx);
+        rebuildMusicIndexPathMap();
+      }
+    }
+
+    const version = await notifyCatalogUpdated(store);
+    scheduleMusicIndexSoon();
+    res.json({ success: true, version, count: paths.length });
+  });
+
+  async function verifiedStageKeys(): Promise<Set<string>> {
+    const keys = new Set<string>();
+    try {
+      const index = await loadArtistIndex(store);
+      for (const username of new Set(Object.values(index.byName))) {
+        if (!username) continue;
+        const row = await store.getUserRow(username);
+        const profile = (row?.profile || {}) as Record<string, unknown>;
+        if (!isVerifiedArtist(profile, username)) continue;
+        keys.add(normalizeCatalogArtistKey(publicStageName(profile, username)));
+      }
+    } catch {
+      /* ignore */
+    }
+    return keys;
+  }
+
+  function collectTrackPathsForArtistKeys(...keys: string[]): string[] {
+    const keySet = new Set(keys.map((k) => normalizeCatalogArtistKey(k)).filter(Boolean));
+    const paths: string[] = [];
+    for (const t of getMusicIndex()) {
+      const rel = String(t.path || '').trim();
+      if (!rel) continue;
+      const artist = String(t.artist || '').trim();
+      const artists = Array.isArray(t.artists) ? t.artists.map((a) => String(a || '').trim()) : [];
+      const hit =
+        (artist && keySet.has(normalizeCatalogArtistKey(artist))) ||
+        artists.some((a) => a && keySet.has(normalizeCatalogArtistKey(a)));
+      if (hit) paths.push(rel);
+    }
+    return paths;
+  }
+
+  async function applyArtistPatchToPaths(paths: string[], artistName: string) {
+    const patch: TrackMetadataOverride = {
+      artist: artistName,
+      artists: [artistName],
+    };
+    const overridesDoc = await loadMetadataOverrides(store);
+    for (const rel of paths) {
+      await setTrackOverride(store, rel, patch);
+      const key = rel.replace(/\\/g, '/').replace(/^\/+/, '');
+      overridesDoc.byPath[key] = { ...(overridesDoc.byPath[key] || {}), ...patch };
+
+      const cache = await loadMusicIndexCache();
+      const entry = cache.tracks[key];
+      if (entry?.track) {
+        entry.track = applyOverrideToTrack(entry.track, patch);
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+      }
+
+      const idx = getMusicIndex();
+      const i = idx.findIndex((t) => String(t.path) === key);
+      if (i >= 0) {
+        idx[i] = applyOverrideToTrack(idx[i], patch);
+        setMusicIndex(idx);
+        rebuildMusicIndexPathMap();
+      }
+    }
+  }
+
+  app.post('/api/admin/catalog-artists/rename', adminAuthenticate, async (req, res) => {
+    const from = String(req.body?.from || req.body?.name || '').trim();
+    const to = String(req.body?.to || req.body?.newName || '').trim();
+    if (!from || !to) return res.status(400).json({ error: 'names_required' });
+
+    const verified = await verifiedStageKeys();
+    const fromKey = normalizeCatalogArtistKey(from);
+    const toKey = normalizeCatalogArtistKey(to);
+    if (verified.has(fromKey) || verified.has(toKey)) {
+      return res.status(403).json({ error: 'verified_artist_locked' });
+    }
+
+    const mergeKeys = new Set<string>([fromKey, toKey]);
+    const catalogNames = new Set<string>();
+    for (const t of getMusicIndex()) {
+      const artist = String(t.artist || '').trim();
+      if (artist && mergeKeys.has(normalizeCatalogArtistKey(artist))) catalogNames.add(artist);
+      for (const a of Array.isArray(t.artists) ? t.artists : []) {
+        const s = String(a || '').trim();
+        if (s && mergeKeys.has(normalizeCatalogArtistKey(s))) catalogNames.add(s);
+      }
+    }
+
+    const paths = collectTrackPathsForArtistKeys(...catalogNames);
+    if (!paths.length) return res.status(404).json({ error: 'artist_not_found' });
+
+    await applyArtistPatchToPaths(paths, to);
+
+    const curation = await loadHomeExploreCuration(store);
+    const aliases = { ...(curation.catalogArtistAliases || {}) };
+    for (const [k, v] of Object.entries(aliases)) {
+      if (mergeKeys.has(k) || mergeKeys.has(normalizeCatalogArtistKey(String(v)))) {
+        delete aliases[k];
+      }
+    }
+    aliases[normalizeCatalogArtistKey(to)] = to;
+    await saveHomeExploreCuration(store, { ...curation, catalogArtistAliases: aliases });
+
+    const version = await notifyCatalogUpdated(store);
+    scheduleMusicIndexSoon();
+    res.json({
+      success: true,
+      version,
+      mergedNames: [...catalogNames],
+      trackCount: paths.length,
+      displayName: to,
+    });
+  });
+
+  app.post('/api/admin/catalog-artists/delete', adminAuthenticate, async (req, res) => {
+    const name = String(req.body?.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'name_required' });
+
+    const key = normalizeCatalogArtistKey(name);
+    const verified = await verifiedStageKeys();
+    if (verified.has(key)) {
+      return res.status(403).json({ error: 'verified_artist_locked' });
+    }
+
+    const paths = collectTrackPathsForArtistKeys(name);
+    if (!paths.length) return res.status(404).json({ error: 'artist_not_found' });
+
+    await applyArtistPatchToPaths(paths, '??????');
+
+    const curation = await loadHomeExploreCuration(store);
+    const aliases = { ...(curation.catalogArtistAliases || {}) };
+    delete aliases[key];
+    for (const [k, v] of Object.entries(aliases)) {
+      if (normalizeCatalogArtistKey(String(v)) === key) delete aliases[k];
+    }
+    await saveHomeExploreCuration(store, { ...curation, catalogArtistAliases: aliases });
+
+    const version = await notifyCatalogUpdated(store);
+    scheduleMusicIndexSoon();
+    res.json({ success: true, version, trackCount: paths.length });
+  });
+
+  /** Remove artist-index entries whose names no longer appear in any catalog track. */
+  app.post('/api/admin/catalog/cleanup-artists', adminAuthenticate, async (req, res) => {
+    try {
+      const tracks = getMusicIndex();
+      const removed = await cleanupEmptyArtistsFromIndex(store, tracks);
+      res.json({ success: true, removed });
+    } catch (err) {
+      console.error('[catalog] cleanup-artists failed', err);
+      res.status(500).json({ error: 'cleanup_failed' });
+    }
+  });
+
+  app.delete('/api/admin/catalog/track', adminAuthenticate, async (req, res) => {
+    const rel = String(req.body?.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!rel) return res.status(400).json({ error: 'path_required' });
+    const fullPath = safeStoragePath(storageDir, rel);
+    if (!fullPath) return res.status(400).json({ error: 'invalid_path' });
+    if (!fs.existsSync(fullPath)) return res.status(404).json({ error: 'not_found' });
+    try {
+      fs.unlinkSync(fullPath);
+      await removeTrackOverride(store, rel);
+      const cache = await loadMusicIndexCache();
+      delete cache.tracks[rel];
+      saveMusicIndexCache(cache);
+      const idx = getMusicIndex();
+      setMusicIndex(idx.filter((t) => String(t.path) !== rel));
+      rebuildMusicIndexPathMap();
+      const version = await notifyCatalogUpdated(store);
+      res.json({ success: true, version });
+    } catch (err) {
+      console.error('[catalog] delete track failed', err);
+      res.status(500).json({ error: 'delete_failed' });
+    }
+  });
+}
+
+export async function applyAllOverridesToMusicIndex(
+  store: MontiboxDataStore,
+  tracks: Record<string, unknown>[],
+): Promise<Record<string, unknown>[]> {
+  const doc = await loadMetadataOverrides(store);
+  return mergeOverridesOnIndex(tracks, doc.byPath);
+}

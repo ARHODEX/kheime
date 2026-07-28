@@ -1,0 +1,1429 @@
+import fs from 'fs';
+import path from 'path';
+import multer from 'multer';
+import bcrypt from 'bcryptjs';
+import rateLimit from 'express-rate-limit';
+import sharp from 'sharp';
+import type { Express, Request, Response } from 'express';
+import { parseFile } from 'music-metadata';
+import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import {
+  createManagerAuthenticate,
+  getManagedArtist,
+  requireManagerPermission,
+  type ManagerProfile,
+} from '../utils/managerAuth';
+import { sendApiError } from '../utils/http';
+import {
+  loadNamayehCatalog,
+  saveNamayehCatalog,
+  getArtistProfile,
+  type NamayehItem,
+} from '../services/namayehStore';
+import {
+  setTrackOverride,
+  removeTrackOverride,
+  loadMetadataOverrides,
+  bumpCatalogVersion,
+} from '../services/musicMetadataOverrides';
+import { loadCatalogGenreRegistry, saveCatalogGenreRegistry } from '../services/catalogGenreRegistry';
+import { upsertArtistIndexEntry } from '../services/artistIndex';
+import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
+import { meili, LYRICS_INDEX } from '../services/meiliClient';
+import { invalidateCatalogArtistsCache } from './musicRoutes';
+import { followerCountFromDoc, loadArtistFollows } from '../services/artistFollows';
+import { getNamayehViewCounts } from '../services/namayehEngagement';
+import { getNamayehLikeCounts } from '../services/namayehLikes';
+
+// ── Analytics cache (keyed by "username:range") ───────────────
+const analyticsCache = new Map<string, { data: unknown; ts: number }>();
+const ANALYTICS_CACHE_TTL = 5 * 60 * 1000;
+
+export function invalidateManagerAnalyticsCache(artistUsername: string): void {
+  for (const key of [...analyticsCache.keys()]) {
+    if (key.startsWith(`${artistUsername}:`)) analyticsCache.delete(key);
+  }
+}
+
+const MANAGER_MUSIC_MAX_BYTES = 100 * 1024 * 1024;
+const MANAGER_PHOTO_MAX_BYTES = 5 * 1024 * 1024;
+const MANAGER_BANNER_MAX_BYTES = 10 * 1024 * 1024;
+const MANAGER_NAMAYEH_MAX_BYTES = 200 * 1024 * 1024;
+
+const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.ogg', '.wav', '.flac', '.aac', '.wma']);
+const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v']);
+
+function safePath(root: string, rel: string): string | null {
+  const full = path.resolve(path.join(root, rel));
+  const base = path.resolve(root);
+  return full.startsWith(base) ? full : null;
+}
+
+function artistStorageDir(storageDir: string, artistUsername: string): string {
+  return path.join(storageDir, 'Artists', artistUsername);
+}
+
+function sanitizeName(raw: string): string {
+  return raw
+    .replace(/[/\\:*?"<>|]/g, '_')
+    .replace(/\.{2,}/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
+export type ManagerRouteDeps = {
+  store: MontiboxDataStore;
+  storageDir: string;
+  getMusicIndex: () => Record<string, unknown>[];
+  scheduleMusicIndexSoon: () => void;
+  loadLyricsDoc?: () => Promise<{ entries: Record<string, unknown> }>;
+  invalidateLyricsDocCache?: () => void;
+};
+
+export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): void {
+  const { store, storageDir, getMusicIndex, scheduleMusicIndexSoon, loadLyricsDoc, invalidateLyricsDocCache } = deps;
+  const managerAuthenticate = createManagerAuthenticate(store);
+
+  const tempDir = path.join(storageDir, '..', 'uploads', 'manager-temp');
+  fs.mkdirSync(tempDir, { recursive: true });
+
+  const musicUpload = multer({
+    dest: tempDir,
+    limits: { fileSize: MANAGER_MUSIC_MAX_BYTES },
+    fileFilter: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase();
+      if (!AUDIO_EXTS.has(ext)) { cb(new Error('invalid_audio')); return; }
+      cb(null, true);
+    },
+  });
+
+  const photoUpload = multer({
+    dest: tempDir,
+    limits: { fileSize: MANAGER_PHOTO_MAX_BYTES },
+    fileFilter: (_req, file, cb) => {
+      if (!file.mimetype?.startsWith('image/')) { cb(new Error('invalid_image')); return; }
+      cb(null, true);
+    },
+  });
+
+  const bannerUpload = multer({
+    dest: tempDir,
+    limits: { fileSize: MANAGER_BANNER_MAX_BYTES },
+    fileFilter: (_req, file, cb) => {
+      if (!file.mimetype?.startsWith('image/')) { cb(new Error('invalid_image')); return; }
+      cb(null, true);
+    },
+  });
+
+  const namayehUpload = multer({
+    dest: tempDir,
+    limits: { fileSize: MANAGER_NAMAYEH_MAX_BYTES },
+    fileFilter: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase();
+      if (!VIDEO_EXTS.has(ext) && !file.mimetype?.startsWith('video/')) {
+        cb(new Error('invalid_video')); return;
+      }
+      cb(null, true);
+    },
+  });
+
+  const coverUpload = multer({
+    dest: tempDir,
+    limits: { fileSize: MANAGER_PHOTO_MAX_BYTES },
+    fileFilter: (_req, file, cb) => {
+      if (!file.mimetype?.startsWith('image/')) { cb(new Error('invalid_image')); return; }
+      cb(null, true);
+    },
+  });
+
+  const loginLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: { code: 'rate_limited', message: 'تعداد تلاش بیش از حد مجاز — یک دقیقه صبر کنید.' } },
+  });
+
+  const logAction = (
+    managerUsername: string,
+    artistUsername: string,
+    action: string,
+    details?: Record<string, unknown>,
+  ) => {
+    void store.appendActivity({
+      type: 'manager_action',
+      action,
+      managerUsername,
+      artistUsername,
+      timestamp: Date.now(),
+      ...details,
+    });
+  };
+
+  // ──────────────────────────────────────────────────────────
+  // AUTH
+  // ──────────────────────────────────────────────────────────
+
+  app.post('/api/manager/auth/login', loginLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const { username, password } = req.body || {};
+    if (!username || !password) {
+      return sendApiError(res, 400, 'bad_request', 'نام کاربری و رمز عبور الزامی است.');
+    }
+    const row = await store.getUserRow(String(username).trim().toLowerCase());
+    if (!row) return sendApiError(res, 401, 'unauthorized', 'نام کاربری یا رمز عبور اشتباه است.');
+
+    const mp = (row.profile as Record<string, unknown>).managerProfile as ManagerProfile | undefined;
+    if (!mp?.passwordHash || !mp.artistUsername) {
+      return sendApiError(res, 401, 'unauthorized', 'نام کاربری یا رمز عبور اشتباه است.');
+    }
+
+    const match = await bcrypt.compare(String(password), mp.passwordHash);
+    if (!match) {
+      return sendApiError(res, 401, 'unauthorized', 'نام کاربری یا رمز عبور اشتباه است.');
+    }
+
+    req.session.managerUsername = String(username).trim().toLowerCase();
+    req.session.artistUsername = mp.artistUsername;
+    req.session.managerDisplayName = String((row.profile as Record<string, unknown>).displayName || username);
+    req.session.managerPermissions = mp.permissions;
+
+    logAction(req.session.managerUsername, mp.artistUsername, 'login');
+
+    res.json({
+      success: true,
+      artistUsername: mp.artistUsername,
+      displayName: req.session.managerDisplayName,
+      permissions: mp.permissions,
+    });
+  });
+
+  app.post('/api/manager/auth/logout', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const mgr = req.session?.managerUsername;
+    const art = req.session?.artistUsername;
+    req.session.destroy(() => {
+      res.clearCookie('khime_manager_sid');
+      if (mgr && art) logAction(mgr, art, 'logout');
+      res.json({ success: true });
+    });
+  });
+
+  app.get('/api/manager/auth/me', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!req.session?.managerUsername) {
+      return res.json({ loggedIn: false });
+    }
+    res.json({
+      loggedIn: true,
+      managerUsername: req.session.managerUsername,
+      artistUsername: req.session.artistUsername,
+      displayName: req.session.managerDisplayName,
+      permissions: req.session.managerPermissions,
+    });
+  });
+
+  // ──────────────────────────────────────────────────────────
+  // PROFILE
+  // ──────────────────────────────────────────────────────────
+
+  app.get('/api/manager/profile', managerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const row = await store.getUserRow(artistUsername);
+    if (!row) return sendApiError(res, 404, 'not_found', 'آرتیست یافت نشد.');
+    const profile = row.profile as Record<string, unknown>;
+    const ap = getArtistProfile(profile);
+    res.json({
+      username: artistUsername,
+      displayName: profile.displayName,
+      stageName: ap.stageName,
+      headline: ap.headline,
+      bio: ap.bio,
+      bannerUrl: ap.bannerUrl,
+      profilePic: profile.profilePic,
+    });
+  });
+
+  app.put('/api/manager/profile', managerAuthenticate, requireManagerPermission('editProfile'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const row = await store.getUserRow(artistUsername);
+    if (!row) return sendApiError(res, 404, 'not_found', 'آرتیست یافت نشد.');
+    const profile = row.profile as Record<string, unknown>;
+    const ap = getArtistProfile(profile);
+    const { displayName, bio, headline, stageName } = req.body || {};
+    if (typeof displayName === 'string') profile.displayName = displayName.slice(0, 60);
+    profile.artistProfile = {
+      ...ap,
+      ...(typeof bio === 'string' ? { bio: bio.slice(0, 1000) } : {}),
+      ...(typeof headline === 'string' ? { headline: headline.slice(0, 120) } : {}),
+      ...(typeof stageName === 'string' ? { stageName: stageName.slice(0, 60) } : {}),
+    };
+    row.profile = profile;
+    await store.saveUserRow(row);
+    await upsertArtistIndexEntry(store, artistUsername, profile);
+    logAction(req.session.managerUsername!, artistUsername, 'edit_profile');
+    res.json({ success: true });
+  });
+
+  // Public endpoint — serves artist profile photos stored under ArtistBanners/{slug}/
+  app.get('/api/artist-photo/:slug/:file', (req, res) => {
+    const slug = path.basename(String(req.params.slug || ''));
+    const file = path.basename(String(req.params.file || ''));
+    if (!slug || !file) return res.status(400).end();
+    const filePath = path.join(storageDir, 'ArtistBanners', slug, file);
+    if (!fs.existsSync(filePath)) return res.status(404).end();
+    // Mutable (re-uploaded to the same path) — revalidate so a new photo shows at once.
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    res.type('image/webp');
+    res.sendFile(filePath);
+  });
+
+  app.post('/api/manager/profile/photo', managerAuthenticate, requireManagerPermission('editProfile'), photoUpload.single('photo'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const file = req.file;
+    if (!file) return sendApiError(res, 400, 'bad_request', 'فایل تصویر ارسال نشد.');
+    const artistUsername = getManagedArtist(req);
+    const artistSlug = artistUsername.replace(/\s+/g, '_');
+    console.log('[manager/photo] artist:', artistUsername, '| slug:', artistSlug);
+    try {
+      // Full-res profile image: the app renders this as the large profile header, so keep it
+      // crisp on high-DPI phones. The old 400px (and worse, the 80px thumb below was what
+      // actually got served) looked badly blurred once shown full-width.
+      const webpBuf = await sharp(file.path).resize(720, 720, { fit: 'cover' }).webp({ quality: 90 }).toBuffer();
+      const thumbBuf = await sharp(file.path).resize(160, 160, { fit: 'cover' }).webp({ quality: 82 }).toBuffer();
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+
+      const artistPhotoDir = path.join(storageDir, 'ArtistBanners', artistSlug);
+      await fs.promises.mkdir(artistPhotoDir, { recursive: true });
+      await fs.promises.writeFile(path.join(artistPhotoDir, 'profile.webp'), webpBuf);
+      await fs.promises.writeFile(path.join(artistPhotoDir, 'profile_thumb.webp'), thumbBuf);
+      console.log('[manager/photo] saved to', artistPhotoDir);
+
+      const ts = Date.now();
+      // Serve the FULL-resolution profile.webp (not the 80px thumb) — the app uses this URL for
+      // the large profile header, so pointing it at the thumb was the source of the blur.
+      const photoUrl = `/api/artist-photo/${encodeURIComponent(artistSlug)}/profile.webp`;
+      const profilePicUrl = `${photoUrl}?t=${ts}`;
+
+      // Best-effort: update artist UserRow profilePic if the row exists
+      const artistRow = await store.getUserRow(artistUsername).catch(() => null);
+      if (artistRow) {
+        artistRow.profile = { ...artistRow.profile, profilePic: photoUrl };
+        await store.saveUserRow(artistRow).catch((e: unknown) => console.error('[manager/photo] saveUserRow failed:', e));
+        console.log('[manager/photo] UserRow updated');
+      } else {
+        console.log('[manager/photo] no UserRow for artist (catalog-only), skipping UserRow update');
+      }
+
+      // Update catalog_artist_covers so the browse list reflects the new photo
+      const coverKey = String(artistUsername).trim().toLowerCase().replace(/\s+/g, ' ');
+      const covers = (await store.loadAppDocument<Record<string, string>>('catalog_artist_covers')) ?? {};
+      covers[coverKey] = photoUrl;
+      await store.saveAppDocument('catalog_artist_covers', covers);
+
+      const indexProfile = (artistRow?.profile as Record<string, unknown>) ?? { username: artistUsername, displayName: artistUsername, isArtist: true, role: 'artist' };
+      await upsertArtistIndexEntry(store, artistUsername, { ...indexProfile, profilePic: photoUrl });
+      invalidateCatalogArtistsCache();
+      logAction(req.session.managerUsername!, artistUsername, 'upload_profile_photo');
+      res.json({ success: true, profilePic: profilePicUrl });
+    } catch (err) {
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+      console.error('[manager/photo]', err);
+      sendApiError(res, 500, 'internal', 'خطا در پردازش تصویر.');
+    }
+  });
+
+  app.post('/api/manager/banner', managerAuthenticate, requireManagerPermission('editBanner'), bannerUpload.single('banner'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const file = req.file;
+    if (!file) return sendApiError(res, 400, 'bad_request', 'فایل بنر ارسال نشد.');
+    const artistUsername = getManagedArtist(req);
+    try {
+      const row = await store.getUserRow(artistUsername);
+      if (!row) { fs.existsSync(file.path) && fs.unlinkSync(file.path); return sendApiError(res, 404, 'not_found', 'آرتیست یافت نشد.'); }
+
+      const bannerDir = path.join(storageDir, 'ArtistBanners');
+      fs.mkdirSync(bannerDir, { recursive: true });
+      const bannerPath = path.join(bannerDir, `${artistUsername}.webp`);
+      await sharp(file.path).resize(1800, 600, { fit: 'cover' }).webp({ quality: 88 }).toFile(bannerPath);
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+
+      const ap = getArtistProfile(row.profile as Record<string, unknown>);
+      // Use the correct serving endpoint /api/artist/banner/:username (not /api/artist-banner/)
+      const bannerUrl = `/api/artist/banner/${encodeURIComponent(artistUsername)}`;
+      row.profile = { ...row.profile, artistProfile: { ...ap, bannerUrl } };
+      await store.saveUserRow(row);
+      await upsertArtistIndexEntry(store, artistUsername, row.profile as Record<string, unknown>);
+      invalidateCatalogArtistsCache();
+      logAction(req.session.managerUsername!, artistUsername, 'upload_banner');
+      res.json({ success: true, bannerUrl: `${bannerUrl}?v=${Date.now()}` });
+    } catch (err) {
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+      console.error('[manager/banner]', err);
+      sendApiError(res, 500, 'internal', 'خطا در پردازش بنر.');
+    }
+  });
+
+  // ──────────────────────────────────────────────────────────
+  // MUSIC
+  // ──────────────────────────────────────────────────────────
+
+  app.get('/api/manager/music', managerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const prefix = `Artists/${artistUsername}/`.replace(/\\/g, '/');
+
+    // Also match catalog tracks by display name (pre-manager-assignment tracks)
+    const row = await store.getUserRow(artistUsername);
+    const displayName = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize) || 20));
+
+    const all = getMusicIndex().filter((t) => {
+      const p = String(t.path || '').replace(/\\/g, '/');
+      if (p.startsWith(prefix)) return true;
+      const artist = String(t.artist || '').trim().toLowerCase();
+      return artist === displayName || artist === artistUsername.toLowerCase();
+    });
+    const total = all.length;
+    const start = (page - 1) * pageSize;
+    const slice = all.slice(start, start + pageSize);
+
+    // Enrich with hasLyrics flag
+    let lyricsEntries: Record<string, unknown> = {};
+    try {
+      const lyricsDoc = await store.loadAppDocument<{ entries: Record<string, unknown> }>('lyrics');
+      if (lyricsDoc?.entries) lyricsEntries = lyricsDoc.entries;
+    } catch { /* ignore */ }
+    const tracks = slice.map((t) => {
+      const p = String(t.path || '').replace(/\\/g, '/');
+      const entry = lyricsEntries[p];
+      const hasLyrics = !!(entry && typeof (entry as Record<string, unknown>).text === 'string' && ((entry as Record<string, unknown>).text as string).trim().length > 0);
+      return { ...t, hasLyrics };
+    });
+
+    res.json({ tracks, total, page, pageSize, totalPages: Math.ceil(total / pageSize) });
+  });
+
+  app.post('/api/manager/music/upload', managerAuthenticate, requireManagerPermission('uploadMusic'), musicUpload.single('file'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const file = req.file;
+    if (!file) return sendApiError(res, 400, 'bad_request', 'فایل صوتی ارسال نشد.');
+    const artistUsername = getManagedArtist(req);
+
+    try {
+      const ext = path.extname(file.originalname).toLowerCase();
+      if (!AUDIO_EXTS.has(ext)) {
+        fs.existsSync(file.path) && fs.unlinkSync(file.path);
+        return sendApiError(res, 400, 'bad_request', 'فرمت فایل پشتیبانی نمی‌شود.');
+      }
+
+      const { title, album, category, genre } = req.body || {};
+      const destDir = album
+        ? safePath(storageDir, `Artists/${artistUsername}/${sanitizeName(String(album))}`)
+        : safePath(storageDir, `Artists/${artistUsername}`);
+
+      if (!destDir) {
+        fs.existsSync(file.path) && fs.unlinkSync(file.path);
+        return sendApiError(res, 400, 'bad_request', 'مسیر نامعتبر.');
+      }
+      fs.mkdirSync(destDir, { recursive: true });
+
+      const baseName = sanitizeName(path.basename(file.originalname, ext)) || 'track';
+      const stamp = Date.now().toString(36);
+      const finalName = `${stamp}_${baseName}${ext}`;
+      const finalPath = path.join(destDir, finalName);
+
+      try { fs.renameSync(file.path, finalPath); } catch {
+        fs.copyFileSync(file.path, finalPath);
+        fs.unlinkSync(file.path);
+      }
+
+      // Use the manager's display name as the canonical artist name, ignoring file metadata.
+      const artistRow = await store.getUserRow(artistUsername).catch(() => null);
+      const artistDisplayName = String(
+        (artistRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername,
+      );
+
+      let parsedTitle = baseName;
+      let parsedAlbum = album || '';
+      let duration = 0;
+      let hasCover = false;
+      try {
+        const m = await parseFile(finalPath);
+        parsedTitle = m.common.title || baseName;
+        parsedAlbum = m.common.album || album || '';
+        duration = m.format.duration || 0;
+        hasCover = !!m.common.picture?.[0];
+      } catch { /* keep defaults */ }
+
+      const relPath = path.relative(storageDir, finalPath).replace(/\\/g, '/');
+
+      // Always write artist override so differing file metadata never creates a second identity.
+      const styleName = String(genre || category || '').trim().slice(0, 60);
+      // Register a brand-new style in the shared registry so it shows up everywhere.
+      if (styleName) {
+        try {
+          const registry = await loadCatalogGenreRegistry(store);
+          if (!registry.includes(styleName)) await saveCatalogGenreRegistry(store, [...registry, styleName]);
+        } catch { /* non-critical */ }
+      }
+      // The panel is the single source of truth for album and style — we keep only the
+      // cover and (optionally) the title from the file's own metadata. So album/genre are
+      // ALWAYS written from what was entered here: a value when provided, or an explicit
+      // empty (''/[]) to clear whatever the file had embedded. Otherwise a file's own
+      // album/genre would leak onto Khime alongside the manager's choice.
+      await setTrackOverride(store, relPath, {
+        artist: artistDisplayName,
+        ...(title ? { title: String(title).slice(0, 200) } : {}),
+        album: album ? String(album).slice(0, 200) : '',
+        category: styleName ? styleName.slice(0, 100) : '',
+        genres: styleName ? [styleName] : [],
+      });
+
+      scheduleMusicIndexSoon();
+      void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
+      invalidateManagerAnalyticsCache(artistUsername);
+      logAction(req.session.managerUsername!, artistUsername, 'upload_music', { file: finalName });
+
+      res.json({
+        success: true,
+        path: relPath,
+        title: (title ? String(title) : parsedTitle),
+        artist: artistDisplayName,
+        album: album ? String(album) : '', // panel is source of truth; file album is ignored
+        duration,
+        hasCover,
+      });
+    } catch (err) {
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+      console.error('[manager/music/upload]', err);
+      sendApiError(res, 500, 'internal', 'خطا در آپلود فایل.');
+    }
+  });
+
+  app.put('/api/manager/music/:encodedPath', managerAuthenticate, requireManagerPermission('uploadMusic'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const relPath = decodeURIComponent(req.params.encodedPath).replace(/\\/g, '/').replace(/^\/+/, '');
+    const prefix = `Artists/${artistUsername}/`;
+    // Allow both manager-uploaded tracks (under Artists/) and pre-existing catalog
+    // tracks that belong to this artist by name — otherwise album/title edits on
+    // catalog tracks silently fail (the client doesn't surface the 403).
+    {
+      const isOwned = relPath.startsWith(prefix);
+      const row = isOwned ? null : await store.getUserRow(artistUsername);
+      const displayNameLower = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+      const isCatalog = !isOwned && getMusicIndex().some((t) => {
+        if (String(t.path || '').replace(/\\/g, '/') !== relPath) return false;
+        const a = String(t.artist || '').trim().toLowerCase();
+        return a === displayNameLower || a === artistUsername.toLowerCase();
+      });
+      if (!isOwned && !isCatalog) return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
+    }
+
+    const { title, album, category, year, created_date } = req.body || {};
+    const patch: Record<string, unknown> = {};
+    if (typeof title === 'string') patch.title = title.slice(0, 200);
+    if (typeof album === 'string') patch.album = album.slice(0, 200);
+    if (typeof category === 'string') {
+      patch.category = category.slice(0, 100);
+      // The app and admin read the track's style from `genres`, so keep it in sync with the
+      // category here (mirrors the upload handler). Otherwise editing the style on a manager
+      // track left the displayed genre stale/empty until it was re-set in the admin panel.
+      const style = category.trim();
+      patch.genres = style ? [style.slice(0, 60)] : [];
+    }
+    if (year !== undefined) patch.year = year ? Number(year) : null;
+    if (typeof created_date === 'string') patch.created_date = created_date;
+
+    if (Object.keys(patch).length === 0) return sendApiError(res, 400, 'bad_request', 'هیچ فیلدی برای بروزرسانی ارسال نشد.');
+    await setTrackOverride(store, relPath, patch as Parameters<typeof setTrackOverride>[2]);
+    scheduleMusicIndexSoon();
+    void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
+    logAction(req.session.managerUsername!, artistUsername, 'edit_track', { relPath });
+    res.json({ success: true });
+  });
+
+  app.delete('/api/manager/music/:encodedPath', managerAuthenticate, requireManagerPermission('uploadMusic'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const relPath = decodeURIComponent(req.params.encodedPath).replace(/\\/g, '/').replace(/^\/+/, '');
+    const prefix = `Artists/${artistUsername}/`;
+    {
+      const isOwned = relPath.startsWith(prefix);
+      const row = isOwned ? null : await store.getUserRow(artistUsername);
+      const displayNameLower = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+      const isCatalog = !isOwned && getMusicIndex().some((t) => {
+        if (String(t.path || '').replace(/\\/g, '/') !== relPath) return false;
+        const a = String(t.artist || '').trim().toLowerCase();
+        return a === displayNameLower || a === artistUsername.toLowerCase();
+      });
+      if (!isOwned && !isCatalog) return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
+    }
+
+    const fullPath = safePath(storageDir, relPath);
+    if (!fullPath) return sendApiError(res, 400, 'bad_request', 'مسیر نامعتبر.');
+    if (!fs.existsSync(fullPath)) return sendApiError(res, 404, 'not_found', 'فایل یافت نشد.');
+
+    fs.unlinkSync(fullPath);
+    await removeTrackOverride(store, relPath);
+    scheduleMusicIndexSoon();
+    void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
+    invalidateManagerAnalyticsCache(artistUsername);
+    logAction(req.session.managerUsername!, artistUsername, 'delete_track', { relPath });
+    res.json({ success: true });
+  });
+
+  app.post('/api/manager/music/:encodedPath/cover', managerAuthenticate, requireManagerPermission('uploadMusic'), coverUpload.single('cover'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const file = req.file;
+    if (!file) return sendApiError(res, 400, 'bad_request', 'فایل کاور ارسال نشد.');
+    const artistUsername = getManagedArtist(req);
+    const relPath = decodeURIComponent(req.params.encodedPath).replace(/\\/g, '/').replace(/^\/+/, '');
+    const prefix = `Artists/${artistUsername}/`;
+    // Also allow catalog tracks (not under Artists/ prefix) if they belong to this artist
+    const artistRow = await store.getUserRow(artistUsername);
+    const displayNameLower = String((artistRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+    const isOwnedTrack = relPath.startsWith(prefix);
+    const isCatalogTrack = !isOwnedTrack && getMusicIndex().some((t) => {
+      if (String(t.path || '').replace(/\\/g, '/') !== relPath) return false;
+      const a = String(t.artist || '').trim().toLowerCase();
+      return a === displayNameLower || a === artistUsername.toLowerCase();
+    });
+    if (!isOwnedTrack && !isCatalogTrack) {
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+      return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
+    }
+
+    try {
+      const coversDir = path.join(storageDir, '.covers');
+      fs.mkdirSync(coversDir, { recursive: true });
+      const coverKey = relPath.replace(/\//g, '_').replace(/\.[^.]+$/, '') + '.webp';
+      const coverPath = path.join(coversDir, coverKey);
+      await sharp(file.path).resize(500, 500, { fit: 'cover' }).webp({ quality: 90 }).toFile(coverPath);
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+      logAction(req.session.managerUsername!, artistUsername, 'upload_cover', { relPath });
+      res.json({ success: true });
+    } catch (err) {
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+      console.error('[manager/music/cover]', err);
+      sendApiError(res, 500, 'internal', 'خطا در پردازش کاور.');
+    }
+  });
+
+  app.post('/api/manager/music/:encodedPath/lyrics', managerAuthenticate, requireManagerPermission('editLyrics'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const relPath = decodeURIComponent(req.params.encodedPath).replace(/\\/g, '/').replace(/^\/+/, '');
+    const prefix = `Artists/${artistUsername}/`;
+    // Also allow catalog tracks (not under Artists/ prefix) for pre-existing tracks
+    const ownedByManager = relPath.startsWith(prefix);
+    const row = ownedByManager ? null : await store.getUserRow(artistUsername);
+    const displayName = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+    const trackInIndex = getMusicIndex().find((t) => {
+      const p = String(t.path || '').replace(/\\/g, '/');
+      if (p === relPath) return true;
+      const a = String(t.artist || '').trim().toLowerCase();
+      return p === relPath && (a === displayName || a === artistUsername.toLowerCase());
+    });
+    if (!ownedByManager && !trackInIndex) {
+      return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
+    }
+
+    const { lyrics } = req.body || {};
+    if (typeof lyrics !== 'string') return sendApiError(res, 400, 'bad_request', 'متن شعر ارسال نشد.');
+
+    // Save to main lyrics doc (the one the player reads)
+    let doc: { entries: Record<string, unknown> } = { entries: {} };
+    if (loadLyricsDoc) {
+      try { doc = await loadLyricsDoc(); } catch { /* use empty */ }
+    } else {
+      const raw = await store.loadAppDocument<{ entries: Record<string, unknown> }>('lyrics');
+      if (raw?.entries) doc = raw;
+    }
+    (doc.entries as Record<string, unknown>)[relPath] = {
+      text: lyrics,
+      kind: 'plain',
+      source: 'manager',
+      updatedBy: artistUsername,
+      updatedAt: Date.now(),
+    };
+    await store.saveAppDocument('lyrics', doc);
+    if (invalidateLyricsDocCache) invalidateLyricsDocCache();
+
+    // Sync to Meilisearch (await per spec)
+    try {
+      const track = trackInIndex ?? getMusicIndex().find((t) => String(t.path || '').replace(/\\/g, '/') === relPath);
+      const meiliId = Buffer.from(relPath).toString('base64').replace(/[^a-zA-Z0-9]/g, '');
+      await meili.index(LYRICS_INDEX).addDocuments([{
+        id: meiliId,
+        path: relPath,
+        title: String(track?.title || track?.name || ''),
+        artist: String(track?.artist || artistUsername),
+        lyrics,
+        coverUrl: (track?.hasCover && track?.path) ? `/api/cover?file=${encodeURIComponent(String(track.path))}` : '',
+      }]);
+    } catch (e) {
+      console.error('[manager/lyrics/meili]', e);
+    }
+
+    invalidateManagerAnalyticsCache(artistUsername);
+    logAction(req.session.managerUsername!, artistUsername, 'edit_lyrics', { relPath });
+    res.json({ success: true, message: 'لیریکس ذخیره و ایندکس شد' });
+  });
+
+  // ──────────────────────────────────────────────────────────
+  // GENRES / STYLES (shared registry with the admin catalog)
+  // ──────────────────────────────────────────────────────────
+
+  app.get('/api/manager/genres', managerAuthenticate, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const genres = await loadCatalogGenreRegistry(store);
+    res.json({ genres: genres.sort((a, b) => a.localeCompare(b, 'fa')) });
+  });
+
+  app.post('/api/manager/genres', managerAuthenticate, requireManagerPermission('uploadMusic'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const name = String(req.body?.name || '').trim().slice(0, 60);
+    if (!name) return sendApiError(res, 400, 'bad_request', 'نام سبک الزامی است.');
+    const registry = await loadCatalogGenreRegistry(store);
+    if (!registry.includes(name)) await saveCatalogGenreRegistry(store, [...registry, name]);
+    res.json({ success: true, name });
+  });
+
+  // ──────────────────────────────────────────────────────────
+  // ALBUMS
+  // ──────────────────────────────────────────────────────────
+
+  app.get('/api/manager/albums', managerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const artistDir = artistStorageDir(storageDir, artistUsername);
+
+    // Load DB metadata for all albums of this artist
+    const metaDocId = `manager_album_meta_${artistUsername}`;
+    const metaDoc = await store.loadAppDocument<Record<string, { coverUrl?: string; createdAt?: number }>>(metaDocId);
+    const meta = metaDoc ?? {};
+
+    // Albums from filesystem (manager-created)
+    const fsAlbumMap = new Map<string, { trackCount: number; source: 'db' }>();
+    if (fs.existsSync(artistDir)) {
+      for (const e of fs.readdirSync(artistDir, { withFileTypes: true })) {
+        if (!e.isDirectory()) continue;
+        const albumPath = path.join(artistDir, e.name);
+        const files = fs.readdirSync(albumPath).filter((f) => AUDIO_EXTS.has(path.extname(f).toLowerCase()));
+        fsAlbumMap.set(e.name, { trackCount: files.length, source: 'db' });
+      }
+    }
+
+    // Albums from music index metadata (pre-existing tracks)
+    const artistUsernameLower = artistUsername.toLowerCase();
+    const row = await store.getUserRow(artistUsername);
+    const displayNameLower = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+    const metaAlbumMap = new Map<string, number>();
+    for (const t of getMusicIndex()) {
+      const artist = String(t.artist || '').trim().toLowerCase();
+      if (artist !== artistUsernameLower && artist !== displayNameLower) continue;
+      const album = String(t.album || '').trim();
+      if (!album) continue;
+      if (fsAlbumMap.has(album)) continue; // already counted in fs albums
+      metaAlbumMap.set(album, (metaAlbumMap.get(album) ?? 0) + 1);
+    }
+
+    const albums = [
+      ...Array.from(fsAlbumMap.entries()).map(([name, data]) => ({
+        name,
+        trackCount: data.trackCount,
+        source: 'db' as const,
+        coverUrl: meta[name]?.coverUrl ?? null,
+        createdAt: meta[name]?.createdAt ?? null,
+      })),
+      ...Array.from(metaAlbumMap.entries()).map(([name, count]) => ({
+        name,
+        trackCount: count,
+        source: 'metadata' as const,
+        coverUrl: meta[name]?.coverUrl ?? null,
+        createdAt: meta[name]?.createdAt ?? null,
+      })),
+    ];
+
+    res.json({ albums });
+  });
+
+  app.post('/api/manager/albums/:name/cover', managerAuthenticate, requireManagerPermission('manageAlbums'), coverUpload.single('cover'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const file = req.file;
+    if (!file) return sendApiError(res, 400, 'bad_request', 'فایل کاور ارسال نشد.');
+    const artistUsername = getManagedArtist(req);
+    const albumName = sanitizeName(decodeURIComponent(req.params.name));
+    try {
+      const coversDir = path.join(storageDir, '.album-covers', artistUsername);
+      fs.mkdirSync(coversDir, { recursive: true });
+      const coverFile = `${albumName}.webp`;
+      const coverPath = path.join(coversDir, coverFile);
+      await sharp(file.path).resize(400, 400, { fit: 'cover' }).webp({ quality: 90 }).toFile(coverPath);
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+
+      const coverUrl = `/api/manager/album-cover/${encodeURIComponent(artistUsername)}/${encodeURIComponent(albumName)}`;
+      const metaDocId = `manager_album_meta_${artistUsername}`;
+      const metaDoc = await store.loadAppDocument<Record<string, { coverUrl?: string; createdAt?: number }>>(metaDocId);
+      const meta = metaDoc ?? {};
+      meta[albumName] = { ...meta[albumName], coverUrl, createdAt: meta[albumName]?.createdAt ?? Date.now() };
+      await store.saveAppDocument(metaDocId, meta);
+
+      logAction(req.session.managerUsername!, artistUsername, 'upload_album_cover', { albumName });
+      res.json({ success: true, coverUrl });
+    } catch (err) {
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+      console.error('[manager/albums/cover]', err);
+      sendApiError(res, 500, 'internal', 'خطا در پردازش کاور.');
+    }
+  });
+
+  app.get('/api/manager/album-cover/:artistUsername/:albumName', async (req, res) => {
+    const artistUsername = String(req.params.artistUsername || '').replace(/\.\./g, '');
+    const albumName = sanitizeName(decodeURIComponent(req.params.albumName));
+    const coverPath = path.join(storageDir, '.album-covers', artistUsername, `${albumName}.webp`);
+    if (!fs.existsSync(coverPath)) return res.status(404).end();
+    res.setHeader('Content-Type', 'image/webp');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    fs.createReadStream(coverPath).pipe(res);
+  });
+
+  app.post('/api/manager/albums', managerAuthenticate, requireManagerPermission('manageAlbums'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const { name } = req.body || {};
+    if (!name || typeof name !== 'string') return sendApiError(res, 400, 'bad_request', 'نام آلبوم الزامی است.');
+    const albumName = sanitizeName(String(name));
+    if (!albumName) return sendApiError(res, 400, 'bad_request', 'نام آلبوم نامعتبر است.');
+    const albumDir = safePath(storageDir, `Artists/${artistUsername}/${albumName}`);
+    if (!albumDir) return sendApiError(res, 400, 'bad_request', 'نام آلبوم نامعتبر است.');
+    try {
+      if (fs.existsSync(albumDir)) return sendApiError(res, 409, 'conflict', 'آلبوم با این نام قبلاً وجود دارد.');
+      fs.mkdirSync(albumDir, { recursive: true });
+      // Record creation metadata in DB
+      const metaDocId = `manager_album_meta_${artistUsername}`;
+      const metaDoc = await store.loadAppDocument<Record<string, { coverUrl?: string; createdAt?: number }>>(metaDocId);
+      const meta = metaDoc ?? {};
+      meta[albumName] = { createdAt: Date.now(), ...meta[albumName] };
+      await store.saveAppDocument(metaDocId, meta);
+      scheduleMusicIndexSoon();
+      void bumpCatalogVersion(store);
+      logAction(req.session.managerUsername!, artistUsername, 'create_album', { albumName });
+      res.json({ success: true, name: albumName });
+    } catch (err) {
+      console.error('[manager/albums create]', err);
+      sendApiError(res, 500, 'internal', 'ساخت آلبوم ناموفق بود.');
+    }
+  });
+
+  app.put('/api/manager/albums/:name', managerAuthenticate, requireManagerPermission('manageAlbums'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const oldName = sanitizeName(decodeURIComponent(req.params.name));
+    const { newName } = req.body || {};
+    if (!newName || typeof newName !== 'string') return sendApiError(res, 400, 'bad_request', 'نام جدید الزامی است.');
+    const cleanNew = sanitizeName(String(newName));
+    const oldDir = safePath(storageDir, `Artists/${artistUsername}/${oldName}`);
+    const newDir = safePath(storageDir, `Artists/${artistUsername}/${cleanNew}`);
+    if (!oldDir || !newDir) return sendApiError(res, 400, 'bad_request', 'نام آلبوم نامعتبر است.');
+
+    // Metadata-only album: no filesystem directory — rename album field in all matching tracks.
+    if (!fs.existsSync(oldDir)) {
+      const artistLower = artistUsername.trim().toLowerCase();
+      const renRow = await store.getUserRow(artistUsername);
+      const renDisplayLower = String((renRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+      const matching = getMusicIndex().filter((t) => {
+        const ta = String(t.artist || '').trim().toLowerCase();
+        const folder = String(t.path || '').replace(/\\/g, '/').split('/')[0].toLowerCase();
+        const inArtist = ta === artistLower || ta === renDisplayLower || folder === artistLower;
+        return inArtist && String(t.album || '').trim() === oldName;
+      });
+      if (matching.length === 0) return sendApiError(res, 404, 'not_found', 'آلبوم یافت نشد.');
+      for (const t of matching) {
+        await setTrackOverride(store, String(t.path), { album: cleanNew });
+        (t as Record<string, unknown>).album = cleanNew;
+      }
+      scheduleMusicIndexSoon();
+      void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
+      invalidateManagerAnalyticsCache(artistUsername);
+      logAction(req.session.managerUsername!, artistUsername, 'rename_album_metadata', { oldName, newName: cleanNew, trackCount: matching.length });
+      return res.json({ success: true });
+    }
+
+    if (fs.existsSync(newDir)) return sendApiError(res, 409, 'conflict', 'آلبوم با نام جدید قبلاً وجود دارد.');
+    fs.renameSync(oldDir, newDir);
+    scheduleMusicIndexSoon();
+    void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
+    logAction(req.session.managerUsername!, artistUsername, 'rename_album', { oldName, newName: cleanNew });
+    res.json({ success: true });
+  });
+
+  app.delete('/api/manager/albums/:name', managerAuthenticate, requireManagerPermission('manageAlbums'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const rawName = decodeURIComponent(req.params.name);
+    const albumName = sanitizeName(rawName);
+    try {
+      const artistDir = artistStorageDir(storageDir, artistUsername);
+
+      // Find the real on-disk album directory by raw OR sanitized name. The folder on disk may
+      // contain characters that sanitizeName() rewrites (e.g. trailing/extra spaces) — that
+      // mismatch is why one album appeared in the list but could never be deleted.
+      let albumDir: string | null = null;
+      if (fs.existsSync(artistDir)) {
+        for (const e of fs.readdirSync(artistDir, { withFileTypes: true })) {
+          if (!e.isDirectory()) continue;
+          if (e.name === rawName || e.name === albumName || sanitizeName(e.name) === albumName) {
+            albumDir = path.join(artistDir, e.name);
+            break;
+          }
+        }
+      }
+
+      // Refuse to silently delete real audio tracks — ask the manager to remove them first.
+      if (albumDir && fs.existsSync(albumDir)) {
+        const audio = fs.readdirSync(albumDir).filter((f) => AUDIO_EXTS.has(path.extname(f).toLowerCase()));
+        if (audio.length > 0) {
+          return sendApiError(res, 409, 'conflict', `آلبوم خالی نیست (${audio.length} ترک). ابتدا ترک‌ها را حذف کنید.`);
+        }
+      }
+
+      // Clear the album field from every matching metadata track (this is the "metadata of all
+      // the songs" the operation must touch). Match by sanitized OR raw album name.
+      const artistLower = artistUsername.trim().toLowerCase();
+      const delRow = await store.getUserRow(artistUsername);
+      const delDisplayLower = String((delRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+      const matching = getMusicIndex().filter((t) => {
+        const ta = String(t.artist || '').trim().toLowerCase();
+        const folder = String(t.path || '').replace(/\\/g, '/').split('/')[0].toLowerCase();
+        const inArtist = ta === artistLower || ta === delDisplayLower || folder === artistLower;
+        const alb = String(t.album || '').trim();
+        return inArtist && (alb === albumName || alb === rawName);
+      });
+      let clearedCount = 0;
+      for (const t of matching) {
+        await setTrackOverride(store, String(t.path), { album: '' });
+        (t as Record<string, unknown>).album = '';
+        clearedCount += 1;
+      }
+
+      // Remove the (now audio-free) directory, including leftover non-audio files such as a
+      // cover image — rmdirSync would throw ENOTEMPTY on those, leaving the album undeletable.
+      let removedDir = false;
+      if (albumDir && fs.existsSync(albumDir)) {
+        fs.rmSync(albumDir, { recursive: true, force: true });
+        removedDir = true;
+      }
+
+      if (!removedDir && clearedCount === 0) {
+        return sendApiError(res, 404, 'not_found', 'آلبوم یافت نشد.');
+      }
+
+      // Drop the album's saved-meta entry (cover/createdAt).
+      try {
+        const metaDocId = `manager_album_meta_${artistUsername}`;
+        const metaDoc = await store.loadAppDocument<Record<string, unknown>>(metaDocId);
+        if (metaDoc && (metaDoc[albumName] !== undefined || metaDoc[rawName] !== undefined)) {
+          delete metaDoc[albumName];
+          delete metaDoc[rawName];
+          await store.saveAppDocument(metaDocId, metaDoc);
+        }
+      } catch { /* non-critical */ }
+
+      // Cleanup stale album references from all users' savedAlbums
+      try {
+        const usernames = await store.listUsernames();
+        for (const uname of usernames) {
+          const urow = await store.getUserRow(uname);
+          if (!urow) continue;
+          const saved = (urow as Record<string, unknown>).savedAlbums as Array<{ name: string; artistName: string }> | undefined;
+          if (!Array.isArray(saved)) continue;
+          const filtered = saved.filter((a) => !((a.name === albumName || a.name === rawName) && a.artistName === artistUsername));
+          if (filtered.length !== saved.length) {
+            (urow as Record<string, unknown>).savedAlbums = filtered;
+            await store.saveUserRow(urow);
+          }
+        }
+      } catch { /* non-critical */ }
+
+      scheduleMusicIndexSoon();
+      void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
+      invalidateManagerAnalyticsCache(artistUsername);
+      logAction(req.session.managerUsername!, artistUsername, 'delete_album', { albumName, trackCount: clearedCount, removedDir });
+      res.json({ success: true, trackCount: clearedCount, removedDir });
+    } catch (err) {
+      console.error('[manager/albums delete]', err);
+      sendApiError(res, 500, 'internal', 'حذف آلبوم ناموفق بود.');
+    }
+  });
+
+  // ──────────────────────────────────────────────────────────
+  // NAMAYEH
+  // ──────────────────────────────────────────────────────────
+
+  app.get('/api/manager/namayeh', managerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const row = await store.getUserRow(artistUsername);
+    const displayName = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+    const catalog = await loadNamayehCatalog(store);
+    const items = catalog.items.filter((i) => {
+      if (i.artistUsername === artistUsername) return true;
+      if (String(i.artistDisplayName || '').trim().toLowerCase() === displayName) return true;
+      return false;
+    });
+    const ids = items.map((i) => i.id);
+    const [viewCounts, likeCounts] = await Promise.all([
+      getNamayehViewCounts(store, ids),
+      getNamayehLikeCounts(store, ids),
+    ]);
+    const enriched = items.map((i) => ({
+      ...i,
+      videoUrl: `/api/namayeh/media/${encodeURIComponent(i.id)}`,
+      viewCount: viewCounts[i.id] ?? 0,
+      likeCount: likeCounts[i.id] ?? 0,
+    }));
+    res.json({ items: enriched });
+  });
+
+  app.post('/api/manager/namayeh/upload', managerAuthenticate, requireManagerPermission('uploadNamayeh'), namayehUpload.single('video'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const file = req.file;
+    if (!file) return sendApiError(res, 400, 'bad_request', 'فایل ویدیو ارسال نشد.');
+    const artistUsername = getManagedArtist(req);
+
+    try {
+      const ext = path.extname(file.originalname).toLowerCase() || '.mp4';
+      const namayehDir = path.join(storageDir, 'Namayeh', artistUsername);
+      fs.mkdirSync(namayehDir, { recursive: true });
+      const videoId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+      const finalName = `${videoId}${ext}`;
+      const finalPath = path.join(namayehDir, finalName);
+
+      try { fs.renameSync(file.path, finalPath); } catch {
+        fs.copyFileSync(file.path, finalPath);
+        fs.unlinkSync(file.path);
+      }
+
+      const { title = finalName, linkedTrackPath = '' } = req.body || {};
+      const row = await store.getUserRow(artistUsername);
+      const artistDisplayName = String((row?.profile as Record<string, unknown>)?.displayName || artistUsername);
+      const fileSizeBytes = fs.statSync(finalPath).size;
+
+      // Resolve the linked track's title/artist from the index so the feed shows the
+      // track name (not the raw file path). Empty title made LinkedTrackPreviewBar fall
+      // back to track.path.
+      const linkedNorm = String(linkedTrackPath).replace(/\\/g, '/').replace(/^\/+/, '');
+      const linkedTrack = linkedNorm
+        ? getMusicIndex().find((t) => String(t.path || '').replace(/\\/g, '/') === linkedNorm)
+        : undefined;
+
+      const newItem: NamayehItem = {
+        id: videoId,
+        artistUsername,
+        artistDisplayName,
+        title: String(title).slice(0, 200),
+        description: '',
+        videoRelPath: `Namayeh/${artistUsername}/${finalName}`,
+        linkedTrackPath: linkedNorm,
+        linkedTrackTitle: String(linkedTrack?.title || linkedTrack?.name || ''),
+        linkedTrackArtist: String(linkedTrack?.artist || artistDisplayName),
+        durationSec: null,
+        fileSizeBytes,
+        aspectMode: 'story',
+        createdAt: Date.now(),
+      };
+
+      const catalog = await loadNamayehCatalog(store);
+      catalog.items.unshift(newItem);
+      await saveNamayehCatalog(store, catalog);
+      logAction(req.session.managerUsername!, artistUsername, 'upload_namayeh', { videoId });
+      res.json({ success: true, id: videoId, item: newItem });
+    } catch (err) {
+      fs.existsSync(file.path) && fs.unlinkSync(file.path);
+      console.error('[manager/namayeh/upload]', err);
+      sendApiError(res, 500, 'internal', 'خطا در آپلود ویدیو.');
+    }
+  });
+
+  app.patch('/api/manager/namayeh/:id', managerAuthenticate, requireManagerPermission('uploadNamayeh'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const { id } = req.params;
+    const { title, linkedTrackPath } = req.body || {};
+    const catalog = await loadNamayehCatalog(store);
+    const item = catalog.items.find((i) => i.id === id);
+    if (!item) return sendApiError(res, 404, 'not_found', 'نمایه یافت نشد.');
+    if (item.artistUsername !== artistUsername) return sendApiError(res, 403, 'forbidden', 'دسترسی مجاز نیست.');
+    if (typeof title === 'string' && title.trim()) item.title = title.trim().slice(0, 120);
+    if (typeof linkedTrackPath === 'string') {
+      const norm = linkedTrackPath.replace(/\\/g, '/').replace(/^\/+/, '');
+      item.linkedTrackPath = norm;
+      // Re-resolve the linked track's title/artist so the feed shows the name, not the path.
+      const lt = norm ? getMusicIndex().find((t) => String(t.path || '').replace(/\\/g, '/') === norm) : undefined;
+      item.linkedTrackTitle = String(lt?.title || lt?.name || '');
+      item.linkedTrackArtist = String(lt?.artist || item.artistDisplayName || '');
+    }
+    await saveNamayehCatalog(store, catalog);
+    logAction(req.session.managerUsername!, artistUsername, 'edit_namayeh', { id });
+    res.json({ success: true });
+  });
+
+  app.delete('/api/manager/namayeh/:id', managerAuthenticate, requireManagerPermission('uploadNamayeh'), async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const { id } = req.params;
+    const catalog = await loadNamayehCatalog(store);
+    const idx = catalog.items.findIndex((i) => i.id === id);
+    if (idx === -1) return sendApiError(res, 404, 'not_found', 'نمایه یافت نشد.');
+
+    const item = catalog.items[idx];
+    if (item.artistUsername !== artistUsername) return sendApiError(res, 403, 'forbidden', 'این نمایه متعلق به شما نیست.');
+
+    const fullPath = safePath(storageDir, item.videoRelPath);
+    if (fullPath && fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+    catalog.items.splice(idx, 1);
+    await saveNamayehCatalog(store, catalog);
+    logAction(req.session.managerUsername!, artistUsername, 'delete_namayeh', { id });
+    res.json({ success: true });
+  });
+
+  // ──────────────────────────────────────────────────────────
+  // STATS
+  // ──────────────────────────────────────────────────────────
+
+  app.get('/api/manager/stats', managerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    const artistLower = artistUsername.trim().toLowerCase();
+    // Match by display name too — usernames are often phone numbers while tracks carry
+    // the display name in their `artist` field. Without this, an artist whose username
+    // differs from their display name shows 0 tracks/plays/albums on the dashboard even
+    // though the Music tab (which matches display name) lists them.
+    const statsRow = await store.getUserRow(artistUsername);
+    const displayLower = String((statsRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+    const prefix = `Artists/${artistUsername}/`.replace(/\\/g, '/').toLowerCase();
+    const allIdx = getMusicIndex();
+    const tracks = allIdx.filter((t) => {
+      const trackArtist = String(t.artist || (t as Record<string, unknown>).artistName || '').trim().toLowerCase();
+      if (trackArtist === artistLower || trackArtist === displayLower) return true;
+      const p = String(t.path || '').replace(/\\/g, '/').toLowerCase();
+      if (p.startsWith(prefix)) return true;
+      const folder = p.split('/')[0];
+      if (folder === artistLower) return true;
+      if (Array.isArray(t.artists)) {
+        return (t.artists as unknown[]).some((a) => {
+          const name = String((a as Record<string, unknown>)?.name ?? a ?? '').trim().toLowerCase();
+          return name === artistLower || name === displayLower;
+        });
+      }
+      return false;
+    });
+
+    const catalog = await loadNamayehCatalog(store);
+    const namayehs = catalog.items.filter((i) => i.artistUsername === artistUsername);
+
+    let totalPlays = 0;
+    let topTrack: Record<string, unknown> | null = null;
+    let topPlays = 0;
+    try {
+      const playStats = await loadTrackPlayStats(store);
+      for (const t of tracks) {
+        // Use the SAME key normalization the writer uses (trackStatsKey), with a raw-path
+        // fallback — otherwise any normalization difference makes the count read 0.
+        const raw = String(t.path || '').replace(/\\/g, '/');
+        const count = (playStats.tracks[trackStatsKey(raw)]?.playCount
+          ?? playStats.tracks[raw]?.playCount) || 0;
+        totalPlays += count;
+        if (count > topPlays) { topPlays = count; topTrack = { ...t, plays: count }; }
+      }
+    } catch { /* play stats unavailable */ }
+
+    const albums = new Set(tracks.map((t) => String(t.album || '')).filter(Boolean));
+    // Also count manager-created album folders (which may have no tracks yet) so the
+    // dashboard matches the Albums tab — otherwise a freshly created album shows 0.
+    try {
+      const artistDir = artistStorageDir(storageDir, artistUsername);
+      if (fs.existsSync(artistDir)) {
+        for (const e of fs.readdirSync(artistDir, { withFileTypes: true })) {
+          if (e.isDirectory()) albums.add(e.name);
+        }
+      }
+    } catch { /* fs unavailable — fall back to track-derived albums */ }
+
+    const recentUploads = [...tracks]
+      .sort((a, b) => Number(b.modified || 0) - Number(a.modified || 0))
+      .slice(0, 5);
+
+    res.json({
+      totalTracks: tracks.length,
+      totalAlbums: albums.size,
+      totalPlays,
+      totalNamayehs: namayehs.length,
+      topTrack,
+      recentUploads,
+    });
+  });
+
+  // ──────────────────────────────────────────────────────────
+  // ANALYTICS
+  // ──────────────────────────────────────────────────────────
+
+  app.get('/api/manager/analytics', managerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const artistUsername = getManagedArtist(req);
+    if (!artistUsername) return sendApiError(res, 401, 'unauthorized', 'دسترسی ندارید.');
+
+    const rawRange = Number(req.query.range) || 30;
+    const rangeNorm: 7 | 30 | 90 = ([7, 30, 90] as const).includes(rawRange as 7 | 30 | 90)
+      ? (rawRange as 7 | 30 | 90)
+      : 30;
+    const bust = req.query.bust === '1';
+    const cacheKey = `${artistUsername}:${rangeNorm}`;
+    const cached = analyticsCache.get(cacheKey);
+    if (!bust && cached && Date.now() - cached.ts < ANALYTICS_CACHE_TTL) {
+      return res.json(cached.data);
+    }
+
+    const start = Date.now();
+
+    // Artist tracks from music index — multi-strategy matching
+    const artistLower = artistUsername.trim().toLowerCase();
+    const allTracks = getMusicIndex();
+
+    console.log('[manager/analytics] artistUsername:', artistUsername);
+    console.log('[manager/analytics] allTracks count:', allTracks.length);
+
+    const artistTracks = allTracks.filter((t) => {
+      // Strategy 1: track.artist field matches (primary)
+      const trackArtist = String(t.artist || (t as Record<string, unknown>).artistName || '').trim().toLowerCase();
+      if (trackArtist === artistLower) return true;
+
+      // Strategy 2: first folder in path matches artist name
+      const folder = String(t.path || '').replace(/\\/g, '/').split('/')[0].toLowerCase();
+      if (folder === artistLower) return true;
+
+      // Strategy 3: artists array contains this artist (multi-artist tracks)
+      if (Array.isArray(t.artists)) {
+        return (t.artists as unknown[]).some((a) =>
+          String((a as Record<string, unknown>)?.name ?? a ?? '').trim().toLowerCase() === artistLower,
+        );
+      }
+
+      return false;
+    });
+
+    console.log('[manager/analytics] artistTracks found:', artistTracks.length);
+    console.log('[manager/analytics] sample paths:', artistTracks.slice(0, 3).map((t) => t.path));
+
+    const artistPathSet = new Set(artistTracks.map((t) => String(t.path || '').replace(/\\/g, '/')));
+
+    // Play counts + unique listeners from stats doc
+    const statsDoc = await loadTrackPlayStats(store);
+    const totalListenerSet = new Set<string>();
+
+    const tracksWithStats = artistTracks.map((t) => {
+      const p = String(t.path || '').replace(/\\/g, '/');
+      const trackStat = statsDoc.tracks[trackStatsKey(p)] ?? statsDoc.tracks[p];
+      const playCount = trackStat?.playCount ?? 0;
+      const uniqueListeners = trackStat ? Object.keys(trackStat.userLastCountedAt).length : 0;
+      if (trackStat) Object.keys(trackStat.userLastCountedAt).forEach((u) => totalListenerSet.add(u));
+      const coverUrl = t.hasCover ? `/api/cover?file=${encodeURIComponent(String(t.path || ''))}` : null;
+      return {
+        path: String(t.path || ''),
+        title: String(t.title || t.name || ''),
+        album: String(t.album || ''),
+        coverUrl,
+        playCount,
+        uniqueListeners,
+        createdDate: (t.createdDate ?? null) as number | null,
+        likeCount: 0,
+      };
+    });
+
+    const totalPlays = tracksWithStats.reduce((s, t) => s + t.playCount, 0);
+    const totalUniqueListeners = totalListenerSet.size;
+
+    // Follower count
+    let followerCount = 0;
+    try {
+      const followsDoc = await loadArtistFollows(store);
+      followerCount = followerCountFromDoc(followsDoc, artistUsername);
+    } catch { /* ok */ }
+
+    // Catalog quality
+    const tracksWithCovers = artistTracks.filter((t) => t.hasCover).length;
+    let tracksWithLyrics = 0;
+    if (loadLyricsDoc) {
+      try {
+        const lyricsDoc = await loadLyricsDoc();
+        const lyricsKeys = new Set(
+          Object.entries(lyricsDoc.entries as Record<string, { text?: string }>)
+            .filter(([, e]) => e?.text?.trim())
+            .map(([k]) => k.replace(/^\/+/, '').replace(/\\/g, '/')),
+        );
+        tracksWithLyrics = tracksWithStats.filter((t) =>
+          lyricsKeys.has(String(t.path).replace(/^\/+/, '').replace(/\\/g, '/')),
+        ).length;
+      } catch { /* ok */ }
+    }
+
+    // Time constants
+    const now = Date.now();
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const TEHRAN_OFFSET_MS = (3 * 60 + 30) * 60 * 1000; // UTC+3:30
+    const cutoff = now - rangeNorm * DAY_MS;
+
+    const pathToTitle = new Map(tracksWithStats.map((t) => [String(t.path).replace(/\\/g, '/'), t.title]));
+
+    // Daily play trend (respects rangeNorm)
+    const trendMap: Record<string, number> = {};
+    const trendTracksMap: Record<string, Set<string>> = {};
+    for (let i = rangeNorm - 1; i >= 0; i--) {
+      const d = new Date(now - i * DAY_MS).toISOString().slice(0, 10);
+      trendMap[d] = 0;
+      trendTracksMap[d] = new Set();
+    }
+    // Weekly trend — last 12 weeks (always full, not range-bounded)
+    const weeklyBuckets = new Array(12).fill(0) as number[];
+    const cutoffWeekly = now - 12 * 7 * DAY_MS;
+    // Hourly distribution (Tehran time, bounded by range)
+    const hourlyBuckets = new Array(24).fill(0) as number[];
+    // Day-of-week distribution (Tehran time, bounded by range)
+    const dowBuckets = new Array(7).fill(0) as number[];
+
+    for (const [key, trackStat] of Object.entries(statsDoc.tracks)) {
+      if (!artistPathSet.has(key)) continue;
+      const trackTitle = pathToTitle.get(key) || '';
+      for (const ts of Object.values(trackStat.userLastCountedAt)) {
+        // Daily trend
+        if (ts >= cutoff) {
+          const dateStr = new Date(ts).toISOString().slice(0, 10);
+          if (trendMap[dateStr] !== undefined) {
+            trendMap[dateStr]++;
+            if (trackTitle) trendTracksMap[dateStr].add(trackTitle);
+          }
+          // Hourly & day-of-week (Tehran time)
+          const localTs = ts + TEHRAN_OFFSET_MS;
+          const hour = Math.floor((localTs % (24 * 60 * 60 * 1000)) / (60 * 60 * 1000));
+          hourlyBuckets[Math.min(23, Math.max(0, hour))]++;
+          const dow = new Date(localTs).getUTCDay(); // 0=Sun … 6=Sat
+          dowBuckets[dow]++;
+        }
+        // Weekly trend
+        if (ts >= cutoffWeekly) {
+          const weeksAgo = Math.floor((now - ts) / (7 * DAY_MS));
+          if (weeksAgo >= 0 && weeksAgo < 12) weeklyBuckets[weeksAgo]++;
+        }
+      }
+    }
+
+    const playTrend = Object.entries(trendMap).map(([date, plays]) => ({
+      date,
+      plays,
+      tracks: Array.from(trendTracksMap[date] || []),
+    }));
+
+    // Weekly trend: oldest first (index 11 = oldest bucket)
+    const weeklyTrend = Array.from({ length: 12 }, (_, i) => {
+      const weeksAgo = 11 - i;
+      const d = new Date(now - (weeksAgo + 1) * 7 * DAY_MS);
+      const label = `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+      return { label, plays: weeklyBuckets[11 - i] };
+    });
+
+    const hourlyDist = hourlyBuckets.map((plays, hour) => ({ hour, plays }));
+
+    const DOW_LABELS = ['یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنج‌شنبه', 'جمعه', 'شنبه'];
+    const dayOfWeekDist = DOW_LABELS.map((label, i) => ({ day: i, label, plays: dowBuckets[i] }));
+
+    const peakDay = playTrend.reduce<{ date: string; plays: number } | null>(
+      (best, d) => (!best || d.plays > best.plays ? { date: d.date, plays: d.plays } : best),
+      null,
+    );
+
+    // Likes — scan user favorites
+    const likeMap: Record<string, number> = {};
+    try {
+      const usernames = await store.listUsernames();
+      await Promise.all(
+        usernames.map(async (un) => {
+          const row = await store.getUserRow(un).catch(() => null);
+          if (!row) return;
+          const favs = Array.isArray(row.favorites) ? row.favorites : [];
+          for (const fav of favs as Array<Record<string, unknown>>) {
+            const favPath = String(fav?.path || '').replace(/\\/g, '/');
+            if (favPath && artistPathSet.has(favPath)) {
+              likeMap[favPath] = (likeMap[favPath] ?? 0) + 1;
+            }
+          }
+        }),
+      );
+    } catch (e) {
+      console.error('[manager/analytics] likes scan failed:', e);
+    }
+
+    const totalLikes = Object.values(likeMap).reduce((s, n) => s + n, 0);
+    for (const t of tracksWithStats) {
+      t.likeCount = likeMap[String(t.path).replace(/\\/g, '/')] ?? 0;
+    }
+
+    tracksWithStats.sort((a, b) => b.playCount - a.playCount);
+    const topTracks = tracksWithStats.slice(0, 10);
+
+    // Album stats
+    const albumMap = new Map<string, { trackCount: number; totalPlays: number; totalLikes: number }>();
+    for (const t of tracksWithStats) {
+      const album = t.album || '—';
+      const existing = albumMap.get(album) ?? { trackCount: 0, totalPlays: 0, totalLikes: 0 };
+      existing.trackCount++;
+      existing.totalPlays += t.playCount;
+      existing.totalLikes += t.likeCount;
+      albumMap.set(album, existing);
+    }
+    const albums = [...albumMap.entries()]
+      .map(([name, s]) => ({ name, ...s }))
+      .sort((a, b) => b.totalPlays - a.totalPlays);
+
+    // Namayeh stats (viewCount not tracked yet → 0)
+    const namayehCatalog = await loadNamayehCatalog(store);
+    const namayehs = namayehCatalog.items
+      .filter((item) => item.artistUsername === artistUsername)
+      .map((item) => ({ id: item.id, title: item.title, viewCount: 0, likeCount: 0, saveCount: 0 }));
+
+    const data = {
+      range: rangeNorm,
+      summary: {
+        totalTracks: artistTracks.length,
+        totalPlays,
+        totalLikes,
+        totalNamayehs: namayehs.length,
+        totalNamayehViews: 0,
+        uniqueListeners: totalUniqueListeners,
+        followerCount,
+        tracksWithCovers,
+        tracksWithLyrics,
+      },
+      topTracks,
+      allTracks: tracksWithStats,
+      playTrend,
+      weeklyTrend,
+      hourlyDist,
+      dayOfWeekDist,
+      peakDay,
+      albums,
+      namayehs,
+    };
+
+    analyticsCache.set(cacheKey, { data, ts: Date.now() });
+    console.log('[manager/analytics] computed in', Date.now() - start, 'ms');
+    res.json(data);
+  });
+}

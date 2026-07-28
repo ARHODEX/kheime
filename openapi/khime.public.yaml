@@ -1,0 +1,4907 @@
+openapi: 3.0.3
+info:
+  title: Khime API
+  description: >
+    API for Khime (خیمه) — Persian-first religious music and recitation streaming platform.
+    Supports mobile OTP authentication, audio streaming with HTTP range requests,
+    short-form video (Namایه/Namayeh), synchronized listening rooms (Telpat/تلپت),
+    curated daily playlists, and verified artist profiles.
+
+    ## Login flow
+    1. `POST /api/auth/send-otp` — body `{ "mobile": "09123456789" }` (no auth required)
+    2. `POST /api/auth/verify-otp` — body `{ "mobile", "code" }` — returns `accessToken` for existing users
+    3. New users: also pass `displayName` in verify-otp body — creates account and returns token
+    4. Use `Authorization: Bearer khm_...` on protected routes
+
+    **URL rules:** no trailing slash. Only `Content-Type: application/json` on POST with JSON body.
+
+    **Errors:** `{ "error": { "code": "...", "message": "..." } }`
+
+  version: "0.4.6"
+  contact:
+    name: Khime
+    url: https://web.khime.app
+
+servers:
+  - url: https://web.khime.app
+    description: Production
+  - url: http://localhost:3000
+    description: Development
+
+tags:
+  - name: Auth
+    description: OTP authentication flow endpoints
+  - name: Public
+    description: No authentication required — catalog, browse, search
+  - name: User
+    description: Requires active user session (cookie or bearer token)
+  - name: Artist
+    description: Artist profiles and follow system
+  - name: Namayeh
+    description: Short-form vertical video feed (similar to Reels/TikTok)
+  - name: Stream
+    description: Audio and video streaming with HTTP range request support
+  - name: SEO
+    description: Static HTML pages and XML sitemaps for search indexing
+  - name: Notifications
+    description: In-app notifications — requires user session
+  - name: Admin
+    description: Admin-only endpoints (require adminRole session)
+    x-internal: true
+
+paths:
+
+  # ─────────────────────────────────────────────────────────
+  # Auth
+  # ─────────────────────────────────────────────────────────
+
+  /api/auth/send-otp:
+    post:
+      tags: [Auth]
+      summary: ارسال کد OTP
+      description: "No auth required. Only header needed is Content-Type: application/json."
+      operationId: authSendOtp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mobile]
+              properties:
+                mobile:
+                  type: string
+                  example: "09123456789"
+      responses:
+        '200':
+          description: کد ارسال شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  message: { type: string }
+                  otp:
+                    type: string
+                    description: "TEMP — OTP in response for mobile dev; remove before production"
+                    example: "12345"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/auth/verify-otp:
+    post:
+      tags: [Auth]
+      summary: تایید OTP — ورود یا ثبت‌نام
+      description: |
+        Same mobile as send-otp. If user exists → login. If new → pass `displayName` to register.
+        Returns Bearer token (accessToken).
+      operationId: authVerifyOtp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mobile, code]
+              properties:
+                mobile: { type: string }
+                code: { type: string, example: "123456" }
+                displayName:
+                  type: string
+                  description: Required for new user registration
+                username:
+                  type: string
+                  description: Optional preferred username
+      responses:
+        '200':
+          description: Session created (Set-Cookie + accessToken)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  exists: { type: boolean }
+                  user: { $ref: '#/components/schemas/UserPublic' }
+                  accessToken: { type: string, example: 'khm_...' }
+                  tokenType: { type: string, enum: [Bearer] }
+                  expiresAt: { type: integer, description: Unix ms expiry }
+                  refreshToken: { type: string, example: 'khr_...', description: Long-lived token to exchange at /api/auth/refresh }
+                  refreshExpiresAt: { type: integer, description: Unix ms expiry of the refresh token }
+
+  /api/auth/register-otp:
+    post:
+      tags: [Auth]
+      summary: ثبت‌نام بعد از OTP (کاربران جدید)
+      description: "Call after verify-otp when exists is false. Returns Bearer token."
+      operationId: authRegisterOtp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mobile, displayName]
+              properties:
+                mobile: { type: string }
+                displayName: { type: string }
+      responses:
+        '200':
+          description: Account created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  user: { $ref: '#/components/schemas/UserPublic' }
+                  accessToken: { type: string, example: 'khm_...' }
+                  tokenType: { type: string, enum: [Bearer] }
+                  expiresAt: { type: integer, description: Unix ms expiry }
+                  refreshToken: { type: string, example: 'khr_...', description: Long-lived token to exchange at /api/auth/refresh }
+                  refreshExpiresAt: { type: integer, description: Unix ms expiry of the refresh token }
+
+  /api/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: تمدید نشست با رفرش توکن
+      description: |
+        Exchange a refresh token (`khr_...`) for a fresh access token. The refresh token is
+        **rotated** on every call — the presented token is revoked and a new `refreshToken` is
+        returned, which the client must store in place of the old one. Send the refresh token in
+        the JSON body (`refreshToken`) or as a `Bearer` Authorization header. No session cookie is
+        required, which is the mobile case.
+
+        When the refresh token is invalid or expired the endpoint responds `401` — the client
+        should clear stored tokens and send the user back to the login screen.
+      operationId: authRefresh
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string, example: 'khr_...' }
+      responses:
+        '200':
+          description: New token pair issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  user: { $ref: '#/components/schemas/UserPublic' }
+                  accessToken: { type: string, example: 'khm_...' }
+                  tokenType: { type: string, enum: [Bearer] }
+                  expiresAt: { type: integer, description: Unix ms expiry }
+                  refreshToken: { type: string, example: 'khr_...', description: New rotated refresh token — replace the old one }
+                  refreshExpiresAt: { type: integer, description: Unix ms expiry of the new refresh token }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/resend-otp:
+    post:
+      tags: [Auth]
+      summary: ارسال مجدد کد OTP
+      operationId: authResendOtp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mobile]
+              properties:
+                mobile: { type: string, example: "09123456789" }
+      responses:
+        '200':
+          description: کد مجددا ارسال شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/auth/session:
+    get:
+      tags: [Auth]
+      summary: وضعیت نشست جاری
+      operationId: authSession
+      parameters:
+        - name: issueToken
+          in: query
+          schema: { type: string, enum: ['1'] }
+          description: If cookie session exists, also return accessToken
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionInfo'
+
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      summary: پروفایل کاربر جاری
+      operationId: authMe
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/UserPublic' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: خروج — پاک کردن نشست
+      operationId: authLogout
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+
+  /api/auth/token/issue:
+    post:
+      tags: [Auth]
+      summary: صدور توکن جدید (رفرش توکن)
+      description: >
+        نشست فعلی (کوکی یا بِرر توکن) را می‌گیرد و یک accessToken جدید با
+        اعتبار تازه صادر می‌کند. برای تمدید/رفرش کردن توکن دسترسی استفاده می‌شود.
+        توکن قبلی باطل نمی‌شود — برای ابطال از `/api/auth/token/revoke` استفاده کنید.
+      operationId: authTokenIssue
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: توکن جدید صادر شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  accessToken: { type: string, example: 'khm_...' }
+                  tokenType: { type: string, enum: [Bearer] }
+                  expiresAt:
+                    type: integer
+                    format: int64
+                    description: زمان انقضا (Unix ms)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/token/revoke:
+    post:
+      tags: [Auth]
+      summary: ابطال توکن دسترسی
+      description: >
+        توکن دسترسی فعلی را باطل می‌کند. توکن از هدر Authorization یا از بدنه
+        (`accessToken`) خوانده می‌شود.
+      operationId: authTokenRevoke
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                accessToken:
+                  type: string
+                  description: توکن مورد نظر برای ابطال (اگر در هدر Authorization نباشد)
+      responses:
+        '200':
+          description: نتیجه ابطال
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+        '400':
+          description: توکن ارائه نشده
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/check-referral:
+    get:
+      tags: [Auth]
+      summary: بررسی اعتبار کد دعوت
+      operationId: authCheckReferral
+      parameters:
+        - name: code
+          in: query
+          required: true
+          schema: { type: string }
+          description: کد دعوت
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+
+  /api/auth/pre-register-otp:
+    post:
+      tags: [Auth]
+      summary: پیش‌ثبت‌نام خارجی (OTP تایید شده)
+      description: برای صفحه فرود خارجی — OTP قبلاً تایید شده، نام ذخیره می‌شود
+      operationId: authPreRegisterOtp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mobile, displayName]
+              properties:
+                mobile: { type: string }
+                displayName: { type: string }
+      responses:
+        '200':
+          description: پیش‌ثبت‌نام انجام شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: این شماره از قبل ثبت شده است
+
+  # ─────────────────────────────────────────────────────────
+  # Public / Catalog
+  # ─────────────────────────────────────────────────────────
+
+  /api/health:
+    get:
+      tags: [Public]
+      summary: وضعیت سرور
+      operationId: getHealth
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  uptime: { type: number, description: seconds since start }
+
+  /api/system/loading:
+    get:
+      tags: [Public]
+      summary: پیشرفت بارگذاری سیستم
+      operationId: systemLoading
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  progress: { type: number, minimum: 0, maximum: 100 }
+                  stage: { type: string }
+
+  /api/public/config:
+    get:
+      tags: [Public]
+      summary: تنظیمات عمومی اپ
+      operationId: publicConfig
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  brandName: { type: string }
+                  features: { type: object }
+
+  /api/public/trust:
+    get:
+      tags: [Public]
+      summary: صفحه اعتماد / قوانین
+      operationId: publicTrust
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  title: { type: string }
+                  sections:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        heading: { type: string }
+                        body: { type: string }
+
+  /api/app/donate-link:
+    get:
+      tags: [Public]
+      summary: لینک حمایت مالی (عمومی)
+      operationId: appDonateLink
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
+                  url: { type: string, nullable: true }
+                  label: { type: string }
+
+  /api/app/version:
+    get:
+      tags: [Public]
+      summary: بررسی نسخه اپلیکیشن (فورس آپدیت)
+      description: >
+        اپ موبایل روی هر اجرا این را صدا می‌زند. با ارسال platform و version، سرور
+        updateRequired (آپدیت اجباری) و updateAvailable (آپدیت اختیاری) را هم محاسبه می‌کند.
+      operationId: appVersion
+      parameters:
+        - in: query
+          name: platform
+          schema: { type: string, enum: [android, ios] }
+          required: false
+          description: پلتفرم کلاینت
+        - in: query
+          name: version
+          schema: { type: string, example: "1.2.0" }
+          required: false
+          description: نسخه فعلی نصب‌شده روی دستگاه کاربر
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  minVersion:
+                    type: object
+                    properties:
+                      android: { type: string, example: "1.2.0" }
+                      ios: { type: string, example: "1.2.0" }
+                  latestVersion:
+                    type: object
+                    properties:
+                      android: { type: string, example: "1.3.0" }
+                      ios: { type: string, example: "1.3.0" }
+                  updateUrl:
+                    type: object
+                    properties:
+                      android: { type: string }
+                      ios: { type: string }
+                  message: { type: string }
+                  platform: { type: string, enum: [android, ios], nullable: true }
+                  clientVersion: { type: string, nullable: true }
+                  updateRequired: { type: boolean, description: "version < minVersion → آپدیت اجباری" }
+                  updateAvailable: { type: boolean, description: "version < latestVersion → آپدیت اختیاری" }
+
+  /api/browse/init:
+    get:
+      tags: [Public]
+      summary: دادهٔ اولیه صفحه کاوش
+      operationId: browseInit
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  genres: { type: array, items: { $ref: '#/components/schemas/Genre' } }
+                  categories: { type: array, items: { $ref: '#/components/schemas/Genre' } }
+                  featuredArtists: { type: array, items: { $ref: '#/components/schemas/ArtistCard' } }
+                  latestUploads:
+                    type: object
+                    properties:
+                      preview:
+                        type: array
+                        items: { $ref: '#/components/schemas/Track' }
+                      playlist: { $ref: '#/components/schemas/SystemPlaylist' }
+                  newReleases:
+                    type: array
+                    deprecated: true
+                    items: { $ref: '#/components/schemas/PlaylistCard' }
+
+  /api/browse/latest-uploads:
+    get:
+      tags: [Public]
+      summary: ۵۰ نوای جدید آپلودشده
+      operationId: browseLatestUploads
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tracks: { type: array, items: { $ref: '#/components/schemas/Track' } }
+                  playlist: { $ref: '#/components/schemas/SystemPlaylist' }
+
+  /api/browse/featured-artists:
+    get:
+      tags: [Public]
+      summary: هنرمندان برتر / پرطرفدار (کاوش)
+      description: |
+        لیست هنرمندان برگزیدهٔ صفحه کاوش (توسط ادمین در Home & Explore).
+        همان دادهٔ `featuredArtists` در `GET /api/browse/init`.
+      operationId: browseFeaturedArtists
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artists:
+                    type: array
+                    items: { $ref: '#/components/schemas/ArtistCard' }
+                  updatedAt:
+                    type: integer
+                    description: Unix ms — آخرین به‌روزرسانی
+
+  /api/browse/catalog-artists:
+    get:
+      tags: [Public]
+      summary: همه هنرمندان کاتالوگ (کاوش)
+      description: |
+        استخراج هنرمندان از متادیتای ترک‌ها، مرتب‌شده بر اساس تعداد نوا.
+      operationId: browseCatalogArtists
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+          description: جستجو در نام هنرمند
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 80 }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artists:
+                    type: array
+                    items: { $ref: '#/components/schemas/ArtistCard' }
+                  total: { type: integer }
+                  offset: { type: integer }
+                  limit: { type: integer }
+                  hasMore: { type: boolean }
+                  updatedAt: { type: integer }
+        '500':
+          description: catalog_artists_failed
+
+  /api/browse/genre/{genre}:
+    get:
+      tags: [Public]
+      summary: نواهای یک سبک
+      operationId: browseGenre
+      parameters:
+        - name: genre
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  genre: { type: string }
+                  tracks: { type: array, items: { $ref: '#/components/schemas/Track' } }
+
+  /api/browse/category/{category}:
+    get:
+      tags: [Public]
+      summary: نواهای یک دسته‌بندی
+      operationId: browseCategory
+      parameters:
+        - name: category
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  category: { type: string }
+                  tracks: { type: array, items: { $ref: '#/components/schemas/Track' } }
+
+  /api/browse/artist/{artist}:
+    get:
+      tags: [Public]
+      summary: نواهای یک هنرمند (کاتالوگ)
+      operationId: browseArtist
+      parameters:
+        - name: artist
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  artist: { type: string }
+                  displayName: { type: string }
+                  tracks: { type: array, items: { $ref: '#/components/schemas/Track' } }
+
+  /api/browse/album/{album}:
+    get:
+      tags: [Public]
+      summary: نواهای یک آلبوم
+      operationId: browseAlbum
+      parameters:
+        - name: album
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  album: { type: string }
+                  tracks: { type: array, items: { $ref: '#/components/schemas/Track' } }
+
+  /api/playlists/playlists:
+    get:
+      tags: [Public]
+      summary: لیست‌پخش‌های عمومی
+      operationId: publicPlaylists
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlists: { type: array, items: { $ref: '#/components/schemas/PlaylistCard' } }
+
+  /api/playlists/tracks:
+    get:
+      tags: [Public]
+      summary: ترک‌های لیست‌پخش (پوشهٔ دیسک یا گلچین روزانه)
+      description: |
+        **پوشهٔ عمومی:** `playlist=نام-فولدر`
+
+        **گلچین روزانه:** `playlist=daily:2026-05-30:pl-mpr9cq0w`
+
+        Bearer اختیاری — برای seed شخصی‌سازی‌شدهٔ همان کاربر.
+      operationId: publicPlaylistTracks
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: playlist
+          in: query
+          required: true
+          schema: { type: string }
+          description: نام فولدر یا id گلچین روزانه
+          example: daily:2026-05-30:pl-mpr9cq0w
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlist:
+                    $ref: '#/components/schemas/DailyPlaylist'
+                  tracks:
+                    type: array
+                    items: { $ref: '#/components/schemas/Track' }
+        '404':
+          description: پلی‌لیست یافت نشد
+
+  /api/playlists/play-count:
+    get:
+      tags: [Public]
+      summary: تعداد پخش یک پلی‌لیست
+      operationId: playlistPlayCountGet
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: owner
+          in: query
+          required: true
+          schema: { type: string }
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playCount: { type: integer }
+                  owner: { type: string }
+                  playlistId: { type: string }
+    post:
+      tags: [User]
+      summary: ثبت پخش پلی‌لیست
+      operationId: playlistPlayCountPost
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner, playlistId]
+              properties:
+                owner: { type: string }
+                playlistId: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  counted: { type: boolean }
+                  playCount: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/albums/albums:
+    get:
+      tags: [Public]
+      summary: آلبوم‌های عمومی
+      operationId: publicAlbums
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  albums: { type: array, items: { $ref: '#/components/schemas/PlaylistCard' } }
+
+  /api/albums/tracks:
+    get:
+      tags: [Public]
+      summary: ترک‌های یک آلبوم عمومی
+      operationId: publicAlbumTracks
+      parameters:
+        - name: album
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tracks: { type: array, items: { $ref: '#/components/schemas/Track' } }
+
+  /api/search/meili:
+    get:
+      tags: [Search]
+      summary: جستجوی یکپارچه (Meilisearch)
+      description: Searches both tracks (title/artist/lyrics) and artists in parallel. Supports type filter.
+      operationId: meiliUnifiedSearch
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 2 }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 10, minimum: 1, maximum: 50 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0, minimum: 0 }
+        - name: type
+          in: query
+          schema: { type: string, enum: [all, tracks, artists], default: all }
+      responses:
+        '200':
+          description: نتایج
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tracks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: { type: string }
+                        title: { type: string }
+                        artist: { type: string }
+                        coverUrl: { type: string }
+                        createdDate: { type: integer }
+                        _formatted:
+                          type: object
+                          properties:
+                            title: { type: string }
+                            lyrics: { type: string, description: "Highlighted snippet with <mark> tags" }
+                  artists:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        username: { type: string }
+                        displayName: { type: string }
+                        trackCount: { type: integer }
+                        verified: { type: boolean }
+                        profilePic: { type: string, nullable: true }
+                  total: { type: integer }
+                  query: { type: string }
+        '503':
+          description: Meilisearch غیرفعال است
+
+  /api/search/lyrics:
+    get:
+      tags: [Search]
+      summary: جستجو در متن نواها (Meilisearch)
+      description: Full-text search over indexed lyrics using Meilisearch. Returns highlighted snippets around the match.
+      operationId: searchLyrics
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 2 }
+          description: متن جستجو (حداقل ۲ کاراکتر)
+        - name: limit
+          in: query
+          schema: { type: integer, default: 10, minimum: 1, maximum: 50 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0, minimum: 0 }
+      responses:
+        '200':
+          description: نتایج جستجو
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  hits:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: { type: string }
+                        title: { type: string }
+                        artist: { type: string }
+                        coverUrl: { type: string }
+                        createdDate: { type: integer }
+                        _formatted:
+                          type: object
+                          properties:
+                            lyrics: { type: string, description: "Highlighted snippet with <mark> tags" }
+                  total: { type: integer }
+                  query: { type: string }
+        '503':
+          description: Meilisearch غیرفعال است
+
+  /api/search:
+    get:
+      tags: [Search]
+      summary: جستجوی عنوان / هنرمند / پلی‌لیست / کاربر
+      description: |
+        جستجوی سریع بر روی ایندکس داخلی (عنوان، هنرمند، آلبوم).
+        برای جستجو در **متن شعر** از `GET /api/search/meili` استفاده کنید.
+      operationId: search
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1 }
+          description: عبارت جستجو
+        - name: type
+          in: query
+          schema: { type: string, enum: [all, tracks, playlists, users], default: all }
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/offset'
+      responses:
+        '200':
+          description: نتایج جستجو
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tracks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: { type: string }
+                        name: { type: string }
+                        title: { type: string }
+                        artist: { type: string }
+                        album: { type: string, nullable: true }
+                        duration: { type: number, nullable: true }
+                        hasCover: { type: boolean }
+                        genres: { type: array, items: { type: string } }
+                  playlists:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        path: { type: string }
+                        cover: { type: string, nullable: true }
+                  artists:
+                    type: array
+                    description: هنرمندان ثبت‌شده در سیستم
+                    items:
+                      type: object
+                      properties:
+                        username: { type: string }
+                        displayName: { type: string }
+                        profilePic: { type: string, nullable: true }
+                        profileColor: { type: string, nullable: true }
+                        verified: { type: boolean }
+                  users:
+                    type: array
+                    items: { $ref: '#/components/schemas/UserPublic' }
+                  total: { type: integer }
+                  hasMore: { type: boolean }
+
+  /api/suggestions/daily:
+    get:
+      tags: [Public]
+      summary: پلی‌لیست‌های روزانه (گلچین ادمین)
+      description: |
+        لیست پلی‌لیست‌های روزانه.
+
+        **برای دریافت ترک‌ها با id جداگانه:** `GET /api/suggestions/daily/tracks?id={id}`
+      operationId: suggestionsDaily
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: scope
+          in: query
+          schema: { type: string, enum: [home, all], default: home }
+        - name: curatorId
+          in: query
+          schema: { type: string }
+        - name: date
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { type: string, example: '2026-05-30' }
+                  playlists: { type: array, items: { $ref: '#/components/schemas/DailyPlaylist' } }
+
+  /api/suggestions/daily/tracks:
+    get:
+      tags: [Public]
+      summary: ترک‌های یک پلی‌لیست روزانه (با id)
+      description: |
+        `id` را از فیلد `playlists[].id` در پاسخ `GET /api/suggestions/daily` بگیرید.
+      operationId: suggestionsDailyTracks
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+          description: شناسه پلی‌لیست — `daily:YYYY-MM-DD:curatorSlug`
+          example: daily:2026-05-30:pl-mpr9cq0w
+        - name: playlist
+          in: query
+          required: false
+          schema: { type: string }
+          description: نام مستعار برای `id`
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [playlist, tracks]
+                properties:
+                  playlist: { $ref: '#/components/schemas/DailyPlaylist' }
+                  tracks:
+                    type: array
+                    items: { $ref: '#/components/schemas/Track' }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: پلی‌لیست روزانه یافت نشد
+
+  /api/suggestions/foryou:
+    get:
+      tags: [User]
+      summary: پیشنهاد ویژه / گلچین شخصی
+      operationId: suggestionsForYou
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlist: { $ref: '#/components/schemas/DailyPlaylist' }
+
+  /api/suggestions/my-taste:
+    get:
+      tags: [User]
+      summary: پیشنهاد بر اساس سلیقه
+      operationId: suggestionsMyTaste
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlist: { $ref: '#/components/schemas/DailyPlaylist' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/suggestions/by-preferences:
+    get:
+      tags: [User]
+      summary: پیشنهاد بر اساس ترجیحات سبک
+      operationId: suggestionsByPreferences
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlist: { $ref: '#/components/schemas/DailyPlaylist' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/suggestions/genres:
+    get:
+      tags: [Public]
+      summary: سبک‌های موسیقی برای انتخاب ترجیحات
+      description: لیست سبک‌های موجود در کاتالوگ — برای نمایش در صفحه انتخاب ترجیحات.
+      operationId: suggestionsGenres
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  genres:
+                    type: array
+                    items: { $ref: '#/components/schemas/Genre' }
+
+  /api/tracks/exists:
+    get:
+      tags: [Public]
+      summary: بررسی وجود فایل صوتی
+      operationId: tracksExists
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+          description: مسیر نسبی فایل در کاتالوگ
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  exists: { type: boolean }
+
+  /api/tracks/play-counts:
+    get:
+      tags: [Public]
+      summary: تعداد پخش چند ترک (batch)
+      operationId: tracksPlayCounts
+      parameters:
+        - name: paths
+          in: query
+          required: true
+          schema: { type: string }
+          description: مسیرهای جداشده با کاما (حداکثر ۱۰۰)
+          example: "Music/Artist/Song1.mp3,Music/Artist/Song2.mp3"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  counts: { type: object, additionalProperties: { type: integer } }
+                  fetchedAt: { type: integer }
+                  ttlMs: { type: integer }
+
+  /api/users/list:
+    get:
+      tags: [Public]
+      summary: لیست کاربران عمومی
+      operationId: usersList
+      parameters:
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/limit'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users: { type: array, items: { $ref: '#/components/schemas/UserPublic' } }
+                  total: { type: integer }
+                  page: { type: integer }
+                  limit: { type: integer }
+
+  /api/users/{username}:
+    get:
+      tags: [Public]
+      summary: پروفایل عمومی کاربر
+      operationId: userProfile
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/UserPublic' }
+                  playlists: { type: array, items: { $ref: '#/components/schemas/PlaylistCard' } }
+        '404':
+          description: کاربر یافت نشد
+
+  /api/users/{username}/playlists:
+    get:
+      tags: [Public]
+      summary: پلی‌لیست‌های عمومی کاربر
+      description: |
+        Returns only playlists with `isPublic: true` unless you are the owner.
+      operationId: userPublicPlaylists
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+          example: "09123456789"
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/offset'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPlaylistsPage'
+        '404':
+          description: کاربر یافت نشد
+
+  /api/users/{username}/playlists/{playlistId}:
+    get:
+      tags: [Public]
+      summary: ترک‌های پلی‌لیست کاربر
+      description: Public playlists readable by anyone; private only by owner.
+      operationId: userPlaylistTracks
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+          example: "09123456789"
+        - name: playlistId
+          in: path
+          required: true
+          schema: { type: string }
+          example: "1710000000000"
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPlaylistWithTracks'
+        '404':
+          description: کاربر، پلی‌لیست یا دسترسی رد شد
+
+  /api/users/{username}/following:
+    get:
+      tags: [Public]
+      summary: لیست هنرمندان دنبال‌شده توسط کاربر
+      operationId: userFollowingList
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowingArtistsList'
+        '403':
+          description: پروفایل خصوصی
+        '404':
+          description: کاربر یافت نشد
+
+  /api/home/promo-slides:
+    get:
+      tags: [Public]
+      summary: اسلایدر تبلیغاتی صفحه اصلی
+      description: |
+        Returns admin-configured promo slides for the home carousel.
+        No auth required. Cached ~60s.
+      operationId: homePromoSlides
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HomePromoSlidesPublic'
+
+  # ─────────────────────────────────────────────────────────
+  # User
+  # ─────────────────────────────────────────────────────────
+
+  /api/user/playlists:
+    get:
+      tags: [User]
+      summary: پلی‌لیست‌های من
+      operationId: userPlaylists
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlists: { type: array, items: { $ref: '#/components/schemas/PlaylistCard' } }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [User]
+      summary: ایجاد پلی‌لیست جدید
+      operationId: userPlaylistCreate
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlist: { $ref: '#/components/schemas/PlaylistCard' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/playlists/{id}/add:
+    post:
+      tags: [User]
+      summary: افزودن ترک به پلی‌لیست
+      operationId: userPlaylistAddTrack
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+          description: Playlist ID
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [track]
+              properties:
+                track: { $ref: '#/components/schemas/TrackRef' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: کاربر یا پلی‌لیست یافت نشد
+
+  /api/user/playlists/{id}/remove:
+    post:
+      tags: [User]
+      summary: حذف ترک از پلی‌لیست
+      operationId: userPlaylistRemoveTrack
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [trackPath]
+              properties:
+                trackPath: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/playlists/{id}/visibility:
+    post:
+      tags: [User]
+      summary: تغییر وضعیت عمومی/خصوصی پلی‌لیست
+      operationId: userPlaylistVisibility
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [isPublic]
+              properties:
+                isPublic: { type: boolean }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/playlists/{id}/cover:
+    post:
+      tags: [User]
+      summary: آپلود کاور پلی‌لیست
+      operationId: userPlaylistCoverUpload
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [cover]
+              properties:
+                cover:
+                  type: string
+                  format: binary
+                  description: فایل تصویر — حداکثر 8MB
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  coverUrl: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags: [User]
+      summary: حذف کاور پلی‌لیست
+      operationId: userPlaylistCoverDelete
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/favorites:
+    get:
+      tags: [User]
+      summary: نواهای لایک‌شده
+      operationId: userFavoritesList
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FavoritesList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/favorites/toggle:
+    post:
+      tags: [User]
+      summary: لایک / آن‌لایک نوا (toggle)
+      description: |
+        If the track is not in favorites → **like** (`isFavorite: true`).
+        If already liked → **unlike** (`isFavorite: false`).
+      operationId: userFavoritesToggle
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [track]
+              properties:
+                track: { $ref: '#/components/schemas/TrackRef' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToggleFavoriteResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/favorites/playlists/toggle:
+    post:
+      tags: [User]
+      summary: ذخیره / حذف پلی‌لیست از کتابخانه
+      operationId: userFavoritesPlaylistsToggle
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref]
+              properties:
+                ref: { type: string, description: شناسه پلی‌لیست }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  saved: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/favorites/albums:
+    get:
+      tags: [User]
+      summary: آلبوم‌های ذخیره‌شده کاربر
+      operationId: userFavoritesAlbums
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  savedAlbums:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        artistName: { type: string }
+                        savedAt: { type: integer, format: int64 }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/favorites/albums/toggle:
+    post:
+      tags: [User]
+      summary: ذخیره / حذف آلبوم از کتابخانه
+      operationId: userFavoritesAlbumsToggle
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [albumName]
+              properties:
+                albumName: { type: string }
+                artistName: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  saved: { type: boolean }
+                  albumName: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/following:
+    get:
+      tags: [User]
+      summary: هنرمندان دنبال‌شده توسط کاربر جاری
+      operationId: userFollowingArtists
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowingArtistsList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/recently-played:
+    get:
+      tags: [User]
+      summary: تاریخچه پخش اخیر
+      operationId: userRecentlyPlayedGet
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { type: object } }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [User]
+      summary: ثبت آیتم در تاریخچه پخش
+      operationId: userRecentlyPlayedPost
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item]
+              properties:
+                item: { type: object }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/music/play:
+    post:
+      tags: [User]
+      summary: ثبت پخش نوا
+      operationId: musicPlay
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [songId]
+              properties:
+                songId: { type: string }
+                songName: { type: string }
+                artist: { type: string }
+                coverUrl: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/music/play/batch:
+    post:
+      tags: [User]
+      summary: ثبت دسته‌ای آمار پخش (آفلاین موبایل)
+      description: >
+        ثبت چند پخش به‌صورت یکجا — برای کلاینت موبایل که پخش‌ها را آفلاین به‌صورت لوکال ذخیره
+        می‌کند و سپس دسته‌ای به سرور پوش می‌کند. پخش‌ها بر اساس songId تجمیع می‌شوند (حداکثر ۱۰۰۰
+        آیتم در هر درخواست). playCount در صورت نبود ۱ در نظر گرفته می‌شود و durationSec (یا
+        totalDuration) ثانیه است. شمارش پخشِ هر ترک با همان سقفِ ضدتقلبِ /api/music/play اعمال می‌شود.
+      operationId: musicPlayBatch
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plays]
+              properties:
+                plays:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items:
+                    type: object
+                    required: [songId]
+                    properties:
+                      songId: { type: string, description: شناسهٔ ترک (مسیر فایل در کاتالوگ) }
+                      songName: { type: string }
+                      artist: { type: string }
+                      coverUrl: { type: string }
+                      playCount: { type: integer, minimum: 1, default: 1, description: تعداد پخش‌های تجمیع‌شدهٔ آفلاین برای این ترک }
+                      durationSec: { type: number, minimum: 0, description: مجموع ثانیه‌های گوش‌دادن (هم‌معنی totalDuration) }
+                      totalDuration: { type: number, minimum: 0, description: نام جایگزین برای durationSec }
+            example:
+              plays:
+                - songId: "Artists/haj-mahdi-rasouli/track1.mp3"
+                  songName: "ای بلند آوازه"
+                  artist: "حاج مهدی رسولی"
+                  coverUrl: "/api/cover?file=Artists/haj-mahdi-rasouli/track1.mp3"
+                  playCount: 3
+                  durationSec: 540
+                - songId: "Artists/haj-mahdi-rasouli/track2.mp3"
+                  playCount: 1
+                  durationSec: 177
+      responses:
+        '200':
+          description: ثبت شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean, example: true }
+                  recorded: { type: integer, description: تعداد ترک‌های یکتایی که ثبت شد }
+        '400':
+          description: آرایهٔ plays خالی/نامعتبر است (songId الزامی)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/listen-duration:
+    post:
+      tags: [User]
+      summary: ثبت مدت گوش دادن به نوا
+      operationId: userListenDuration
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [songId, duration]
+              properties:
+                songId: { type: string }
+                duration: { type: number, description: seconds }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/stats:
+    get:
+      tags: [User]
+      summary: آمار گوش دادن کاربر
+      operationId: userStats
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  history: { type: array, items: { type: object } }
+                  daily: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/preferences:
+    get:
+      tags: [User]
+      summary: ترجیحات سبک موسیقی
+      operationId: userPreferencesGet
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  genres: { type: array, items: { type: string } }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags: [User]
+      summary: به‌روزرسانی ترجیحات سبک
+      operationId: userPreferencesPut
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [genres]
+              properties:
+                genres: { type: array, items: { type: string } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/profile:
+    post:
+      tags: [User]
+      summary: به‌روزرسانی پروفایل
+      operationId: userProfileUpdate
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName: { type: string }
+                bio: { type: string }
+                profileColor: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/UserPublic' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/profile/banner:
+    post:
+      tags: [User]
+      summary: آپلود بنر پروفایل کاربر
+      operationId: userProfileBannerUpload
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [banner]
+              properties:
+                banner:
+                  type: string
+                  format: binary
+                  description: فایل تصویر — حداکثر 8MB — تبدیل به webp
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  bannerUrl: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/banner/{username}:
+    get:
+      tags: [Public]
+      summary: بنر پروفایل کاربر
+      operationId: userBannerGet
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: image/webp
+          content:
+            image/webp:
+              schema: { type: string, format: binary }
+        '404':
+          description: بنر یافت نشد
+
+  /api/user/photo/{username}/{file}:
+    get:
+      tags: [Public]
+      summary: عکس پروفایل کاربر
+      operationId: userPhotoGet
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+        - name: file
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: image/webp یا image/jpeg
+          content:
+            image/webp:
+              schema: { type: string, format: binary }
+        '404':
+          description: عکس یافت نشد
+
+  /api/user/library-playlist:
+    get:
+      tags: [User]
+      summary: پلی‌لیست کتابخانه با ref
+      operationId: userLibraryPlaylist
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: ref
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  playlist: { $ref: '#/components/schemas/PlaylistCard' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/user/playback-session:
+    get:
+      tags: [User]
+      summary: آخرین پخش (سینک دستگاه)
+      operationId: playbackSessionGet
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session:
+                    nullable: true
+                    type: object
+                    properties:
+                      track: { $ref: '#/components/schemas/TrackRef' }
+                      progress: { type: number }
+                      isPlaying: { type: boolean }
+    put:
+      tags: [User]
+      summary: به‌روزرسانی پخش (سینک دستگاه)
+      operationId: playbackSessionPut
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: X-Device-Id
+          in: header
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [track]
+              properties:
+                track: { $ref: '#/components/schemas/TrackRef' }
+                progress: { type: number }
+                isPlaying: { type: boolean }
+                deviceId: { type: string }
+                deviceLabel: { type: string }
+                forceClaim: { type: boolean }
+      responses:
+        '200': { description: OK }
+        '409':
+          description: پخش روی دستگاه دیگر
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code: { type: string, example: playback_on_other_device }
+                  deviceLabel: { type: string }
+    delete:
+      tags: [User]
+      summary: پاک کردن نشست پخش
+      operationId: playbackSessionDelete
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/feedback:
+    post:
+      tags: [User]
+      summary: ارسال بازخورد
+      operationId: submitFeedback
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message: { type: string }
+                category: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+
+  /api/tracks/purge-missing:
+    post:
+      tags: [User]
+      summary: پاک کردن ترک‌های ناموجود از کتابخانه
+      operationId: tracksPurgeMissing
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  purged: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/share/resolve:
+    get:
+      tags: [Public]
+      summary: رفع‌ارجاع لینک اشتراک‌گذاری
+      description: |
+        انواع پشتیبانی‌شده: `track`, `playlist`, `playlist-code`
+      operationId: shareResolve
+      parameters:
+        - name: kind
+          in: query
+          required: true
+          schema: { type: string, enum: [track, playlist, playlist-code] }
+        - name: ref
+          in: query
+          required: true
+          schema: { type: string }
+          description: "track: base64url مسیر; playlist: scope:name; playlist-code: کد ۵ کاراکتری"
+      responses:
+        '200':
+          description: آیتم یافت شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kind: { type: string }
+                  track: { $ref: '#/components/schemas/Track' }
+                  scope: { type: string }
+                  name: { type: string }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: آیتم یافت نشد
+
+  /api/share/playlist:
+    post:
+      tags: [User]
+      summary: ایجاد لینک اشتراک‌گذاری پلی‌لیست
+      operationId: sharePlaylist
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner, id]
+              properties:
+                owner: { type: string }
+                id: { type: string }
+                name: { type: string }
+                path: { type: string }
+                scope: { type: string, enum: [user, curated] }
+      responses:
+        '200':
+          description: لینک ساخته شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: string, description: کد ۵ کاراکتری }
+                  url: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/lyrics:
+    get:
+      tags: [Public]
+      summary: دریافت متن نوحه
+      description: |
+        بدون نیاز به احراز هویت. اگر متنی ثبت نشده باشد، `text` خالی و سایر فیلدها `null` برمی‌گردد.
+      operationId: lyricsGet
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+          description: مسیر نسبی فایل صوتی در کاتالوگ (همان مقدار `path` روی Track)
+          example: "Playlists/حسین طاهری/song.mp3"
+      responses:
+        '200':
+          description: متن نوحه (اگر ثبت نشده text خالی است)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  text: { type: string }
+                  kind:
+                    type: string
+                    enum: [plain, synced]
+                    description: "`plain` = متن ساده، `synced` = همزمان با موسیقی"
+                  source:
+                    type: string
+                    nullable: true
+                    description: منبع — `manual`, `lrclib`, `lyrics.ovh`
+                  syncedLines:
+                    type: array
+                    nullable: true
+                    description: خطوط همزمان‌شده (فقط وقتی kind=synced)
+                    items:
+                      type: object
+                      properties:
+                        time: { type: number, description: زمان به ثانیه }
+                        text: { type: string }
+                  updatedBy: { type: string, nullable: true }
+                  updatedAt: { type: integer, nullable: true, description: Unix ms }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    put:
+      tags: [User]
+      summary: ذخیره / ویرایش متن نوحه
+      description: هر کاربر ورود‌کرده می‌تواند متن نوحه را ویرایش کند.
+      operationId: lyricsPut
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, text]
+              properties:
+                path:
+                  type: string
+                  description: مسیر نسبی فایل صوتی
+                text:
+                  type: string
+                  description: متن نوحه (حداکثر ۲۰۰۰۰ کاراکتر)
+                  maxLength: 20000
+      responses:
+        '200':
+          description: ذخیره شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  text: { type: string }
+                  kind: { type: string }
+                  source: { type: string }
+                  updatedBy: { type: string }
+                  updatedAt: { type: integer }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/lyrics/by-path:
+    get:
+      tags: [User]
+      summary: دریافت متن شعر یک نوا با مسیر فایل
+      description: |
+        بدون نیاز به احراز هویت. اگر شعری ثبت نشده باشد، خطای ۴۰۴ برمی‌گردد.
+        در صورت عدم تطابق `path`، می‌توان با `name` جستجوی جایگزین انجام داد.
+      operationId: lyricsByPath
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: { type: string }
+          description: مسیر نسبی فایل صوتی در کاتالوگ (همان مقدار `path` روی Track)
+          example: "stode/10705-track.mp3"
+        - name: name
+          in: query
+          required: false
+          schema: { type: string }
+          description: نام نوا — جستجوی جایگزین در صورت عدم تطابق مسیر
+          example: "مولودی"
+      responses:
+        '200':
+          description: متن شعر نوا
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string, description: مسیر قطعی نوا در کاتالوگ }
+                  title: { type: string, description: عنوان نوا }
+                  artist: { type: string, description: نام هنرمند }
+                  text: { type: string, description: متن کامل شعر }
+                  synced:
+                    type: boolean
+                    description: "`true` اگر خطوط زمان‌بندی‌شده موجود باشد"
+                  lines:
+                    type: array
+                    description: خطوط زمان‌بندی‌شده (فقط وقتی synced=true)
+                    items:
+                      type: object
+                      properties:
+                        time: { type: number, description: زمان به ثانیه }
+                        text: { type: string }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: شعری برای این نوا ثبت نشده است
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string, example: lyrics_not_found }
+
+  /api/lyrics/sync:
+    post:
+      tags: [User]
+      summary: دریافت خودکار متن از LRCLIB
+      description: |
+        جستجو در پایگاه داده LRCLIB و ذخیره خودکار متن. در صورت موفقیت، `kind` برابر `synced` یا `plain` می‌شود.
+
+        **محدودیت روزانه:** هر کاربر حداکثر ۲۰ بار در روز (ادمین بدون محدودیت).
+      operationId: lyricsSyncPost
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path:
+                  type: string
+                  description: مسیر نسبی فایل صوتی
+                title:
+                  type: string
+                  description: عنوان نوحه (برای جستجوی بهتر)
+                artist:
+                  type: string
+                  description: نام هنرمند (برای جستجوی بهتر)
+                duration:
+                  type: number
+                  description: مدت به ثانیه (برای تطابق دقیق‌تر)
+      responses:
+        '200':
+          description: متن یافت و ذخیره شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  text: { type: string }
+                  kind: { type: string, enum: [plain, synced] }
+                  source: { type: string }
+                  syncedLines:
+                    type: array
+                    nullable: true
+                    items: { type: object }
+                  remaining:
+                    type: integer
+                    nullable: true
+                    description: تعداد درخواست‌های باقی‌مانده امروز
+        '404':
+          description: متن یافت نشد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, example: false }
+                  error: { type: string, example: not_found }
+        '429':
+          description: محدودیت روزانه
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean, example: false }
+                  error: { type: string, example: lyrics_sync_limit }
+                  remaining: { type: integer, example: 0 }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ─────────────────────────────────────────────────────────
+  # Artist
+  # ─────────────────────────────────────────────────────────
+
+  /api/artists/resolve:
+    get:
+      tags: [Artist]
+      summary: یافتن username هنرمند با نام
+      operationId: artistResolve
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: { type: string }
+          description: نام هنرمند / نام صحنه
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  username: { type: string }
+                  stageName: { type: string }
+                  verified: { type: boolean }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: هنرمند یافت نشد
+
+  /api/artists/search:
+    get:
+      tags: [Artist]
+      summary: جستجوی هنرمندان
+      operationId: artistSearch
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/offset'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ArtistCard' }
+                  total: { type: integer }
+                  hasMore: { type: boolean }
+
+  /api/artists/{username}:
+    get:
+      tags: [Artist]
+      summary: پروفایل هنرمند
+      operationId: artistProfile
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtistProfile'
+        '404':
+          description: هنرمند یافت نشد
+
+  /api/artists/{username}/tracks:
+    get:
+      tags: [Artist]
+      summary: نواهای هنرمند
+      description: |
+        Returns paginated catalog tracks for that artist.
+      operationId: artistTracks
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+          example: artistuser
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/offset'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTracks'
+        '404':
+          description: هنرمند یافت نشد
+
+  /api/artists/{username}/namayehs:
+    get:
+      tags: [Artist]
+      summary: نمایه‌های هنرمند
+      operationId: artistNamayehs
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/offset'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { type: object } }
+                  total: { type: integer }
+                  hasMore: { type: boolean }
+        '404':
+          description: هنرمند یافت نشد
+
+  /api/artists/{username}/follow:
+    get:
+      tags: [Artist]
+      summary: تعداد دنبال‌کنندگان و وضعیت دنبال‌کردن
+      description: No auth required; `isFollowing` is `false` for guests.
+      operationId: artistFollowState
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+          example: artistuser
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    post:
+      tags: [Artist]
+      summary: دنبال کردن هنرمند
+      operationId: artistFollow
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+          example: artistuser
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          description: cannot_follow_self
+    delete:
+      tags: [Artist]
+      summary: لغو دنبال‌کردن هنرمند
+      operationId: artistUnfollow
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+          example: artistuser
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowState'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/artists/{username}/top-tracks:
+    get:
+      tags: [Catalog]
+      summary: پربازدیدترین نواهای یک هنرمند
+      operationId: artistTopTracks
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 5, minimum: 1, maximum: 20 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tracks:
+                    type: array
+                    items: { $ref: '#/components/schemas/CatalogTrack' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/artists/{username}/albums:
+    get:
+      tags: [Catalog]
+      summary: آلبوم‌های یک هنرمند
+      operationId: artistAlbums
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  albums:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        coverUrl: { type: string, nullable: true }
+                        trackCount: { type: integer }
+                        createdDate: { type: string, nullable: true }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/albums/{albumName}/tracks:
+    get:
+      tags: [Catalog]
+      summary: نواهای یک آلبوم
+      operationId: albumTracks
+      parameters:
+        - name: albumName
+          in: path
+          required: true
+          schema: { type: string }
+        - name: artistName
+          in: query
+          schema: { type: string }
+          description: Optional — filter to a specific artist name
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  album:
+                    type: object
+                    properties:
+                      name: { type: string }
+                      coverUrl: { type: string, nullable: true }
+                      artistName: { type: string }
+                      trackCount: { type: integer }
+                  tracks:
+                    type: array
+                    items: { $ref: '#/components/schemas/CatalogTrack' }
+
+  /api/artist/banner/{username}:
+    get:
+      tags: [Artist]
+      summary: بنر پروفایل هنرمند
+      operationId: artistBannerGet
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: image/webp
+          content:
+            image/webp:
+              schema: { type: string, format: binary }
+        '404':
+          description: بنر یافت نشد
+
+  /api/artist/profile/banner:
+    post:
+      tags: [Artist]
+      summary: آپلود بنر پروفایل هنرمند
+      operationId: artistBannerUpload
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [banner]
+              properties:
+                banner:
+                  type: string
+                  format: binary
+                  description: حداکثر 8MB — تبدیل به webp 1200x400
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  bannerUrl: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: artist_required
+
+  /api/artist/profile:
+    patch:
+      tags: [Artist]
+      summary: ویرایش پروفایل هنرمند
+      operationId: artistProfilePatch
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stageName: { type: string }
+                headline: { type: string }
+                bio: { type: string }
+                bannerUrl: { type: string, nullable: true }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  artistProfile: { type: object }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: artist_required
+
+  /api/artist/uploads/track:
+    post:
+      tags: [Artist]
+      summary: آپلود ترک صوتی توسط هنرمند
+      operationId: artistUploadTrack
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, genre]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                title: { type: string }
+                album: { type: string, default: "تک‌آهنگ" }
+                genre: { type: string, description: الزامی }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  track: { $ref: '#/components/schemas/Track' }
+        '400':
+          description: فرمت نامعتبر یا سبک موسیقی الزامی است
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: artist_required
+
+  /api/studio/track-options:
+    get:
+      tags: [Artist]
+      summary: نواهای قابل انتخاب برای نمایه (artist studio)
+      operationId: studioTrackOptions
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/offset'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedTracks'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: artist_required
+
+  # ─────────────────────────────────────────────────────────
+  # Namayeh
+  # ─────────────────────────────────────────────────────────
+
+  /api/namayeh/feed:
+    get:
+      tags: [Namayeh]
+      summary: فید نمایه (عمومی)
+      description: Public. Session optional — adds likedByMe / savedByMe when logged in.
+      operationId: namayehFeed
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/offset'
+        - name: q
+          in: query
+          schema: { type: string }
+          description: فیلتر متنی
+        - name: username
+          in: query
+          schema: { type: string }
+          description: فیلتر بر اساس هنرمند
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedNamayeh'
+
+  /api/namayeh/items/{id}:
+    get:
+      tags: [Namayeh]
+      summary: دریافت یک نمایه با id
+      operationId: namayehItemGet
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  item: { $ref: '#/components/schemas/NamayehItem' }
+        '404':
+          description: نمایه یافت نشد
+
+  /api/namayeh/items/{id}/view:
+    post:
+      tags: [Namayeh]
+      summary: ثبت بازدید نمایه
+      operationId: namayehItemView
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  viewCount: { type: integer }
+        '404':
+          description: نمایه یافت نشد
+
+  /api/namayeh/items/{id}/like:
+    post:
+      tags: [Namayeh]
+      summary: لایک / آن‌لایک نمایه (toggle)
+      operationId: namayehItemLike
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  liked: { type: boolean }
+                  likeCount: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: نمایه یافت نشد
+
+  /api/namayeh/items/{id}/save:
+    post:
+      tags: [Namayeh]
+      summary: ذخیره / حذف نمایه از کتابخانه (toggle)
+      operationId: namayehItemSave
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  saved: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/namayeh/items/{id}/report:
+    post:
+      tags: [Namayeh]
+      summary: گزارش محتوای نامناسب
+      operationId: namayehItemReport
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/namayeh/upload:
+    post:
+      tags: [Namayeh]
+      summary: آپلود نمایه ویدیویی (هنرمند)
+      operationId: namayehUpload
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [video, title, linkedTrackPath]
+              properties:
+                video:
+                  type: string
+                  format: binary
+                  description: فایل ویدیو — mp4, webm, mov, m4v — حداکثر 80MB
+                title: { type: string }
+                description: { type: string }
+                linkedTrackPath: { type: string, description: مسیر نسبی ترک مرتبط در کاتالوگ }
+                aspectMode: { type: string, enum: [story, landscape], default: story }
+                trimStartSec: { type: number }
+                trimEndSec: { type: number }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  item: { $ref: '#/components/schemas/NamayehItem' }
+        '400':
+          description: فرمت نامعتبر یا پارامتر ناقص
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: artist_required
+        '503':
+          description: ffmpeg_unavailable
+
+  # ─────────────────────────────────────────────────────────
+  # Stream
+  # ─────────────────────────────────────────────────────────
+
+  /api/stream:
+    get:
+      tags: [Stream]
+      summary: استریم فایل صوتی
+      description: Supports HTTP Range requests for partial content (streaming).
+      operationId: streamAudio
+      parameters:
+        - name: file
+          in: query
+          required: true
+          schema: { type: string }
+          description: مسیر نسبی فایل صوتی در کاتالوگ
+        - in: header
+          name: Range
+          schema: { type: string }
+          required: false
+          description: "Byte range for partial content (e.g. bytes=0-1023)"
+      responses:
+        '200':
+          description: کل فایل صوتی
+          content:
+            audio/mpeg:
+              schema: { type: string, format: binary }
+        '206':
+          description: محتوای جزئی (Partial Content)
+          headers:
+            Content-Range:
+              schema: { type: string }
+              description: "bytes start-end/total"
+            Accept-Ranges:
+              schema: { type: string, example: bytes }
+          content:
+            audio/mpeg:
+              schema: { type: string, format: binary }
+
+  /api/namayeh/media/{id}:
+    get:
+      tags: [Stream]
+      summary: استریم ویدیوی نمایه
+      description: Supports HTTP Range requests for video streaming.
+      operationId: namayehMediaStream
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - in: header
+          name: Range
+          schema: { type: string }
+          required: false
+          description: "Byte range for partial content"
+      responses:
+        '200':
+          description: کل فایل ویدیو
+          content:
+            video/mp4:
+              schema: { type: string, format: binary }
+            video/webm:
+              schema: { type: string, format: binary }
+        '206':
+          description: محتوای جزئی (Partial Content)
+          headers:
+            Content-Range:
+              schema: { type: string }
+            Accept-Ranges:
+              schema: { type: string, example: bytes }
+          content:
+            video/mp4:
+              schema: { type: string, format: binary }
+        '404':
+          description: نمایه یافت نشد
+
+  /api/namayeh/thumbnail/{id}:
+    get:
+      tags: [Namayeh]
+      summary: تامبنیل نمایه
+      description: Returns a cached WebP thumbnail (first frame) for a Namayeh video. Extracted on first request and cached at storage/Namayeh/thumbnails/{id}.webp.
+      operationId: namayehThumbnail
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: تصویر WebP
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'public, max-age=86400' }
+          content:
+            image/webp:
+              schema: { type: string, format: binary }
+        '404':
+          description: نمایه یا ویدیو یافت نشد
+
+  /api/cover:
+    get:
+      tags: [Stream]
+      summary: کاور نوحه یا آلبوم
+      operationId: cover
+      parameters:
+        - name: file
+          in: query
+          required: true
+          schema: { type: string }
+          description: مسیر نسبی فایل صوتی
+      responses:
+        '200':
+          description: image/jpeg یا image/png
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+        '404':
+          description: کاور یافت نشد
+
+  /api/playlist/cover/{username}/{playlistId}:
+    get:
+      tags: [Stream]
+      summary: کاور پلی‌لیست کاربر (موزاییک ۴ تا)
+      operationId: playlistCoverUser
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+        - name: playlistId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: image/jpeg
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+
+  /api/playlist/cover/curated/{curatorId}:
+    get:
+      tags: [Stream]
+      summary: کاور پلی‌لیست گلچین روزانه
+      operationId: playlistCoverCurated
+      parameters:
+        - name: curatorId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: image/jpeg
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+
+  /api/thumbnail:
+    get:
+      tags: [Stream]
+      summary: تصویر بندانگشتی فایل
+      operationId: thumbnail
+      parameters:
+        - name: file
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: image/webp یا image/svg+xml
+          content:
+            image/webp:
+              schema: { type: string, format: binary }
+            image/svg+xml:
+              schema: { type: string, format: binary }
+
+  # ─────────────────────────────────────────────────────────
+  # SEO
+  # ─────────────────────────────────────────────────────────
+
+  /lyrics/{slug}:
+    get:
+      tags: [SEO]
+      summary: صفحه متن نوحه (SEO)
+      description: صفحه استاتیک HTML با متن کامل نوحه برای ایندکس موتورهای جستجو
+      operationId: lyricsPage
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+          description: اسلاگ نوحه (نام-هنرمند)
+      responses:
+        '200':
+          description: صفحه HTML نوحه
+          content:
+            text/html:
+              schema: { type: string }
+        '404':
+          description: صفحه یافت نشد
+
+  /sitemap-lyrics.xml:
+    get:
+      tags: [SEO]
+      summary: نقشه سایت متون نوحه
+      description: XML sitemap با لینک تمام صفحات متن نوحه — کش ۱ ساعته
+      operationId: sitemapLyrics
+      responses:
+        '200':
+          description: XML Sitemap
+          content:
+            application/xml:
+              schema: { type: string }
+
+  # ─────────────────────────────────────────────────────────
+  # Admin — stubs only
+  # ─────────────────────────────────────────────────────────
+
+  /api/admin/login:
+    post:
+      tags: [Admin]
+      summary: ورود ادمین
+      operationId: adminLogin
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/analytics:
+    get:
+      tags: [Admin]
+      summary: آنالیتیکس کلی
+      operationId: adminAnalytics
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/system-stats:
+    get:
+      tags: [Admin]
+      summary: آمار سیستم
+      operationId: adminSystemStats
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/health-timeline:
+    get:
+      tags: [Admin]
+      summary: تاریخچه سلامت سرور
+      operationId: adminHealthTimeline
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/monitoring:
+    get:
+      tags: [Admin]
+      summary: مانیتورینگ منابع
+      operationId: adminMonitoring
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/incidents:
+    get:
+      tags: [Admin]
+      summary: رویدادهای اضطراری
+      operationId: adminIncidents
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/logs:
+    get:
+      tags: [Admin]
+      summary: لاگ‌های سرور
+      operationId: adminLogs
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/online-users:
+    get:
+      tags: [Admin]
+      summary: کاربران آنلاین
+      operationId: adminOnlineUsers
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/visit-log:
+    get:
+      tags: [Admin]
+      summary: لاگ بازدید
+      operationId: adminVisitLog
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/request-metrics:
+    get:
+      tags: [Admin]
+      summary: متریک‌های درخواست
+      operationId: adminRequestMetrics
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/config:
+    get:
+      tags: [Admin]
+      summary: تنظیمات پلتفرم
+      operationId: adminConfig
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/trust-page:
+    post:
+      tags: [Admin]
+      summary: ذخیره صفحه اعتماد
+      operationId: adminTrustPage
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/admins:
+    get:
+      tags: [Admin]
+      summary: لیست ادمین‌ها
+      operationId: adminAdminsList
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    post:
+      tags: [Admin]
+      summary: افزودن ادمین
+      operationId: adminAdminsCreate
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    delete:
+      tags: [Admin]
+      summary: حذف ادمین
+      operationId: adminAdminsDelete
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/admins/{username}/password:
+    put:
+      tags: [Admin]
+      summary: تغییر رمز ادمین
+      operationId: adminAdminsPassword
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/owner/credentials:
+    put:
+      tags: [Admin]
+      summary: تغییر اعتبارنامه مالک
+      operationId: adminOwnerCredentials
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/users:
+    get:
+      tags: [Admin]
+      summary: لیست کاربران
+      operationId: adminUsersList
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/users/{username}:
+    get:
+      tags: [Admin]
+      summary: مشخصات کاربر
+      operationId: adminUsersGet
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    patch:
+      tags: [Admin]
+      summary: ویرایش کاربر
+      operationId: adminUsersUpdate
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    delete:
+      tags: [Admin]
+      summary: حذف کاربر
+      operationId: adminUsersDelete
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/users/{username}/ban:
+    post:
+      tags: [Admin]
+      summary: مسدود کردن کاربر
+      operationId: adminUsersBan
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/users/{username}/history:
+    get:
+      tags: [Admin]
+      summary: تاریخچه فعالیت کاربر
+      operationId: adminUsersHistory
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/users/{username}/stats:
+    get:
+      tags: [Admin]
+      summary: آمار کاربر
+      operationId: adminUsersStats
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/users/{username}/password:
+    put:
+      tags: [Admin]
+      summary: ریست رمز کاربر
+      operationId: adminUsersPassword
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/users/pre-register:
+    post:
+      tags: [Admin]
+      summary: پیش‌ثبت‌نام دستی کاربر
+      operationId: adminUsersPreRegister
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/users/leaderboard:
+    get:
+      tags: [Admin]
+      summary: جدول رتبه‌بندی کاربران
+      operationId: adminUsersLeaderboard
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/artists:
+    get:
+      tags: [Admin]
+      summary: لیست هنرمندان
+      operationId: adminArtistsList
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    post:
+      tags: [Admin]
+      summary: تایید هنرمند با شماره تلفن
+      operationId: adminArtistsVerifyByPhone
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/artists/find:
+    get:
+      tags: [Admin]
+      summary: یافتن هنرمند با شماره تلفن
+      operationId: adminArtistsFind
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/artists/{username}:
+    patch:
+      tags: [Admin]
+      summary: ویرایش پروفایل هنرمند
+      operationId: adminArtistsPatch
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/artists/{username}/verify:
+    post:
+      tags: [Admin]
+      summary: تایید هنرمند با username
+      operationId: adminArtistsVerify
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/artists/{username}/revoke:
+    post:
+      tags: [Admin]
+      summary: لغو تایید هنرمند
+      operationId: adminArtistsRevoke
+      x-internal: true
+      parameters:
+        - name: username
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/browse:
+    get:
+      tags: [Admin]
+      summary: کاوش کاتالوگ (ادمین)
+      operationId: adminCatalogBrowse
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/summary:
+    get:
+      tags: [Admin]
+      summary: خلاصه کاتالوگ
+      operationId: adminCatalogSummary
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/track:
+    get:
+      tags: [Admin]
+      summary: مشخصات ترک
+      operationId: adminCatalogTrack
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/tracks:
+    get:
+      tags: [Admin]
+      summary: لیست ترک‌ها
+      operationId: adminCatalogTracks
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/version:
+    get:
+      tags: [Admin]
+      summary: نسخه کاتالوگ
+      operationId: adminCatalogVersion
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/genres:
+    get:
+      tags: [Admin]
+      summary: سبک‌های موسیقی
+      operationId: adminCatalogGenres
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/categories:
+    get:
+      tags: [Admin]
+      summary: دسته‌بندی‌ها
+      operationId: adminCatalogCategories
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/genre:
+    get:
+      tags: [Admin]
+      summary: ترک‌های یک سبک
+      operationId: adminCatalogGenreGet
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/category:
+    get:
+      tags: [Admin]
+      summary: ترک‌های یک دسته
+      operationId: adminCatalogCategoryGet
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/folder:
+    get:
+      tags: [Admin]
+      summary: محتویات پوشه
+      operationId: adminCatalogFolder
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/cover:
+    get:
+      tags: [Admin]
+      summary: کاور ترک (ادمین)
+      operationId: adminCatalogCover
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/upload:
+    post:
+      tags: [Admin]
+      summary: آپلود ترک
+      operationId: adminCatalogUpload
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/publish:
+    post:
+      tags: [Admin]
+      summary: انتشار ترک
+      operationId: adminCatalogPublish
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/batch-metadata:
+    post:
+      tags: [Admin]
+      summary: به‌روزرسانی دسته‌ای متادیتا
+      operationId: adminCatalogBatchMetadata
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/batch-genres:
+    post:
+      tags: [Admin]
+      summary: به‌روزرسانی دسته‌ای سبک‌ها
+      operationId: adminCatalogBatchGenres
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog/batch-category:
+    post:
+      tags: [Admin]
+      summary: به‌روزرسانی دسته‌ای دسته‌بندی
+      operationId: adminCatalogBatchCategory
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog-artists/delete:
+    delete:
+      tags: [Admin]
+      summary: حذف هنرمند کاتالوگ
+      operationId: adminCatalogArtistsDelete
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/catalog-artists/rename:
+    post:
+      tags: [Admin]
+      summary: تغییر نام هنرمند کاتالوگ
+      operationId: adminCatalogArtistsRename
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/music-reindex:
+    post:
+      tags: [Admin]
+      summary: بازسازی ایندکس موسیقی
+      operationId: adminMusicReindex
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/music-count:
+    get:
+      tags: [Admin]
+      summary: تعداد ترک‌های کاتالوگ
+      operationId: adminMusicCount
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/lyrics/export:
+    get:
+      tags: [Admin]
+      summary: خروجی متون نوحه
+      operationId: adminLyricsExport
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/lyrics/import:
+    post:
+      tags: [Admin]
+      summary: ورودی متون نوحه
+      operationId: adminLyricsImport
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/lyrics/search:
+    get:
+      tags: [Admin]
+      summary: جستجوی متون نوحه
+      operationId: adminLyricsSearch
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/lyrics/set:
+    post:
+      tags: [Admin]
+      summary: ذخیره متن نوحه
+      operationId: adminLyricsSet
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/lyrics/fetch:
+    get:
+      tags: [Admin]
+      summary: دریافت متن نوحه
+      operationId: adminLyricsFetch
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/lyrics-settings:
+    get:
+      tags: [Admin]
+      summary: تنظیمات متون
+      operationId: adminLyricsSettingsGet
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    put:
+      tags: [Admin]
+      summary: به‌روزرسانی تنظیمات متون
+      operationId: adminLyricsSettingsPut
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    post:
+      tags: [Admin]
+      summary: ایجاد تنظیمات متون
+      operationId: adminLyricsSettingsPost
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/lyrics-count:
+    get:
+      tags: [Admin]
+      summary: تعداد متون
+      operationId: adminLyricsCount
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/namayeh:
+    get:
+      tags: [Admin]
+      summary: مدیریت نمایه‌ها
+      operationId: adminNamayehList
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/namayeh/stats:
+    get:
+      tags: [Admin]
+      summary: آمار نمایه‌ها
+      operationId: adminNamayehStats
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/namayeh/reports:
+    get:
+      tags: [Admin]
+      summary: گزارش‌های نمایه
+      operationId: adminNamayehReports
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/namayeh/items/{id}:
+    delete:
+      tags: [Admin]
+      summary: حذف نمایه
+      operationId: adminNamayehItemDelete
+      x-internal: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    patch:
+      tags: [Admin]
+      summary: ویرایش نمایه
+      operationId: adminNamayehItemPatch
+      x-internal: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/suggestions-config:
+    get:
+      tags: [Admin]
+      summary: تنظیمات پیشنهادهای روزانه
+      operationId: adminSuggestionsConfigGet
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    put:
+      tags: [Admin]
+      summary: به‌روزرسانی تنظیمات پیشنهادها
+      operationId: adminSuggestionsConfigPut
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    post:
+      tags: [Admin]
+      summary: ایجاد تنظیمات پیشنهاد جدید
+      operationId: adminSuggestionsConfigPost
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/suggestions-config/playlist-cover/{id}:
+    post:
+      tags: [Admin]
+      summary: آپلود کاور پلی‌لیست پیشنهاد
+      operationId: adminSuggestionsConfigPlaylistCover
+      x-internal: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/suggestions-config/refresh:
+    post:
+      tags: [Admin]
+      summary: بازسازی کش پیشنهادها
+      operationId: adminSuggestionsConfigRefresh
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/home-explore:
+    get:
+      tags: [Admin]
+      summary: تنظیمات صفحه کاوش
+      operationId: adminHomeExploreGet
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/home-explore/curation:
+    post:
+      tags: [Admin]
+      summary: ذخیره تنظیمات کیوریشن
+      operationId: adminHomeExploreCuration
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/home-explore/pickables:
+    get:
+      tags: [Admin]
+      summary: آیتم‌های قابل انتخاب برای کاوش
+      operationId: adminHomeExplorePickables
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/home-explore/search-artists:
+    get:
+      tags: [Admin]
+      summary: جستجوی هنرمند در کاوش
+      operationId: adminHomeExploreSearchArtists
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/home-explore/catalog-artists:
+    get:
+      tags: [Admin]
+      summary: هنرمندان کاتالوگ در کاوش
+      operationId: adminHomeExploreCatalogArtists
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/home-promo/config:
+    get:
+      tags: [Admin]
+      summary: تنظیمات اسلایدر تبلیغاتی
+      operationId: adminHomePromoConfigGet
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    put:
+      tags: [Admin]
+      summary: به‌روزرسانی تنظیمات اسلایدر
+      operationId: adminHomePromoConfigPut
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/home-promo/slides/{id}/banner:
+    post:
+      tags: [Admin]
+      summary: آپلود بنر اسلاید
+      operationId: adminHomePromoSlideBanner
+      x-internal: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/notifications:
+    get:
+      tags: [Notifications]
+      summary: دریافت اعلان‌های کاربر
+      operationId: notificationsList
+      description: لیست اعلان‌های فعال پلتفرم. نیاز به احراز هویت کاربر دارد.
+      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        '200':
+          description: لیست اعلان‌ها
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  notifications:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Notification'
+                  total: { type: integer }
+                  page: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+                  hasMore: { type: boolean }
+        '401': { description: Unauthorized }
+
+  /api/admin/notifications:
+    get:
+      tags: [Admin]
+      summary: لیست اعلان‌ها (ادمین)
+      operationId: adminNotificationsList
+      x-internal: true
+      security: [{ adminSession: [] }]
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        '200':
+          description: لیست اعلان‌ها
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  notifications:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Notification'
+                  total: { type: integer }
+        '401': { description: Unauthorized }
+    post:
+      tags: [Admin]
+      summary: ایجاد اعلان جدید
+      operationId: adminNotificationsCreate
+      x-internal: true
+      security: [{ adminSession: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, message]
+              properties:
+                title: { type: string, example: 'اطلاعیه مهم' }
+                message: { type: string, example: 'محتوای اعلان' }
+                type:
+                  type: string
+                  enum: [info, success, warning, error]
+                  default: info
+      responses:
+        '200':
+          description: اعلان ایجاد شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  notification: { $ref: '#/components/schemas/Notification' }
+        '400': { description: عنوان و متن الزامی است }
+        '401': { description: Unauthorized }
+
+  /api/admin/notifications/{id}:
+    put:
+      tags: [Admin]
+      summary: ویرایش اعلان
+      operationId: adminNotificationsPut
+      x-internal: true
+      security: [{ adminSession: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                message: { type: string }
+                type: { type: string, enum: [info, success, warning, error] }
+      responses:
+        '200': { description: ویرایش شد }
+        '401': { description: Unauthorized }
+        '404': { description: اعلان یافت نشد }
+    delete:
+      tags: [Admin]
+      summary: حذف اعلان
+      operationId: adminNotificationsDelete
+      x-internal: true
+      security: [{ adminSession: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: حذف شد }
+        '401': { description: Unauthorized }
+        '404': { description: اعلان یافت نشد }
+
+  /api/admin/notifications/{id}/resend:
+    post:
+      tags: [Admin]
+      summary: ارسال مجدد اعلان به همه کاربران آنلاین
+      operationId: adminNotificationsResend
+      x-internal: true
+      security: [{ adminSession: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: ارسال مجدد انجام شد }
+        '401': { description: Unauthorized }
+        '404': { description: اعلان یافت نشد }
+
+  /api/admin/feedback/{id}:
+    get:
+      tags: [Admin]
+      summary: مشاهده بازخورد
+      operationId: adminFeedbackGet
+      x-internal: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    delete:
+      tags: [Admin]
+      summary: حذف بازخورد
+      operationId: adminFeedbackDelete
+      x-internal: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    post:
+      tags: [Admin]
+      summary: پاسخ به بازخورد
+      operationId: adminFeedbackReply
+      x-internal: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/user-reports:
+    get:
+      tags: [Admin]
+      summary: گزارش‌های کاربران
+      operationId: adminUserReportsList
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    delete:
+      tags: [Admin]
+      summary: حذف گزارش
+      operationId: adminUserReportsDelete
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    post:
+      tags: [Admin]
+      summary: پردازش گزارش
+      operationId: adminUserReportsProcess
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/user-reports/{id}:
+    get:
+      tags: [Admin]
+      summary: جزئیات گزارش
+      operationId: adminUserReportsGet
+      x-internal: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/referral-codes:
+    get:
+      tags: [Admin]
+      summary: لیست کدهای دعوت
+      operationId: adminReferralCodesList
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    post:
+      tags: [Admin]
+      summary: ایجاد کد دعوت
+      operationId: adminReferralCodesCreate
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/donate-link:
+    get:
+      tags: [Admin]
+      summary: تنظیمات لینک حمایت
+      operationId: adminDonateLinkGet
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    put:
+      tags: [Admin]
+      summary: به‌روزرسانی لینک حمایت
+      operationId: adminDonateLinkPut
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/app-version:
+    get:
+      tags: [Admin]
+      summary: خواندن تنظیمات نسخه اپلیکیشن
+      operationId: adminAppVersionGet
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    put:
+      tags: [Admin]
+      summary: ذخیره تنظیمات نسخه اپلیکیشن (minVersion/latestVersion/updateUrl/message)
+      operationId: adminAppVersionPut
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/backups:
+    get:
+      tags: [Admin]
+      summary: لیست بک‌آپ‌ها
+      operationId: adminBackupsList
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/backups/run:
+    post:
+      tags: [Admin]
+      summary: اجرای بک‌آپ دستی
+      operationId: adminBackupsRun
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/backups/{filename}:
+    get:
+      tags: [Admin]
+      summary: دانلود فایل بک‌آپ
+      operationId: adminBackupsDownload
+      x-internal: true
+      parameters:
+        - name: filename
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    delete:
+      tags: [Admin]
+      summary: حذف فایل بک‌آپ
+      operationId: adminBackupsDelete
+      x-internal: true
+      parameters:
+        - name: filename
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/database/export:
+    get:
+      tags: [Admin]
+      summary: خروجی دیتابیس
+      operationId: adminDatabaseExport
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+    post:
+      tags: [Admin]
+      summary: خروجی دیتابیس (POST)
+      operationId: adminDatabaseExportPost
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/database/import:
+    post:
+      tags: [Admin]
+      summary: ورودی دیتابیس
+      operationId: adminDatabaseImport
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+  /api/admin/broadcast-capacity:
+    post:
+      tags: [Admin]
+      summary: اعلام ظرفیت پخش
+      operationId: adminBroadcastCapacity
+      x-internal: true
+      responses:
+        '200': { description: OK }
+        '401': { description: Unauthorized }
+
+components:
+  securitySchemes:
+    bearerToken:
+      type: http
+      scheme: bearer
+      bearerFormat: accessToken
+      description: Issued on OTP login. Prefix `khm_`. TTL 30 days.
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: connect.sid
+      description: Web fallback — use Bearer token for mobile/API clients.
+    adminAuth:
+      type: apiKey
+      in: cookie
+      name: connect.sid
+      description: Session cookie with adminRole — for admin-only endpoints.
+
+  parameters:
+    limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 24 }
+    offset:
+      name: offset
+      in: query
+      schema: { type: integer, minimum: 0, default: 0 }
+    page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+
+  responses:
+    BadRequest:
+      description: درخواست نامعتبر
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Unauthorized:
+      description: نشست نیست
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+
+  schemas:
+    Notification:
+      type: object
+      properties:
+        id: { type: string, example: '1748900000000' }
+        title: { type: string, example: 'اطلاعیه' }
+        message: { type: string, example: 'متن اعلان' }
+        type:
+          type: string
+          enum: [info, success, warning, error]
+          default: info
+        timestamp: { type: integer, description: 'Unix ms' }
+        updatedAt: { type: integer, description: 'Unix ms', nullable: true }
+
+    ApiError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [unauthorized, forbidden, not_found, bad_request, conflict, rate_limited, internal]
+            message: { type: string }
+
+    SessionInfo:
+      type: object
+      properties:
+        authenticated: { type: boolean }
+        authMethod: { type: string, enum: [session_cookie, bearer_token] }
+        sessionId: { type: string }
+        adminRole: { type: string, nullable: true }
+        user: { $ref: '#/components/schemas/UserPublic', nullable: true }
+        accessToken: { type: string, nullable: true }
+        tokenType: { type: string, enum: [Bearer], nullable: true }
+        expiresAt: { type: integer, nullable: true }
+
+    UserPublic:
+      type: object
+      properties:
+        username: { type: string }
+        displayName: { type: string }
+        profilePic: { type: string, nullable: true }
+        profileColor: { type: string }
+        role: { type: string }
+        isAdmin: { type: boolean }
+        isArtist: { type: boolean }
+        canUseArtistStudio: { type: boolean }
+        bio: { type: string }
+        bannerUrl: { type: string, nullable: true }
+
+    TrackRef:
+      type: object
+      required: [path]
+      properties:
+        path: { type: string }
+        title: { type: string }
+        artist: { type: string }
+
+    Track:
+      allOf:
+        - { $ref: '#/components/schemas/TrackRef' }
+        - type: object
+          properties:
+            name: { type: string }
+            album: { type: string }
+            duration: { type: number, description: seconds }
+            size: { type: number, description: bytes }
+            hasCover: { type: boolean }
+            genres: { type: array, items: { type: string } }
+            modified: { type: number, description: Unix timestamp ms }
+            addedAt: { type: number }
+            uploadedBy: { type: string }
+
+    Genre:
+      type: object
+      properties:
+        name: { type: string }
+        count: { type: integer }
+
+    ArtistCard:
+      type: object
+      properties:
+        username: { type: string }
+        stageName: { type: string, description: 'Artist stage name — use this as the primary display name' }
+        displayName: { type: string, description: 'Fallback: stageName or profile display name' }
+        verified: { type: boolean }
+        profilePic: { type: string, nullable: true }
+        followerCount: { type: integer, nullable: true }
+        name: { type: string, description: 'Deprecated alias for displayName' }
+        image: { type: string, nullable: true, description: 'Deprecated alias for profilePic' }
+        count: { type: integer }
+
+    ArtistProfile:
+      type: object
+      properties:
+        username: { type: string }
+        displayName: { type: string }
+        profilePic: { type: string, nullable: true }
+        role: { type: string }
+        verified: { type: boolean }
+        isArtist: { type: boolean }
+        trackCount: { type: integer }
+        namayehCount: { type: integer }
+        followerCount: { type: integer }
+        isFollowing: { type: boolean }
+        artistProfile:
+          type: object
+          properties:
+            stageName: { type: string }
+            headline: { type: string }
+            bio: { type: string }
+            bannerUrl: { type: string, nullable: true }
+
+    PlaylistCard:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        path: { type: string }
+        cover: { type: string, nullable: true }
+        coverMosaic: { type: array, items: { type: string } }
+        owner: { type: string }
+        source: { type: string }
+        kind: { type: string }
+        isPublic: { type: boolean }
+        trackCount: { type: integer }
+
+    SystemPlaylist:
+      type: object
+      properties:
+        id: { type: string, example: latest-new-uploads }
+        name: { type: string, example: ۵۰ نوا جدید آپلود شده }
+        owner: { type: string, example: khime-system }
+        description: { type: string }
+        isNewReleasesSystem: { type: boolean }
+        isSystemPlaylist: { type: boolean }
+        sortable: { type: boolean }
+        deletable: { type: boolean }
+        trackCount: { type: integer }
+
+    DailyPlaylist:
+      type: object
+      properties:
+        id:
+          type: string
+          example: daily:2026-05-30:pl-mpr9cq0w
+          description: شناسه برای `GET /api/suggestions/daily/tracks?id=...`
+        curatorId:
+          type: string
+          example: pl-mpr9cq0w
+        kind: { type: string, example: daily }
+        name: { type: string }
+        genre: { type: string }
+        description: { type: string }
+        trackCount: { type: integer }
+        coverPath: { type: string, nullable: true }
+        coverMosaic:
+          type: array
+          items: { type: string }
+        tracks:
+          type: array
+          items: { $ref: '#/components/schemas/Track' }
+
+    NamayehItem:
+      type: object
+      properties:
+        id: { type: string }
+        artistId: { type: string }
+        artistUsername: { type: string }
+        artistDisplayName: { type: string }
+        artistVerified: { type: boolean }
+        artistProfilePic: { type: string, nullable: true }
+        title: { type: string }
+        description: { type: string }
+        videoUrl: { type: string, description: "/api/namayeh/media/:id" }
+        linkedTrackPath: { type: string, nullable: true }
+        linkedTrackTitle: { type: string }
+        linkedTrackArtist: { type: string }
+        durationSec: { type: number, nullable: true }
+        fileSizeBytes: { type: number }
+        aspectMode: { type: string, enum: [story, landscape] }
+        createdAt: { type: number, description: Unix timestamp ms }
+        likeCount: { type: integer }
+        viewCount: { type: integer }
+        likedByMe: { type: boolean }
+        savedByMe: { type: boolean }
+
+    PaginatedTracks:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Track' } }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+        hasMore: { type: boolean }
+
+    PaginatedNamayeh:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/NamayehItem' }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+        hasMore: { type: boolean }
+
+    ToggleFavoriteResponse:
+      type: object
+      required: [success, isFavorite]
+      properties:
+        success: { type: boolean }
+        isFavorite:
+          type: boolean
+          description: "`true` after like, `false` after unlike"
+
+    FavoritesList:
+      type: object
+      properties:
+        favorites:
+          type: array
+          description: Liked tracks
+          items: { $ref: '#/components/schemas/Track' }
+        favoritePlaylists:
+          type: array
+          description: Saved playlists (library)
+          items: { $ref: '#/components/schemas/PlaylistCard' }
+
+    FollowState:
+      type: object
+      required: [followerCount, isFollowing]
+      properties:
+        followerCount: { type: integer, example: 1200 }
+        isFollowing: { type: boolean, example: false }
+
+    FollowingArtistItem:
+      type: object
+      properties:
+        username: { type: string }
+        displayName: { type: string }
+        stageName: { type: string }
+        profilePic: { type: string, nullable: true }
+        verified: { type: boolean }
+
+    FollowingArtistsList:
+      type: object
+      properties:
+        artists:
+          type: array
+          items: { $ref: '#/components/schemas/FollowingArtistItem' }
+        total: { type: integer }
+
+    UserPlaylistSummary:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        cover: { type: string, nullable: true }
+        owner: { type: string }
+        isPublic: { type: boolean }
+        trackCount: { type: integer }
+
+    UserPlaylistsPage:
+      type: object
+      properties:
+        playlists:
+          type: array
+          items: { $ref: '#/components/schemas/UserPlaylistSummary' }
+        total: { type: integer }
+        page: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+        hasMore: { type: boolean }
+
+    UserPlaylistWithTracks:
+      type: object
+      required: [playlist, tracks]
+      properties:
+        playlist: { $ref: '#/components/schemas/UserPlaylistSummary' }
+        tracks:
+          type: array
+          items: { $ref: '#/components/schemas/Track' }
+
+    HomePromoSlidePublic:
+      type: object
+      required: [id, imageUrl, redirectUrl]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        imageUrl: { type: string, format: uri }
+        redirectUrl: { type: string, format: uri }
+
+    HomePromoSlidesPublic:
+      type: object
+      properties:
+        autoplayEnabled: { type: boolean }
+        autoplayIntervalMs: { type: integer, minimum: 3000, maximum: 60000 }
+        promoSlotCount: { type: integer, minimum: 0, maximum: 6 }
+        slides:
+          type: array
+          items: { $ref: '#/components/schemas/HomePromoSlidePublic' }
+        updatedAt: { type: integer, format: int64 }
+
+  x-realtime:
+    transport: socket.io
+    path: /socket.io
+    preferredTransport: websocket
+    auth: session cookie on handshake
+    events:
+      client_to_server:
+        - jam:create
+        - jam:join
+        - jam:control
+        - jam:sync
+        - playback:register
+      server_to_client:
+        - jam:session
+        - jam:state_sync
+        - playback:revoked
+        - notification:new
+        - catalog:updated
+        - system:loading

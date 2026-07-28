@@ -1,0 +1,338 @@
+@import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'Vazirmatn', system-ui, sans-serif;
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --radius-lg: var(--radius);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 4px);
+}
+
+@layer base {
+  :root {
+    /* Khime Theme - Turquoise and Deep Dark */
+    --background: 174 10% 4%;
+    --foreground: 0 0% 98%;
+
+    --card: 174 15% 6%;
+    --card-foreground: 0 0% 98%;
+
+    --popover: 174 20% 8%;
+    --popover-foreground: 0 0% 98%;
+
+    --primary: 174 80% 40%;
+    --primary-foreground: 174 90% 10%;
+
+    --secondary: 174 20% 15%;
+    --secondary-foreground: 0 0% 98%;
+
+    --muted: 174 15% 15%;
+    --muted-foreground: 174 10% 65%;
+
+    --accent: 174 50% 30%;
+    --accent-foreground: 0 0% 98%;
+
+    --destructive: 0 62.8% 30.6%;
+    --destructive-foreground: 0 0% 98%;
+
+    --border: 174 20% 12%;
+    --input: 174 20% 12%;
+    --ring: 174 80% 40%;
+    --radius: 0.75rem;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased selection:bg-primary/30 selection:text-primary-foreground font-sans;
+    direction: rtl;
+  }
+}
+
+/* Glassmorphism utilities */
+@layer utilities {
+  .glass {
+    @apply bg-background/60 backdrop-blur-xl border border-white/5 shadow-xl;
+  }
+  .glass-card {
+    @apply bg-card/40 backdrop-blur-lg border border-white/10 rounded-2xl shadow-2xl;
+  }
+  .glass-panel {
+    @apply bg-[#081210]/70 backdrop-blur-2xl border-l border-white/10;
+  }
+  .text-glow {
+    text-shadow: 0 0 15px hsl(var(--primary) / 0.5);
+  }
+  .turq-gradient {
+    @apply bg-gradient-to-br from-teal-400 via-teal-500 to-cyan-500 text-transparent bg-clip-text;
+  }
+}
+
+/* Animations and Micro-interactions */
+@keyframes pulse-ring {
+  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(20, 184, 166, 0.7); }
+  70% { transform: scale(1); box-shadow: 0 0 0 10px rgba(20, 184, 166, 0); }
+  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(20, 184, 166, 0); }
+}
+
+@keyframes slide-up-fade {
+  0% { opacity: 0; transform: translateY(20px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes float {
+  0% { transform: translateY(0px); }
+  50% { transform: translateY(-10px); }
+  100% { transform: translateY(0px); }
+}
+
+@keyframes namayeh-disc-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.namayeh-disc-spin {
+  animation: namayeh-disc-spin 4s linear infinite;
+}
+
+.namayeh-feed-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.namayeh-feed-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.animate-pulse-ring {
+  animation: pulse-ring 2s infinite;
+}
+
+.animate-slide-up {
+  animation: slide-up-fade 0.5s ease-out forwards;
+}
+
+.animate-float {
+  animation: float 6s ease-in-out infinite;
+}
+
+/* Custom Scrollbar for Khime */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  @apply bg-muted-foreground/30 rounded-full border-[2px] border-solid border-transparent bg-clip-padding hover:bg-muted-foreground/50 transition-colors;
+}
+
+/* Base App Layout resets for Khime */
+#root {
+  @apply h-[100dvh] w-full overflow-hidden flex flex-col bg-background;
+}
+
+/* Default cover fallback — use contain + padding so logo isn't cropped */
+.is-default-cover {
+  object-fit: contain !important;
+  padding: 8px;
+  background: #1a1a1a;
+}
+
+/* Mobile player marquee for long track title / artist */
+@keyframes marquee-ticker {
+  0%, 8%    { transform: translateX(var(--mq-from, 0px)); }
+  92%, 100% { transform: translateX(var(--mq-to, 0px)); }
+}
+.marquee-anim {
+  animation: marquee-ticker var(--mq-dur, 6s) ease-in-out infinite alternate;
+  will-change: transform;
+}
+@media (prefers-reduced-motion: reduce) {
+  .marquee-anim { animation: none; }
+}
+
+/* Player controls: LTR fill (0→100 left-to-right) inside RTL app shell */
+.player-controls-ltr {
+  direction: ltr;
+}
+.player-controls-ltr input[type='range'] {
+  direction: ltr;
+  accent-color: #14b8a6;
+}
+
+.player-seek {
+  accent-color: #14b8a6;
+}
+
+.player-seek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #14b8a6;
+  box-shadow: 0 0 8px rgba(20, 184, 166, 0.65);
+  border: 2px solid rgba(255, 255, 255, 0.9);
+}
+
+.player-seek::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #14b8a6;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 8px rgba(20, 184, 166, 0.65);
+}
+
+.mobile-expanded-player-art {
+  aspect-ratio: 1;
+  width: min(72vw, 18rem);
+  height: min(72vw, 18rem);
+  max-height: min(38vh, 18rem);
+  min-height: 10rem;
+  flex-shrink: 0;
+  transition: width 0.32s ease, height 0.32s ease, max-height 0.32s ease;
+}
+
+.mobile-expanded-player-art--compact {
+  width: min(56vw, 11rem);
+  height: min(56vw, 11rem);
+  max-height: min(24vh, 11rem);
+  min-height: 8.5rem;
+}
+
+@media (min-height: 700px) {
+  .mobile-expanded-player-art {
+    width: min(68vw, 16rem);
+    height: min(68vw, 16rem);
+    max-height: min(34vh, 16rem);
+  }
+  .mobile-expanded-player-art--compact {
+    width: min(52vw, 12rem);
+    height: min(52vw, 12rem);
+    max-height: min(26vh, 12rem);
+  }
+}
+
+/* Player UI Overrides */
+.player-progress-bar {
+  @apply h-1.5 bg-muted rounded-full overflow-hidden cursor-pointer relative;
+}
+.player-progress-fill {
+  @apply h-full bg-primary relative w-0 transition-all duration-100;
+}
+.player-progress-fill::after {
+  content: '';
+  @apply absolute left-0 top-1/2 -translate-y-1/2 w-3 h-3 bg-white rounded-full shadow-[0_0_10px_rgba(20,184,166,0.8)] opacity-0 transition-opacity;
+}
+.player-progress-bar:hover .player-progress-fill::after {
+  opacity: 1;
+}
+
+/* Shadcn Specific overrides */
+.shadcn-btn {
+  @apply inline-flex items-center justify-center rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50;
+}
+.shadcn-btn-primary {
+  @apply bg-primary text-primary-foreground hover:bg-primary/90 shadow-[0_0_15px_rgba(20,184,166,0.4)];
+}
+.shadcn-btn-secondary {
+  @apply bg-secondary text-secondary-foreground hover:bg-secondary/80;
+}
+.shadcn-btn-ghost {
+  @apply hover:bg-accent hover:text-accent-foreground;
+}
+
+/* Search Box tweaks */
+.search-input-khime {
+  @apply w-full bg-input/50 border border-white/5 rounded-full py-2.5 px-10 text-sm focus:ring-2 focus:ring-primary focus:bg-input transition-all outline-none shadow-inner text-foreground placeholder:text-muted-foreground;
+}
+
+/* Khime Sidebar */
+.khime-sidebar {
+  @apply w-64 flex-col gap-4 p-4 hidden md:flex bg-[#081210]/70 backdrop-blur-2xl border-l border-white/10 z-10;
+}
+.khime-sidebar-link {
+  @apply flex items-center gap-4 px-4 py-3 rounded-xl text-sm font-semibold transition-all duration-200 text-muted-foreground hover:text-foreground hover:bg-accent/50 hover:shadow-lg;
+}
+.khime-sidebar-link.active {
+  @apply text-primary bg-primary/10 shadow-[inset_4px_0_0_hsl(var(--primary))];
+}
+.khime-sidebar-link:hover svg {
+  @apply scale-110 transition-transform;
+}
+
+/* Khime Mobile Nav */
+.khime-mobile-nav {
+  @apply md:hidden fixed bottom-0 left-0 right-0 bg-background/60 backdrop-blur-xl border border-white/5 shadow-xl pb-[env(safe-area-inset-bottom)] z-50;
+}
+.khime-mobile-nav-inner {
+  @apply flex items-center justify-around px-2 py-2;
+}
+.khime-mobile-link {
+  @apply flex flex-col items-center justify-center p-2 rounded-xl text-muted-foreground transition-all duration-300 relative w-16;
+}
+.khime-mobile-link.active {
+  @apply text-primary;
+}
+.khime-mobile-link.active::after {
+  content: '';
+  @apply absolute -bottom-2 w-1.5 h-1.5 bg-primary rounded-full;
+  animation: pulse-ring 2s infinite;
+}
+
+.home-suggestion-kicker {
+  font-family: 'Vazirmatn', 'Vazir', system-ui, sans-serif;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+/* Namayeh — phone frame on desktop (9:16, ~390px wide) */
+.namayeh-feed-shell {
+  isolation: isolate;
+}
+
+@media (min-width: 768px) {
+  .namayeh-feed-shell {
+    flex-shrink: 0;
+  }
+}
+
+/* Notifications & toasts — Vazir / Vazirmatn (app + admin) */
+.khime-notification-ui,
+.khime-notification-ui * {
+  font-family: 'Vazirmatn', 'Vazir', system-ui, sans-serif !important;
+}
+
+[data-sonner-toaster],
+[data-sonner-toaster] [data-sonner-toast],
+[data-sonner-toaster] [data-title],
+[data-sonner-toaster] [data-description],
+[data-sonner-toaster] [data-button],
+[data-sonner-toaster] [data-cancel] {
+  font-family: 'Vazirmatn', 'Vazir', system-ui, sans-serif !important;
+}

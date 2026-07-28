@@ -1,0 +1,8037 @@
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
+import { AuthScreen } from '../AuthScreen';
+import { PlaylistTrackListSkeleton } from './components/PlaylistTrackListSkeleton';
+import { LyricsMainPanel } from './components/lyrics/LyricsMainPanel';
+import { createPortal } from 'react-dom';
+import { 
+  Play, 
+  Pause, 
+  SkipBack, 
+  SkipForward, 
+  Volume2, 
+  VolumeX, 
+  Shuffle, 
+  Repeat,
+  Repeat1, 
+  Search, 
+  Home, 
+  Library, 
+  PlusSquare, 
+  Heart, 
+  MoreHorizontal, 
+  MoreVertical,
+  ChevronUp,
+  ChevronDown,
+  Clock,
+  ListMusic,
+  ArrowLeft,
+  Music,
+  X,
+  Trash2,
+  UploadCloud,
+  UserCog,
+  PanelRight,
+  BarChart2,
+  TrendingUp,
+  PieChart as PieChartIcon,
+  LogOut,
+  Globe,
+  Disc,
+  Bell,
+  Info,
+  AlertCircle,
+  CheckCircle2,
+  AlertTriangle,
+  Flag,
+  Copy,
+  Users,
+  Layers,
+  Folder,
+  PlayCircle,
+  Compass,
+  Loader2,
+  Activity,
+  User as UserIcon,
+  Crown,
+  MessageSquare,
+  Send,
+  Check,
+  Share2,
+  Sliders,
+  Link2,
+  MessageCircle,
+  Star,
+  GripVertical,
+  HelpCircle,
+  HardDrive,
+  Coffee,
+  CloudDownload,
+  RefreshCw,
+  FileText,
+  Flag,
+  Pencil,
+  Lock,
+  Reply,
+  Shield,
+  Radio,
+  Clapperboard,
+  Video,
+} from 'lucide-react';
+import { motion, AnimatePresence, LayoutGroup } from 'motion/react';
+import { APP_LOGO_URL, applyBrandDocumentTitle, BRAND_NAME, SUPPORT } from '../../lib/brand';
+import { getPlaybackDeviceId, getPlaybackDeviceLabel } from '../../lib/playbackDevice';
+import { publicUserLabel } from '../../lib/publicUser';
+import { PlaybackDeviceGateModal } from './components/playback/PlaybackDeviceGateModal';
+import { VerifiedBadge } from '../VerifiedBadge';
+import { BrandWordmark } from '../BrandWordmark';
+import {
+  canSavePlaylistToLibrary,
+  CURATED_DAILY_PREFIX,
+  curatedDailyRef,
+  curatorIdFromDailyPayloadId,
+  enrichSavedLibraryPlaylist,
+  isPlaylistInLibrary,
+  parseCuratorIdFromCatalogRef,
+  preparePlaylistForLibrarySave,
+  PUBLIC_ALBUM_PREFIX,
+  PUBLIC_PLAYLIST_PREFIX,
+} from '../../shared/playlistLibraryRefs';
+import { PlaylistCoverThumb } from './components/PlaylistCoverThumb';
+import { catalogPathFromLyricsClientInput } from '../../shared/lyricsPath';
+import { fetchLyricsForPath, normalizeLyricsJson, lyricsDisplayText, type LyricsPayload } from '../../lib/lyricsApi';
+import { PlayerSeekBar } from './components/player/PlayerSeekBar';
+import { MiniPlayerProgress } from './components/player/MiniPlayerProgress';
+import { formatPlaylistShareMessage } from '../../lib/playlistShare';
+import { NewReleasesHorizontalSection } from './components/home/NewReleasesHorizontalSection';
+import ForYouPromoSlider from './components/home/ForYouPromoSlider';
+import { HomeLikedSongsGrid } from './components/home/HomeLikedSongsGrid';
+import { HomeMyPlaylistsSection } from './components/home/HomeMyPlaylistsSection';
+import { DailyPlaylistsAllModal } from './components/home/DailyPlaylistsAllModal';
+import { NamayehFeed } from './components/namayeh/NamayehFeed';
+import { NamayehUploadModal } from './components/namayeh/NamayehUploadModal';
+import type { NamayehLinkedTrack } from './components/namayeh/NamayehFeed';
+import { resolveTrackPlaybackContext, saveNamayehReturn } from '../../lib/namayehSession';
+import { ArtistProfilePage } from './components/artist/ArtistProfilePage';
+import { PublicUserProfilePage } from '../../features/khime/components/views/PublicUserProfilePage';
+import { UserProfileSheet } from '../../features/khime/components/views/UserProfileSheet';
+import {
+  uploadUserProfileForm,
+  uploadUserBanner,
+  validateProfilePhotoFile,
+} from '../../lib/profileUpload';
+import { DEFAULT_EMPTY_PLAYLIST_COVER_URL, UPLOADED_MUSICS_PLAYLIST_COVER_URL, playlistUsesEmptyDefaultArt } from '../../shared/playlistCover';
+import { ArtistStudioModals } from './components/artist/ArtistStudioModals';
+import {
+  isNavigableArtistName,
+  pathnameRouteParam,
+  encodeProfileId,
+  decodeProfileId,
+  isEncodedProfileId,
+} from '../../features/khime/utils/artistNavigation';
+import { fetchUserByUsername, resolveArtistAccount } from '../../lib/namayehApi';
+import { UserAvatar } from '../../features/khime/components/UserAvatar';
+import { AppLoadingSplash } from '../AppLoadingSplash';
+import { publishPlaybackClock } from '../../shared/playbackClock';
+import {
+  suggestionDisplayName,
+  suggestionDisplayDescription,
+  UPLOADED_PLAYLIST_DISPLAY_NAME,
+  khimePlaylistOwnerLabel,
+  formatNoheCount,
+  formatNoheCountMicro,
+  stripPlaylistFlairFromName,
+} from '../../lib/suggestionLabels';
+import {
+  notificationDisplayTitle,
+  notificationDisplayMessage,
+  formatNotificationRelativeTimeFa,
+} from '../../lib/notificationLabels';
+import { isUploadedMusicsPlaylist } from '@/src/shared/uploadedPlaylist';
+import { filterPrivateLibraryPlaylists } from '@/lib/services/privateLibraryPlaylists';
+import {
+  isNewReleasesSystemPlaylist,
+  NEW_RELEASES_PLAYLIST_ID,
+  NEW_RELEASES_PLAYLIST_NAME,
+  NEW_RELEASES_PLAYLIST_OWNER,
+} from '@/src/shared/newReleasesPlaylist';
+import { playlistLibrarySubtitle } from '../../lib/playlistLabels';
+import { isKhimeHomePath } from '../../lib/khimeRoutes';
+import { parseAuthErrorResponse, validateAuthForm } from '../../lib/authApi';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { toast, Toaster } from 'sonner';
+import { 
+  BarChart, 
+  Bar, 
+  XAxis, 
+  YAxis, 
+  CartesianGrid, 
+  Tooltip, 
+  ResponsiveContainer, 
+  PieChart, 
+  Pie, 
+  Cell,
+  AreaChart,
+  Area
+} from 'recharts';
+import type { Track, Playlist, KhimeUser as User, PublicTrustDoc } from '../../features/khime/types';
+import { authFetchInit, clearStoredAccessToken, getStoredAccessToken, setStoredAccessToken, KHIME_SESSION_REOPEN_MOBILE_PLAYER } from '../../features/khime/constants';
+import { preloadAdjacentTracks, preloadPlaylistTracks, trackStreamUrl } from '../../lib/audioPreload';
+import {
+  buildPlaylistTracksCacheKey,
+  fetchPlaylistTracksCached,
+  getCachedPlaylistTracks,
+  setCachedPlaylistTracks,
+} from '../../lib/playlistTracksCache';
+import { TrustPageBody } from '../../features/khime/components/views/TrustPageBody';
+import { StatsView } from '../../features/khime/components/views/StatsView';
+import { CoverMosaic } from '../../features/khime/components/tracks/CoverMosaic';
+import { PullToDismiss } from '../../features/khime/components/jam/PullToDismiss';
+import { formatDuration, formatTime } from '../../features/khime/utils/format';
+import { QueueList } from '../../features/khime/components/tracks/QueueList';
+import { TrackTable } from '../../features/khime/components/tracks/TrackTable';
+import { UserPlaylistsView } from '../../features/khime/components/views/UserPlaylistsView';
+import { SearchRecentPlaysSection } from './components/search/SearchRecentPlaysSection';
+import {
+  clearRecentSearchQueries,
+  loadRecentSearchQueries,
+  loadSearchPlayedTracks,
+  rememberSearchPlayedTrack,
+  removeSearchPlayedTrack,
+  saveRecentSearchQuery,
+  type SearchPlayedTrack,
+} from '../../lib/searchHistory';
+import { checkTrackExists, purgeMissingTrack } from '../../lib/trackPurge';
+import { applyCoverImageFallback } from '../../lib/coverFallback';
+import { HomePageSkeleton } from '../ui/Skeleton';
+import { PwaInstallSheet } from '../ui/PwaInstallSheet';
+
+/** Lyrics UI hidden on web/mobile until the feature is ready for release. */
+const LYRICS_UI_ENABLED = false;
+
+const formatNotificationRelativeTime = formatNotificationRelativeTimeFa;
+const KHIME_USER_CACHE_KEY = 'khime:userCache';
+
+function readCachedUser(): User | null {
+  try {
+    const raw = sessionStorage.getItem(KHIME_USER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as User;
+    return parsed?.username ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(profile: User | null) {
+  try {
+    if (profile?.username) sessionStorage.setItem(KHIME_USER_CACHE_KEY, JSON.stringify(profile));
+    else sessionStorage.removeItem(KHIME_USER_CACHE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+// ─── Browse stale-while-revalidate cache ─────────────────────────────────────
+const BROWSE_CACHE_KEY = 'khime_browse_cache';
+const BROWSE_CACHE_TTL = 5 * 60 * 1000;
+
+type BrowseCache = {
+  ts: number;
+  genres: { name: string; count: number }[];
+  categories: { name: string; count: number }[];
+  featuredArtists: { name: string; displayName: string; count: number; image: string | null; username?: string | null; verified?: boolean }[];
+  latestUploadsPreview: Track[];
+  latestUploadsPlaylistMeta: { id: string; name: string; owner: string; trackCount: number } | null;
+};
+
+function readBrowseCache(): Omit<BrowseCache, 'ts'> | null {
+  try {
+    const raw = localStorage.getItem(BROWSE_CACHE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as BrowseCache;
+    if (Date.now() - data.ts > BROWSE_CACHE_TTL) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function writeBrowseCache(data: Omit<BrowseCache, 'ts'>) {
+  try {
+    localStorage.setItem(BROWSE_CACHE_KEY, JSON.stringify({ ...data, ts: Date.now() }));
+  } catch {}
+}
+
+export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  // Promo banners can point at a shared link from our own app (e.g. a playlist). Open those
+  // in-app via the SPA router so the deep-link handler resolves & loads them, instead of
+  // spawning a new tab / failing inside the mobile webview. Returns true when handled.
+  const handlePromoRedirect = useCallback(
+    (rawUrl: string): boolean => {
+      const url = String(rawUrl || '').trim();
+      if (!url) return false;
+      // Already a relative in-app path.
+      if (url.startsWith('/') && !url.startsWith('//')) {
+        navigate(url);
+        return true;
+      }
+      try {
+        const u = new URL(url, window.location.origin);
+        const internalHosts = new Set(['web.khime.app', 'khime.app', 'www.khime.app', window.location.host]);
+        if (internalHosts.has(u.host)) {
+          navigate(u.pathname + u.search + u.hash);
+          return true;
+        }
+      } catch {
+        /* not a parseable absolute URL — fall through to external open */
+      }
+      return false;
+    },
+    [navigate],
+  );
+
+  const [user, setUser] = useState<User | null>(() => readCachedUser());
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isAuthLoading, setIsAuthLoading] = useState(true);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authFormError, setAuthFormError] = useState<string | null>(null);
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [view, setView] = useState<'home' | 'playlist' | 'user' | 'favorites' | 'admin' | 'search' | 'stats' | 'genre' | 'artist' | 'category' | 'genres_list' | 'public_library' | 'trust' | 'namayeh' | 'artist_profile'>(isAdminRoute ? 'admin' : 'home');
+  const [selectedUser, setSelectedUser] = useState<User | null>(null);
+  const [userStats, setUserStats] = useState<any>(null);
+  const [isStatsLoading, setIsStatsLoading] = useState(false);
+  const [allUsers, setAllUsers] = useState<User[]>([]);
+  const [adminUsers, setAdminUsers] = useState<any[]>([]);
+  const [searchResults, setSearchResults] = useState<{
+    tracks: Track[];
+    playlists: Playlist[];
+    artists: Array<{ username: string; displayName: string; profilePic?: unknown; profileColor?: string | null; verified?: boolean }>;
+    users: Array<{ username: string; displayName: string; profilePic?: unknown; profileColor?: string | null }>;
+  }>({ tracks: [], playlists: [], artists: [], users: [] });
+  const [searchMeiliHits, setSearchMeiliHits] = useState<Array<{
+    path: string; title: string; artist: string; coverUrl: string; snippet: string;
+  }>>([]);
+  const [lyricsLimit, setLyricsLimit] = useState(3);
+  const [searchTab, setSearchTab] = useState<'all'|'tracks'|'playlists'>('all');
+  const [userPlaylists, setUserPlaylists] = useState<Playlist[]>([]);
+  const [publicPlaylists, setPublicPlaylists] = useState<Playlist[]>([]);
+  const [publicAlbums, setPublicAlbums] = useState<Playlist[]>([]);
+  type DailyPlaylist = {
+    id: string;
+    kind: 'daily' | 'taste' | 'preferences';
+    curatorId?: string;
+    name: string;
+    description?: string;
+    genre?: string;
+    coverPath?: string | null;
+    coverMosaic?: string[] | null;
+    trackCount: number;
+    tracks: Track[];
+  };
+  type ForYouResponse = {
+    date: string;
+    type: 'history' | 'preferences' | 'onboarding';
+    playlist: DailyPlaylist | null;
+    message?: string;
+    missing?: { history: number; requiredHistory: number; genres: number };
+  };
+  const [forYou, setForYou] = useState<ForYouResponse | null>(null);
+  const [forYouLoading, setForYouLoading] = useState(false);
+  const forYouLoadingRef = useRef(false);
+  const forYouRef = useRef<ForYouResponse | null>(null);
+  const [dailySuggestions, setDailySuggestions] = useState<DailyPlaylist[]>([]);
+  const [dailyAllOpen, setDailyAllOpen] = useState(false);
+  const [dailyAllPlaylists, setDailyAllPlaylists] = useState<DailyPlaylist[]>([]);
+  const [dailyAllLoading, setDailyAllLoading] = useState(false);
+  const [exploreCuratedAll, setExploreCuratedAll] = useState<DailyPlaylist[]>([]);
+  const [exploreCuratedAllLoading, setExploreCuratedAllLoading] = useState(false);
+  const [explorePlaylistQuery, setExplorePlaylistQuery] = useState('');
+  const [userPreferences, setUserPreferences] = useState<any>(null);
+  const [preferredGenres, setPreferredGenres] = useState<string[]>([]);
+  const [availableGenres, setAvailableGenres] = useState<Array<{ name: string; count: number }>>([]);
+  const [isGenrePickerOpen, setIsGenrePickerOpen] = useState(false);
+  const [genrePickerDraft, setGenrePickerDraft] = useState<string[]>([]);
+  const [genrePickerSaving, setGenrePickerSaving] = useState(false);
+  const isGenrePickerOpenRef = useRef(false);
+  const [favorites, setFavorites] = useState<Track[]>([]);
+  const [favoritePlaylists, setFavoritePlaylists] = useState<Playlist[]>([]);
+  
+  const [currentPlaylist, setCurrentPlaylist] = useState<Playlist | null>(null);
+  const [playlistPlayCount, setPlaylistPlayCount] = useState<number | null>(null);
+  const playlistPlayLoggedRef = useRef<string>('');
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [history, setHistory] = useState<Track[]>([]);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [pendingPlayPath, setPendingPlayPath] = useState<string | null>(null);
+  const [volume, setVolume] = useState(70);
+  const [isMuted, setIsMuted] = useState(false);
+  const [isShuffle, setIsShuffle] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<'none' | 'one' | 'all'>('none');
+  const [isQueueVisible, setIsQueueVisible] = useState(false);
+  const [isRightSidebarVisible, setIsRightSidebarVisible] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchWorking, setSearchWorking] = useState(false);
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [profileUploadProgress, setProfileUploadProgress] = useState<number | null>(null);
+  const [bannerUploadProgress, setBannerUploadProgress] = useState<number | null>(null);
+  const [isCreatePlaylistModalOpen, setIsCreatePlaylistModalOpen] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [newPlaylistIsPublic, setNewPlaylistIsPublic] = useState(false);
+  const [isAppMenuOpen, setIsAppMenuOpen] = useState(false);
+  const [isSupportOpen, setIsSupportOpen] = useState(false);
+  const [donateLink, setDonateLink] = useState<{ url: string; label: string } | null>(null);
+  const [mobileLyrics, setMobileLyrics] = useState<string | null>(null);
+  const [mobileLyricsStatus, setMobileLyricsStatus] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
+  const mobileLyricsAbortRef = useRef<AbortController | null>(null);
+  /** peek = default preview, expanded = full text (page scrolls), closed = header only */
+  const [isLyricsCollapsed, setIsLyricsCollapsed] = useState(false);
+  const [mobileVolumeOpen, setMobileVolumeOpen] = useState(false);
+  const [lyricsTarget, setLyricsTarget] = useState<Track | null>(null);
+  const [lyricsView, setLyricsView] = useState<Track | null>(null);
+  const [lyricsText, setLyricsText] = useState('');
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsSaving, setLyricsSaving] = useState(false);
+  const [lyricsMeta, setLyricsMeta] = useState<{ updatedBy: string | null; updatedAt: number | null } | null>(null);
+  const [lyricsKind, setLyricsKind] = useState<'plain' | 'synced'>('plain');
+  const [lyricsSource, setLyricsSource] = useState<'lrclib' | 'lyrics.ovh' | 'manual' | null>(null);
+  const [lyricsSyncedLines, setLyricsSyncedLines] = useState<{ time: number; text: string }[]>([]);
+  const [lyricsSyncing, setLyricsSyncing] = useState(false);
+  const [lyricsSyncPhase, setLyricsSyncPhase] = useState('');
+  const [isIndexingLyrics, setIsIndexingLyrics] = useState(false);
+  /** When true, synced lyrics scroll the active line into view while playing. */
+  const [lyricsAutoFollow, setLyricsAutoFollow] = useState(true);
+  const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
+  const lyricsScrollProgrammaticRef = useRef(false);
+  const mobilePlayerScrollRef = useRef<HTMLDivElement | null>(null);
+  const mobileLyricsSectionRef = useRef<HTMLDivElement | null>(null);
+  const mobileTitleMarqueeRef = useRef<HTMLParagraphElement | null>(null);
+  const mobileArtistMarqueeRef = useRef<HTMLDivElement | null>(null);
+  /** Stable seek handler for memoized lyric rows (implementation updated each render). */
+  const seekToLyricsLineRef = useRef<(sec: number) => void>(() => {});
+  const [storageInfo, setStorageInfo] = useState<{
+    usedBytes: number;
+    uploadsUsedBytes: number;
+    softCapBytes: number;
+    usedFraction: number;
+    uploadsFraction: number;
+    limits: { perUserDailyMb: number; perFileMb: number };
+  } | null>(null);
+  /** Same source as admin monitoring: `/api/storage-info` (disk + library size). */
+  const [uploadDiskStats, setUploadDiskStats] = useState<{ total: number; free: number; appUsage: number } | null>(null);
+  const [trustDoc, setTrustDoc] = useState<PublicTrustDoc | null>(null);
+  const [trustLoading, setTrustLoading] = useState(false);
+  const [trustErr, setTrustErr] = useState<string | null>(null);
+  const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  const [uploadQuota, setUploadQuota] = useState<{ used: number; limit: number; remaining: number; maxBytes: number } | null>(null);
+  const [uploadInFlight, setUploadInFlight] = useState<{ name: string; progress: number } | null>(null);
+  const [isUploadingCover, setIsUploadingCover] = useState(false);
+  const [lastDurationUpdate, setLastDurationUpdate] = useState(0);
+  const lastEmittedTimeRef = useRef(0);
+  /** Coalesce audio timeupdate → publish shared playback clock at ~4 Hz (not full-tree re-renders). */
+  const progressPaintRafRef = useRef<number | null>(null);
+  const progressUiLastPaintRef = useRef(0);
+  const PROGRESS_CLOCK_MS = 250;
+  const syncPlaybackClock = (time: number, dur?: number) => {
+    progressUiLastPaintRef.current = performance.now();
+    const d = dur ?? audioRef.current?.duration;
+    publishPlaybackClock(
+      time,
+      d !== undefined && Number.isFinite(d) && d > 0 ? d : undefined,
+    );
+  };
+  /** After closing the expanded player, block accidental navigation (ghost taps on artist links under the overlay). */
+  const suppressPostPlayerNavUntilRef = useRef(0);
+  const mainScrollRef = useRef<HTMLDivElement>(null);
+  const returnViewRef = useRef<'home' | 'genres_list'>('home');
+  const prePlaylistViewRef = useRef<'home' | 'genres_list' | 'search' | 'favorites' | 'playlist' | string>('home');
+  const homeScrollPosRef = useRef(0);
+  const prevViewRef = useRef<string>('home');
+  const togglePlayRef = useRef<() => void>(() => {});
+  const trackingTrackRef = useRef<Track | null>(null);
+  // The last track we played from the current playlist context. This lets
+  // `nextTrack()` resume from the playlist even after a user-queued track
+  // played out — so the queue stays a clean "play next" stack instead of
+  // getting fused into the playlist itself.
+  const playlistAnchorRef = useRef<string | null>(null);
+  const [notifications, setNotifications] = useState<any[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [notifsPanelLoading, setNotifsPanelLoading] = useState(false);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [activeExploreSection, setActiveExploreSection] = useState<'all' | 'genres' | 'artists' | 'playlists'>('all');
+  const [isPlayerExpanded, setIsPlayerExpanded] = useState(false);
+  const [mobilePlayerCoverReady, setMobilePlayerCoverReady] = useState(false);
+  const [playlistShellLoading, setPlaylistShellLoading] = useState(false);
+  const playlistLoadGenRef = useRef(0);
+  const catalogVersionRef = useRef<number | null>(null);
+  const [catalogRefreshNonce, setCatalogRefreshNonce] = useState(0);
+
+  const [artistProfileId, setArtistProfileId] = useState<string | null>(null);
+  const [namayehStartItemId, setNamayehStartItemId] = useState<string | null>(null);
+  const [isNamayehUploadOpen, setIsNamayehUploadOpen] = useState(false);
+  const [artistMusicOpen, setArtistMusicOpen] = useState(false);
+  const [namayehLinkedTrack, setNamayehLinkedTrack] = useState<NamayehLinkedTrack | null>(null);
+  const [namayehScrollCtx, setNamayehScrollCtx] = useState<{ itemId: string; scrollIndex: number } | null>(null);
+
+  // Browsing State
+  const [genres, setGenres] = useState<{name: string, count: number}[]>([]);
+  const [categories, setCategories] = useState<{name: string, count: number}[]>([]);
+  const [featuredArtists, setFeaturedArtists] = useState<
+    { name: string; displayName: string; count: number; image: string | null; username?: string | null; verified?: boolean }[]
+  >([]);
+  const [allCatalogArtists, setAllCatalogArtists] = useState<
+    { name: string; displayName: string; count: number; image: string | null; username?: string | null; verified?: boolean }[]
+  >([]);
+  const [allArtistsLoading, setAllArtistsLoading] = useState(false);
+  const [allArtistsQ, setAllArtistsQ] = useState('');
+  const [allArtistsHasMore, setAllArtistsHasMore] = useState(false);
+  const [allArtistsTotal, setAllArtistsTotal] = useState(0);
+  const [latestUploadsPreview, setLatestUploadsPreview] = useState<Track[]>([]);
+  const [latestUploadsPlaylistMeta, setLatestUploadsPlaylistMeta] = useState<{
+    id: string;
+    name: string;
+    owner: string;
+    trackCount: number;
+  } | null>(null);
+  const [selectedGenre, setSelectedGenre] = useState<string | null>(null);
+  const [genreArtists, setGenreArtists] = useState<string[]>([]);
+  const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [isBrowsingLoading, setIsBrowsingLoading] = useState(false);
+  const [browseReady, setBrowseReady] = useState(() => readBrowseCache() !== null);
+  const [browserCache] = useState<Map<string, any>>(new Map());
+  /** Guards async user-data responses so a slow request cannot paint another account after switch. */
+
+  const canUseArtistStudio = useMemo(() => {
+    if (!user) return false;
+    if (user.role === 'artist') return true;
+    if (user.canUseArtistStudio === true) return true;
+    return false;
+  }, [user]);
+
+  const privateLibraryPlaylists = useMemo(
+    () => filterPrivateLibraryPlaylists(userPlaylists, {
+      role: user?.role,
+      isArtist: user?.role === 'artist' || user?.canUseArtistStudio === true,
+    }),
+    [userPlaylists, user?.role, user?.canUseArtistStudio],
+  );
+
+  const immersiveNamayeh = view === 'namayeh' || isNamayehUploadOpen;
+
+  const openNamayehLinkedContext = useCallback(
+    (ctx: {
+      itemId: string;
+      scrollIndex: number;
+      track: NamayehLinkedTrack;
+      artistUsername?: string;
+    }) => {
+      saveNamayehReturn({ itemId: ctx.itemId, scrollIndex: ctx.scrollIndex });
+      const path = ctx.track.path;
+      const track: Track =
+        currentTrack?.path === path
+          ? currentTrack
+          : {
+              name: ctx.track.title,
+              path,
+              title: ctx.track.title,
+              artist: ctx.track.artist,
+              size: 0,
+              modified: 0,
+            };
+
+      try {
+        void playTrackRef.current(track, undefined, { allowInNamayeh: true });
+      } catch {
+        /* playback must not block navigation */
+      }
+
+      const playbackCtx = resolveTrackPlaybackContext(path);
+      if (playbackCtx) {
+        navigate(`/playlist/${playbackCtx.owner}/${encodeURIComponent(playbackCtx.playlistId)}`, {
+          state: { autoPlayTrack: track, fromNamayeh: true },
+        });
+        setView('playlist');
+        return;
+      }
+
+      const artistUser = String(ctx.artistUsername || '').trim();
+      if (artistUser) {
+        openArtistProfileRef.current(artistUser);
+        return;
+      }
+      goToArtistRef.current(ctx.track.artist, null);
+    },
+    [currentTrack, navigate],
+  );
+
+  const sessionUserRef = useRef<string | null>(null);
+  const userPreferencesRef = useRef<any>(null);
+  const preferredGenresRef = useRef<string[]>([]);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const missingPurgeRef = useRef(new Set<string>());
+  const playTrackRef = useRef<
+    (track: Track, _newQueue?: Track[], opts?: { allowInNamayeh?: boolean }) => Promise<void> | void
+  >(() => undefined);
+  const goToArtistRef = useRef<(artist?: string | null, artistId?: string | null) => void>(() => undefined);
+  const openArtistProfileRef = useRef<(username: string) => void>(() => undefined);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    applyBrandDocumentTitle();
+  }, []);
+
+  const [playerShellTabVisible, setPlayerShellTabVisible] = useState(
+    () => typeof document !== 'undefined' && document.visibilityState === 'visible',
+  );
+  const [playerShellReducedMotion, setPlayerShellReducedMotion] = useState(false);
+  const [preferStaticAmbient, setPreferStaticAmbient] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    return window.matchMedia('(pointer: coarse), (max-width: 768px)').matches;
+  });
+  useEffect(() => {
+    const mq = window.matchMedia('(pointer: coarse), (max-width: 768px)');
+    const onChange = () => setPreferStaticAmbient(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const ambientMotionActive =
+    isPlaying && playerShellTabVisible && !playerShellReducedMotion && !preferStaticAmbient;
+  const [libraryQuery, setLibraryQuery] = useState('');
+  const [libraryTab, setLibraryTab] = useState<'all' | 'playlists'>('all');
+  const [searchRecent, setSearchRecent] = useState<string[]>(() => loadRecentSearchQueries());
+  const [searchPlayedTracks, setSearchPlayedTracks] = useState<SearchPlayedTrack[]>(() =>
+    loadSearchPlayedTracks(),
+  );
+  const rememberSearch = (q: string) => {
+    setSearchRecent(saveRecentSearchQuery(q));
+  };
+  const clearSearchRecent = () => {
+    clearRecentSearchQueries();
+    setSearchRecent([]);
+  };
+
+  const trackArtistsList = useCallback((track: Track | null | undefined): string[] => {
+    if (!track) return [];
+    if (Array.isArray(track.artists) && track.artists.length) {
+      return track.artists.map((a) => String(a || '').trim()).filter(Boolean);
+    }
+    const raw = String(track.artist || '').trim();
+    if (!raw) return [];
+    return raw
+      .split(/[,&،]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }, []);
+
+  const handleMissingTrack = useCallback(async (trackPath: string) => {
+    const path = String(trackPath || '').trim();
+    if (!path || missingPurgeRef.current.has(path)) return;
+    if (await checkTrackExists(path)) return;
+    missingPurgeRef.current.add(path);
+    await purgeMissingTrack(path);
+    setFavorites((prev) => prev.filter((t) => t.path !== path));
+    setTracks((prev) => prev.filter((t) => t.path !== path));
+    setQueue((prev) => prev.filter((t) => t.path !== path));
+    setUserPlaylists((prev) =>
+      prev.map((pl) => ({
+        ...pl,
+        tracks: (pl.tracks || []).filter((t) => t.path !== path),
+      })),
+    );
+    setFavoritePlaylists((prev) =>
+      prev.map((pl) => ({
+        ...pl,
+        tracks: (pl.tracks || []).filter((t) => t.path !== path),
+      })),
+    );
+    setSearchPlayedTracks(removeSearchPlayedTrack(path));
+    if (trackingTrackRef.current?.path === path) {
+      setCurrentTrack(null);
+      trackingTrackRef.current = null;
+      setIsPlaying(false);
+      setIsBuffering(false);
+      setPendingPlayPath(null);
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.removeAttribute('src');
+        audioRef.current.load();
+      }
+    }
+  }, []);
+
+  async function logTrackPlay(track: Track) {
+    try {
+      await fetch('/api/music/play', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          songId: track.path,
+          songName: track.title || track.name,
+          artist: track.artist || 'مداح ناشناس',
+          coverUrl: `/api/thumbnail?file=${encodeURIComponent(track.path)}`
+        })
+      });
+    } catch (err) {
+      console.error('Failed to log play event:', err);
+    }
+  }
+
+  async function logPlaylistPlay(track: Track) {
+    const pl = currentPlaylist;
+    if (view !== 'playlist' || !pl?.owner) return;
+    const playlistId = String(pl.id || pl.name || '').trim();
+    if (!playlistId) return;
+    if (!tracks.some((t) => t.path === track.path)) return;
+    const logKey = `${pl.owner}:${playlistId}`;
+    if (playlistPlayLoggedRef.current === logKey) return;
+    playlistPlayLoggedRef.current = logKey;
+    try {
+      const res = await fetch('/api/playlists/play-count', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ owner: pl.owner, playlistId }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.playCount === 'number') setPlaylistPlayCount(data.playCount);
+        if (data.counted) playlistPlayLoggedRef.current = logKey;
+        else playlistPlayLoggedRef.current = '';
+      }
+    } catch (err) {
+      console.error('Failed to log playlist play:', err);
+      playlistPlayLoggedRef.current = '';
+    }
+  }
+
+  function handleTrackEnded() {
+    nextTrack();
+  }
+
+  useEffect(() => {
+    if (!user || isAuthLoading) return;
+    try {
+      if (localStorage.getItem('khime:afterRegister') !== '1') return;
+      localStorage.removeItem('khime:afterRegister');
+      void (async () => {
+        await loadAvailableGenres();
+        await loadUserPreferences();
+        setGenrePickerDraft([]);
+        setIsGenrePickerOpen(true);
+      })();
+    } catch {
+      /* ignore */
+    }
+  }, [user, isAuthLoading]);
+
+  useEffect(() => {
+    trackingTrackRef.current = currentTrack;
+  }, [currentTrack]);
+
+  // Wire the Media Session API so OS-level "what's playing" controls (Chrome
+  // media UI, AirPods, Bluetooth headphones, etc) show the right cover, title,
+  // and artist instead of "untitled".
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms: any = (navigator as any).mediaSession;
+    if (!currentTrack) {
+      try { ms.metadata = null; } catch {}
+      return;
+    }
+    try {
+      const MM = (window as any).MediaMetadata;
+      if (MM) {
+        const artworkUrl = `${window.location.origin}/api/cover?file=${encodeURIComponent(currentTrack.path)}`;
+        ms.metadata = new MM({
+          title: currentTrack.title || currentTrack.name || 'Unknown track',
+          artist: currentTrack.artist || 'Unknown artist',
+          album: currentTrack.album || '',
+          artwork: [
+            { src: artworkUrl, sizes: '96x96',  type: 'image/jpeg' },
+            { src: artworkUrl, sizes: '256x256', type: 'image/jpeg' },
+            { src: artworkUrl, sizes: '512x512', type: 'image/jpeg' },
+          ],
+        });
+      }
+      ms.setActionHandler?.('play', () => { setIsPlaying(true); });
+      ms.setActionHandler?.('pause', () => { setIsPlaying(false); });
+      ms.setActionHandler?.('previoustrack', () => prevTrack());
+      ms.setActionHandler?.('nexttrack', () => nextTrack());
+      ms.setActionHandler?.('seekto', (details: any) => {
+        if (audioRef.current && typeof details?.seekTime === 'number') {
+          audioRef.current.currentTime = details.seekTime;
+          syncPlaybackClock(details.seekTime);
+        }
+      });
+    } catch (err) {
+      console.warn('[Khime] mediaSession setup failed', err);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTrack?.path]);
+
+  // Marquee for long title / artist in mobile expanded player
+  useEffect(() => {
+    if (!isPlayerExpanded) return;
+    const applyMarquee = (el: HTMLElement | null) => {
+      if (!el) return;
+      const parent = el.parentElement;
+      if (!parent) return;
+      const overflow = el.scrollWidth - parent.clientWidth;
+      el.classList.remove('marquee-anim');
+      el.style.removeProperty('--mq-from');
+      el.style.removeProperty('--mq-to');
+      el.style.removeProperty('--mq-dur');
+      if (overflow > 4) {
+        const half = overflow / 2 + 6;
+        el.style.setProperty('--mq-from', `${-half}px`);
+        el.style.setProperty('--mq-to', `${half}px`);
+        el.style.setProperty('--mq-dur', `${Math.max(4, overflow / 40)}s`);
+        el.classList.add('marquee-anim');
+      }
+    };
+    const t = setTimeout(() => {
+      applyMarquee(mobileTitleMarqueeRef.current);
+      applyMarquee(mobileArtistMarqueeRef.current);
+    }, 220);
+    return () => clearTimeout(t);
+  }, [currentTrack?.path, isPlayerExpanded]);
+
+  // Fetch lyrics for mobile player only while the active track is playing.
+  useEffect(() => {
+    if (!currentTrack) {
+      mobileLyricsAbortRef.current?.abort();
+      setMobileLyrics(null);
+      setMobileLyricsStatus('idle');
+      return;
+    }
+    setMobileLyrics(null);
+    setMobileLyricsStatus('idle');
+  }, [currentTrack?.path]);
+
+  useEffect(() => {
+    if (!currentTrack || !isPlaying) return;
+
+    mobileLyricsAbortRef.current?.abort();
+    const ac = new AbortController();
+    mobileLyricsAbortRef.current = ac;
+    setMobileLyricsStatus('loading');
+    setMobileLyrics(null);
+
+    fetchLyricsForPath(currentTrack.path, ac.signal)
+      .then((data) => {
+        if (ac.signal.aborted) return;
+        const text = lyricsDisplayText(data);
+        if (text) {
+          setMobileLyrics(text);
+          setMobileLyricsStatus('ready');
+        } else {
+          setMobileLyrics(null);
+          setMobileLyricsStatus('empty');
+        }
+      })
+      .catch((err) => {
+        if (ac.signal.aborted) return;
+        setMobileLyrics(null);
+        setMobileLyricsStatus(err instanceof DOMException && err.name === 'AbortError' ? 'idle' : 'error');
+      });
+
+    return () => {
+      ac.abort();
+    };
+  }, [currentTrack?.path, isPlaying]);
+
+  // Keep mediaSession playbackState in sync with our isPlaying flag.
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try { (navigator as any).mediaSession.playbackState = isPlaying ? 'playing' : 'paused'; } catch {}
+  }, [isPlaying]);
+
+  useEffect(() => {
+    const onVis = () => {
+      setPlayerShellTabVisible(document.visibilityState === 'visible');
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onMq = () => setPlayerShellReducedMotion(!!mq.matches);
+    onMq();
+    mq.addEventListener('change', onMq);
+    return () => mq.removeEventListener('change', onMq);
+  }, []);
+
+  useEffect(() => {
+    setMobilePlayerCoverReady(false);
+  }, [currentTrack?.path, isPlayerExpanded]);
+
+  useEffect(() => {
+    return () => {
+      if (progressPaintRafRef.current != null) {
+        cancelAnimationFrame(progressPaintRafRef.current);
+        progressPaintRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const isNotificationsOpenRef = useRef(false);
+  useEffect(() => {
+    isNotificationsOpenRef.current = isNotificationsOpen;
+  }, [isNotificationsOpen]);
+
+  useEffect(() => {
+    userPreferencesRef.current = userPreferences;
+  }, [userPreferences]);
+
+  useEffect(() => {
+    preferredGenresRef.current = preferredGenres;
+  }, [preferredGenres]);
+
+  useEffect(() => {
+    isGenrePickerOpenRef.current = isGenrePickerOpen;
+  }, [isGenrePickerOpen]);
+
+  useEffect(() => {
+    if (!isGenrePickerOpen) return;
+    setGenrePickerDraft([...preferredGenresRef.current]);
+    if (availableGenres.length === 0) void loadAvailableGenres();
+  }, [isGenrePickerOpen]);
+
+  useEffect(() => {
+    const pathTrust = location.pathname === '/trust' || location.pathname === '/trust/';
+    const guestTrust = !user && pathTrust;
+    const authedTrust = Boolean(user) && view === 'trust';
+    if (!guestTrust && !authedTrust) return;
+    let cancelled = false;
+    setTrustLoading(true);
+    setTrustErr(null);
+    void fetch('/api/public/trust')
+      .then((r) => {
+        if (!r.ok) throw new Error('bad');
+        return r.json() as Promise<PublicTrustDoc>;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setTrustDoc(data);
+        setTrustLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setTrustErr('Could not load this page.');
+        setTrustLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.username, view, location.pathname]);
+
+  useLayoutEffect(() => {
+    if (isAuthLoading) return;
+    const next = user?.username ?? null;
+    const prev = sessionUserRef.current;
+    if (prev === next) return;
+    sessionUserRef.current = next;
+    browserCache.clear();
+    setUserPlaylists([]);
+    setFavorites([]);
+    setFavoritePlaylists([]);
+    setQueue([]);
+    setHistory([]);
+    setCurrentPlaylist(null);
+    setTracks([]);
+    setUserStats(null);
+    setPreferredGenres([]);
+    setAvailableGenres([]);
+    setDailySuggestions([]);
+    forYouRef.current = null;
+    setForYou(null);
+    setNotifications([]);
+    setUnreadNotifications(0);
+    setIsNotificationsOpen(false);
+    setNotifsPanelLoading(false);
+    if (!next) {
+      setCurrentTrack(null);
+      setIsPlaying(false);
+      
+    }
+  }, [user?.username, isAuthLoading]);
+
+  useEffect(() => {
+    if (isNotificationsOpen && user) {
+      const now = Date.now();
+      setUnreadNotifications(0);
+      localStorage.setItem(`lastReadNotif_${user.username}`, String(now));
+      updatePreference({ lastReadNotificationTime: now });
+    }
+  }, [isNotificationsOpen, notifications, user]);
+
+  const refreshDonateLink = useCallback(() => {
+    void fetch('/api/app/donate-link', { cache: 'no-store', credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.enabled && typeof d.url === 'string' && d.url.trim()) {
+          setDonateLink({
+            url: d.url.trim(),
+            label: String(d.label || 'حمایت مالی').trim() || 'حمایت مالی',
+          });
+        } else {
+          setDonateLink(null);
+        }
+      })
+      .catch(() => setDonateLink(null));
+  }, []);
+
+  useEffect(() => {
+    refreshDonateLink();
+  }, [refreshDonateLink]);
+
+  useEffect(() => {
+    if (isAppMenuOpen) refreshDonateLink();
+  }, [isAppMenuOpen, refreshDonateLink]);
+
+  useEffect(() => {
+    if (user) {
+      void (async () => {
+        await loadUserPreferences();
+        await loadForYouPlaylist();
+      })();
+      void loadDailySuggestions();
+      void loadPublicAlbums();
+      void loadPublicPlaylists();
+      void loadAvailableGenres();
+      void loadUserPlaylists();
+      void loadFavorites();
+      void loadAllUsers();
+      void loadUserStats();
+      void loadNotifications();
+      const runWhenIdle = (fn: () => void) => {
+        if (typeof requestIdleCallback !== 'undefined') {
+          requestIdleCallback(() => fn(), { timeout: 2500 });
+        } else {
+          window.setTimeout(fn, 48);
+        }
+      };
+      runWhenIdle(() => {
+        void loadDiscoveryData();
+      });
+      if (user.username === 'amirmahdimon') {
+        loadAdminUsers();
+      }
+
+      const onSuggestionsVisibility = () => {
+        if (document.visibilityState !== 'visible' || !sessionUserRef.current) return;
+        void loadDailySuggestions();
+        void loadForYouPlaylist();
+      };
+      document.addEventListener('visibilitychange', onSuggestionsVisibility);
+
+      return () => {
+        document.removeEventListener('visibilitychange', onSuggestionsVisibility);
+      };
+    }
+  }, [user]);
+
+  const allCatalogArtistsRef = useRef(allCatalogArtists);
+  allCatalogArtistsRef.current = allCatalogArtists;
+
+  const loadAllCatalogArtists = useCallback(async (q?: string, opts?: { append?: boolean }) => {
+    const append = opts?.append === true;
+    setAllArtistsLoading(true);
+    try {
+      const term = (q !== undefined ? q : allArtistsQ).trim();
+      const offset = append ? allCatalogArtistsRef.current.length : 0;
+      const params = new URLSearchParams({ limit: '200', offset: String(offset) });
+      if (term) params.set('q', term);
+      const res = await fetch(`/api/browse/catalog-artists?${params}`, authFetchInit());
+      if (!res.ok) throw new Error('catalog_artists_failed');
+      const data = await res.json();
+      const batch = (data.artists || []) as { verified?: boolean; name?: string; displayName?: string; count?: number; username?: string | null; image?: string | null }[];
+      setAllCatalogArtists((prev) => (append ? [...prev, ...batch] : batch));
+      setAllArtistsHasMore(!!data.hasMore);
+      setAllArtistsTotal(typeof data.total === 'number' ? data.total : batch.length);
+    } catch (err) {
+      console.error('Load catalog artists failed:', err);
+      if (!append) {
+        setAllCatalogArtists([]);
+        setAllArtistsHasMore(false);
+        setAllArtistsTotal(0);
+      }
+    } finally {
+      setAllArtistsLoading(false);
+    }
+  }, [allArtistsQ]);
+
+  const loadDiscoveryData = async (forceRefresh = false) => {
+    try {
+      // Populate state from localStorage cache immediately (stale-while-revalidate)
+      if (!forceRefresh) {
+        if (browserCache.has('explore:init:v7')) {
+          const cached = browserCache.get('explore:init:v7');
+          setGenres(cached.genres || []);
+          setCategories(cached.categories || []);
+          setFeaturedArtists(cached.featuredArtists || cached.trendingArtists || []);
+          setLatestUploadsPreview(cached.latestUploads?.preview || []);
+          setLatestUploadsPlaylistMeta(cached.latestUploads?.playlist || null);
+          setBrowseReady(true);
+          // Revalidate in the background too — otherwise featured/popular artists keep showing
+          // a stale photo within the session after a profile photo is changed in the panel
+          // (the rest of the artist lists fetch fresh, so only this section looked wrong).
+          void (async () => {
+            try {
+              const res = await fetch('/api/browse/init');
+              if (!res.ok) return;
+              const fresh = await res.json();
+              setGenres(fresh.genres || []);
+              setCategories(fresh.categories || []);
+              setFeaturedArtists(fresh.featuredArtists || []);
+              setLatestUploadsPreview(fresh.latestUploads?.preview || []);
+              setLatestUploadsPlaylistMeta(fresh.latestUploads?.playlist || null);
+              browserCache.set('explore:init:v7', fresh);
+              writeBrowseCache({
+                genres: fresh.genres || [],
+                categories: fresh.categories || [],
+                featuredArtists: fresh.featuredArtists || [],
+                latestUploadsPreview: fresh.latestUploads?.preview || [],
+                latestUploadsPlaylistMeta: fresh.latestUploads?.playlist || null,
+              });
+            } catch {}
+          })();
+          return;
+        }
+        const lsCache = readBrowseCache();
+        if (lsCache) {
+          setGenres(lsCache.genres);
+          setCategories(lsCache.categories);
+          setFeaturedArtists(lsCache.featuredArtists);
+          setLatestUploadsPreview(lsCache.latestUploadsPreview);
+          setLatestUploadsPlaylistMeta(lsCache.latestUploadsPlaylistMeta);
+          setBrowseReady(true);
+          // Revalidate in background — don't await, don't block
+          void (async () => {
+            try {
+              const res = await fetch('/api/browse/init');
+              if (!res.ok) return;
+              const fresh = await res.json();
+              setGenres(fresh.genres || []);
+              setCategories(fresh.categories || []);
+              setFeaturedArtists(fresh.featuredArtists || []);
+              setLatestUploadsPreview(fresh.latestUploads?.preview || []);
+              setLatestUploadsPlaylistMeta(fresh.latestUploads?.playlist || null);
+              browserCache.set('explore:init:v7', fresh);
+              writeBrowseCache({
+                genres: fresh.genres || [],
+                categories: fresh.categories || [],
+                featuredArtists: fresh.featuredArtists || [],
+                latestUploadsPreview: fresh.latestUploads?.preview || [],
+                latestUploadsPlaylistMeta: fresh.latestUploads?.playlist || null,
+              });
+            } catch {}
+          })();
+          return;
+        }
+      }
+      const res = await fetch('/api/browse/init');
+      if (!res.ok) throw new Error('Discovery load failed');
+      const data = await res.json();
+      setGenres(data.genres || []);
+      setCategories(data.categories || []);
+      setFeaturedArtists(data.featuredArtists || []);
+      setLatestUploadsPreview(data.latestUploads?.preview || []);
+      setLatestUploadsPlaylistMeta(data.latestUploads?.playlist || null);
+      browserCache.set('explore:init:v7', data);
+      writeBrowseCache({
+        genres: data.genres || [],
+        categories: data.categories || [],
+        featuredArtists: data.featuredArtists || [],
+        latestUploadsPreview: data.latestUploads?.preview || [],
+        latestUploadsPlaylistMeta: data.latestUploads?.playlist || null,
+      });
+      setBrowseReady(true);
+    } catch (err) {
+      console.error('Load browse init failed:', err);
+    }
+  };
+
+  const openExplore = useCallback(
+    (section: 'all' | 'genres' | 'artists' | 'playlists' = 'all') => {
+      setActiveExploreSection(section);
+      setView('genres_list');
+      navigate('/explore');
+      void loadDiscoveryData();
+      if (section === 'artists') void loadAllCatalogArtists('');
+    },
+    [navigate, loadAllCatalogArtists],
+  );
+
+  const browseGenre = async (genre: string) => {
+    setIsBrowsingLoading(true);
+    setView('genre');
+    setSelectedGenre(genre);
+    try {
+      const cacheKey = `genre:${genre}`;
+      if (browserCache.has(cacheKey)) {
+        setTracks(browserCache.get(cacheKey).tracks);
+      } else {
+        const res = await fetch(`/api/browse/genre/${encodeURIComponent(genre)}`);
+        const data = await res.json();
+        setTracks(data.tracks);
+        browserCache.set(cacheKey, data);
+      }
+    } catch (err) {
+      console.error('Browse genre failed:', err);
+    } finally {
+      setIsBrowsingLoading(false);
+    }
+  };
+
+  const browseArtist = async (
+    artist: string,
+    opts?: { fromMobileExpanded?: boolean; syncFromUrl?: boolean; reloadSameView?: boolean },
+  ) => {
+    const name = String(artist ?? '').trim();
+    if (!isNavigableArtistName(name)) return;
+    if (opts?.fromMobileExpanded) {
+      try {
+        sessionStorage.setItem(KHIME_SESSION_REOPEN_MOBILE_PLAYER, '1');
+      } catch {}
+      setIsPlayerExpanded(false);
+    } else if (!opts?.syncFromUrl) {
+      try {
+        sessionStorage.removeItem(KHIME_SESSION_REOPEN_MOBILE_PLAYER);
+      } catch {}
+    }
+    setIsBrowsingLoading(true);
+    setView('artist');
+    setSelectedArtist(name);
+    navigate(`/artist/${encodeURIComponent(name)}`);
+    try {
+      const cacheKey = `artist:${name}`;
+      if (browserCache.has(cacheKey)) {
+        setTracks(browserCache.get(cacheKey).tracks);
+      } else {
+        const res = await fetch(`/api/browse/artist/${encodeURIComponent(name)}`);
+        const data = await res.json();
+        setTracks(data.tracks);
+        if (data.displayName) setSelectedArtist(String(data.displayName));
+        browserCache.set(cacheKey, data);
+      }
+    } catch (err) {
+      console.error('Browse artist failed:', err);
+    } finally {
+      setIsBrowsingLoading(false);
+    }
+  };
+
+  const openArtistProfile = useCallback((username: string) => {
+    const u = username.trim();
+    if (!u) return;
+    setArtistProfileId(u); // internal id stays the real username — API calls unchanged
+    setView('artist_profile');
+    navigate(`/creator/${encodeProfileId(u)}`); // opaque token in the URL (never the phone)
+  }, [navigate]);
+
+  openArtistProfileRef.current = openArtistProfile;
+
+  const goToArtistIfKnown = useCallback((artist?: string | null, artistId?: string | null) => {
+    if (typeof performance !== 'undefined' && performance.now() < suppressPostPlayerNavUntilRef.current) {
+      return;
+    }
+    const u = (artistId || '').trim();
+    if (u && u.toLowerCase() !== 'undefined') {
+      openArtistProfile(u);
+      return;
+    }
+    if (!isNavigableArtistName(artist)) return;
+    const a = String(artist).trim();
+    void (async () => {
+      try {
+        const hit = await resolveArtistAccount(a);
+        if (hit?.username?.trim()) {
+          openArtistProfile(hit.username.trim());
+          return;
+        }
+      } catch {
+        /* fall through */
+      }
+      void browseArtist(a, { syncFromUrl: true });
+    })();
+  }, [openArtistProfile]);
+
+  goToArtistRef.current = goToArtistIfKnown;
+
+  /** Mobile: open artist only from the full-screen player; sessionStorage reopens the player after back from artist. */
+  const goToArtistFromMobileExpandedPlayer = (artist?: string | null) => {
+    if (typeof performance !== 'undefined' && performance.now() < suppressPostPlayerNavUntilRef.current) {
+      return;
+    }
+    if (!isNavigableArtistName(artist)) return;
+    const a = String(artist).trim();
+    void (async () => {
+      try {
+        const hit = await resolveArtistAccount(a);
+        if (hit?.username?.trim()) {
+          try {
+            sessionStorage.setItem(KHIME_SESSION_REOPEN_MOBILE_PLAYER, '1');
+          } catch { /* ignore */ }
+          setIsPlayerExpanded(false);
+          openArtistProfile(hit.username.trim());
+          return;
+        }
+      } catch {
+        /* fall through */
+      }
+      void browseArtist(a, { fromMobileExpanded: true });
+    })();
+  };
+
+  const closeExpandedPlayer = (e?: React.MouseEvent | React.PointerEvent) => {
+    e?.preventDefault();
+    e?.stopPropagation();
+    if (typeof performance !== 'undefined') {
+      suppressPostPlayerNavUntilRef.current = performance.now() + 480;
+    }
+    setIsPlayerExpanded(false);
+    setMobileVolumeOpen(false);
+  };
+
+  const browseCategory = async (category: string) => {
+    setIsBrowsingLoading(true);
+    setView('category');
+    setSelectedCategory(category);
+    try {
+      const cacheKey = `category:${category}`;
+      if (browserCache.has(cacheKey)) {
+        setTracks(browserCache.get(cacheKey).tracks);
+      } else {
+        const res = await fetch(`/api/browse/category/${encodeURIComponent(category)}`);
+        const data = await res.json();
+        setTracks(data.tracks);
+        browserCache.set(cacheKey, data);
+      }
+    } catch (err) {
+      console.error('Browse category failed:', err);
+    } finally {
+      setIsBrowsingLoading(false);
+    }
+  };
+
+  const loadAlbumTracks = async (albumName: string) => {
+    setIsBrowsingLoading(true);
+    try {
+      const cacheKey = `album:${albumName}`;
+      if (browserCache.has(cacheKey)) {
+        return browserCache.get(cacheKey).tracks;
+      } else {
+        const res = await fetch(`/api/browse/album/${encodeURIComponent(albumName)}`);
+        const data = await res.json();
+        browserCache.set(cacheKey, data);
+        return data.tracks;
+      }
+    } catch (err) {
+      console.error('Fetch album tracks failed:', err);
+      return [];
+    } finally {
+      setIsBrowsingLoading(false);
+    }
+  };
+
+  const loadUserPreferences = async () => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    try {
+      const res = await fetch('/api/user/preferences', authFetchInit());
+      if (sessionUserRef.current !== owner) return;
+      if (res.ok) {
+        const data = await res.json();
+        if (sessionUserRef.current !== owner) return;
+        setUserPreferences(data.preferences || { genres: [] });
+        if (!isGenrePickerOpenRef.current) {
+          setPreferredGenres(data.preferences?.genres || []);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load user preferences:', err);
+    }
+  };
+
+  const updatePreference = async (updates: any) => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    try {
+      const res = await fetch('/api/user/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(updates),
+      });
+      if (sessionUserRef.current !== owner) return;
+      if (res.ok) {
+        const data = await res.json();
+        if (sessionUserRef.current !== owner) return;
+        setUserPreferences(data.preferences);
+        if (updates.genres) setPreferredGenres(data.preferences?.genres || []);
+      }
+    } catch (err) {
+      console.error('Failed to update preference:', err);
+    }
+  };
+
+  const loadNotifications = async () => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    try {
+      const res = await fetch('/api/notifications', authFetchInit());
+      if (sessionUserRef.current !== owner) return;
+      if (res.ok) {
+        const data = await res.json();
+        if (sessionUserRef.current !== owner) return;
+        const notifs = data.notifications || [];
+        setNotifications(notifs);
+        
+        // Use server-side preference if available, fallback to localStorage for legacy or first-time
+        let lastReadTime = userPreferences?.lastReadNotificationTime;
+        if (lastReadTime === undefined) {
+          const legacy = localStorage.getItem(`lastReadNotif_${owner}`);
+          lastReadTime = legacy ? parseInt(legacy, 10) : 0;
+        }
+
+        const unread = isNotificationsOpenRef.current
+          ? 0
+          : notifs.filter((n: any) => n.timestamp > lastReadTime).length;
+          setUnreadNotifications(unread);
+      }
+    } catch (err) {
+      console.error('Failed to load notifications:', err);
+    }
+  };
+
+  const loadUserStats = async () => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    setIsStatsLoading(true);
+    try {
+      const res = await fetch('/api/user/stats', authFetchInit());
+      if (sessionUserRef.current !== owner) return;
+      if (res.ok) {
+        const data = await res.json();
+        if (sessionUserRef.current !== owner) return;
+        setUserStats(data);
+      }
+    } catch (err) {
+      console.error('Failed to load user stats:', err);
+    } finally {
+      if (sessionUserRef.current === owner) setIsStatsLoading(false);
+    }
+  };
+
+  const openPlaylistShareCode = useCallback(async (code: string) => {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) return;
+    try {
+      const res = await fetch(`/api/share/resolve?kind=playlist-code&ref=${encodeURIComponent(normalized)}`);
+      if (!res.ok) throw new Error('not found');
+      const data = await res.json();
+      if (data.scope === 'album') {
+        const albumsRes = await fetch('/api/albums/albums');
+        const albumsData = await albumsRes.json();
+        const found = (albumsData.albums || []).find((p: any) => p.name === data.name);
+        if (found) {
+          setCurrentPlaylist({
+            ...found,
+            owner: 'public-album',
+            id: found.name,
+            cover: found.cover ?? `/api/playlist/cover/public-album/${encodeURIComponent(found.name)}`,
+          });
+          setView('playlist');
+          navigate(`/playlist/public-album/${encodeURIComponent(found.name)}`, { replace: true });
+          toast.success(`Opened album: ${found.name}`);
+          return;
+        }
+      }
+      if (data.scope === 'user' && data.owner) {
+        const resPl = await fetch(`/api/users/${encodeURIComponent(data.owner)}/playlists`);
+        const plData = await resPl.json();
+        const found = (plData.playlists || []).find(
+          (p: any) => p.id === data.playlistId || p.name === data.name || p.id === data.name,
+        );
+        if (found) {
+          setCurrentPlaylist({ ...found, owner: data.owner });
+          setView('playlist');
+          navigate(`/playlist/${encodeURIComponent(data.owner)}/${encodeURIComponent(found.id || found.name)}`, { replace: true });
+          toast.success(`Opened playlist: ${found.name}`);
+          return;
+        }
+      }
+      const listRes = await fetch('/api/playlists/playlists');
+      const listData = await listRes.json();
+      const found = (listData.playlists || []).find((p: any) => p.name === data.name);
+      if (found) {
+        setCurrentPlaylist({
+          ...found,
+          owner: 'public',
+          id: found.name,
+          path: found.path || `Playlists/${found.name}`,
+          cover: `/api/playlist/cover/public/${encodeURIComponent(found.name)}`,
+        });
+        setView('playlist');
+        navigate(`/playlist/public/${encodeURIComponent(found.name)}`, { replace: true });
+        toast.success(`Opened playlist: ${found.name}`);
+        return;
+      }
+      toast.error('لیست پخش اشتراک‌گذاری شده یافت نشد');
+    } catch {
+      toast.error('کد اشتراک نامعتبر یا منقضی شده است');
+    }
+  }, [navigate]);
+
+  useEffect(() => {
+    if (!user || isAuthLoading) return;
+    const plCode = new URLSearchParams(location.search).get('pl');
+    if (plCode) {
+      void openPlaylistShareCode(plCode);
+      return;
+    }
+    const path = location.pathname;
+    // -------------------------------------------------------------------------
+    // Share deep-links
+    //   /share/track/<base64url(track.path)>     → resolve + play
+    //   /share/playlist/<scope>/<name>           → resolve + open
+    // -------------------------------------------------------------------------
+    if (path.startsWith('/share/track/')) {
+      const ref = path.split('/share/track/')[1];
+      if (ref) {
+        fetch(`/api/share/resolve?kind=track&ref=${encodeURIComponent(ref)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (data?.track) {
+              const dest = data.artistUsername
+                ? `/creator/${encodeProfileId(String(data.artistUsername))}`
+                : '/';
+              if (data.artistUsername) {
+                setArtistProfileId(String(data.artistUsername));
+                setView('artist_profile');
+              } else {
+                setView('home');
+              }
+              navigate(dest, { replace: true, state: { autoPlayTrack: data.track } });
+            } else {
+              toast.error('قطعه اشتراک‌گذاری شده یافت نشد');
+              navigate('/', { replace: true });
+            }
+          })
+          .catch(() => {
+            toast.error('خطا در بارگذاری لینک اشتراک');
+            navigate('/', { replace: true });
+          });
+      }
+      return;
+    }
+    if (path.startsWith('/share/playlist/')) {
+      const parts = path.split('/');
+      const scope = parts[3];
+      const name = decodeURIComponent(parts[4] || '');
+      if (scope && name) {
+        const url = scope === 'album' ? '/api/albums/albums' : '/api/playlists/playlists';
+        const key = scope === 'album' ? 'albums' : 'playlists';
+        fetch(url).then((r) => r.json()).then((data) => {
+          const list = (data && data[key]) || [];
+          const found = list.find((p: any) => p.name === name || p.id === name);
+          if (found) {
+            const owner = scope === 'album' ? 'public-album' : 'public';
+            const cover = scope === 'album'
+              ? (found.cover || `/api/playlist/cover/public-album/${encodeURIComponent(found.name)}`)
+              : `/api/playlist/cover/public/${encodeURIComponent(found.name)}`;
+            setCurrentPlaylist({ ...found, owner, id: found.name, cover });
+            setView('playlist');
+            navigate(`/playlist/${owner}/${encodeURIComponent(found.name)}`, { replace: true });
+          } else {
+            toast.error('لیست پخش اشتراک‌گذاری شده یافت نشد');
+            navigate('/', { replace: true });
+          }
+        }).catch(() => {
+          toast.error('خطا در بارگذاری لیست پخش اشتراک‌گذاری شده');
+          navigate('/', { replace: true });
+        });
+      }
+      return;
+    }
+
+    if (path.startsWith('/playlist/')) {
+      return;
+    }
+
+    if (isKhimeHomePath(path)) {
+      setView('home');
+      setSelectedUser(null);
+    } else if (path === '/search') {
+      setView('search');
+    } else if (path === '/favorites') {
+      setView('favorites');
+    } else if (path === '/explore' || path === '/genres') {
+      setActiveExploreSection('all');
+      setView('genres_list');
+    } else if (path === '/public-library') {
+      navigate('/');
+    } else if (path === '/trust') {
+      setView('trust');
+    } else if (path === '/namayeh' || path === '/reels') {
+      setView('namayeh');
+    } else if (path.startsWith('/namayeh/')) {
+      const itemId = decodeURIComponent(path.split('/namayeh/')[1] || '');
+      if (itemId) {
+        setNamayehStartItemId(itemId);
+        setView('namayeh');
+        navigate('/namayeh', { replace: true });
+      }
+    } else if (path.startsWith('/creator/')) {
+      const raw = pathnameRouteParam(path, '/creator/');
+      const u = decodeProfileId(raw);
+      if (u) {
+        setArtistProfileId(u);
+        setView('artist_profile');
+        // Auto-clean legacy/raw (phone-number) links to the opaque token in place.
+        if (!isEncodedProfileId(raw)) {
+          navigate(`/creator/${encodeProfileId(u)}`, { replace: true });
+        }
+      }
+    } else if (path.startsWith('/genre/')) {
+      const g = pathnameRouteParam(path, '/genre/');
+      if (g) browseGenre(g);
+    } else if (path.startsWith('/artist/')) {
+      const a = pathnameRouteParam(path, '/artist/');
+      if (isNavigableArtistName(a)) browseArtist(a, { syncFromUrl: true });
+    } else if (path.startsWith('/category/')) {
+      const c = pathnameRouteParam(path, '/category/');
+      if (c) browseCategory(c);
+    } else if (path.startsWith('/user/')) {
+      const rawUserParam = decodeURIComponent(path.split('/')[2] || '');
+      const username = decodeProfileId(rawUserParam);
+      if (username) {
+        setView('user');
+        if (!isEncodedProfileId(rawUserParam)) {
+          navigate(`/user/${encodeProfileId(username)}`, { replace: true });
+        }
+        const foundUser = allUsers.find((u) => u.username === username);
+        if (foundUser) setSelectedUser(foundUser);
+        else setSelectedUser({ username, displayName: username } as User);
+        void fetchUserByUsername(username)
+          .then((u) => setSelectedUser((prev) => (prev ? { ...prev, ...u } : (u as User))))
+          .catch(() => {
+            if (!foundUser) {
+              setSelectedUser(null);
+              setView('home');
+            }
+          });
+      }
+    }
+  }, [location.pathname, location.search, user, isAuthLoading, navigate, openPlaylistShareCode, allUsers]);
+
+  // Resolves a short /playlist/pl-xxxx code → { owner, id } once, so the deep-link effect
+  // can open the playlist WITHOUT redirecting (the short URL stays in the address bar).
+  const [shortResolved, setShortResolved] = useState<{ code: string; owner: string; id: string } | null>(null);
+
+  // Resolve /playlist/... deep links (re-runs when library lists load).
+  useEffect(() => {
+    if (!user || isAuthLoading) return;
+    const path = location.pathname;
+    if (!path.startsWith('/playlist/')) return;
+
+    const parts = path.split('/');
+
+    // Derive (owner, playlistId) from either the canonical /playlist/<owner>/<id> form or
+    // the short /playlist/pl-xxxx form. Short codes are resolved on the server (they never
+    // expose the owner's username) and the short URL is KEPT — no redirect to canonical.
+    let owner: string;
+    let playlistId: string;
+    if (parts.length === 3 && /^pl-/.test(parts[2] || '')) {
+      const code = parts[2];
+      if (shortResolved && shortResolved.code === code) {
+        owner = shortResolved.owner;
+        playlistId = shortResolved.id;
+      } else {
+        let cancelled = false;
+        void (async () => {
+          try {
+            const r = await fetch(`/api/playlist/resolve/${encodeURIComponent(code)}`);
+            if (!r.ok) return;
+            const d = await r.json();
+            if (!cancelled && d?.owner && d?.id) {
+              setShortResolved({ code, owner: String(d.owner), id: String(d.id) });
+            }
+          } catch {
+            /* ignore — leaves the view unchanged */
+          }
+        })();
+        return () => { cancelled = true; };
+      }
+    } else {
+      // Canonical form: parts = ['', 'playlist', owner, id].
+      owner = parts[2];
+      playlistId = decodeURIComponent(parts[3] || '');
+    }
+    if (!owner || !playlistId) return;
+
+    setView('playlist');
+
+    const applyPlaylistRoute = (next: Playlist) => {
+      setCurrentPlaylist(next);
+      if (Array.isArray(next.tracks) && next.tracks.length > 0) {
+        setTracks(next.tracks as Track[]);
+      }
+      setView('playlist');
+    };
+
+    if (owner === NEW_RELEASES_PLAYLIST_OWNER && playlistId === NEW_RELEASES_PLAYLIST_ID) {
+      void (async () => {
+        try {
+          const res = await fetch('/api/browse/latest-uploads?limit=50', { cache: 'no-store' });
+          if (!res.ok) return;
+          const data = await res.json();
+          applyPlaylistRoute({
+            id: NEW_RELEASES_PLAYLIST_ID,
+            name: NEW_RELEASES_PLAYLIST_NAME,
+            owner: NEW_RELEASES_PLAYLIST_OWNER,
+            isNewReleasesSystem: true,
+            isSystemPlaylist: true,
+            sortable: true,
+            deletable: false,
+            tracks: Array.isArray(data.tracks) ? data.tracks : [],
+            cover: null,
+          } as Playlist);
+        } catch {
+          /* ignore */
+        }
+      })();
+      return;
+    }
+
+    const openSyntheticFromApi = async () => {
+      if (owner === 'khime-taste' || owner === 'khime-prefs') {
+        const res = await fetch('/api/suggestions/foryou', authFetchInit());
+        if (!res.ok) return;
+        const data = await res.json();
+        const p = data.playlist;
+        if (!p) return;
+        applyPlaylistRoute({
+          id: p.id,
+          kind: p.kind || (owner === 'khime-taste' ? 'taste' : 'preferences'),
+          name: suggestionDisplayName(p.kind || (owner === 'khime-taste' ? 'taste' : 'preferences'), p.name),
+          owner,
+          cover: p.coverPath ? `/api/cover?file=${encodeURIComponent(p.coverPath)}` : undefined,
+          coverMosaic: p.coverMosaic,
+          tracks: p.tracks,
+        } as Playlist);
+        return;
+      }
+      if (owner === 'khime-daily') {
+        const res = await fetch('/api/suggestions/daily', { credentials: 'include', cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const match = (data.playlists || []).find(
+          (p: DailyPlaylist) =>
+            p.id === playlistId ||
+            p.curatorId === playlistId ||
+            String(p.id || '').endsWith(`:${playlistId}`),
+        );
+        if (!match) return;
+        applyPlaylistRoute({
+          id: match.id,
+          kind: 'daily',
+          curatorId: match.curatorId,
+          catalogRef: match.curatorId ? curatedDailyRef(match.curatorId) : undefined,
+          source: match.curatorId ? 'curated-daily' : undefined,
+          name: suggestionDisplayName('daily', match.name),
+          owner: 'khime-daily',
+          cover: match.coverPath ? `/api/cover?file=${encodeURIComponent(match.coverPath)}` : undefined,
+          coverMosaic: match.coverMosaic,
+          tracks: match.tracks,
+        } as Playlist);
+      }
+    };
+
+    const fromSaved = favoritePlaylists.find((fp) => {
+      const e = enrichSavedLibraryPlaylist(fp as Record<string, unknown>) as Playlist;
+      return (
+        e.curatorId === playlistId ||
+        e.id === playlistId ||
+        e.name === playlistId ||
+        (e.path && (e.path === playlistId || e.path.endsWith(`/${playlistId}`)))
+      );
+    });
+    if (fromSaved) {
+      applyPlaylistRoute(enrichSavedLibraryPlaylist(fromSaved as Record<string, unknown>) as Playlist);
+      return;
+    }
+
+    if (owner === 'khime-daily' || owner === 'khime-taste' || owner === 'khime-prefs') {
+      const curated = favoritePlaylists.find((fp) => {
+        const e = enrichSavedLibraryPlaylist(fp as Record<string, unknown>) as Playlist;
+        return (
+          e.curatorId === playlistId ||
+          parseCuratorIdFromCatalogRef(String(e.catalogRef || '')) === playlistId
+        );
+      });
+      if (curated) {
+        applyPlaylistRoute(enrichSavedLibraryPlaylist(curated as Record<string, unknown>) as Playlist);
+        return;
+      }
+      void openSyntheticFromApi();
+      return;
+    }
+
+    if (owner === 'khime') {
+      const legacyCurated = favoritePlaylists.find((fp) => {
+        const e = enrichSavedLibraryPlaylist(fp as Record<string, unknown>) as Playlist;
+        return e.name === playlistId || e.id === playlistId;
+      });
+      if (legacyCurated) {
+        applyPlaylistRoute(enrichSavedLibraryPlaylist(legacyCurated as Record<string, unknown>) as Playlist);
+        return;
+      }
+    }
+
+    if (owner === 'public') {
+      const p = publicPlaylists.find((pl) => pl.name === playlistId || pl.id === playlistId);
+      const base = p || { name: playlistId, path: `Playlists/${playlistId}`, owner: 'public' as const };
+      applyPlaylistRoute(enrichSavedLibraryPlaylist(base as Record<string, unknown>) as Playlist);
+      if (!p) {
+        fetch('/api/playlists/playlists')
+          .then((res) => res.json())
+          .then((data) => {
+            const found = data.playlists?.find((x: { name?: string; id?: string }) => x.name === playlistId || x.id === playlistId);
+            if (found) {
+              applyPlaylistRoute(
+                enrichSavedLibraryPlaylist({ ...found, owner: 'public' } as Record<string, unknown>) as Playlist,
+              );
+            }
+          })
+          .catch(() => undefined);
+      }
+    } else if (owner === 'public-album') {
+      const a = publicAlbums.find((al) => al.name === playlistId || al.id === playlistId);
+      const base = a || { name: playlistId, path: `Albums/${playlistId}`, owner: 'public-album' as const };
+      applyPlaylistRoute(enrichSavedLibraryPlaylist(base as Record<string, unknown>) as Playlist);
+      if (!a) {
+        fetch('/api/albums/albums')
+          .then((res) => res.json())
+          .then((data) => {
+            const found = data.albums?.find((x: { name?: string; id?: string }) => x.name === playlistId || x.id === playlistId);
+            if (found) {
+              applyPlaylistRoute(
+                enrichSavedLibraryPlaylist({ ...found, owner: 'public-album' } as Record<string, unknown>) as Playlist,
+              );
+            }
+          })
+          .catch(() => undefined);
+      }
+    } else if (owner === user?.username) {
+      const p = userPlaylists.find((p) => p.id === playlistId || p.name === playlistId);
+      if (p) {
+        applyPlaylistRoute(p);
+      } else {
+        const _init = authFetchInit();
+        fetch('/api/user/playlists', {
+          ..._init,
+          cache: 'no-store',
+          headers: { ..._init.headers, 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
+        }).then((res) => res.json()).then((data) => {
+          const found = data.playlists?.find((p: { id?: string; name?: string }) => p.id === playlistId || p.name === playlistId);
+          if (found) applyPlaylistRoute(found);
+        });
+      }
+    } else {
+      fetch(`/api/users/${owner}/playlists`).then((res) => res.json()).then((data) => {
+        const p = data.playlists?.find((p: { id?: string; name?: string }) => p.id === playlistId || p.name === playlistId);
+        if (p) applyPlaylistRoute(p);
+      });
+    }
+  }, [location.pathname, user, isAuthLoading, userPlaylists, publicPlaylists, publicAlbums, favoritePlaylists, shortResolved]);
+
+  // Keep the address bar short: once a shareable playlist is open at its canonical
+  // /playlist/<owner>/<id> URL, mint (or reuse) a pl-xxxx code and replace the URL with it.
+  // Per-session cache avoids re-minting the same playlist; pre-seeding shortResolved means
+  // the deep-link effect doesn't refetch the resolution after we navigate.
+  const shortLinkCacheRef = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    if (!user || isAuthLoading) return;
+    if (view !== 'playlist' || !currentPlaylist) return;
+    const path = location.pathname;
+    if (!path.startsWith('/playlist/')) return;
+    const parts = path.split('/');
+    if (parts.length === 3 && /^pl-/.test(parts[2] || '')) return; // already short
+    if (!isShareablePlaylist(currentPlaylist)) return; // per-user/system lists keep canonical
+
+    const owner = String((currentPlaylist as { owner?: string }).owner || 'public');
+    const stableId = String(
+      (currentPlaylist as { curatorId?: string }).curatorId || currentPlaylist.id || currentPlaylist.name || '',
+    );
+    if (!owner || !stableId) return;
+    const key = `${owner}|${stableId}`;
+
+    const applyShort = (code: string) => {
+      shortLinkCacheRef.current.set(key, code);
+      setShortResolved({ code, owner, id: stableId });
+      navigate(`/playlist/${code}`, { replace: true });
+    };
+
+    const cached = shortLinkCacheRef.current.get(key);
+    if (cached) { applyShort(cached); return; }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const r = await fetch('/api/playlist/short-link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ owner, id: stableId }),
+        });
+        if (!r.ok) return;
+        const d = await r.json();
+        if (!cancelled && d?.shortId) applyShort(d.shortId);
+      } catch {
+        /* ignore — leaves the canonical URL */
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, currentPlaylist, location.pathname, user, isAuthLoading, navigate]);
+
+  const khimePathPrevRef = useRef('');
+  useEffect(() => {
+    const p = location.pathname;
+    const prev = khimePathPrevRef.current;
+    khimePathPrevRef.current = p;
+    if (prev.startsWith('/artist/') && !p.startsWith('/artist/')) {
+      try {
+        if (sessionStorage.getItem(KHIME_SESSION_REOPEN_MOBILE_PLAYER) === '1') {
+          sessionStorage.removeItem(KHIME_SESSION_REOPEN_MOBILE_PLAYER);
+          if (typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches) {
+            setIsPlayerExpanded(true);
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [location.pathname]);
+
+  useLayoutEffect(() => {
+    const prev = prevViewRef.current;
+    if (prev === 'home' && view !== 'home') {
+      const el = mainScrollRef.current;
+      if (el) homeScrollPosRef.current = el.scrollTop;
+    }
+    if (view === 'home' && prev !== 'home') {
+      const el = mainScrollRef.current;
+      const saved = homeScrollPosRef.current;
+      if (el && saved > 0) {
+        el.scrollTop = saved;
+        requestAnimationFrame(() => {
+          if (mainScrollRef.current) mainScrollRef.current.scrollTop = saved;
+        });
+      }
+    } else if (view !== 'home') {
+      // Opening a playlist/album/artist/etc. (or switching to another one) must start at
+      // the top — otherwise the container keeps the previous view's scroll offset and the
+      // page appears to open "from the middle".
+      const el = mainScrollRef.current;
+      if (el) {
+        el.scrollTop = 0;
+        requestAnimationFrame(() => { if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0; });
+      }
+    }
+    prevViewRef.current = view;
+  }, [view, currentPlaylist?.id]);
+
+  const loadAdminUsers = async () => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    try {
+      const res = await fetch('/api/admin/users', authFetchInit());
+      if (sessionUserRef.current !== owner) return;
+      const data = await res.json();
+      if (sessionUserRef.current !== owner) return;
+      setAdminUsers(data.users || []);
+    } catch (err) {
+      console.error('Failed to load admin users:', err);
+    }
+  };
+
+  useEffect(() => {
+    if (view !== 'playlist' || !currentPlaylist) {
+      setPlaylistShellLoading(false);
+      return;
+    }
+
+    playlistAnchorRef.current = null;
+    const gen = ++playlistLoadGenRef.current;
+    const pl = currentPlaylist;
+    const me = user?.username ?? null;
+    const cacheKey = buildPlaylistTracksCacheKey(pl);
+
+    const synthOwners = new Set(['khime-daily', 'khime-taste', 'khime-prefs', 'khime-system']);
+    const hasEmbedded = Array.isArray(pl.tracks) && pl.tracks.length > 0;
+    const ownerIsMe = Boolean(me) && pl.owner === me;
+    const synthEmbedded = Boolean(pl.owner && synthOwners.has(String(pl.owner)));
+    const canUseEmbeddedTracks = hasEmbedded && (ownerIsMe || synthEmbedded);
+
+    const warmTracks = (list: Track[]) => {
+      preloadPlaylistTracks(list.slice(0, 3).map((t) => t.path));
+    };
+
+    if (canUseEmbeddedTracks) {
+      const embedded = pl.tracks as Track[];
+      setCachedPlaylistTracks(cacheKey, embedded);
+      setTracks(embedded);
+      warmTracks(embedded);
+      setPlaylistShellLoading(false);
+      return;
+    }
+
+    const cached = getCachedPlaylistTracks(cacheKey);
+    if (cached) {
+      setTracks(cached as Track[]);
+      warmTracks(cached as Track[]);
+      setPlaylistShellLoading(false);
+      return;
+    }
+
+    setPlaylistShellLoading(true);
+    setTracks([]);
+
+    const apply = (list: Track[]) => {
+      if (playlistLoadGenRef.current !== gen) return;
+      setCachedPlaylistTracks(cacheKey, list);
+      setTracks(list);
+      warmTracks(list);
+    };
+    const done = () => {
+      if (playlistLoadGenRef.current === gen) setPlaylistShellLoading(false);
+    };
+
+    void (async () => {
+      try {
+        let list: Track[] = [];
+        const enriched = enrichSavedLibraryPlaylist(pl as Record<string, unknown>) as Playlist;
+        const cref = String(enriched.catalogRef || pl.catalogRef || '');
+
+        if (synthEmbedded && !hasEmbedded) {
+          const o = String(pl.owner || '');
+          if (o === 'khime-taste' || o === 'khime-prefs') {
+            const res = await fetch('/api/suggestions/foryou', authFetchInit());
+            if (playlistLoadGenRef.current !== gen) return;
+            if (res.ok) {
+              const data = await res.json();
+              list = Array.isArray(data.playlist?.tracks) ? data.playlist.tracks : [];
+            }
+          } else {
+            try {
+              const res = await fetch(
+                `/api/user/library-playlist?catalogRef=${encodeURIComponent(cref)}`,
+                authFetchInit(),
+              );
+              if (playlistLoadGenRef.current !== gen) return;
+              if (res.ok) {
+                const data = await res.json();
+                list = Array.isArray(data.playlist?.tracks) ? data.playlist.tracks : [];
+              }
+            } catch {
+              /* fall through to daily */
+            }
+            if (list.length === 0) {
+              const curId =
+                enriched.curatorId ||
+                parseCuratorIdFromCatalogRef(cref) ||
+                curatorIdFromDailyPayloadId(String(enriched.id || ''));
+              const dailyRes = await fetch('/api/suggestions/daily', {
+                credentials: 'include',
+                cache: 'no-store',
+              });
+              if (playlistLoadGenRef.current !== gen) return;
+              if (dailyRes.ok) {
+                const daily = await dailyRes.json();
+                const match = (daily.playlists || []).find(
+                  (p: { curatorId?: string; id?: string }) =>
+                    (curId && p.curatorId === curId) ||
+                    p.id === enriched.id ||
+                    (curId && String(p.id || '').endsWith(`:${curId}`)),
+                );
+                list = Array.isArray(match?.tracks) ? match.tracks : [];
+              }
+            }
+          }
+          apply(list);
+          return;
+        }
+
+        const loadCuratedDailyTracks = async (): Promise<Track[]> => {
+          if (!cref.startsWith(CURATED_DAILY_PREFIX) && enriched.source !== 'curated-daily') return [];
+          try {
+            const res = await fetch(
+              `/api/user/library-playlist?catalogRef=${encodeURIComponent(cref)}`,
+              authFetchInit(),
+            );
+            if (playlistLoadGenRef.current !== gen) return [];
+            if (res.ok) {
+              const data = await res.json();
+              const resolvedTracks = Array.isArray(data.playlist?.tracks) ? data.playlist.tracks : [];
+              if (resolvedTracks.length > 0) return resolvedTracks;
+            }
+          } catch (err) {
+            console.error('library-playlist curated resolve failed:', err);
+          }
+          const curId =
+            enriched.curatorId || parseCuratorIdFromCatalogRef(cref) || curatorIdFromDailyPayloadId(String(enriched.id || ''));
+          if (!curId) return [];
+          try {
+            const dailyRes = await fetch('/api/suggestions/daily', {
+              credentials: 'include',
+              cache: 'no-store',
+            });
+            if (playlistLoadGenRef.current !== gen) return [];
+            if (!dailyRes.ok) return [];
+            const daily = await dailyRes.json();
+            const match = (daily.playlists || []).find(
+              (p: { curatorId?: string; id?: string }) =>
+                p.curatorId === curId || String(p.id || '').endsWith(`:${curId}`),
+            );
+            return Array.isArray(match?.tracks) ? match.tracks : [];
+          } catch (err) {
+            console.error('daily suggestions fallback failed:', err);
+            return [];
+          }
+        };
+
+        const loadPublicPlaylistTracks = async (folderName: string): Promise<Track[]> =>
+          fetchPlaylistTracksCached(`public-pl:${folderName}`, async () => {
+            const res = await fetch(
+              `/api/playlists/tracks?playlist=${encodeURIComponent(folderName)}`,
+              { cache: 'no-store' },
+            );
+            if (playlistLoadGenRef.current !== gen) return [];
+            if (!res.ok) throw new Error(String(res.status));
+            const data = await res.json();
+            return data.tracks || [];
+          });
+
+        const loadPublicAlbumTracks = async (albumName: string): Promise<Track[]> =>
+          fetchPlaylistTracksCached(`public-al:${albumName}`, async () => {
+            const res = await fetch(`/api/albums/tracks?album=${encodeURIComponent(albumName)}`, {
+              cache: 'no-store',
+            });
+            if (playlistLoadGenRef.current !== gen) return [];
+            if (!res.ok) throw new Error(String(res.status));
+            const data = await res.json();
+            return data.tracks || [];
+          });
+
+        if (cref.startsWith(CURATED_DAILY_PREFIX) || enriched.source === 'curated-daily') {
+          list = await loadCuratedDailyTracks();
+        } else if (cref.startsWith(PUBLIC_PLAYLIST_PREFIX) || enriched.path?.startsWith('Playlists/')) {
+          const name = cref.startsWith(PUBLIC_PLAYLIST_PREFIX)
+            ? cref.slice(PUBLIC_PLAYLIST_PREFIX.length).replace(/^Playlists\//, '')
+            : enriched.path!.split('/')[1];
+          list = await loadPublicPlaylistTracks(name);
+        } else if (cref.startsWith(PUBLIC_ALBUM_PREFIX) || enriched.path?.startsWith('Albums/')) {
+          const name = cref.startsWith(PUBLIC_ALBUM_PREFIX)
+            ? cref.slice(PUBLIC_ALBUM_PREFIX.length).replace(/^Albums\//, '')
+            : enriched.path!.split('/')[1];
+          list = await loadPublicAlbumTracks(name);
+        } else if (cref) {
+          try {
+            const res = await fetch(
+              `/api/user/library-playlist?catalogRef=${encodeURIComponent(cref)}`,
+              authFetchInit(),
+            );
+            if (playlistLoadGenRef.current !== gen) return;
+            if (res.ok) {
+              const data = await res.json();
+              list = Array.isArray(data.playlist?.tracks) ? data.playlist.tracks : [];
+            }
+          } catch (err) {
+            console.error('library-playlist resolve failed:', err);
+          }
+        } else if (enriched.path?.startsWith('Playlists/')) {
+          list = await loadPublicPlaylistTracks(enriched.path.split('/')[1]);
+        } else if (enriched.path?.startsWith('Albums/')) {
+          list = await loadPublicAlbumTracks(enriched.path.split('/')[1]);
+        } else if (enriched.owner === 'public') {
+          list = await loadPublicPlaylistTracks(String(enriched.name || enriched.id || ''));
+        } else if (enriched.owner === 'public-album') {
+          list = await loadPublicAlbumTracks(String(enriched.name || enriched.id || ''));
+        } else if (
+          pl.owner === NEW_RELEASES_PLAYLIST_OWNER ||
+          isNewReleasesSystemPlaylist(pl as Record<string, unknown>)
+        ) {
+          const res = await fetch('/api/browse/latest-uploads?limit=50', { cache: 'no-store' });
+          if (playlistLoadGenRef.current !== gen) return;
+          if (!res.ok) throw new Error(String(res.status));
+          const data = await res.json();
+          list = Array.isArray(data.tracks) ? data.tracks : [];
+        } else if (me && pl.owner === me) {
+          const id = pl.id || pl.name;
+          if (!id) {
+            list = [];
+          } else {
+            const res = await fetch(`/api/user/playlists/${encodeURIComponent(String(id))}/tracks`, authFetchInit());
+            if (playlistLoadGenRef.current !== gen) return;
+            if (!res.ok) throw new Error(String(res.status));
+            const data = await res.json();
+            list = data.tracks || [];
+          }
+        } else if (pl.owner) {
+          const res = await fetch(`/api/users/${encodeURIComponent(pl.owner)}/playlists`, { cache: 'no-store' });
+          if (!res.ok) throw new Error(String(res.status));
+          const data = await res.json();
+          const found = (data.playlists || []).find(
+            (x: any) => x.id === pl.id || x.name === pl.id || x.name === pl.name
+          );
+          list = found?.tracks || [];
+        }
+
+        apply(list);
+      } catch (err) {
+        console.error('Failed to load playlist tracks:', err);
+        apply([]);
+      } finally {
+        done();
+      }
+    })();
+  }, [view, currentPlaylist, user?.username, catalogRefreshNonce]);
+
+  // Liked Songs: playlist context is favorites only (queue still wins in nextTrack).
+  useEffect(() => {
+    if (view !== 'favorites') return;
+    playlistAnchorRef.current = null;
+    setTracks(favorites);
+  }, [view, favorites]);
+
+  const checkAuth = useCallback(async () => {
+    try {
+      const hasToken = Boolean(getStoredAccessToken());
+      const res = await fetch(
+        hasToken ? '/api/auth/me' : '/api/auth/session?issueToken=1',
+        authFetchInit(),
+      );
+      if (res.ok) {
+        const data = await res.json();
+        if (data.accessToken) setStoredAccessToken(data.accessToken);
+        const profile = data.user;
+        if (profile?.username) {
+          setUser(profile);
+          writeCachedUser(profile);
+        } else if (data.authenticated === false) {
+          clearStoredAccessToken();
+          setUser(null);
+          writeCachedUser(null);
+        }
+      } else if (res.status === 401 || res.status === 403) {
+        clearStoredAccessToken();
+        setUser(null);
+        writeCachedUser(null);
+      }
+    } catch (err) {
+      console.error('Auth check failed:', err);
+      setUser((prev) => prev ?? readCachedUser());
+    } finally {
+      setIsAuthLoading(false);
+    }
+  }, []);
+
+  const lastAuthRefreshRef = useRef(0);
+
+  useEffect(() => {
+    void checkAuth();
+  }, [checkAuth]);
+
+  useEffect(() => {
+    const refreshSession = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastAuthRefreshRef.current < 45_000) return;
+      lastAuthRefreshRef.current = now;
+      void checkAuth();
+    };
+    document.addEventListener('visibilitychange', refreshSession);
+    window.addEventListener('focus', refreshSession);
+    return () => {
+      document.removeEventListener('visibilitychange', refreshSession);
+      window.removeEventListener('focus', refreshSession);
+    };
+  }, [checkAuth]);
+
+  useEffect(() => {
+    if (!user?.username) return;
+    const keepAlive = () => {
+      void fetch('/api/auth/session', authFetchInit());
+    };
+    keepAlive();
+    const id = window.setInterval(keepAlive, 12 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [user?.username]);
+
+  const loadPublicPlaylists = async () => {
+    try {
+      const res = await fetch('/api/playlists/playlists', { cache: 'no-store' });
+      const data = await res.json();
+      const playlists = (data.playlists || []).map((p: any) => {
+        if (p.id === 'latest-new-uploads') {
+          return {
+            ...p,
+            owner: 'khime-system',
+            id: 'latest-new-uploads',
+            name: NEW_RELEASES_PLAYLIST_NAME,
+            isNewReleasesSystem: true,
+            isSystemPlaylist: true,
+            catalogRef: 'khime-system:latest-new-uploads',
+            cover: p.cover || null,
+          };
+        }
+        const path = p.path || `Playlists/${p.name}`;
+        return {
+          ...p,
+          path,
+          owner: 'public',
+          id: p.id || p.name,
+          catalogRef: `khime-public:${path}`,
+          cover: p.cover || `/api/playlist/cover/public/${encodeURIComponent(p.name)}`,
+          showOnHome: p.showOnHome !== false,
+        };
+      });
+      setPublicPlaylists(playlists);
+    } catch (err) {
+      console.error('Failed to load public playlists:', err);
+    }
+  };
+
+  const loadPublicAlbums = async () => {
+    try {
+      const res = await fetch('/api/albums/albums');
+      const data = await res.json();
+      const albums = (data.albums || []).map((a: any) => ({
+        ...a,
+        owner: 'public-album',
+        id: a.name,
+        cover: a.cover ?? null,
+      }));
+      setPublicAlbums(albums);
+    } catch (err) {
+      console.error('Failed to load public albums:', err);
+    }
+  };
+
+  // For You + daily picks: server reads each account from the DB (session cookie).
+  // Client clears suggestion state on account switch so lists never bleed across users.
+  const loadForYouPlaylist = useCallback(async () => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    if (forYouLoadingRef.current) return;
+
+    const showLoader = !forYouRef.current;
+    if (showLoader) {
+      setForYouLoading(true);
+    }
+    forYouLoadingRef.current = true;
+
+    try {
+      const genres = preferredGenresRef.current;
+
+      const applyForYouPayload = (payload: {
+        date?: string;
+        type?: string;
+        playlist?: DailyPlaylist | null;
+        message?: string;
+        missing?: ForYouResponse['missing'];
+      }) => {
+        if (sessionUserRef.current !== owner) return false;
+        if (payload.playlist?.tracks?.length) {
+          const nextVal: ForYouResponse = {
+            date: payload.date || '',
+            type: (payload.type === 'preferences' ? 'preferences' : 'history') as ForYouResponse['type'],
+            playlist: payload.playlist,
+          };
+          forYouRef.current = nextVal;
+          setForYou(nextVal);
+          return true;
+        }
+        return false;
+      };
+
+      const fetchByPreferences = async () => {
+        const prefsRes = await fetch('/api/suggestions/by-preferences', authFetchInit());
+        if (sessionUserRef.current !== owner) return false;
+        if (!prefsRes.ok) return false;
+        const prefs = await prefsRes.json();
+        const pl = prefs.playlist;
+        if (!pl?.tracks?.length) return false;
+        return applyForYouPayload({
+          date: prefs.date,
+          type: 'preferences',
+          playlist: {
+            ...pl,
+            kind: 'preferences',
+            trackCount: pl.trackCount ?? pl.tracks.length,
+          },
+        });
+      };
+
+      const fetchMyTaste = async () => {
+        const tasteRes = await fetch('/api/suggestions/my-taste', authFetchInit());
+        if (sessionUserRef.current !== owner) return false;
+        if (!tasteRes.ok) return false;
+        const taste = await tasteRes.json();
+        const pl = taste.playlist;
+        if (!pl?.tracks?.length) return false;
+        return applyForYouPayload({
+          date: taste.date,
+          type: 'history',
+          playlist: {
+            ...pl,
+            kind: 'taste',
+            trackCount: pl.trackCount ?? pl.tracks.length,
+          },
+        });
+      };
+
+      // Accounts with saved genres: build from preferences first (how it worked before unified foryou).
+      if (genres.length > 0) {
+        if (await fetchByPreferences()) return;
+      }
+
+      const res = await fetch('/api/suggestions/foryou', authFetchInit());
+      if (sessionUserRef.current !== owner) return;
+      let foryouData: ForYouResponse | null = null;
+      if (res.ok) {
+        foryouData = await res.json();
+        if (applyForYouPayload(foryouData)) return;
+        if (foryouData.type !== 'onboarding') {
+          forYouRef.current = foryouData;
+          setForYou(foryouData);
+          return;
+        }
+      }
+
+      if (await fetchByPreferences()) return;
+      if (await fetchMyTaste()) return;
+
+      const dailyRes = await fetch('/api/suggestions/daily', authFetchInit());
+      if (sessionUserRef.current !== owner) return;
+      if (dailyRes.ok) {
+        const daily = await dailyRes.json();
+        const first = (daily.playlists || []).find((p: DailyPlaylist) => p?.tracks?.length);
+        if (first && applyForYouPayload({ date: daily.date, type: 'history', playlist: first })) return;
+      }
+
+      if (sessionUserRef.current !== owner) return;
+      if (genres.length > 0) {
+        const nextVal: ForYouResponse = {
+          date: foryouData?.date || '',
+          type: 'preferences',
+          playlist: null,
+          message:
+            foryouData?.message ||
+            'Your mix is still loading. Refresh in a moment or tap Edit to update your genres.',
+        };
+        forYouRef.current = nextVal;
+        setForYou(nextVal);
+        return;
+      }
+      if (foryouData) {
+        forYouRef.current = foryouData;
+        setForYou(foryouData);
+      }
+    } catch (err) {
+      console.error('Failed to load For You playlist:', err);
+    } finally {
+      forYouLoadingRef.current = false;
+      if (sessionUserRef.current === owner && showLoader) {
+        setForYouLoading(false);
+      }
+    }
+  }, []);
+
+  const loadDailySuggestions = async () => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    try {
+      const res = await fetch('/api/suggestions/daily', authFetchInit());
+      if (sessionUserRef.current !== owner) return;
+      if (!res.ok) return;
+      const data = await res.json();
+      if (sessionUserRef.current !== owner) return;
+      setDailySuggestions(Array.isArray(data.playlists) ? data.playlists : []);
+    } catch (err) {
+      console.error('Failed to load daily suggestions:', err);
+    }
+  };
+
+  const openDailyAllModal = async () => {
+    setDailyAllPlaylists([]);
+    setDailyAllOpen(true);
+    setDailyAllLoading(true);
+    const owner = sessionUserRef.current;
+    try {
+      const res = await fetch(
+        `/api/suggestions/daily?scope=all&_=${Date.now()}`,
+        { ...authFetchInit(), cache: 'no-store' },
+      );
+      if (sessionUserRef.current !== owner) return;
+      if (!res.ok) {
+        toast.error('بارگذاری همه پلی‌لیست‌ها ناموفق بود');
+        return;
+      }
+      const data = await res.json();
+      if (sessionUserRef.current !== owner) return;
+      setDailyAllPlaylists(Array.isArray(data.playlists) ? data.playlists : []);
+    } catch (err) {
+      console.error('Failed to load all daily playlists:', err);
+      toast.error('بارگذاری همه پلی‌لیست‌ها ناموفق بود');
+    } finally {
+      if (sessionUserRef.current === owner) setDailyAllLoading(false);
+    }
+  };
+
+  const loadExploreCuratedAll = useCallback(async () => {
+    setExploreCuratedAllLoading(true);
+    const owner = sessionUserRef.current;
+    try {
+      const res = await fetch(
+        `/api/suggestions/daily?scope=all&_=${Date.now()}`,
+        { credentials: 'include', cache: 'no-store' },
+      );
+      if (sessionUserRef.current !== owner) return;
+      if (!res.ok) return;
+      const data = await res.json();
+      if (sessionUserRef.current !== owner) return;
+      setExploreCuratedAll(Array.isArray(data.playlists) ? data.playlists : []);
+    } catch (err) {
+      console.error('Failed to load explore curated playlists:', err);
+    } finally {
+      if (sessionUserRef.current === owner) setExploreCuratedAllLoading(false);
+    }
+  }, []);
+
+  const filteredExploreCurated = useMemo(() => {
+    const needle = explorePlaylistQuery.trim().toLowerCase();
+    const visible = exploreCuratedAll.filter((pl) => {
+      const hasCover = Boolean(
+        pl.coverPath || (Array.isArray(pl.coverMosaic) && pl.coverMosaic.length > 0),
+      );
+      const trackCount = pl.trackCount ?? (Array.isArray(pl.tracks) ? pl.tracks.length : 0);
+      return hasCover || trackCount > 0;
+    });
+    const base = visible;
+    if (!needle) return base;
+    return base.filter((pl) => {
+      const name = String(pl.name || '').toLowerCase();
+      const desc = String(pl.description || pl.genre || '').toLowerCase();
+      return name.includes(needle) || desc.includes(needle);
+    });
+  }, [exploreCuratedAll, explorePlaylistQuery]);
+
+  const goBackFromDrillDown = useCallback(() => {
+    if (returnViewRef.current === 'genres_list') {
+      setView('genres_list');
+      navigate('/explore');
+    } else {
+      setView('home');
+      navigate('/');
+    }
+    returnViewRef.current = 'home';
+  }, [navigate]);
+
+  const goBackFromPlaylist = useCallback(() => {
+    const prev = prePlaylistViewRef.current;
+    if (prev === 'genres_list') {
+      setView('genres_list');
+      navigate('/explore');
+    } else if (prev === 'search') {
+      setView('search');
+      navigate('/search');
+    } else if (prev === 'favorites') {
+      setView('favorites');
+      navigate('/favorites');
+    } else {
+      setView('home');
+      navigate('/');
+    }
+  }, [navigate]);
+
+  useEffect(() => {
+    if (view !== 'genres_list') return;
+    void loadDiscoveryData();
+  }, [view]);
+
+  useEffect(() => {
+    if (view !== 'genres_list') return;
+    if (activeExploreSection === 'all' || activeExploreSection === 'playlists') {
+      void loadExploreCuratedAll();
+    }
+    if (activeExploreSection === 'artists') {
+      void loadAllCatalogArtists();
+    }
+  }, [view, activeExploreSection, loadExploreCuratedAll, loadAllCatalogArtists]);
+
+  const loadAvailableGenres = async () => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    try {
+      const res = await fetch('/api/suggestions/genres', authFetchInit());
+      if (sessionUserRef.current !== owner) return;
+      if (!res.ok) return;
+      const data = await res.json();
+      if (sessionUserRef.current !== owner) return;
+      setAvailableGenres(Array.isArray(data.genres) ? data.genres : []);
+    } catch (err) {
+      console.error('Failed to load available genres:', err);
+    }
+  };
+
+  const saveGenrePreferences = async (genres: string[]) => {
+    const owner = sessionUserRef.current;
+    if (!owner || genres.length === 0) return false;
+    try {
+      const res = await fetch('/api/user/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({ genres }),
+      });
+      if (sessionUserRef.current !== owner) return false;
+      if (!res.ok) return false;
+      const data = await res.json();
+      if (sessionUserRef.current !== owner) return false;
+      const saved = data.preferences?.genres || [];
+      setPreferredGenres(saved);
+      preferredGenresRef.current = saved;
+      await loadForYouPlaylist();
+      return true;
+    } catch (err) {
+      console.error('Failed to save genre preferences:', err);
+      return false;
+    }
+  };
+
+  // Open a synthetic suggestion playlist (daily / Suggested for You / Picked for You).
+  const openSuggestionPlaylist = (pl: DailyPlaylist) => {
+    prePlaylistViewRef.current = view;
+    const curatorId = pl.curatorId;
+    const kind = pl.kind || 'preferences';
+    const owner =
+      kind === 'daily' ? 'khime-daily' : kind === 'taste' ? 'khime-taste' : 'khime-prefs';
+    const catalogRef = curatorId && kind === 'daily' ? curatedDailyRef(curatorId) : undefined;
+    const displayName = suggestionDisplayName(kind, pl.name);
+    setCurrentPlaylist({
+      id: pl.id,
+      kind,
+      curatorId,
+      catalogRef,
+      source: catalogRef ? 'curated-daily' : undefined,
+      name: displayName,
+      owner,
+      cover: pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : undefined,
+      coverMosaic: pl.coverMosaic,
+      tracks: pl.tracks,
+    } as Playlist);
+    setView('playlist');
+    const slug = encodeURIComponent(String(pl.id || pl.name || curatorId || ''));
+    navigate(`/playlist/${owner}/${slug}`);
+  };
+
+  const openLatestUploadsPlaylist = useCallback(async () => {
+    try {
+      const res = await fetch('/api/browse/latest-uploads?limit=50', { cache: 'no-store' });
+      if (!res.ok) throw new Error(String(res.status));
+      const data = await res.json();
+      const tracks = Array.isArray(data.tracks) ? data.tracks : [];
+      const pl = {
+        id: NEW_RELEASES_PLAYLIST_ID,
+        name: NEW_RELEASES_PLAYLIST_NAME,
+        owner: NEW_RELEASES_PLAYLIST_OWNER,
+        isNewReleasesSystem: true,
+        isSystemPlaylist: true,
+        sortable: true,
+        deletable: false,
+        tracks,
+        cover: null,
+      } as Playlist;
+      prePlaylistViewRef.current = view;
+      setCurrentPlaylist(pl);
+      setTracks(tracks);
+      setView('playlist');
+      navigate(`/playlist/${NEW_RELEASES_PLAYLIST_OWNER}/${NEW_RELEASES_PLAYLIST_ID}`);
+    } catch {
+      toast.error('بارگذاری انتشارهای جدید ناموفق بود');
+    }
+  }, [navigate]);
+
+  const newReleasesSystemPlaylist = useMemo((): Playlist | null => {
+    if (!latestUploadsPlaylistMeta) return null;
+    return {
+      id: latestUploadsPlaylistMeta.id || NEW_RELEASES_PLAYLIST_ID,
+      name: latestUploadsPlaylistMeta.name || NEW_RELEASES_PLAYLIST_NAME,
+      owner: NEW_RELEASES_PLAYLIST_OWNER,
+      isNewReleasesSystem: true,
+      isSystemPlaylist: true,
+      sortable: true,
+      deletable: false,
+      trackCount: latestUploadsPlaylistMeta.trackCount,
+      cover: null,
+    } as Playlist;
+  }, [latestUploadsPlaylistMeta]);
+
+  const loadUserPlaylists = async () => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    try {
+      const _plinit = authFetchInit();
+      const res = await fetch('/api/user/playlists', {
+        ..._plinit,
+        cache: 'no-store',
+        headers: { ..._plinit.headers, 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
+      });
+      if (sessionUserRef.current !== owner) return;
+      const data = await res.json();
+      if (sessionUserRef.current !== owner) return;
+      const raw = data.playlists || [];
+      setUserPlaylists((prev) => {
+        if (sessionUserRef.current !== owner) return prev;
+        return raw.map((newP: any) => {
+          const oldP = prev.find((p) => p.id === newP.id);
+          const merged = { ...newP, cover: oldP?.cover || newP.cover };
+          if (isUploadedMusicsPlaylist(merged)) {
+            merged.isUploadedMusics = true;
+            merged.name = UPLOADED_PLAYLIST_DISPLAY_NAME;
+            merged.cover = null;
+          }
+          return merged;
+        });
+      });
+    } catch (err) {
+      console.error('Failed to fetch user playlists:', err);
+    }
+  };
+
+  useEffect(() => {
+    if (!currentTrack?.path || !audioRef.current) return;
+    const newSrc = trackStreamUrl(currentTrack.path);
+    const audio = audioRef.current;
+    const fullSrc = typeof window !== 'undefined' ? window.location.origin + newSrc : newSrc;
+    if (audio.src === fullSrc) return;
+
+    setIsBuffering(true);
+    const shouldPlay = isPlaying;
+    audio.src = newSrc;
+    audio.load();
+    if (!shouldPlay) return;
+
+    const onReady = () => {
+      audio.removeEventListener('canplay', onReady);
+      void audio.play().catch((e) => {
+        console.error('Playback failed:', e);
+        setIsBuffering(false);
+        void handleMissingTrack(currentTrack.path);
+      });
+    };
+    if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+      void audio.play().catch((e) => {
+        console.error('Playback failed:', e);
+        setIsBuffering(false);
+        void handleMissingTrack(currentTrack.path);
+      });
+    } else {
+      audio.addEventListener('canplay', onReady);
+    }
+    return () => audio.removeEventListener('canplay', onReady);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- path drives source swap
+  }, [currentTrack?.path, handleMissingTrack]);
+
+  useEffect(() => {
+    if (!currentTrack?.path) return;
+    let nextPath: string | undefined;
+    let prevPath: string | undefined;
+
+    if (queue.length > 0) {
+      nextPath = queue[0]?.path;
+    }
+    if (tracks.length > 0) {
+      const anchorPath = playlistAnchorRef.current || currentTrack.path;
+      const idx = tracks.findIndex((t) => t.path === anchorPath);
+      if (idx >= 0) {
+        if (!nextPath) {
+          const nextIdx = isShuffle
+            ? Math.floor(Math.random() * tracks.length)
+            : (idx + 1) % tracks.length;
+          nextPath = tracks[nextIdx]?.path;
+        }
+        const prevIdx = (idx - 1 + tracks.length) % tracks.length;
+        prevPath = tracks[prevIdx]?.path;
+      }
+    }
+
+    preloadAdjacentTracks({ current: currentTrack.path, next: nextPath, prev: prevPath });
+  }, [currentTrack?.path, queue, tracks, isShuffle]);
+
+  useEffect(() => {
+    if (audioRef.current) {
+      if (isPlaying) {
+        audioRef.current.play().catch(e => console.error("Playback failed:", e));
+      } else {
+        audioRef.current.pause();
+      }
+    }
+  }, [isPlaying]);
+
+  const loadFavorites = async () => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    try {
+      const res = await fetch('/api/user/favorites', authFetchInit());
+      if (sessionUserRef.current !== owner) return;
+      const data = await res.json();
+      if (sessionUserRef.current !== owner) return;
+      setFavorites(data.favorites || []);
+      setFavoritePlaylists(data.favoritePlaylists || []);
+    } catch (err) {
+      console.error('Failed to load favorites:', err);
+    }
+  };
+
+  const clearBrowseCaches = useCallback(() => {
+    for (const key of browserCache.keys()) {
+      if (
+        key.startsWith('genre:') ||
+        key.startsWith('artist:') ||
+        key.startsWith('category:') ||
+        key.startsWith('album:') ||
+        key === 'explore:init:v7'
+      ) {
+        browserCache.delete(key);
+      }
+    }
+    try { localStorage.removeItem(BROWSE_CACHE_KEY); } catch {}
+  }, [browserCache]);
+
+  const refreshCatalogFromServer = useCallback(async () => {
+    if (!sessionUserRef.current) return;
+    clearBrowseCaches();
+    setCatalogRefreshNonce((n) => n + 1);
+    try {
+      await Promise.all([
+        loadDiscoveryData(true),
+        loadPublicPlaylists(),
+        loadPublicAlbums(),
+        loadDailySuggestions(),
+        loadForYouPlaylist(),
+        loadAvailableGenres(),
+        loadUserPlaylists(),
+        loadFavorites(),
+      ]);
+    } catch (err) {
+      console.error('Catalog refresh failed:', err);
+    }
+    if (view === 'genre' && selectedGenre) await browseGenre(selectedGenre);
+    if (view === 'artist' && selectedArtist) {
+      await browseArtist(selectedArtist, { reloadSameView: true });
+    }
+    if (view === 'category' && selectedCategory) await browseCategory(selectedCategory);
+  }, [
+    clearBrowseCaches,
+    view,
+    selectedGenre,
+    selectedArtist,
+    selectedCategory,
+  ]);
+
+  useEffect(() => {
+    if (!currentTrack?.path) return;
+    const found = tracks.find((t) => t.path === currentTrack.path);
+    if (!found) return;
+    if (
+      found.title !== currentTrack.title ||
+      found.artist !== currentTrack.artist ||
+      found.album !== currentTrack.album ||
+      found.name !== currentTrack.name
+    ) {
+      setCurrentTrack((prev) => (prev ? { ...prev, ...found } : prev));
+    }
+  }, [tracks, currentTrack?.path]);
+
+  useEffect(() => {
+    if (!user) return;
+
+    const pollCatalogVersion = async () => {
+      try {
+        const res = await fetch('/api/catalog/version', authFetchInit());
+        if (!res.ok) return;
+        const data = await res.json();
+        const v = Number(data.version);
+        if (!Number.isFinite(v)) return;
+        if (catalogVersionRef.current != null && catalogVersionRef.current !== v) {
+          void refreshCatalogFromServer();
+        }
+        catalogVersionRef.current = v;
+      } catch {
+        /* ignore */
+      }
+    };
+
+    void pollCatalogVersion();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') void pollCatalogVersion();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [user, refreshCatalogFromServer]);
+
+  const loadAllUsers = async () => {
+    const owner = sessionUserRef.current;
+    if (!owner) return;
+    try {
+      const res = await fetch('/api/users/list', authFetchInit());
+      if (sessionUserRef.current !== owner) return;
+      const data = await res.json();
+      if (sessionUserRef.current !== owner) return;
+      setAllUsers(data.users || []);
+    } catch (err) {
+      console.error('Failed to load users:', err);
+    }
+  };
+
+  const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setAuthFormError(null);
+    const formData = new FormData(e.currentTarget);
+    const username = String(formData.get('username') || '');
+    const password = String(formData.get('password') || '');
+    const clientErr = validateAuthForm('login', { username, password, referralCode: '' });
+    if (clientErr) {
+      setAuthFormError(clientErr);
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({ username: username.trim(), password }),
+      });
+      if (res.ok) {
+        window.location.replace('/');
+        return;
+      }
+      const { message } = await parseAuthErrorResponse(res);
+      setAuthFormError(message);
+      toast.error(message);
+    } catch {
+      const msg = 'Could not reach the server. Check your connection and try again.';
+      setAuthFormError(msg);
+      toast.error(msg);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleRegister = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setAuthFormError(null);
+    const formData = new FormData(e.currentTarget);
+    const username = String(formData.get('username') || '');
+    const password = String(formData.get('password') || '');
+    const referralCode = String(formData.get('referralCode') || '');
+    const clientErr = validateAuthForm('register', { username, password, referralCode });
+    if (clientErr) {
+      setAuthFormError(clientErr);
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({
+          username: username.trim().toLowerCase(),
+          password,
+          referralCode: referralCode.trim(),
+        }),
+      });
+      if (res.ok) {
+        try {
+          localStorage.setItem('khime:afterRegister', '1');
+        } catch {
+          /* ignore */
+        }
+        window.location.replace('/');
+        return;
+      }
+      const { message } = await parseAuthErrorResponse(res);
+      setAuthFormError(message);
+      toast.error(message);
+    } catch {
+      const msg = 'Could not reach the server. Check your connection and try again.';
+      setAuthFormError(msg);
+      toast.error(msg);
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.removeAttribute('src');
+        audioRef.current.load();
+      }
+    } catch {}
+    const logoutCall = fetch('/api/auth/logout', authFetchInit({ method: 'POST' })).catch(() => null);
+    clearStoredAccessToken();
+    writeCachedUser(null);
+    try { localStorage.clear(); } catch {}
+    try { sessionStorage.clear(); } catch {}
+    try {
+      if (typeof indexedDB !== 'undefined' && 'databases' in indexedDB) {
+        const dbs: Array<{ name?: string }> = await (indexedDB as any).databases();
+        await Promise.all(dbs.filter((db) => !!db.name).map((db) => new Promise<void>((resolve) => {
+          const req = indexedDB.deleteDatabase(db.name as string);
+          req.onsuccess = req.onerror = req.onblocked = () => resolve();
+        })));
+      }
+    } catch {}
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {}
+    await logoutCall;
+    window.location.href = '/';
+  };
+
+  // Wipes every local cache (localStorage, sessionStorage, indexedDB, service
+  // worker caches), logs the user out on the server, and reloads the app.
+  // -------------------------------------------------------------------------
+  // Share helpers — build deep-link URLs and trigger the native share sheet
+  // when available, fall back to clipboard. Used for both tracks and
+  // playlists. The matching reader routes live in App.tsx.
+  // -------------------------------------------------------------------------
+  const trackPathToShareRef = (path: string): string => {
+    const bytes = new TextEncoder().encode(path);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+
+  const buildShareUrl = (kind: 'track' | 'playlist', payload: Track | Playlist) => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    if (kind === 'track') {
+      const t = payload as Track;
+      const path = String(t.path || '').trim();
+      if (!path) throw new Error('empty_track_path');
+      const ref = trackPathToShareRef(path);
+      return `${origin}/share/track/${ref}`;
+    }
+    const p = payload as Playlist;
+    const scope = (p as any).owner === 'public-album' ? 'album' : 'public';
+    const name = encodeURIComponent(p.name || (p as any).id || '');
+    return `${origin}/share/playlist/${scope}/${name}`;
+  };
+
+  const sharePayload = async (title: string, url: string) => {
+    if (typeof navigator !== 'undefined' && navigator.share) {
+      try {
+        await navigator.share({ title, url });
+        return;
+      } catch (e) {
+        if ((e as Error)?.name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success('لینک در کلیپ‌بورد کپی شد');
+    } catch {
+      window.prompt('لینک اشتراک:', url);
+    }
+  };
+
+  const shareTrack = (track: Track) => {
+    void (async () => {
+      try {
+        const url = buildShareUrl('track', track);
+        const label = track.title || track.name || 'track';
+        await sharePayload(`${label} · ${BRAND_NAME}`, url);
+      } catch {
+        toast.error('خطا در ساخت لینک اشتراک');
+      }
+    })();
+  };
+  // System-generated playlists (daily picks / Khime-Suggested / Picked-for-you)
+  // are computed per-user per-day and have no stable public URL, so we don't
+  // allow sharing them. Only user-owned, public, or album playlists can be
+  // shared.
+  const isShareablePlaylist = (playlist: Playlist | null | undefined) => {
+    if (!playlist) return false;
+    const kind = (playlist as any).kind;
+    // Per-user, per-day computed lists have no stable URL. Admin-curated dailies do
+    // (their curatorId is stable), so those stay shareable.
+    if (kind === 'taste' || kind === 'preferences') return false;
+    if (kind === 'daily' && !(playlist as any).curatorId) return false;
+    const owner = (playlist as any).owner;
+    if (owner === 'public-album') return true;
+    if (owner && owner !== 'system' && owner !== '__system__') return true;
+    // Treat anything else with an id but no system kind as a public playlist.
+    return !!playlist.id;
+  };
+
+  const sharePlaylist = async (playlist: Playlist) => {
+    if (!isShareablePlaylist(playlist)) {
+      toast.message("This playlist can't be shared — it's rebuilt for each listener every day.");
+      return;
+    }
+    try {
+      const owner = String(playlist.owner || 'public');
+      // Prefer the stable curatorId for curated dailies (their id carries a per-day date);
+      // fall back to id/name for user & public playlists.
+      const stableId = String((playlist as any).curatorId || playlist.id || playlist.name || '');
+      let url = `${window.location.origin}/playlist/${encodeURIComponent(owner)}/${encodeURIComponent(stableId)}`;
+      try {
+        const r = await fetch('/api/playlist/short-link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ owner, id: stableId }),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          if (d?.shortId) url = `${window.location.origin}/playlist/${d.shortId}`;
+        }
+      } catch {
+        /* minting failed — fall back to the canonical (long) URL below */
+      }
+      await navigator.clipboard.writeText(url);
+      toast.success('لینک لیست پخش در کلیپ‌بورد کپی شد!');
+    } catch (err) {
+      toast.error('خطا در کپی لینک');
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // Feedback — modal + submit
+  // -------------------------------------------------------------------------
+  const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+  const [feedbackMessage, setFeedbackMessage] = useState('');
+  const [feedbackSending, setFeedbackSending] = useState(false);
+  const [playlistMoreOpen, setPlaylistMoreOpen] = useState(false);
+  const [mobileAddToPlaylistOpen, setMobileAddToPlaylistOpen] = useState(false);
+  const submitFeedback = async () => {
+    const message = feedbackMessage.trim();
+    if (!message) return;
+    setFeedbackSending(true);
+    try {
+      const res = await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message }),
+      });
+      if (!res.ok) throw new Error();
+      toast.success('ممنون! بازخورد شما ارسال شد.');
+      setFeedbackMessage('');
+      setIsFeedbackOpen(false);
+    } catch {
+      toast.error('خطا در ارسال بازخورد. بعداً دوباره تلاش کنید.');
+    } finally {
+      setFeedbackSending(false);
+    }
+  };
+
+  const handleHardLogout = async () => {
+    const confirmed = window.confirm('Sign out and wipe every local cache? You\'ll see the welcome tour again next time.');
+    if (!confirmed) return;
+
+    // Stop audio so the page doesn't hold media references.
+    try {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.removeAttribute('src');
+        audioRef.current.load();
+      }
+    } catch {}
+
+    // Server-side session cleanup. Run in parallel with the local cleanups
+    // but don't let a network failure block the wipe.
+    const logoutCall = fetch('/api/auth/logout', authFetchInit({ method: 'POST' })).catch(() => null);
+    clearStoredAccessToken();
+
+    try { localStorage.clear(); } catch {}
+    try { sessionStorage.clear(); } catch {}
+
+    try {
+      if (typeof indexedDB !== 'undefined' && 'databases' in indexedDB) {
+        // @ts-ignore — older TS lib may not type databases()
+        const dbs: Array<{ name?: string }> = await indexedDB.databases();
+        await Promise.all(
+          dbs
+            .filter((db) => !!db.name)
+            .map((db) => new Promise<void>((resolve) => {
+              const req = indexedDB.deleteDatabase(db.name as string);
+              req.onsuccess = () => resolve();
+              req.onerror = () => resolve();
+              req.onblocked = () => resolve();
+            })),
+        );
+      }
+    } catch {}
+
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {}
+
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+    } catch {}
+
+    // Wait for the logout request so the cookie gets cleared server-side too.
+    await logoutCall;
+
+    // Use replace + a cache-buster so the browser refetches everything.
+    window.location.replace(`/?fresh=${Date.now()}`);
+  };
+
+  const toggleFavorite = async (track: Track) => {
+    // Optimistic update
+    const isLiked = favorites.some(f => f.path === track.path);
+    if (isLiked) {
+      setFavorites(prev => prev.filter(f => f.path !== track.path));
+    } else {
+      setFavorites(prev => [...prev, track]);
+    }
+
+    try {
+      const res = await fetch('/api/user/favorites/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({ track })
+      });
+      if (!res.ok) {
+        // Rollback on error
+        loadFavorites();
+      }
+    } catch (err) {
+      console.error('Toggle favorite failed:', err);
+      loadFavorites();
+    }
+  };
+
+  const toggleFavoritePlaylist = async (playlist: Playlist) => {
+    try {
+      const payload = preparePlaylistForLibrarySave(playlist as unknown as Record<string, unknown>);
+      const res = await fetch('/api/user/favorites/playlists/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({ playlist: payload }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { isFavorite?: boolean };
+        await loadFavorites();
+        toast.success(data.isFavorite ? 'به کتابخانه اضافه شد' : 'از کتابخانه حذف شد');
+      } else {
+        const data = await res.json().catch(() => ({}));
+        toast.error(String((data as { error?: string }).error || 'ذخیره در کتابخانه ناموفق بود'));
+      }
+    } catch (err) {
+      console.error('Toggle favorite playlist failed:', err);
+    }
+  };
+
+  const togglePlaylistVisibility = async () => {
+    if (!currentPlaylist || !currentPlaylist.id) return;
+    const nextVisibility = !currentPlaylist.isPublic;
+    try {
+      const res = await fetch(`/api/user/playlists/${encodeURIComponent(currentPlaylist.id)}/visibility`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isPublic: nextVisibility }),
+        credentials: 'include',
+      });
+      if (res.ok) {
+        toast.success(nextVisibility ? 'لیست پخش اکنون عمومی است' : 'لیست پخش اکنون خصوصی است');
+        setCurrentPlaylist(prev => prev ? { ...prev, isPublic: nextVisibility } : null);
+        loadUserPlaylists();
+      } else {
+        toast.error('خطا در به‌روزرسانی وضعیت مشاهده');
+      }
+    } catch {
+      toast.error('خطای شبکه');
+    }
+  };
+
+  const playlistIsInLibrary = (playlist: Playlist | null | undefined) =>
+    Boolean(
+      playlist &&
+        isPlaylistInLibrary(
+          playlist as unknown as Record<string, unknown>,
+          favoritePlaylists as unknown as Record<string, unknown>[],
+        ),
+    );
+
+  const showPlaylistLibraryActions = (playlist: Playlist | null | undefined) =>
+    canSavePlaylistToLibrary(playlist as unknown as Record<string, unknown> | null | undefined, user?.username);
+
+  const openSavedLibraryPlaylist = useCallback((playlist: Playlist) => {
+    prePlaylistViewRef.current = view;
+    const pl = enrichSavedLibraryPlaylist(playlist as unknown as Record<string, unknown>) as Playlist;
+    playlistAnchorRef.current = null;
+    setCurrentPlaylist(pl);
+    setView('playlist');
+  }, [view]);
+
+  const createPlaylist = () => {
+    setIsMobileMenuOpen(false); // close the library drawer so the modal isn't trapped behind it
+    setNewPlaylistName('');
+    setNewPlaylistIsPublic(false);
+    setIsCreatePlaylistModalOpen(true);
+  };
+
+  const handleCreatePlaylistSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPlaylistName.trim()) return;
+    try {
+      const res = await fetch('/api/user/playlists', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({ name: newPlaylistName.trim(), isPublic: newPlaylistIsPublic })
+      });
+      if (res.ok) {
+        loadUserPlaylists();
+        setIsCreatePlaylistModalOpen(false);
+        toast.success('لیست پخش ایجاد شد');
+      }
+    } catch (err) {
+      console.error('Create playlist failed:', err);
+      toast.error('خطا در ایجاد لیست پخش');
+    }
+  };
+
+  const refreshUploadQuota = async () => {
+    try {
+      const res = await fetch('/api/uploads/quota', authFetchInit());
+      if (!res.ok) return;
+      const data = await res.json();
+      setUploadQuota({
+        used: Number(data.used) || 0,
+        limit: Number(data.limit) || 5,
+        remaining: typeof data.remaining === 'number' ? data.remaining : Math.max(0, (Number(data.limit) || 5) - (Number(data.used) || 0)),
+        maxBytes: Number(data.maxBytes) || 50 * 1024 * 1024,
+      });
+    } catch (err) {
+      console.error('Failed to load upload quota:', err);
+    }
+  };
+
+  const lyricsAbortRef = useRef<AbortController | null>(null);
+
+  // ----- Lyrics ---------------------------------------------------------
+  const applyLyricsPayload = (data: LyricsPayload) => {
+    setLyricsKind(data.kind);
+    setLyricsSource(data.source);
+    setLyricsSyncedLines(data.syncedLines ?? []);
+    setLyricsText(data.text);
+    setLyricsMeta({ updatedBy: data.updatedBy, updatedAt: data.updatedAt });
+  };
+
+  const openLyricsEditor = async (track: Track) => {
+    lyricsAbortRef.current?.abort();
+    const ac = new AbortController();
+    lyricsAbortRef.current = ac;
+    const t = window.setTimeout(() => ac.abort(), 15000);
+    setLyricsTarget(track);
+    setLyricsText('');
+    setLyricsKind('plain');
+    setLyricsSource(null);
+    setLyricsSyncedLines([]);
+    setLyricsLoading(true);
+    try {
+      const data = await fetchLyricsForPath(track.path, ac.signal);
+      applyLyricsPayload(data);
+    } finally {
+      window.clearTimeout(t);
+      setLyricsLoading(false);
+    }
+  };
+
+  const openLyricsView = async (track: Track) => {
+    try {
+      if (typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches) {
+        setIsPlayerExpanded(false);
+      }
+    } catch {
+      /* ignore */
+    }
+    lyricsAbortRef.current?.abort();
+    const ac = new AbortController();
+    lyricsAbortRef.current = ac;
+    const t = window.setTimeout(() => ac.abort(), 15000);
+    setLyricsView(track);
+    setLyricsAutoFollow(true);
+    setLyricsText('');
+    setLyricsKind('plain');
+    setLyricsSource(null);
+    setLyricsSyncedLines([]);
+    setLyricsLoading(true);
+    // Reset scroll so re-opening the panel doesn't land at the old position
+    requestAnimationFrame(() => {
+      if (lyricsScrollRef.current) lyricsScrollRef.current.scrollTop = 0;
+    });
+    try {
+      const data = await fetchLyricsForPath(track.path, ac.signal);
+      applyLyricsPayload(data);
+    } finally {
+      window.clearTimeout(t);
+      setLyricsLoading(false);
+    }
+  };
+
+  const syncLyricsForTrack = async (track: Track) => {
+    if (!user) {
+      toast.error('برای همگام‌سازی شعر وارد شوید.');
+      return;
+    }
+    setLyricsSyncing(true);
+    setLyricsSyncPhase('Starting…');
+    try {
+      const res = await fetch('/api/lyrics/sync?stream=1', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/x-ndjson',
+        },
+        body: JSON.stringify({
+          path: catalogPathFromLyricsClientInput(track.path),
+          title: track.title || track.name,
+          artist: track.artist || '',
+          duration: track.duration,
+        }),
+      });
+
+      let data: Record<string, unknown> = {};
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/x-ndjson') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const ev = JSON.parse(line) as { type?: string; message?: string };
+              if (ev.type === 'phase' && ev.message) setLyricsSyncPhase(ev.message);
+              if (ev.type === 'done') data = ev as Record<string, unknown>;
+            } catch {
+              /* ignore partial line */
+            }
+          }
+        }
+        if (buffer.trim()) {
+          try {
+            const ev = JSON.parse(buffer) as { type?: string; message?: string };
+            if (ev.type === 'phase' && ev.message) setLyricsSyncPhase(ev.message);
+            if (ev.type === 'done') data = ev as Record<string, unknown>;
+          } catch {
+            /* ignore */
+          }
+        }
+      } else {
+        data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        const phases = data.phases as string[] | undefined;
+        if (Array.isArray(phases) && phases.length > 0) {
+          setLyricsSyncPhase(phases[phases.length - 1]);
+        }
+      }
+
+      if (res.status === 429) {
+        toast.error(String(data.message || 'Daily sync limit reached.'));
+        return;
+      }
+      if (!res.ok && data.type !== 'done') {
+        toast.error(String(data.message || 'Could not sync lyrics.'));
+        return;
+      }
+      if (data.ok) {
+        applyLyricsPayload(normalizeLyricsJson(data));
+        toast.success(String(data.message || 'Lyrics updated'));
+        if (typeof data.remaining === 'number') {
+          setLyricsSyncPhase(`Syncs left today: ${data.remaining}`);
+        } else {
+          setLyricsSyncPhase('');
+        }
+        return;
+      }
+      if (data.notFound) {
+        toast.message(String(data.message || 'No lyrics found for this track.'));
+        return;
+      }
+      toast.error(String(data.message || 'Something went wrong. Try again or contact support.'));
+    } catch {
+      toast.error('خطا در ارتباط با سرور.');
+    } finally {
+      setLyricsSyncing(false);
+      window.setTimeout(() => setLyricsSyncPhase(''), 8000);
+    }
+  };
+
+  const saveLyrics = async () => {
+    if (!lyricsTarget) return;
+    lyricsAbortRef.current?.abort();
+    const ac = new AbortController();
+    const t = window.setTimeout(() => ac.abort(), 20000);
+    setLyricsSaving(true);
+    try {
+      const res = await fetch('/api/lyrics', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: catalogPathFromLyricsClientInput(lyricsTarget.path), text: lyricsText }),
+        signal: ac.signal,
+      });
+      if (!res.ok) {
+        const t = await res.text().catch(() => '');
+        console.warn('[lyrics client] PUT failed', res.status, t.slice(0, 200));
+        throw new Error('save failed');
+      }
+      const saved = await res.json();
+      applyLyricsPayload(normalizeLyricsJson(saved));
+      toast.success('شعر ذخیره شد');
+      setLyricsTarget(null);
+    } catch {
+      toast.error('خطا در ذخیره شعر');
+    } finally {
+      window.clearTimeout(t);
+      setLyricsSaving(false);
+    }
+  };
+
+  // Lyrics pane follows the now-playing track when the queue advances.
+  useEffect(() => {
+    if (!LYRICS_UI_ENABLED || !lyricsView || !currentTrack) return;
+    if (lyricsView.path === currentTrack.path) return;
+    void openLyricsView(currentTrack);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only react to transport changes
+  }, [currentTrack?.path]);
+
+  // Lazily fetch storage info for the upload modal — small payload, no auth.
+  const loadStorageInfo = async () => {
+    try {
+      const res = await fetch('/api/storage/info', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      setStorageInfo(data);
+    } catch (err) {
+      console.warn('Failed to load storage info:', err);
+    }
+  };
+
+  const loadUploadDiskStats = async () => {
+    try {
+      const res = await fetch('/api/storage-info', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      setUploadDiskStats({
+        total: Number(data.total) || 0,
+        free: Number(data.free) || 0,
+        appUsage: Number(data.appUsage) || 0,
+      });
+    } catch (err) {
+      console.warn('Failed to load disk storage info:', err);
+    }
+  };
+
+  const openArtistMusicUpload = () => {
+    if (!canUseArtistStudio) {
+      toast.message('فقط آرتیست‌های تأییدشده می‌توانند نوا بارگذاری کنند');
+      return;
+    }
+    setArtistMusicOpen(true);
+  };
+
+  const openNamayehUpload = () => {
+    if (!canUseArtistStudio) {
+      toast.message('فقط آرتیست‌های تأییدشده می‌توانند نمایه بارگذاری کنند');
+      return;
+    }
+    setIsNamayehUploadOpen(true);
+  };
+
+  const handleTrackUpload = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (!list.length) return;
+
+    if (uploadQuota && list.length > uploadQuota.remaining) {
+      toast.error(`Daily limit allows only ${uploadQuota.remaining} more upload(s) today.`);
+      return;
+    }
+
+    for (const file of list) {
+      if (uploadQuota && uploadQuota.maxBytes && file.size > uploadQuota.maxBytes) {
+        toast.error(`${file.name} is too large (max ${(uploadQuota.maxBytes / (1024 * 1024)).toFixed(0)}MB).`);
+        continue;
+      }
+
+      const form = new FormData();
+      form.append('file', file);
+
+      setUploadInFlight({ name: file.name, progress: 0 });
+
+      const success = await new Promise<boolean>((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/uploads/track');
+        xhr.withCredentials = true;
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) {
+            setUploadInFlight({ name: file.name, progress: Math.round((e.loaded / e.total) * 100) });
+          }
+        };
+        xhr.onerror = () => resolve(false);
+        xhr.onload = () => {
+          try {
+            const data = JSON.parse(xhr.responseText || '{}');
+            if (xhr.status >= 200 && xhr.status < 300) {
+              toast.success(`«${data.track?.title || file.name}» بارگذاری شد`);
+              const used = Number(data.used) || 0;
+              const limit = Number(data.limit) || 5;
+              const remaining =
+                typeof data.remaining === 'number' ? data.remaining : Math.max(0, limit - used);
+              const maxBytes = Number(data.maxBytes) || 50 * 1024 * 1024;
+              setUploadQuota({ used, limit, remaining, maxBytes });
+              resolve(true);
+            } else if (xhr.status === 429) {
+              toast.error('به محدودیت آپلود روزانه رسیدید.');
+              resolve(false);
+            } else if (xhr.status === 400 && data.error === 'invalid_format') {
+              toast.error(`${file.name}: unsupported format.`);
+              resolve(false);
+            } else {
+              toast.error(data.message || data.error || 'بارگذاری ناموفق بود.');
+              resolve(false);
+            }
+          } catch {
+            toast.error('آپلود ناموفق بود.');
+            resolve(false);
+          }
+        };
+        xhr.send(form);
+      });
+
+      setUploadInFlight(null);
+      if (!success) break;
+    }
+
+    // Refresh remote state so newly uploaded tracks appear in playlists and search.
+    loadPublicPlaylists();
+    void loadUserPlaylists();
+    void refreshUploadQuota();
+    void loadStorageInfo();
+    void loadUploadDiskStats();
+  };
+
+  const handleProfileUpdate = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const formData = new FormData(form);
+    const photo = formData.get('photo');
+    if (photo instanceof File && photo.size > 0) {
+      const photoErr = validateProfilePhotoFile(photo);
+      if (photoErr) {
+        toast.error(photoErr);
+        return;
+      }
+    }
+    setProfileUploadProgress(0);
+    try {
+      const data = await uploadUserProfileForm(formData, setProfileUploadProgress);
+      setUser((prev: any) => {
+        const next = prev ? { ...prev, ...data.user } : data.user;
+        writeCachedUser(next as User);
+        return next;
+      });
+      setIsProfileModalOpen(false);
+      toast.success('پروفایل ذخیره شد');
+      form.reset();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ذخیره پروفایل ناموفق بود';
+      toast.error(msg);
+      console.error('Profile update failed:', err);
+    } finally {
+      setProfileUploadProgress(null);
+    }
+  };
+
+  const closePublicUserProfile = useCallback(() => {
+    setSelectedUser(null);
+    if (typeof window !== 'undefined' && window.history.length > 1) {
+      navigate(-1);
+    } else {
+      setView('home');
+      navigate('/');
+    }
+  }, [navigate]);
+
+  const handleUserBannerUpload = async (file: File) => {
+    setBannerUploadProgress(0);
+    try {
+      const data = await uploadUserBanner(file, setBannerUploadProgress);
+      setUser((prev: any) => ({ ...prev, bannerUrl: data.bannerUrl }));
+      toast.success('بنر به‌روز شد');
+    } catch (bannerErr) {
+      const msg = bannerErr instanceof Error ? bannerErr.message : 'آپلود بنر ناموفق بود';
+      toast.error(msg);
+      throw bannerErr;
+    } finally {
+      setBannerUploadProgress(null);
+    }
+  };
+
+  const handleCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.files?.[0] || !currentPlaylist) return;
+    const formData = new FormData();
+    formData.append('cover', e.target.files[0]);
+    formData.append('playlist', currentPlaylist.path || '');
+    
+    setIsUploadingCover(true);
+    try {
+      const res = await fetch('/api/playlists/playlists/cover', {
+        method: 'POST',
+        body: formData
+      });
+      if (res.ok) {
+        loadPublicPlaylists();
+        // Refresh current playlist cover
+        if (currentPlaylist.path) {
+          const ext = e.target.files![0].name.split('.').pop();
+          setCurrentPlaylist(prev => prev ? { ...prev, cover: `/api/stream?file=musics/${prev.path}/cover.${ext}` } : null);
+        }
+      }
+    } catch (err) {
+      console.error('Cover upload failed:', err);
+    } finally {
+      setIsUploadingCover(false);
+    }
+  };
+
+  const addToPlaylist = async (playlistId: string, track: Track) => {
+    // Optimistic update
+    setUserPlaylists(prev => prev.map(p => {
+      if (p.id === playlistId) {
+        return { ...p, tracks: [...(p.tracks || []), track] };
+      }
+      return p;
+    }));
+
+    try {
+      const res = await fetch(`/api/user/playlists/${playlistId}/add`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({ track })
+      });
+      if (!res.ok) {
+        // Rollback
+        loadUserPlaylists();
+      }
+    } catch (err) {
+      console.error('Add to playlist failed:', err);
+      // Rollback
+      loadUserPlaylists();
+    }
+  };
+
+  const handleUserClick = async (u: User) => {
+    setSelectedUser(u);
+    setView('user');
+    navigate(`/user/${encodeProfileId(u.username)}`); // opaque token — never expose the phone-number username
+  };
+
+  const searchDebounceRef = useRef<number | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+
+  const fetchSearchResults = async (query: string, ac: AbortController) => {
+    const [oldRes, meiliRes] = await Promise.allSettled([
+      fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal: ac.signal }),
+      fetch(`/api/search/meili?q=${encodeURIComponent(query)}&type=tracks&limit=20`, { signal: ac.signal }),
+    ]);
+
+    // If aborted while in-flight, bail silently — the new search will update state
+    if (ac.signal.aborted) return;
+
+    const oldData = oldRes.status === 'fulfilled' && oldRes.value.ok
+      ? await oldRes.value.json().catch(() => ({}))
+      : {};
+    const meiliData = meiliRes.status === 'fulfilled' && meiliRes.value.ok
+      ? await meiliRes.value.json().catch(() => ({}))
+      : {};
+
+    if (oldRes.status === 'rejected' && meiliRes.status === 'rejected') {
+      throw new Error('Search failed');
+    }
+
+    // Meili hits: tracks with lyrics snippets
+    const meiliTracks: Array<{ path: string; title: string; artist: string; coverUrl: string; snippet: string }> =
+      ((meiliData.tracks || []) as Record<string, unknown>[])
+        .filter((h) => h.path)
+        .map((h) => ({
+          path: String(h.path || ''),
+          title: String(h.title || ''),
+          artist: String(h.artist || ''),
+          coverUrl: String(h.coverUrl || ''),
+          snippet: String((h as Record<string, unknown> & { _formatted?: Record<string, unknown> })._formatted?.lyrics || ''),
+        }));
+    setSearchMeiliHits(meiliTracks);
+
+    // Old-style tracks for full TrackTable display
+    const oldTracks: Track[] = oldData.tracks || [];
+    const meiliPathSet = new Set(meiliTracks.map((h) => h.path));
+    // Append old tracks not already covered by Meili (avoids duplicate rows)
+    const extraTracks = oldTracks.filter((t) => !meiliPathSet.has(t.path));
+    // Convert Meili hits to minimal Track objects for unified play queue
+    const meiliAsTrack: Track[] = meiliTracks.map((h) => {
+      const existing = oldTracks.find((t) => t.path === h.path);
+      if (existing) return existing;
+      return { name: h.title || h.path, path: h.path, size: 0, modified: 0, artist: h.artist, title: h.title, hasCover: !!h.coverUrl };
+    });
+
+    setSearchResults({
+      tracks: [...meiliAsTrack, ...extraTracks],
+      playlists: oldData.playlists || [],
+      artists: oldData.artists || [],
+      users: oldData.users || [],
+    });
+    setView('search');
+  };
+
+  const handleSearch = (query: string) => {
+    setSearchQuery(query);
+    if (searchDebounceRef.current) {
+      window.clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
+    if (!query.trim()) {
+      setSearchResults({ tracks: [], playlists: [], artists: [], users: [] });
+      setSearchMeiliHits([]);
+      setLyricsLimit(3);
+      setSearchWorking(false);
+      return;
+    }
+    setLyricsLimit(3);
+    setSearchWorking(true);
+    searchDebounceRef.current = window.setTimeout(async () => {
+      const ac = new AbortController();
+      searchAbortRef.current = ac;
+      try {
+        await fetchSearchResults(query.trim(), ac);
+      } catch (err: unknown) {
+        if ((err as Error)?.name === 'AbortError') return;
+        console.error('Search failed:', err);
+        setSearchResults({ tracks: [], playlists: [], artists: [], users: [] });
+      } finally {
+        if (searchAbortRef.current === ac) {
+          searchAbortRef.current = null;
+          setSearchWorking(false);
+        }
+      }
+    }, 220);
+  };
+
+  /** Explicit submit (Enter / recent chip) — saves query to history. */
+  const commitSearchQuery = (query?: string) => {
+    const q = (query ?? searchQuery).trim();
+    if (!q) return;
+    if (searchDebounceRef.current) {
+      window.clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
+    setSearchQuery(q);
+    setSearchWorking(true);
+    setView('search');
+    const ac = new AbortController();
+    searchAbortRef.current = ac;
+    void (async () => {
+      try {
+        await fetchSearchResults(q, ac);
+        rememberSearch(q);
+      } catch (err: unknown) {
+        if ((err as Error)?.name === 'AbortError') return;
+        console.error('Search failed:', err);
+        setSearchResults({ tracks: [], playlists: [], artists: [], users: [] });
+      } finally {
+        if (searchAbortRef.current === ac) {
+          searchAbortRef.current = null;
+          setSearchWorking(false);
+        }
+      }
+    })();
+  };
+
+  const onSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitSearchQuery(e.currentTarget.value);
+    }
+  };
+
+  const handleAdminPasswordChange = async (username: string) => {
+    const newPassword = prompt(`Enter new password for ${username}:`);
+    if (!newPassword) return;
+    try {
+      const res = await fetch(`/api/admin/users/${username}/password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({ newPassword })
+      });
+      if (res.ok) alert('Password updated');
+    } catch (err) {
+      console.error('Admin password change failed:', err);
+    }
+  };
+
+  const handleAdminUserUpdate = async (username: string, updates: any) => {
+    try {
+      const res = await fetch(`/api/admin/users/${username}/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify(updates)
+      });
+      if (res.ok) {
+        loadAdminUsers();
+        toast.success('کاربر به‌روز شد');
+      }
+    } catch (err) {
+      console.error('Admin user update failed:', err);
+    }
+  };
+
+  const removeFromPlaylist = async (playlistId: string, trackPath: string) => {
+    try {
+      const res = await fetch(`/api/user/playlists/${playlistId}/remove`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        body: JSON.stringify({ trackPath })
+      });
+      if (res.ok) {
+        loadUserPlaylists();
+        if (currentPlaylist?.id === playlistId) {
+          setCurrentPlaylist(prev => prev ? { ...prev, tracks: prev.tracks?.filter(t => t.path !== trackPath) } : null);
+        }
+      }
+    } catch (err) {
+      console.error('Remove from playlist failed:', err);
+    }
+  };
+
+  const flushDuration = (isUnloading = false) => {
+    const trackToFlush = trackingTrackRef.current;
+    if (audioRef.current && user && trackToFlush) {
+      const currentTime = Math.floor(audioRef.current.currentTime);
+      const diff = currentTime - lastEmittedTimeRef.current;
+      
+      if (diff > 0 && diff < 3600) { // sanity check
+        console.log(`[Khime] Flushing duration: ${diff}s for ${trackToFlush.path} (Unloading: ${isUnloading})`);
+        
+        if (isUnloading) {
+          // Use fetch with keepalive for reliable delivery during unload
+          fetch('/api/music/duration', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              songId: trackToFlush.path,
+              duration: diff
+            }),
+            keepalive: true
+          });
+        } else {
+          // Use fetch for regular updates too for better reliability
+          fetch('/api/music/duration', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              songId: trackToFlush.path,
+              duration: diff
+            })
+          }).catch(err => console.error('[Khime] Duration update failed:', err));
+        }
+        
+        // Update local stats immediately
+        setUserStats((prev: any) => {
+          if (!prev) return prev;
+          const newStats = JSON.parse(JSON.stringify(prev));
+          
+          // Update daily
+          const today = new Date().toISOString().split('T')[0];
+          if (!newStats.stats) newStats.stats = { daily: {} };
+          if (!newStats.stats.daily) newStats.stats.daily = {};
+          newStats.stats.daily[today] = Number(newStats.stats.daily[today] || 0) + Number(diff);
+          
+          // Update history
+          if (!newStats.history) newStats.history = [];
+          const song = newStats.history.find((s: any) => s.songId === trackToFlush.path);
+          if (song) {
+            song.totalDuration = Number(song.totalDuration || 0) + Number(diff);
+          } else {
+            newStats.history.push({
+              songId: trackToFlush.path,
+              songName: trackToFlush.title || trackToFlush.name,
+              artist: trackToFlush.artist || 'Unknown Artist',
+              playCount: 1,
+              totalDuration: Number(diff)
+            });
+          }
+          return newStats;
+        });
+      }
+      lastEmittedTimeRef.current = currentTime;
+    }
+  };
+
+  useEffect(() => {
+    const handleUnload = () => {
+      flushDuration(true);
+    };
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleUnload);
+      // Only flush on unmount, track changes are handled by playTrack
+      flushDuration();
+    };
+  }, [user]); // Only depend on user, not currentTrack to avoid double flushes on track change
+
+  // `_newQueue` is preserved for backwards-compatibility with old callers
+  // (TrackTable click handlers used to pass `tracks.slice(index + 1)`) but it
+  // is intentionally NOT applied to the user queue anymore — the user-added
+  // queue is now sacred and never overwritten by a playlist click. The
+  // playlist context lives in `tracks` (set by view changes) and we resume
+  // through it via `playlistAnchorRef`.
+  const playbackPersistTimerRef = useRef<number | null>(null);
+  const playbackRestoredRef = useRef(false);
+
+
+  const persistPlaybackSession = useCallback(
+    (track: Track | null, progress: number, playing: boolean, forceClaim = false) => {
+      return Promise.resolve(true);
+    },
+    [],
+  );
+
+  const playTrack = async (track: Track, _newQueue?: Track[], opts?: { allowInNamayeh?: boolean }) => {
+    if (view === 'namayeh' && !opts?.allowInNamayeh) return;
+
+    if (currentTrack) {
+      flushDuration();
+    }
+
+    const switchingTrack = currentTrack?.path !== track.path;
+    if (switchingTrack) {
+      setPendingPlayPath(track.path);
+      setIsBuffering(true);
+    }
+
+    setCurrentTrack(track);
+    trackingTrackRef.current = track;
+    if (view === 'search' && searchResults.tracks.some((t) => t.path === track.path)) {
+      setSearchPlayedTracks(rememberSearchPlayedTrack(track));
+    }
+    if (tracks.some(t => t.path === track.path)) {
+      playlistAnchorRef.current = track.path;
+    }
+    
+    // Unlock iOS/Android Safari & Chrome synchronously in the click handler
+    if (audioRef.current) {
+      if (!switchingTrack) {
+        // If it's the SAME track (not switching), we reset the timestamp so it restarts,
+        // UNLESS it's resuming from Namayeh context.
+        if (!opts?.allowInNamayeh) {
+          try {
+            audioRef.current.currentTime = 0;
+            syncPlaybackClock(0);
+            lastEmittedTimeRef.current = 0;
+          } catch (e) {
+            // Ignore InvalidStateError if media isn't ready
+          }
+        }
+      } else {
+        const newSrc = trackStreamUrl(track.path);
+        const fullSrc = typeof window !== 'undefined' ? window.location.origin + newSrc : newSrc;
+        if (audioRef.current.src !== fullSrc) {
+          audioRef.current.src = fullSrc;
+          audioRef.current.load();
+        }
+      }
+      
+      // Attempt to unlock by calling play() immediately. 
+      // If src is empty or not loaded, it will reject, but the element will be marked as user-activated!
+      void audioRef.current.play().catch(() => {});
+    }
+    
+    setIsPlaying(true);
+    lastEmittedTimeRef.current = 0;
+
+    void logTrackPlay(track);
+    void logPlaylistPlay(track);
+  };
+
+  playTrackRef.current = playTrack;
+
+  useEffect(() => {
+    if (!isBuffering) setPendingPlayPath(null);
+  }, [isBuffering]);
+
+  useEffect(() => {
+    if (view !== 'namayeh') return;
+    if (isPlaying) {
+      flushDuration();
+      setIsPlaying(false);
+    }
+  }, [view]);
+
+
+
+  useEffect(() => {
+    if (!user?.username) playbackRestoredRef.current = false;
+  }, [user?.username]);
+
+  useEffect(() => {
+    if (view !== 'playlist' || !currentPlaylist?.owner) {
+      setPlaylistPlayCount(null);
+      return;
+    }
+    const playlistId = String(currentPlaylist.id || currentPlaylist.name || '').trim();
+    if (!playlistId) return;
+    playlistPlayLoggedRef.current = '';
+    const ac = new AbortController();
+    void fetch(
+      `/api/playlists/play-count?owner=${encodeURIComponent(currentPlaylist.owner)}&id=${encodeURIComponent(playlistId)}`,
+      { credentials: 'include', signal: ac.signal },
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && typeof data.playCount === 'number') setPlaylistPlayCount(data.playCount);
+      })
+      .catch(() => {});
+    return () => ac.abort();
+  }, [view, currentPlaylist?.owner, currentPlaylist?.id, currentPlaylist?.name]);
+
+  const autoPlayHandledRef = useRef<string | null>(null);
+
+  // Handle autoplay of shared tracks passed in navigation state (once per path)
+  useEffect(() => {
+    if (!user || isAuthLoading) return;
+    const state = location.state as { autoPlayTrack?: Track; fromNamayeh?: boolean } | null;
+    const track = state?.autoPlayTrack;
+    if (!track?.path) return;
+    const key = `${location.pathname}:${track.path}`;
+    if (autoPlayHandledRef.current === key) return;
+    autoPlayHandledRef.current = key;
+    const fromNamayeh = Boolean(state?.fromNamayeh);
+    navigate(location.pathname, { replace: true, state: null });
+    if (!location.pathname.startsWith('/playlist/')) {
+      setView('home');
+    }
+    void playTrackRef.current(track, []);
+    
+    // Always start shared/autoplay tracks from the beginning (override session restore)
+    window.setTimeout(() => {
+      if (!audioRef.current) return;
+      audioRef.current.currentTime = 0;
+      syncPlaybackClock(0);
+      lastEmittedTimeRef.current = 0;
+      void audioRef.current.play().catch(() => {});
+    }, 450);
+  }, [location.pathname, location.state, user, isAuthLoading, navigate]);
+
+  const togglePlay = () => {
+    if (view === 'namayeh') return;
+
+    if (!currentTrack && tracks.length > 0) {
+      playTrack(tracks[0], tracks.slice(1));
+      return;
+    }
+
+    if (!isPlaying) {
+      if (audioRef.current) void audioRef.current.play().catch(() => {});
+    } else {
+      if (audioRef.current) audioRef.current.pause();
+    }
+
+    setIsPlaying(!isPlaying);
+  };
+  togglePlayRef.current = togglePlay;
+
+  useEffect(() => {
+    const ignoreSpaceTarget = (target: EventTarget | null) => {
+      if (!target || !(target instanceof HTMLElement)) return true;
+      const el = target;
+      if (el.isContentEditable) return true;
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'AUDIO' || tag === 'VIDEO') return true;
+      if (tag === 'SUMMARY' || el.closest('details')) return true;
+      const role = el.getAttribute('role');
+      if (role === 'textbox' || role === 'combobox' || role === 'searchbox' || role === 'slider') return true;
+      if (tag === 'BUTTON' || role === 'button' || role === 'menuitem' || role === 'menuitemcheckbox' || role === 'option') return true;
+      if (tag === 'A' && el.getAttribute('href')) return true;
+      if (el.closest('[data-skip-play-shortcut]')) return true;
+      return false;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' && e.key !== ' ') return;
+      if (e.repeat) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (ignoreSpaceTarget(e.target)) return;
+      e.preventDefault();
+      togglePlayRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handleTimeUpdate = () => {
+    if (!audioRef.current) return;
+    if (progressPaintRafRef.current != null) return;
+    progressPaintRafRef.current = window.requestAnimationFrame(() => {
+      progressPaintRafRef.current = null;
+      const a = audioRef.current;
+      if (!a) return;
+      const currentTime = a.currentTime;
+      const dur = a.duration;
+      const now = performance.now();
+      if (now - progressUiLastPaintRef.current >= PROGRESS_CLOCK_MS) {
+        syncPlaybackClock(
+          currentTime,
+          Number.isFinite(dur) && dur > 0 ? dur : undefined,
+        );
+      }
+      const diff = Math.floor(currentTime) - lastEmittedTimeRef.current;
+      if (diff >= 5) {
+          flushDuration();
+      } else if (diff < 0) {
+          lastEmittedTimeRef.current = Math.floor(currentTime);
+      }
+      if (currentTrack && view !== 'namayeh') {
+        persistPlaybackSession(currentTrack, currentTime, isPlaying);
+      }
+    });
+  };
+
+  const seekToTime = (time: number) => {
+    if (audioRef.current) {
+      flushDuration();
+      audioRef.current.currentTime = time;
+      syncPlaybackClock(time);
+      lastEmittedTimeRef.current = Math.floor(time);
+    }
+  };
+
+  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+    seekToTime(parseFloat(e.target.value));
+  };
+
+  seekToLyricsLineRef.current = (sec: number) => {
+    if (!lyricsView) return;
+    if (lyricsView.path !== currentTrack?.path) {
+      toast.message('Play this track to seek from a line.');
+      return;
+    }
+    if (audioRef.current) {
+      flushDuration();
+      audioRef.current.currentTime = sec;
+      syncPlaybackClock(sec);
+      lastEmittedTimeRef.current = Math.floor(sec);
+    }
+  };
+
+  const seekToLyricsLine = useCallback((sec: number) => {
+    seekToLyricsLineRef.current(sec);
+  }, []);
+
+  const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = Math.min(100, Math.max(0, parseInt(e.target.value, 10) || 0));
+    setVolume(val);
+    setIsMuted(val === 0);
+    if (audioRef.current) {
+      audioRef.current.muted = val === 0;
+      audioRef.current.volume = val / 100;
+    }
+  };
+
+  const toggleMute = useCallback(() => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    if (audioRef.current) {
+      audioRef.current.muted = nextMuted;
+      if (!nextMuted) {
+        const effective = volume > 0 ? volume : 70;
+        if (volume <= 0) setVolume(effective);
+        audioRef.current.volume = effective / 100;
+      }
+    }
+  }, [isMuted, volume]);
+
+  const handleReportCurrentTrack = async () => {
+    if (!currentTrack) return;
+    if (!user) {
+      toast.message('برای گزارش باید وارد شوید');
+      return;
+    }
+    const reason = window.prompt('دلیل گزارش این نوحه (اختیاری):', '');
+    if (reason === null) return;
+    try {
+      const init = authFetchInit();
+      const res = await fetch('/api/music/report', {
+        ...init,
+        method: 'POST',
+        headers: { ...(init.headers as Record<string, string>), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: currentTrack.path,
+          title: currentTrack.title || currentTrack.name,
+          artist: currentTrack.artist || '',
+          reason: reason || 'other',
+        }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      toast.success('گزارش ثبت شد — در پنل ادمین بررسی می‌شود');
+    } catch {
+      toast.error('ثبت گزارش ناموفق بود');
+    }
+  };
+
+  const mobilePlayerLayoutTransition = playerShellReducedMotion
+    ? { duration: 0 }
+    : { type: 'tween' as const, duration: 0.22, ease: [0.4, 0, 0.2, 1] };
+
+  const toggleMobileLyricsCollapsed = useCallback(() => {
+    setIsLyricsCollapsed((prev) => {
+      const next = !prev;
+      requestAnimationFrame(() => {
+        const scroll = mobilePlayerScrollRef.current;
+        if (!scroll) return;
+        if (next) {
+          scroll.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+        const section = mobileLyricsSectionRef.current;
+        if (!section) return;
+        const scrollRect = scroll.getBoundingClientRect();
+        const sectionRect = section.getBoundingClientRect();
+        const targetTop = scroll.scrollTop + (sectionRect.top - scrollRect.top) - 12;
+        scroll.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+      });
+      return next;
+    });
+  }, []);
+
+  const addToQueue = (track: Track) => {
+    const newQueue = [...queue];
+    newQueue.unshift(track);
+    setQueue(newQueue);
+  };
+
+  const addToQueueEnd = (track: Track) => {
+    setQueue(prev => [...prev, track]);
+  };
+
+  const removeFromQueue = (index: number) => {
+    setQueue(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const moveQueueItem = (index: number, direction: 'up' | 'down') => {
+    const newQueue = [...queue];
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    if (targetIndex >= 0 && targetIndex < newQueue.length) {
+      [newQueue[index], newQueue[targetIndex]] = [newQueue[targetIndex], newQueue[index]];
+      setQueue(newQueue);
+    }
+  };
+
+  const clearQueue = () => {
+    setQueue([]);
+  };
+
+  // Auto-continue: when the current playlist runs out, hop to a related one.
+  const autoContinueFromExhaustedPlaylist = () => {
+    const candidates: { tracks: Track[]; name?: string }[] = [];
+    if (forYou?.playlist?.tracks?.length) {
+      candidates.push({ tracks: forYou.playlist.tracks, name: forYou.playlist.name });
+    }
+    // Add Daily Suggestions as candidates for auto-continue high priority
+    dailySuggestions.forEach(ds => {
+      if (ds.tracks.length > 0) {
+        candidates.push({ tracks: ds.tracks, name: ds.name });
+      }
+    });
+    for (const pl of publicPlaylists) {
+      if (!pl?.tracks?.length) continue;
+      if (currentPlaylist && currentPlaylist.id === pl.id) continue;
+      candidates.push({ tracks: pl.tracks as unknown as Track[], name: pl.name });
+    }
+    const choice = candidates[0];
+    if (!choice) {
+      setIsPlaying(false);
+      return;
+    }
+    const first = choice.tracks[0];
+    const rest = choice.tracks.slice(1);
+    setQueue(rest);
+    playTrack(first, rest);
+    toast.message(`Continuing with ${choice.name || 'similar music'}`);
+  };
+
+  const nextTrack = () => {
+    if (repeatMode === 'one' && audioRef.current) {
+      audioRef.current.currentTime = 0;
+      audioRef.current.play();
+      return;
+    }
+
+    // Highest priority — user-added queue. "Play Next" pushed to the front,
+    // "Add to Queue" pushed to the end, but both always beat the playlist.
+    if (queue.length > 0) {
+      const nextFromQueue = queue[0];
+      setQueue(prev => prev.slice(1));
+      playTrack(nextFromQueue);
+      return;
+    }
+
+    if (tracks.length === 0) {
+      autoContinueFromExhaustedPlaylist();
+      return;
+    }
+
+    // Lowest priority — the playlist itself. Resume from the last anchored
+    // playlist track if the queue carried us off-list, otherwise advance
+    // from the current track.
+    const anchorPath = playlistAnchorRef.current
+      || (currentTrack ? currentTrack.path : null);
+    const anchorIndex = anchorPath
+      ? tracks.findIndex(t => t.path === anchorPath)
+      : -1;
+    
+    let nextIndex = 0;
+      if (isShuffle) {
+        nextIndex = Math.floor(Math.random() * tracks.length);
+      if (nextIndex === anchorIndex && tracks.length > 1) {
+          nextIndex = (nextIndex + 1) % tracks.length;
+        }
+    } else if (anchorIndex >= 0) {
+      nextIndex = (anchorIndex + 1) % tracks.length;
+        if (nextIndex === 0 && repeatMode === 'none') {
+        // Reached the end of the current playlist — try to glide into a
+        // related one instead of just stopping.
+        autoContinueFromExhaustedPlaylist();
+          return;
+      }
+    }
+    playTrack(tracks[nextIndex]);
+  };
+
+  const prevTrack = () => {
+    if (tracks.length === 0) return;
+    let prevIndex = 0;
+    if (currentTrack) {
+      const currentIndex = tracks.findIndex(t => t.path === currentTrack.path);
+      prevIndex = (currentIndex - 1 + tracks.length) % tracks.length;
+    }
+    playTrack(tracks[prevIndex]);
+  };
+
+  if (isAuthLoading) {
+    return <AppLoadingSplash progress={42} stage="Signing you in…" />;
+  }
+
+  if (!user) {
+    const guestTrustPath =
+      location.pathname === '/trust' || location.pathname === '/trust/';
+    if (guestTrustPath) {
+      return (
+        <>
+          <Toaster position="top-center" theme="dark" closeButton richColors />
+          <div className="min-h-[100dvh] bg-black text-white p-4 sm:p-8 relative overflow-hidden">
+            <div aria-hidden className="pointer-events-none absolute -top-32 -left-32 w-[55vw] h-[55vw] rounded-full blur-3xl opacity-20" style={{ background: 'radial-gradient(circle at 30% 30%, #14b8a6, transparent 60%)' }} />
+            <div className="relative max-w-2xl mx-auto">
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="mb-6 inline-flex items-center gap-2 text-sm font-bold text-gray-400 hover:text-white transition-colors"
+              >
+                <ArrowLeft size={18} />
+                برگشت به صفحه ورود
+              </button>
+              <TrustPageBody loading={trustLoading} err={trustErr} doc={trustDoc} />
+            </div>
+          </div>
+        </>
+      );
+    }
+    return (
+      <>
+        <Toaster position="top-center" theme="dark" closeButton richColors />
+        <AuthScreen
+          authMode={authMode}
+          authSubmitting={authSubmitting}
+          authFormError={authFormError}
+          showForgotPassword={showForgotPassword}
+          onToggleForgotPassword={() => setShowForgotPassword((v) => !v)}
+          onSwitchMode={() => {
+            setAuthMode(authMode === 'login' ? 'register' : 'login');
+            setAuthFormError(null);
+            setShowForgotPassword(false);
+          }}
+          onLogin={handleLogin}
+          onRegister={handleRegister}
+          onTrustClick={() => navigate('/trust')}
+        />
+      </>
+    );
+  }
+
+  return (
+    <div className="flex h-[100dvh] max-h-[100dvh] min-h-0 bg-black text-white overflow-hidden font-sans select-none">
+      <Toaster position="top-center" theme="dark" closeButton richColors />
+      <PwaInstallSheet />
+
+      <NamayehUploadModal
+        open={isNamayehUploadOpen}
+        artistStudio={canUseArtistStudio}
+        onClose={() => setIsNamayehUploadOpen(false)}
+        onUploaded={() => {
+          setIsNamayehUploadOpen(false);
+          if (view !== 'namayeh') {
+            setView('namayeh');
+            navigate('/namayeh');
+          }
+        }}
+      />
+      <ArtistStudioModals
+        musicOpen={artistMusicOpen}
+        artistUsername={user?.username}
+        onCloseMusic={() => setArtistMusicOpen(false)}
+        onUploaded={() => void refreshCatalogFromServer()}
+      />
+      <audio 
+        ref={audioRef}
+        onTimeUpdate={handleTimeUpdate}
+        onLoadedMetadata={() => {
+          const a = audioRef.current;
+          if (a) syncPlaybackClock(a.currentTime || 0, a.duration);
+        }}
+        onEnded={handleTrackEnded}
+        onLoadStart={() => setIsBuffering(true)}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        onWaiting={() => setIsBuffering(true)}
+        onPlaying={() => setIsBuffering(false)}
+        onCanPlay={() => setIsBuffering(false)}
+        onError={(e) => {
+          setIsBuffering(false);
+          const target = e.target as HTMLAudioElement;
+          console.error("Audio playback error:", target.error?.message || "Unknown error", "Code:", target.error?.code);
+          console.error("Failed source:", target.src);
+          const path = trackingTrackRef.current?.path;
+          if (path) void handleMissingTrack(path);
+        }}
+        preload="auto"
+      />
+
+      {/* Mobile Library Drawer (full-width sheet from the right) */}
+      <div className={`md:hidden fixed inset-0 z-[90] transition-opacity duration-200 ${isMobileMenuOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}>
+        <button
+          type="button"
+          aria-label="Close library"
+          className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+          onClick={() => setIsMobileMenuOpen(false)}
+        />
+        <aside
+          className={`absolute top-0 right-0 h-[100dvh] w-full max-w-[22rem] bg-gradient-to-b from-[#1a1a1a] to-[#0d0d0d] border-l border-white/10 shadow-2xl flex flex-col transition-transform duration-300 ease-out will-change-transform ${isMobileMenuOpen ? 'translate-x-0' : 'translate-x-full'}`}
+          aria-hidden={!isMobileMenuOpen}
+        >
+          {/* Header — profile chip */}
+          <div className="px-3 pt-[max(0.75rem,env(safe-area-inset-top,0px)+0.35rem)] pb-3">
+            <div className="mx-2 mb-1 flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-white/[0.04] p-3">
+            <button
+              type="button"
+              dir="rtl"
+              onClick={() => { setIsMobileMenuOpen(false); setIsProfileModalOpen(true); }}
+              className="flex items-center gap-3 min-w-0 text-right hover:opacity-90 transition flex-1"
+            >
+              <UserAvatar
+                profilePic={user?.profilePic}
+                profileColor={user?.profileColor}
+                className="w-12 h-12"
+                iconClassName="w-[48%] h-[48%]"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] uppercase tracking-[0.2em] font-black text-gray-400">کتابخانه من</p>
+                <p className="text-sm font-bold truncate">{user?.displayName}</p>
+                <p className="text-[10px] text-teal-400/90 font-bold">پروفایل</p>
+              </div>
+              <ChevronDown size={16} className="text-gray-500 shrink-0 -scale-x-100" aria-hidden />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen(false)}
+              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 active:scale-95 transition shrink-0"
+              aria-label="بستن"
+            >
+              <X size={20} />
+            </button>
+            </div>
+          </div>
+
+          {/* Search */}
+          <div className="px-4 pt-3">
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" size={16} />
+              <input
+                type="text"
+                value={libraryQuery}
+                onChange={(e) => setLibraryQuery(e.target.value)}
+                placeholder="جستجو در کتابخانه شما"
+                className="w-full bg-white/5 border border-white/10 rounded-xl py-2.5 pl-9 pr-9 text-sm focus:ring-1 focus:ring-white outline-none"
+              />
+              {libraryQuery ? (
+                <button
+                  type="button"
+                  onClick={() => setLibraryQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-gray-400 hover:text-white hover:bg-white/10"
+                  aria-label="پاک کردن"
+                >
+                  <X size={14} />
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Tabs */}
+          <div className="px-4 pt-3">
+            <div className="flex items-center gap-1 bg-white/5 rounded-xl p-1 border border-white/10">
+              {([
+                { id: 'all', label: 'همه' },
+                { id: 'playlists', label: 'لیست‌پخش‌ها' },
+              ] as const).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setLibraryTab(t.id)}
+                  className={`flex-1 px-2 py-2 rounded-lg text-[11px] font-black uppercase tracking-wider transition-colors ${libraryTab === t.id ? 'bg-white text-black' : 'text-gray-300'}`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* List — only user-related items */}
+          <div className="flex-1 overflow-y-auto custom-scrollbar px-2 pt-2 pb-[calc(9.5rem+env(safe-area-inset-bottom,0px))] space-y-0.5" dir="rtl">
+            {!libraryQuery && (
+              <button
+                type="button"
+                onClick={createPlaylist}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 mb-3 rounded-xl border border-dashed border-white/15 text-teal-400 hover:bg-white/5 transition active:scale-[0.99]"
+              >
+                <PlusSquare size={18} />
+                <span className="text-sm font-bold">ایجاد پلی‌لیست</span>
+              </button>
+            )}
+            {libraryTab === 'all' && !libraryQuery && (
+              <button
+                type="button"
+                onClick={() => { setView('favorites'); navigate('/favorites'); setIsMobileMenuOpen(false); }}
+                className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
+              >
+                <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-purple-600 to-blue-500 flex items-center justify-center shrink-0 shadow-lg">
+                  <Heart size={18} fill="white" className="text-white" />
+                </div>
+                <div className="min-w-0 flex-1 text-right">
+                  <p className="font-bold text-sm truncate">نواهای پسندیده</p>
+                  <p className="text-[11px] text-gray-400">
+                    لیست پخش • {formatNoheCountMicro(favorites.length)}{' '}
+                    <span className="text-[9px] text-gray-500">نوحه / نوا</span>
+                  </p>
+                </div>
+              </button>
+            )}
+            {favoritePlaylists
+              .filter((p) => !libraryQuery || (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase()))
+              .map((playlist) => (
+                <button
+                  key={`fav-${playlist.id || playlist.path || playlist.name}`}
+                  type="button"
+                  onClick={() => { openSavedLibraryPlaylist(playlist); setIsMobileMenuOpen(false); }}
+                  className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
+                >
+                  <div className="w-10 h-10 rounded-lg bg-[#282828] overflow-hidden shrink-0">
+                    <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={22} />
+                  </div>
+                  <div className="min-w-0 flex-1 text-right">
+                    <p className="font-bold text-sm truncate">{playlist.name}</p>
+                    <p className="text-[11px] text-gray-400 truncate">{playlistLibrarySubtitle(playlist)}</p>
+                  </div>
+                </button>
+              ))}
+            {privateLibraryPlaylists
+              .filter((p) => !libraryQuery || (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase()))
+              .map((playlist) => (
+                <button
+                  key={`mine-${playlist.id}`}
+                  type="button"
+                  onClick={() => { setCurrentPlaylist(playlist); setView('playlist'); navigate(`/playlist/${playlist.owner || user?.username}/${playlist.id}`); setIsMobileMenuOpen(false); }}
+                  className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
+                >
+                  <div className="w-10 h-10 rounded-lg bg-[#282828] overflow-hidden shrink-0">
+                    <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={22} />
+                  </div>
+                  <div className="min-w-0 flex-1 text-right">
+                    <p className="font-bold text-sm truncate">{playlist.name}</p>
+                    <p className="text-[11px] text-gray-400 truncate">{playlistLibrarySubtitle(playlist, { userDisplayName: user?.displayName })}</p>
+                  </div>
+                </button>
+              ))}
+            {libraryQuery && (favoritePlaylists.filter((p) => (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase())).length + userPlaylists.filter((p) => (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase())).length) === 0 ? (
+              <div className="py-10 text-center text-gray-500 text-sm">هیچ موردی یافت نشد "{libraryQuery}"</div>
+            ) : null}
+            {!libraryQuery && favoritePlaylists.length === 0 && userPlaylists.length === 0 && libraryTab === 'playlists' ? (
+              <div className="py-10 text-center text-gray-500 text-sm">هنوز لیست پخشی ندارید. با استفاده از دکمه + در صفحه اصلی یکی بسازید.</div>
+            ) : null}
+          </div>
+
+        </aside>
+      </div>
+
+      {/* Sidebar (desktop only) */}
+      <aside className="hidden md:flex md:relative z-50 w-64 shrink-0 min-h-0 h-[100dvh] max-h-[100dvh] bg-black flex-col p-2 gap-2 border-l border-white/5 overflow-hidden">
+        <div className="bg-[#121212] rounded-lg p-4 space-y-4 shrink-0">
+          <div 
+            onClick={() => { setView('home'); navigate('/'); setIsMobileMenuOpen(false); }}
+            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'home' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
+          >
+            <Home size={24} />
+            <span className="font-bold">خانه</span>
+          </div>
+          <div 
+            onClick={() => { setView('search'); setIsMobileMenuOpen(false); }}
+            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'search' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
+          >
+            <Search size={24} />
+            <span className="font-bold">جستجو</span>
+          </div>
+          <div 
+            onClick={() => { setView('stats'); navigate('/stats'); setIsMobileMenuOpen(false); }}
+            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'stats' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
+          >
+            <BarChart2 size={24} />
+            <span className="font-bold">آمار و تحلیل</span>
+          </div>
+          <div 
+            onClick={() => { openExplore('all'); setIsMobileMenuOpen(false); }}
+            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'text-white' : 'text-gray-400 hover:text-white'}`}
+          >
+            <Compass size={24} />
+            <span className="font-bold">کاوش</span>
+          </div>
+
+          <div
+            onClick={() => { setView('trust'); navigate('/trust'); setIsMobileMenuOpen(false); }}
+            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'trust' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
+          >
+            <Shield size={24} />
+            <span className="font-bold">امنیت و حریم خصوصی</span>
+          </div>
+          <div
+            onClick={() => { setView('namayeh'); navigate('/namayeh'); setIsMobileMenuOpen(false); }}
+            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'namayeh' ? 'text-teal-400' : 'text-gray-400 hover:text-white'}`}
+          >
+            <Clapperboard size={24} />
+            <span className="font-bold">نمایه‌ها</span>
+          </div>
+          {donateLink ? (
+            <div
+              onClick={() => {
+                window.open(donateLink.url, '_blank', 'noopener,noreferrer');
+                setIsMobileMenuOpen(false);
+              }}
+              className="flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer text-amber-300/90 hover:text-amber-200"
+            >
+              <Coffee size={24} />
+              <span className="font-bold">{donateLink.label}</span>
+            </div>
+          ) : null}
+        </div>
+
+          <div className="bg-[#121212] rounded-lg flex-1 flex flex-col min-h-0 overflow-hidden">
+            <div className="p-4 pb-2 flex items-center justify-between text-gray-400 shrink-0 border-b border-white/5">
+              <div className="flex items-center gap-2 text-white">
+                <Library size={22} />
+                <span className="font-bold text-sm">کتابخانه شما</span>
+              </div>
+              <PlusSquare size={18} className="hover:text-white cursor-pointer" onClick={createPlaylist} />
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pt-3 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] space-y-0.5 custom-scrollbar" dir="rtl">
+              <div 
+                onClick={() => { setView('favorites'); navigate('/favorites'); setIsMobileMenuOpen(false); }}
+                className={`flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-md cursor-pointer transition-colors text-right ${view === 'favorites' ? 'bg-white/10 text-white' : 'text-gray-400 hover:bg-white/5 hover:text-white'}`}
+              >
+                <div className="w-10 h-10 bg-gradient-to-br from-purple-700 to-blue-500 rounded flex items-center justify-center shadow-lg shrink-0">
+                  <Heart size={18} fill="white" className="text-white" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-bold truncate text-sm">نواهای پسندیده شده</p>
+                  <p className="text-xs text-gray-500">
+                    لیست پخش • {formatNoheCountMicro(favorites.length)}{' '}
+                    <span className="text-[10px] text-gray-600">نوحه / نوا</span>
+                  </p>
+                </div>
+              </div>
+              {favoritePlaylists.map(playlist => (
+                <div 
+                  key={playlist.id || playlist.path}
+                  onClick={() => { openSavedLibraryPlaylist(playlist); setIsMobileMenuOpen(false); }}
+                  className={`flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-md cursor-pointer transition-colors text-right ${currentPlaylist?.id === (playlist.id || playlist.name) && view === 'playlist' ? 'bg-white/10 text-white' : 'text-gray-400 hover:bg-white/5 hover:text-white'}`}
+                >
+                  <div className="w-10 h-10 bg-[#282828] rounded flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
+                    <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={22} />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-bold truncate text-sm">{playlist.name}</p>
+                    <p className="text-xs text-gray-400">لیست پخش • {playlist.owner || 'خیمه'}</p>
+                  </div>
+                </div>
+              ))}
+              {privateLibraryPlaylists.length > 0 ? (
+                <div className="mt-3 pt-2 border-t border-white/5 space-y-0.5 mx-1">
+              {privateLibraryPlaylists.map(playlist => (
+                <div 
+                  key={playlist.id}
+                  onClick={() => { setCurrentPlaylist(playlist); setView('playlist'); navigate(`/playlist/${playlist.owner || user?.username}/${playlist.id}`); setIsMobileMenuOpen(false); }}
+                  className={`flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-md cursor-pointer transition-colors text-right ${currentPlaylist?.id === playlist.id && view === 'playlist' ? 'bg-white/10 text-white' : 'text-gray-400 hover:bg-white/5 hover:text-white'}`}
+                >
+                  <div className="w-10 h-10 bg-[#282828] rounded flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
+                    <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={22} />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-bold truncate text-sm">{playlist.name}</p>
+                    <p className="text-xs text-gray-500">لیست پخش • {user?.displayName}</p>
+                  </div>
+                </div>
+              ))}
+                </div>
+              ) : null}
+            </div>
+          </div>
+      </aside>
+
+      {/* Mobile Navigation Bar */}
+      {/* Ambient background glows */}
+      <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden">
+        <motion.div
+          animate={
+            ambientMotionActive
+              ? {
+                  scale: [1.1, 1.35, 1.1],
+                  opacity: [0.06, 0.12, 0.06],
+                  x: [0, 60, 0],
+                  y: [0, -40, 0],
+                }
+              : { scale: 1, opacity: 0.04, x: 0, y: 0 }
+          }
+          transition={
+            ambientMotionActive
+              ? { duration: 15, repeat: Infinity, ease: 'linear' }
+              : { duration: 0.35 }
+          }
+          className="absolute -top-[20%] -left-[10%] w-[60%] h-[60%] rounded-full bg-teal-500/30 blur-[130px]"
+        />
+        <motion.div
+          animate={
+            ambientMotionActive
+              ? {
+                  scale: [1.1, 1.25, 1.1],
+                  opacity: [0.07, 0.14, 0.07],
+                  x: [0, -70, 0],
+                  y: [0, 50, 0],
+                }
+              : { scale: 1, opacity: 0.04, x: 0, y: 0 }
+          }
+          transition={
+            ambientMotionActive
+              ? { duration: 20, repeat: Infinity, ease: 'linear', delay: 2 }
+              : { duration: 0.35 }
+          }
+          className="absolute -bottom-[15%] -right-[5%] w-[55%] h-[55%] rounded-full bg-cyan-500/25 blur-[160px]"
+        />
+        <motion.div
+          animate={
+            ambientMotionActive
+              ? {
+                  scale: [1.1, 1.4, 1.1],
+                  opacity: [0, 0.08, 0],
+                  x: [-60, 0, -60],
+                }
+              : { scale: 1, opacity: 0.03, x: 0 }
+          }
+          transition={
+            ambientMotionActive
+              ? { duration: 28, repeat: Infinity, ease: 'linear', delay: 5 }
+              : { duration: 0.35 }
+          }
+          className="absolute top-1/4 right-1/4 w-[40%] h-[40%] rounded-full bg-teal-400/15 blur-[140px]"
+        />
+      </div>
+
+      <nav className={`md:hidden fixed bottom-0 left-0 right-0 bg-black/90 backdrop-blur-lg border-t border-white/10 flex justify-around items-center z-[70] px-1 pt-1 h-[calc(4rem+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)]${immersiveNamayeh ? ' hidden' : ''}`}>
+        <button 
+          onClick={() => { setView('home'); navigate('/'); setIsMobileMenuOpen(false); }}
+          className={`flex flex-col items-center gap-1 transition-colors ${view === 'home' ? 'text-white' : 'text-gray-400'}`}
+        >
+          <Home size={20} />
+          <span className="text-[10px] font-bold">خانه</span>
+        </button>
+        <button 
+          onClick={() => { setView('search'); navigate('/search'); setIsMobileMenuOpen(false); window.setTimeout(() => searchInputRef.current?.focus(), 60); }}
+          className={`flex flex-col items-center gap-1 transition-colors ${view === 'search' ? 'text-white' : 'text-gray-400'}`}
+        >
+          <Search size={20} />
+          <span className="text-[10px] font-bold">جستجو</span>
+        </button>
+        <button 
+          onClick={() => { openExplore('all'); setIsMobileMenuOpen(false); }}
+          className={`flex flex-col items-center gap-1 transition-colors ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'text-white' : 'text-gray-400'}`}
+        >
+          <Compass size={20} />
+          <span className="text-[10px] font-bold">کاوش</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => { setView('namayeh'); navigate('/namayeh'); setIsMobileMenuOpen(false); }}
+          className={`flex flex-col items-center gap-1 transition-colors ${view === 'namayeh' ? 'text-teal-400' : 'text-gray-400'}`}
+        >
+          <Clapperboard size={20} />
+          <span className="text-[10px] font-bold">نمایه‌ها</span>
+        </button>
+        <button 
+          onClick={() => setIsMobileMenuOpen(true)}
+          className={`flex flex-col items-center gap-1 transition-colors ${isMobileMenuOpen ? 'text-white' : 'text-gray-400'}`}
+        >
+          <Library size={20} />
+          <span className="text-[10px] font-bold">کتابخانه</span>
+        </button>
+      </nav>
+
+      {/* Main Content */}
+      <main className={`flex-1 flex flex-col min-h-0 overflow-hidden relative transition-[padding] duration-300 ${view === 'genres_list' || view === 'playlist' ? 'bg-[#121212]' : 'bg-gradient-to-b from-[#1e1e1e] to-[#121212]'} ${immersiveNamayeh ? 'pb-0' : 'pb-[calc(9rem+env(safe-area-inset-bottom,0px))] md:pb-24'}`}>
+        {/* Header */}
+        {!immersiveNamayeh ? (
+        <header
+          className={`h-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:h-[calc(4rem+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] shrink-0 relative flex items-center gap-2 px-3 sm:px-4 md:px-8 sticky top-0 z-20 backdrop-blur-xl border-b transition-shadow ${
+            view === 'playlist' || view === 'artist' || view === 'genre' || view === 'category'
+              ? 'bg-[#080808]/90 border-white/[0.07] shadow-[0_12px_40px_rgba(0,0,0,0.55)]'
+              : 'bg-black/30 border-white/5'
+          }`}
+          dir="ltr"
+        >
+          {/* چپ: لوگو + نام (تنها برندینگ هدر) */}
+          <motion.div className="flex items-center gap-2 shrink-0 min-w-0">
+            <button
+              type="button"
+              onClick={() => { setView('home'); navigate('/'); }}
+              className={`${view !== 'home' ? 'hidden md:flex' : 'hidden'} w-8 h-8 rounded-full bg-black/40 items-center justify-center hover:bg-black/60 transition-colors shrink-0`}
+              aria-label="بازگشت به خانه"
+            >
+              <ArrowLeft size={20} />
+            </button>
+            <button
+              type="button"
+              onClick={() => { setView('home'); navigate('/'); }}
+              className="flex items-center gap-2 min-w-0 hover:opacity-90"
+            >
+              <img
+                src={APP_LOGO_URL}
+                alt={BRAND_NAME}
+                width={32}
+                height={32}
+                className="w-8 h-8 rounded-lg object-cover shrink-0 ring-1 ring-white/10"
+                decoding="async"
+              />
+              <BrandWordmark as="span" className="text-lg sm:text-xl truncate" />
+            </button>
+          </motion.div>
+          {view === 'search' ? (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 z-10 hidden md:flex w-full max-w-xl -translate-x-1/2 -translate-y-1/2 px-4">
+              <div className="pointer-events-auto relative w-full flex flex-col gap-1">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" size={18} />
+                  <input 
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => handleSearch(e.target.value)}
+                    onKeyDown={onSearchKeyDown}
+                    placeholder="دوست دارید به چه چیزی گوش دهید؟"
+                    className="w-full min-w-0 bg-[#242424] rounded-full py-2 pl-10 pr-9 text-sm focus:ring-2 focus:ring-white outline-none transition-[box-shadow,background-color] duration-200"
+                    autoFocus
+                    aria-busy={searchWorking}
+                  />
+                  {searchQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => { handleSearch(''); searchInputRef.current?.focus(); }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-gray-400 hover:text-white hover:bg-white/10"
+                      aria-label="پاک کردن جستجو"
+                    >
+                      <X size={14} />
+                    </button>
+                  ) : null}
+                </div>
+                {searchWorking ? (
+                  <div className="search-progress-track w-full" role="progressbar" aria-valuetext="در حال جستجو">
+                    <div className="search-progress-fill" />
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          {/* راست: اعلان (چپِ پروفایل) + منوی پروفایل */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0 ml-auto">
+            {/* Notifications Icon */}
+            <div className="relative">
+              <button 
+                type="button"
+                onClick={() => {
+                  const next = !isNotificationsOpen;
+                  if (next) {
+                    isNotificationsOpenRef.current = true;
+                    setNotifsPanelLoading(true);
+                    void loadNotifications().finally(() => setNotifsPanelLoading(false));
+                  } else {
+                    isNotificationsOpenRef.current = false;
+                  }
+                  setIsNotificationsOpen(next);
+                }}
+                className="p-2 text-gray-400 hover:text-white transition-colors relative rounded-full hover:bg-white/5"
+                aria-expanded={isNotificationsOpen}
+                aria-haspopup="dialog"
+              >
+                <Bell size={20} />
+                {unreadNotifications > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[1.125rem] h-[1.125rem] px-0.5 bg-red-500 text-white text-[10px] font-black rounded-full flex items-center justify-center shadow-lg border-2 border-[#121212]">
+                    {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                  </span>
+                )}
+              </button>
+              
+              {typeof document !== 'undefined' && isNotificationsOpen
+                ? createPortal(
+                    <>
+                      <div
+                        className="fixed inset-0 z-[480] bg-black/75 backdrop-blur-md"
+                        onClick={() => {
+                          isNotificationsOpenRef.current = false;
+                          setIsNotificationsOpen(false);
+                        }}
+                        aria-hidden
+                      />
+                      <div
+                        className="khime-notification-ui fixed z-[481] w-[min(26rem,calc(100vw-1.5rem))] max-h-[min(34rem,82vh)] left-1/2 -translate-x-1/2 top-[max(4.75rem,calc(env(safe-area-inset-top,0px)+3.75rem))] md:left-auto md:right-6 md:translate-x-0 md:top-[4.75rem] rounded-[1.35rem] overflow-hidden flex flex-col border border-white/[0.1] bg-[#0a0a0a]/95 shadow-[0_40px_100px_rgba(0,0,0,0.85)] ring-1 ring-teal-500/10 backdrop-blur-2xl"
+                        onClick={(e) => e.stopPropagation()}
+                        role="dialog"
+                        aria-label="اعلان‌ها"
+                      >
+                        <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between bg-gradient-to-r from-teal-950/40 via-black/40 to-black/60">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-teal-500/20 border border-teal-400/25 text-teal-300 shadow-inner shrink-0">
+                              <Bell size={18} />
+                            </span>
+                            <div className="min-w-0">
+                              <h3 className="text-base font-black text-white tracking-tight">اعلان‌ها</h3>
+                              <p className="text-[11px] text-teal-200/70 font-medium truncate">اخبار و به‌روزرسانی‌ها</p>
+                            </div>
+                          </div>
+                    <button 
+                            type="button"
+                            onClick={() => {
+                              setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+                              setUnreadNotifications(0);
+                              if (user) {
+                                localStorage.setItem(`lastReadNotif_${user.username}`, Date.now().toString());
+                              }
+                            }}
+                            className="text-[11px] text-teal-300 hover:text-white font-black uppercase tracking-wider shrink-0 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 transition-colors"
+                          >
+                            پاک کردن همه
+                    </button>
+                  </div>
+                        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar bg-gradient-to-b from-black/20 to-transparent">
+                          {notifsPanelLoading ? (
+                            <div className="flex flex-col items-center justify-center gap-3 py-20 text-gray-500">
+                              <Loader2 size={32} className="animate-spin text-teal-400" />
+                              <p className="text-xs font-bold tracking-wide">در حال همگام‌سازی…</p>
+                            </div>
+                          ) : notifications.length > 0 ? (
+                            <div className="p-3 space-y-2.5">
+                              {notifications.map((n) => {
+                                const ring =
+                                  n.type === 'success'
+                                    ? 'ring-teal-500/25'
+                                    : n.type === 'warning'
+                                      ? 'ring-amber-500/25'
+                                      : n.type === 'error'
+                                        ? 'ring-red-500/25'
+                                        : 'ring-sky-500/25';
+                                const dot =
+                                  n.type === 'success'
+                                    ? 'bg-teal-400'
+                                    : n.type === 'warning'
+                                      ? 'bg-amber-400'
+                                      : n.type === 'error'
+                                        ? 'bg-red-400'
+                                        : 'bg-sky-400';
+                                return (
+                                  <article
+                          key={n.id} 
+                                    className={`rounded-2xl border border-white/[0.06] bg-white/[0.03] p-4 shadow-sm ring-1 ${ring} ${!n.read ? 'bg-white/[0.055]' : ''}`}
+                        >
+                          <div className="flex gap-3">
+                                      <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dot} shadow-[0_0_12px_currentColor]`} aria-hidden />
+                                      <div className="flex-1 min-w-0">
+                                        <h4 className="text-[15px] font-black text-white leading-snug tracking-tight">{notificationDisplayTitle(n.title)}</h4>
+                                        <p className="text-[13px] text-gray-300/95 leading-relaxed mt-1.5">{notificationDisplayMessage(n.message)}</p>
+                                        <time className="text-[11px] text-gray-500 mt-2 block font-semibold tabular-nums">
+                                          {formatNotificationRelativeTime(n.timestamp)}
+                                        </time>
+                            </div>
+                            </div>
+                                  </article>
+                                );
+                              })}
+                          </div>
+                          ) : (
+                            <div className="px-8 py-16 text-center">
+                              <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/[0.04] border border-white/10">
+                                <Bell size={26} className="text-gray-500" />
+                              </div>
+                              <p className="text-base font-black text-white">مورد جدیدی نیست</p>
+                              <p className="text-sm text-gray-500 mt-1.5">وقتی خبری باشد اینجا نشان داده می‌شود.</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                    </>,
+                    document.body,
+                  )
+                : null}
+            </div>
+
+            <div 
+              dir="rtl"
+              onClick={() => setIsAppMenuOpen((v) => !v)}
+              className="flex items-center gap-2.5 sm:gap-3 bg-black/40 p-1 pl-3 sm:pl-4 pr-1 rounded-full hover:bg-black/60 transition-colors cursor-pointer relative"
+            >
+              <UserAvatar
+                profilePic={user.profilePic}
+                profileColor={user.profileColor}
+                className="w-10 h-10 sm:w-9 sm:h-9"
+                iconClassName="w-[46%] h-[46%]"
+              />
+              <span className="text-sm font-bold hidden sm:inline truncate">{user.displayName}</span>
+              <ChevronDown size={14} className={`text-gray-400 transition-transform shrink-0 ${isAppMenuOpen ? 'rotate-180' : ''}`} />
+            </div>
+          </div>
+        </header>
+        ) : null}
+
+        {/* App menu — comprehensive navigation drawer that lives next to the
+            profile button. Click the profile chip to toggle. */}
+        <AnimatePresence>
+          {isAppMenuOpen ? (
+            <>
+              <div className="fixed inset-0 z-[90] bg-black/50 backdrop-blur-sm" onClick={() => setIsAppMenuOpen(false)} aria-hidden />
+              <motion.div
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.16 }}
+                dir="rtl"
+                className="fixed z-[91] top-[calc(env(safe-area-inset-top,0px)+3.75rem)] inset-x-3 sm:inset-x-auto sm:right-6 sm:left-auto sm:w-80 mb-4 bg-[#181818] rounded-2xl shadow-2xl border border-white/10 overflow-hidden max-h-[80vh] overflow-y-auto custom-scrollbar"
+              >
+                {/* Identity card */}
+                <div className="mx-3 mt-3 mb-2 px-3 py-3 rounded-xl border border-white/10 bg-gradient-to-r from-teal-500/10 to-transparent flex items-center gap-3 text-right">
+                  <UserAvatar
+                    profilePic={user.profilePic}
+                    profileColor={user.profileColor}
+                    className="w-12 h-12"
+                    iconClassName="w-[44%] h-[44%]"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-black truncate">{user.displayName}</p>
+                  </div>
+                </div>
+
+                {/* Navigation */}
+                <div className="py-1">
+                  <p className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-[0.25em] font-black text-gray-500">کاوش</p>
+                  {([
+                    { icon: <Home size={16} />,       label: 'خانه',           onClick: () => { setView('home'); navigate('/'); } },
+                    { icon: <Search size={16} />,     label: 'جستجو',         onClick: () => { setView('search'); navigate('/search'); } },
+                    { icon: <Clapperboard size={16} />, label: 'نمایه‌ها',    onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
+                  ]).map((item) => (
+                <button 
+                      key={item.label}
+                      onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); item.onClick(); }}
+                      className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white"
+                    >
+                      <span className="text-gray-300">{item.icon}</span> {item.label}
+                    </button>
+                  ))}
+
+                  <p className="px-4 pt-4 pb-1 text-[10px] uppercase tracking-[0.25em] font-black text-gray-500">حساب</p>
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); setIsProfileModalOpen(true); }}
+                    className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white"
+                  >
+                    <UserIcon size={16} /> پروفایل
+                  </button>
+                  {canUseArtistStudio ? (
+                    <>
+                      <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); openArtistMusicUpload(); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-teal-300">
+                        <UploadCloud size={16} /> بارگذاری نوا
+                      </button>
+                      <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); openNamayehUpload(); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-violet-300">
+                        <Video size={16} /> بارگذاری نمایه
+                      </button>
+                    </>
+                  ) : null}
+                  <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); setView('stats'); navigate('/stats'); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white">
+                    <BarChart2 size={16} /> آمار و تحلیل
+                  </button>
+
+                  <p className="px-4 pt-4 pb-1 text-[10px] uppercase tracking-[0.25em] font-black text-gray-500">راهنما</p>
+                  {donateLink ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsAppMenuOpen(false);
+                        window.open(donateLink.url, '_blank', 'noopener,noreferrer');
+                      }}
+                      className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-amber-300"
+                    >
+                      <Coffee size={16} /> {donateLink.label}
+                    </button>
+                  ) : null}
+                  <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); setIsFeedbackOpen(true); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white">
+                    <MessageCircle size={16} /> ارسال بازخورد
+                  </button>
+                  <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); setIsSupportOpen(true); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white">
+                    <HelpCircle size={16} /> پشتیبانی و تماس
+                  </button>
+
+                  <p className="px-4 pt-4 pb-1 text-[10px] uppercase tracking-[0.25em] font-black text-gray-500">حساب کاربری</p>
+                  <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); handleLogout(); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-red-300">
+                    <LogOut size={16} /> خروج از حساب
+                  </button>
+                </div>
+              </motion.div>
+            </>
+          ) : null}
+        </AnimatePresence>
+
+        <div ref={mainScrollRef} className={`flex-1 min-h-0 relative ${immersiveNamayeh ? 'overflow-hidden flex flex-col' : 'overflow-y-auto overflow-x-hidden custom-scrollbar smooth-scroll-y'}`}>
+          {/* Lyrics panel — absolute overlay so main content stays rendered; AnimatePresence gives smooth exit */}
+          <AnimatePresence>
+            {LYRICS_UI_ENABLED && lyricsView ? (
+              <motion.div
+                key={`lyrics-${lyricsView.path}`}
+                className="absolute inset-0 z-20 flex flex-col bg-[#0f0f0f]"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2, ease: 'easeOut' }}
+              >
+                <LyricsMainPanel
+                  audioRef={audioRef}
+                  scrollRef={lyricsScrollRef}
+                  programmaticScrollRef={lyricsScrollProgrammaticRef}
+                  track={lyricsView}
+                  currentTrackPath={currentTrack?.path}
+                  lyricsKind={lyricsKind}
+                  lyricsSource={lyricsSource}
+                  lyricsText={lyricsText}
+                  lyricsSyncedLines={lyricsSyncedLines}
+                  lyricsLoading={lyricsLoading}
+                  isIndexing={isIndexingLyrics}
+                  lyricsAutoFollow={lyricsAutoFollow}
+                  setLyricsAutoFollow={setLyricsAutoFollow}
+                  user={user}
+                  onClose={() => setLyricsView(null)}
+                  onArtistClick={(artist) => {
+                    goToArtistIfKnown(artist);
+                    setLyricsView(null);
+                  }}
+                  onIndexLyrics={async () => {
+                    if (!user?.isAdmin) return;
+                    setIsIndexingLyrics(true);
+                    try {
+                      const res = await fetch('/api/admin/lyrics/generate-static', { method: 'POST' });
+                      if (!res.ok) throw new Error('Failed to index lyrics');
+                      toast.success('Lyrics indexing completed successfully');
+                    } catch (e: any) {
+                      toast.error(e.message || 'Indexing failed');
+                    } finally {
+                      setIsIndexingLyrics(false);
+                    }
+                  }}
+                  onEdit={() => {
+                    void openLyricsEditor(lyricsView);
+                    setLyricsView(null);
+                  }}
+                  onSeekLine={seekToLyricsLine}
+                />
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
+          <>
+          {/* Ambient background */}
+          {view === 'home' && ambientMotionActive && currentTrack ? (
+            <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden>
+              <span className="ambient-orb a" />
+              <span className="ambient-orb b" />
+              <span className="ambient-orb c" />
+            </div>
+          ) : null}
+          {view === 'home' && !browseReady ? (
+            <HomePageSkeleton />
+          ) : view === 'home' ? (
+            <div className="relative z-10 px-4 py-5 sm:p-6 md:p-8 space-y-7 sm:space-y-10 pb-36 md:pb-44">
+              {user && !isNotificationsOpen && view === 'home' && notifications.length > 0
+                ? (() => {
+                    let lr = 0;
+                    try {
+                      lr = parseInt(localStorage.getItem(`lastReadNotif_${user.username}`) || '0', 10);
+                    } catch {
+                      lr = 0;
+                    }
+                    const fresh = notifications.filter((n: any) => (n.timestamp || 0) > lr).slice(0, 3);
+                    if (fresh.length === 0) return null;
+                    return (
+                      <section className="rounded-3xl border border-teal-500/25 bg-gradient-to-br from-teal-950/35 via-[#0f1412] to-black/90 p-4 sm:p-6 shadow-2xl backdrop-blur-md ring-1 ring-white/[0.05] w-[min(90vw,480px)] md:w-[min(90vw,680px)] mx-auto max-h-[80vh] flex flex-col">
+                        <div className="flex items-start justify-between gap-3 mb-4 shrink-0">
+                          <div className="min-w-0">
+                            <p className="text-[10px] font-black text-teal-300/90" dir="rtl">برای شما</p>
+                            <h2 className="text-lg sm:text-2xl font-black text-white mt-1 tracking-tight">آخرین اخبار</h2>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUnreadNotifications(0);
+                              const now = Date.now();
+                              localStorage.setItem(`lastReadNotif_${user.username}`, String(now));
+                              updatePreference({ lastReadNotificationTime: now });
+                            }}
+                            className="shrink-0 text-[11px] font-black uppercase tracking-wider text-teal-300 hover:text-white px-3 py-2 rounded-xl bg-black/30 border border-teal-500/25"
+                          >
+                            بستن
+                          </button>
+                        </div>
+                        <div className="space-y-3 overflow-y-auto flex-1 pb-[env(safe-area-inset-bottom,16px)]">
+                          {fresh.map((n: any) => (
+                            <div key={n.id} className="rounded-2xl border border-white/[0.08] bg-black/40 px-4 py-3.5 shadow-inner">
+                              <p className="text-[15px] font-black text-white leading-snug">{n.title}</p>
+                              <p className="text-[13px] text-gray-300 mt-1.5 leading-relaxed">{n.message}</p>
+                              <p className="text-[11px] text-gray-500 mt-2 font-semibold tabular-nums">{formatNotificationRelativeTime(n.timestamp)}</p>
+                            </div>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            isNotificationsOpenRef.current = true;
+                            setNotifsPanelLoading(true);
+                            setIsNotificationsOpen(true);
+                            void loadNotifications().finally(() => setNotifsPanelLoading(false));
+                          }}
+                          className="mt-4 shrink-0 w-full py-3 rounded-2xl text-xs font-black uppercase tracking-[0.15em] bg-teal-500/15 hover:bg-teal-500/25 text-teal-200 border border-teal-500/30 transition-colors"
+                        >
+                          صندوق ورودی کامل
+                        </button>
+                      </section>
+                    );
+                  })()
+                : null}
+
+              {/* For You — horizontal promo slider (special suggestion + admin promo banners). */}
+              <ForYouPromoSlider
+                forYouLoading={forYouLoading}
+                forYou={forYou}
+                preferredGenres={preferredGenres}
+                showGenreEdit={forYou?.type === 'preferences'}
+                onOpenPlaylist={(pl) => openSuggestionPlaylist(pl as DailyPlaylist)}
+                onRetry={() => void loadForYouPlaylist()}
+                onEditGenres={() => setIsGenrePickerOpen(true)}
+                onNavigateInternal={handlePromoRedirect}
+              />
+
+              {/* Daily Suggestions — playlists rotate every day based on server seed. */}
+              {dailySuggestions.length > 0 ? (
+                <section>
+                  <header className="flex items-end justify-between gap-3 mb-3 sm:mb-5" dir="rtl">
+                    <div className="min-w-0 flex-1 text-right">
+                      <p className="home-suggestion-kicker text-[10px] sm:text-xs font-black text-teal-400 leading-relaxed">گلچینی از کتابخانه خیمه</p>
+                      <h2 className="text-lg sm:text-2xl font-black tracking-tight mt-0.5">انتخاب‌های روز</h2>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void openDailyAllModal()}
+                        className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-black uppercase tracking-wider text-teal-300 hover:text-white px-2.5 py-1 rounded-full border border-teal-500/30"
+                      >
+                        همه
+                      </button>
+                    </div>
+                  </header>
+
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                    {dailySuggestions.map((pl) => (
+                      <button
+                        key={pl.id}
+                        type="button"
+                        onClick={() => openSuggestionPlaylist(pl)}
+                        className="text-center sm:text-right bg-[#121212] hover:bg-[#181818] active:bg-[#1a1a1a] active:scale-[0.98] transition-all rounded-xl p-2.5 sm:p-3 shadow-lg group border border-white/5"
+                      >
+                        <div className="aspect-square bg-gradient-to-br from-teal-500/30 to-cyan-500/20 rounded-lg mb-2 sm:mb-3 overflow-hidden relative shadow-xl mx-auto sm:mx-0">
+                          <CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />
+                          <span className="absolute bottom-2 right-2 w-10 h-10 sm:w-11 sm:h-11 bg-teal-500 rounded-full flex items-center justify-center text-black opacity-0 sm:group-hover:opacity-100 sm:group-hover:translate-y-0 sm:translate-y-2 transition-all shadow-xl">
+                            <Play fill="black" size={18} className="ml-0.5" />
+                          </span>
+                        </div>
+                        <h3 className="font-bold text-[13px] sm:text-sm truncate leading-snug">{suggestionDisplayName(pl.kind, pl.name)}</h3>
+                        <p className="text-[11px] sm:text-xs text-gray-400 truncate mt-0.5 line-clamp-2">{suggestionDisplayDescription(pl.kind, pl.description, pl.genre ? [pl.genre] : undefined) || 'گلچین روزانه'} • {formatNoheCount(pl.trackCount ?? pl.tracks?.length ?? 0)}</p>
+                      </button>
+                  ))}
+                </div>
+              </section>
+              ) : null}
+
+              <NewReleasesHorizontalSection
+                tracks={latestUploadsPreview}
+                currentTrackPath={currentTrack?.path}
+                onPlay={(track, queue) => playTrack(track as Track, queue as Track[])}
+                onOpenAll={() => void openLatestUploadsPlaylist()}
+                className="mb-1"
+              />
+
+              {user ? (
+                <>
+                  {favorites.length > 0 ? (
+                    <HomeLikedSongsGrid
+                      tracks={favorites}
+                      currentTrackPath={currentTrack?.path}
+                      onPlay={(track, queue) => playTrack(track as Track, queue as Track[])}
+                      onOpenAll={() => {
+                        setView('favorites');
+                        navigate('/favorites');
+                      }}
+                    />
+                  ) : null}
+
+                  <HomeMyPlaylistsSection
+                    playlists={privateLibraryPlaylists}
+                    onOpenPlaylist={(pl) => {
+                      openSavedLibraryPlaylist(pl);
+                      navigate(`/playlist/${pl.owner || user?.username}/${pl.id || pl.name}`);
+                    }}
+                    onCreatePlaylist={createPlaylist}
+                  />
+                </>
+              ) : null}
+            </div>
+          ) : view === 'namayeh' ? (
+            <div className="flex-1 min-h-0 flex flex-col w-full bg-black">
+              <NamayehFeed
+                className="flex-1 min-h-0 w-full"
+                initialItemId={namayehStartItemId ?? undefined}
+                onBack={() => {
+                  setView('home');
+                  navigate('/');
+                }}
+                onStartLinkedTrack={(t, ctx) => {
+                  setNamayehStartItemId(null);
+                  openNamayehLinkedContext({
+                    itemId: ctx.itemId,
+                    scrollIndex: ctx.scrollIndex,
+                    track: t,
+                    artistUsername: ctx.artistUsername,
+                  });
+                }}
+                onOpenLinkedContext={(ctx) => { setNamayehStartItemId(null); openNamayehLinkedContext(ctx); }}
+                onOpenArtist={(u) => { setNamayehStartItemId(null); openArtistProfile(u); }}
+                onOpenArtistByName={(name) => { setNamayehStartItemId(null); goToArtistIfKnown(name, null); }}
+                canUpload={canUseArtistStudio}
+                viewerUsername={user?.username}
+                onUpload={() => setIsNamayehUploadOpen(true)}
+              />
+            </div>
+          ) : view === 'artist_profile' && artistProfileId ? (
+            <div className="flex-1 min-h-0 flex flex-col w-full">
+            <ArtistProfilePage
+              userId={artistProfileId}
+              viewerUsername={user?.username || null}
+              isOwnProfile={Boolean(user && (user.id === artistProfileId || user.username === artistProfileId))}
+              onBack={() => { setView('home'); navigate('/'); }}
+              onPlayTrack={(t) => void playTrack(t as Track)}
+              onOpenNamayeh={() => { setView('namayeh'); navigate('/namayeh'); }}
+              onStartNamayehLinkedTrack={(t, ctx) => {
+                openNamayehLinkedContext({
+                  itemId: ctx.itemId,
+                  scrollIndex: ctx.scrollIndex,
+                  track: t,
+                });
+              }}
+              onOpenNamayehLinkedContext={openNamayehLinkedContext}
+              onOpenArtist={(u) => openArtistProfile(u)}
+              onOpenArtistByName={(name) => goToArtistIfKnown(name, null)}
+            />
+            </div>
+          ) : view === 'trust' ? (
+            <div className="pb-32 px-4 sm:px-6 md:px-8 pt-6 sm:pt-8 max-w-3xl mx-auto animate-in fade-in duration-200">
+              <button
+                type="button"
+                onClick={() => {
+                  setView('home');
+                  navigate('/');
+                }}
+                className="mb-6 inline-flex items-center gap-2 text-sm font-bold text-gray-400 hover:text-white transition-colors"
+              >
+                <ArrowLeft size={18} />
+                برگشت
+              </button>
+              <TrustPageBody loading={trustLoading} err={trustErr} doc={trustDoc} />
+            </div>
+          ) : view === 'stats' ? (
+            <StatsView stats={userStats} loading={isStatsLoading} user={user} />
+          ) : view === 'genres_list' ? (
+            <div className="px-4 py-5 sm:p-8 pb-32 animate-in fade-in duration-200 md:duration-300">
+              <header className="mb-3 sm:mb-5">
+                  <div>
+                  <h1 className="text-2xl sm:text-4xl md:text-5xl font-black tracking-tight italic leading-none">کاوش</h1>
+                  <p className="text-gray-400 text-[10px] sm:text-xs font-bold mt-1 uppercase tracking-widest flex items-center gap-2">
+                    <span className="w-1.5 h-1.5 rounded-full bg-teal-500 md:animate-pulse"></span>
+                    {genres.length.toLocaleString('fa-IR')} سبک · {featuredArtists.length.toLocaleString('fa-IR')} هنرمند
+                    </p>
+                  </div>
+              </header>
+
+              {/* Sticky chip filter */}
+              <div className="sticky top-0 z-10 -mx-4 sm:mx-0 px-4 sm:px-0 py-2 bg-[#121212] mb-4 sm:mb-6">
+                <div className="flex gap-2 overflow-x-auto no-scrollbar">
+                  {[
+                    { id: 'all', label: 'همه', icon: <Activity size={13} /> },
+                    { id: 'playlists', label: 'پلی‌لیست‌ها', icon: <ListMusic size={13} /> },
+                    { id: 'genres', label: 'سبک‌ها', icon: <Music size={13} /> },
+                    { id: 'artists', label: 'هنرمندان', icon: <Users size={13} /> },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    onClick={() => {
+                      setActiveExploreSection(tab.id as any);
+                      if (tab.id === 'all') void loadDiscoveryData();
+                      if (tab.id === 'all' || tab.id === 'playlists') void loadExploreCuratedAll();
+                      if (tab.id === 'artists') void loadAllCatalogArtists('');
+                    }}
+                      className={`shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-[11px] font-black uppercase tracking-wider transition-colors border ${activeExploreSection === tab.id ? 'bg-teal-500 text-black border-teal-400' : 'text-gray-300 bg-white/5 border-white/10 hover:bg-white/10'}`}
+                  >
+                    {tab.icon}
+                    {tab.label}
+                  </button>
+                ))}
+                </div>
+              </div>
+
+              <div className="space-y-7 sm:space-y-10 max-md:[content-visibility:auto]">
+                {activeExploreSection === 'all' && (
+                  <>
+                    <NewReleasesHorizontalSection
+                      tracks={latestUploadsPreview}
+                      currentTrackPath={currentTrack?.path}
+                      onPlay={(track, queue) => playTrack(track as Track, queue as Track[])}
+                      onOpenAll={() => void openLatestUploadsPlaylist()}
+                      layout="grid"
+                    />
+
+                    {featuredArtists.length > 0 ? (
+                      <section className="animate-in fade-in duration-300">
+                        <div className="flex items-baseline justify-between gap-2 mb-3 sm:mb-4">
+                          <h2 className="text-lg sm:text-2xl font-black tracking-tight">هنرمندان پرطرفدار</h2>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-[10px] font-mono text-white/40 uppercase tracking-widest hidden sm:inline">
+                              {Math.min(featuredArtists.length, 12).toLocaleString('fa-IR')} مورد
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveExploreSection('artists');
+                                void loadAllCatalogArtists('');
+                              }}
+                              className="text-[11px] font-black px-3 py-1.5 rounded-full bg-white/10 text-teal-300 border border-white/15 hover:bg-white/15"
+                            >
+                              همه
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex gap-3 sm:gap-4 overflow-x-auto no-scrollbar bleed-x-mobile sm:overflow-visible sm:grid sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+                          {featuredArtists.slice(0, 12).map((artist) => (
+                            <button
+                              key={`${artist.username || ''}-${artist.name}`}
+                              type="button"
+                              onClick={() => {
+                                returnViewRef.current = 'genres_list';
+                                const u = (artist.username || '').trim();
+                                if (u) {
+                                  openArtistProfile(u);
+                                  return;
+                                }
+                                goToArtistIfKnown(artist.name, artist.username || undefined);
+                              }}
+                              className="shrink-0 w-[28vw] max-w-[140px] sm:w-auto sm:max-w-none min-w-0 bg-[#181818]/60 p-3 sm:p-4 rounded-2xl hover:bg-[#282828] transition active:scale-95 border border-white/5 text-center"
+                            >
+                              <div className="w-full aspect-square bg-[#333] rounded-full overflow-hidden mb-2 sm:mb-3 relative border border-white/5 mx-auto max-w-[140px]">
+                                <UserAvatar profilePic={artist.image} className="w-full h-full" iconClassName="w-[38%] h-[38%]" />
+                              </div>
+                              <p className="font-black text-xs sm:text-sm leading-snug flex items-center justify-center gap-1 min-w-0 w-full">
+                                <span className="truncate min-w-0">{artist.displayName || artist.name}</span>
+                                {artist.verified ? <VerifiedBadge size={12} className="shrink-0" /> : null}
+                              </p>
+                              <p className="text-[10px] text-teal-400 tabular-nums font-bold mt-0.5">
+                                {formatNoheCountMicro(artist.count)}{' '}
+                                <span className="text-[8px] text-teal-400/70 font-normal">نوحه / نوا</span>
+                              </p>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    ) : null}
+                  </>
+                )}
+
+                {activeExploreSection === 'playlists' ? (
+                  <section>
+                    <h2 className="text-lg sm:text-2xl font-black tracking-tight mb-3 sm:mb-4">تمام پلی‌لیست‌ها</h2>
+
+                    <div className="w-full flex justify-center items-center mb-4">
+                      <label className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-xl px-3 py-2 w-full max-w-md">
+                        <Search size={16} className="text-gray-500 shrink-0" />
+                        <input
+                          type="search"
+                          value={explorePlaylistQuery}
+                          onChange={(e) => setExplorePlaylistQuery(e.target.value)}
+                          placeholder="جستجوی نام پلی‌لیست…"
+                          className="flex-1 bg-transparent text-sm text-white placeholder:text-gray-500 outline-none"
+                        />
+                      </label>
+                    </div>
+                    {exploreCuratedAllLoading && exploreCuratedAll.length === 0 ? (
+                      <div className="py-16 flex justify-center">
+                        <Loader2 size={28} className="animate-spin text-teal-400" />
+                      </div>
+                    ) : filteredExploreCurated.length > 0 ? (
+                      <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                        {filteredExploreCurated.map((pl) => (
+                          <button
+                            key={pl.id}
+                            type="button"
+                            onClick={() => openSuggestionPlaylist(pl)}
+                            className="text-right active:scale-[0.98] transition-transform"
+                          >
+                            <div className="relative w-full aspect-square bg-gradient-to-br from-teal-500/30 to-cyan-500/20 rounded-xl overflow-hidden mb-1.5 sm:mb-2 border border-white/5">
+                              <CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />
+                            </div>
+                            <p className="font-black truncate text-[10px] sm:text-xs">{suggestionDisplayName(pl.kind, pl.name)}</p>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="py-10 text-center bg-white/5 rounded-2xl border border-dashed border-white/10 text-gray-500 text-sm">
+                        پلی‌لیستی یافت نشد
+                      </div>
+                    )}
+                  </section>
+                ) : null}
+
+                {(activeExploreSection === 'all' || activeExploreSection === 'genres') && (
+                  <section>
+                    <div className="flex items-baseline justify-between mb-3 sm:mb-4">
+                      <h2 className="text-lg sm:text-2xl font-black tracking-tight">سبک‌ها</h2>
+                      <span className="text-[10px] font-mono text-white/40 uppercase tracking-widest">{genres.length.toLocaleString('fa-IR')} سبک</span>
+                      </div>
+                    {genres.length > 0 ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                        {genres.map((genre) => (
+                          <button
+                          key={genre.name}
+                            type="button"
+                              onClick={() => {
+                                returnViewRef.current = 'genres_list';
+                                navigate(`/genre/${encodeURIComponent(genre.name)}`);
+                              }}
+                            className="aspect-[16/9] sm:aspect-[16/10] bg-gradient-to-br from-teal-900/45 via-[#0f1419] to-cyan-950/50 rounded-2xl p-3 sm:p-5 flex flex-col justify-between text-right shadow-xl border border-teal-500/15 relative overflow-hidden active:scale-[0.98] transition-transform group hover:border-teal-400/30"
+                          >
+                            <Layers size={56} className="absolute -left-3 -bottom-3 text-teal-500/10 group-hover:text-teal-400/15 group-hover:-rotate-6 transition-transform duration-500" />
+                            <span className="text-base sm:text-xl font-black truncate relative z-10 text-white">{genre.name}</span>
+                            <span className="text-[9px] sm:text-[10px] font-bold text-teal-300/90 tracking-wide bg-black/35 w-fit px-2 py-0.5 rounded-md border border-teal-500/20">
+                              {genre.count.toLocaleString('fa-IR')}{' '}
+                              <span className="text-[8px] text-teal-400/70 font-normal">نوحه / نوا</span>
+                            </span>
+                          </button>
+                        ))}
+                        </div>
+                    ) : (
+                      <div className="py-10 text-center bg-white/5 rounded-2xl border border-dashed border-white/10 text-gray-500 text-sm">سبکی یافت نشد.</div>
+                    )}
+                  </section>
+                )}
+
+                {activeExploreSection === 'artists' && (
+                  <section>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 mb-3 sm:mb-4">
+                      <h2 className="text-lg sm:text-2xl font-black tracking-tight">همه هنرمندان</h2>
+                      <span className="text-[10px] font-mono text-white/40 uppercase tracking-widest">
+                        {allArtistsTotal > 0
+                          ? `${allCatalogArtists.length.toLocaleString('fa-IR')} از ${allArtistsTotal.toLocaleString('fa-IR')}`
+                          : allCatalogArtists.length.toLocaleString('fa-IR')}{' '}
+                        مورد
+                      </span>
+                    </div>
+                    <label className="flex items-center gap-2 bg-white/5 border border-white/10 rounded-xl px-3 py-2 w-full max-w-md mb-4">
+                      <Search size={16} className="text-gray-500 shrink-0" />
+                      <input
+                        type="search"
+                        value={allArtistsQ}
+                        onChange={(e) => setAllArtistsQ(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void loadAllCatalogArtists(e.currentTarget.value);
+                        }}
+                        placeholder="جستجوی نام هنرمند…"
+                        className="flex-1 bg-transparent text-sm text-white placeholder:text-gray-500 outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void loadAllCatalogArtists(allArtistsQ)}
+                        className="text-[11px] font-black text-teal-300 px-2 py-1 rounded-lg hover:bg-white/10"
+                      >
+                        جستجو
+                      </button>
+                    </label>
+                    {allArtistsLoading && allCatalogArtists.length === 0 ? (
+                      <div className="py-16 flex justify-center">
+                        <Loader2 size={28} className="animate-spin text-teal-400" />
+                      </div>
+                    ) : allCatalogArtists.length > 0 ? (
+                      <>
+                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3 sm:gap-4">
+                        {allCatalogArtists.map((artist) => (
+                          <button
+                            key={`${artist.username || ''}-${artist.name}`}
+                            type="button"
+                            onClick={() => {
+                              const u = (artist.username || '').trim();
+                              if (u) {
+                                openArtistProfile(u);
+                                return;
+                              }
+                              goToArtistIfKnown(artist.name, artist.username || undefined);
+                            }}
+                            className="min-w-0 bg-[#181818]/60 p-3 sm:p-4 rounded-2xl hover:bg-[#282828] transition active:scale-95 border border-white/5 text-center"
+                          >
+                            <div className="w-full aspect-square bg-[#333] rounded-full overflow-hidden mb-2 sm:mb-3 relative border border-white/5 mx-auto max-w-[140px]">
+                              {artist.image ? (
+                                <img
+                                  src={artist.image}
+                                  alt={artist.displayName || artist.name}
+                                  loading="lazy"
+                                  className="w-full h-full object-cover"
+                                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                />
+                              ) : (
+                                <UserAvatar profilePic={null} className="w-full h-full" iconClassName="w-[38%] h-[38%]" />
+                              )}
+                            </div>
+                            <p className="font-black text-xs sm:text-sm leading-snug truncate w-full min-w-0 flex items-center justify-center gap-1">
+                              <span className="truncate min-w-0">{artist.displayName || artist.name}</span>
+                              {artist.verified ? <VerifiedBadge size={11} className="shrink-0" /> : null}
+                            </p>
+                            <p className="text-[10px] text-teal-400 tabular-nums font-bold mt-0.5">
+                              {formatNoheCountMicro(artist.count)}{' '}
+                              <span className="text-[8px] text-teal-400/70 font-normal">نوحه / نوا</span>
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                      {allArtistsHasMore ? (
+                        <div className="pt-6 flex justify-center">
+                          <button
+                            type="button"
+                            disabled={allArtistsLoading}
+                            onClick={() => void loadAllCatalogArtists(undefined, { append: true })}
+                            className="px-5 py-2.5 rounded-xl bg-white/10 text-white text-sm font-bold hover:bg-white/15 disabled:opacity-50 inline-flex items-center gap-2"
+                          >
+                            {allArtistsLoading ? <Loader2 size={16} className="animate-spin" /> : null}
+                            بارگذاری بیشتر
+                          </button>
+                        </div>
+                      ) : null}
+                      </>
+                    ) : (
+                      <div className="py-10 text-center bg-white/5 rounded-2xl border border-dashed border-white/10 text-gray-500 text-sm">
+                        هنرمندی یافت نشد.
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {/* Library segments — hidden from users (admin-only paths). */}
+              </div>
+            </div>
+          ) : (view === 'artist' || view === 'category' || view === 'genre') && (selectedArtist || selectedCategory || selectedGenre) ? (
+            <div className="flex-1 animate-in fade-in duration-300 pb-32" dir="rtl">
+              <div className="relative px-4 sm:px-8 pt-6 sm:pt-8 pb-8 sm:pb-12 overflow-hidden">
+                <div aria-hidden className="absolute inset-0 bg-gradient-to-b from-teal-900/45 via-[#0c1412]/50 to-transparent pointer-events-none" />
+                <div aria-hidden className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/75 to-transparent pointer-events-none" />
+                <div className="relative">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6 sm:mb-8" dir="ltr">
+                  <div className="flex items-center gap-3 sm:gap-4 w-full min-w-0">
+                    <button 
+                      type="button"
+                      onClick={() => {
+                        if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(KHIME_SESSION_REOPEN_MOBILE_PLAYER) === '1') {
+                          try {
+                            sessionStorage.removeItem(KHIME_SESSION_REOPEN_MOBILE_PLAYER);
+                          } catch { /* ignore */ }
+                          navigate('/');
+                          setView('home');
+                          if (typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches) {
+                            setIsPlayerExpanded(true);
+                          }
+                          return;
+                        }
+                        goBackFromDrillDown();
+                      }} 
+                      className="w-11 h-11 sm:w-12 sm:h-12 shrink-0 flex items-center justify-center bg-black/40 hover:bg-black/60 rounded-full transition-all active:scale-90 border border-white/5"
+                      aria-label="برگشت"
+                    >
+                      <ArrowLeft size={22} />
+                    </button>
+                    <div className="flex-1 min-w-0 text-right" dir="rtl">
+                      <p className="text-[10px] sm:text-xs font-bold text-teal-300/90 tracking-wide mb-1">
+                        {view === 'artist' ? 'هنرمند' : view === 'genre' ? 'سبک' : 'دسته'}
+                      </p>
+                      <h2 className="text-2xl sm:text-4xl md:text-5xl font-black tracking-tight truncate leading-tight">
+                        {view === 'artist' ? selectedArtist : view === 'genre' ? selectedGenre : selectedCategory}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-white/50 mt-1 tabular-nums">
+                        {formatNoheCountMicro(tracks.length)}{' '}
+                        <span className="text-[10px] text-white/40 font-normal">نوحه / نوا</span>
+                      </p>
+                    </div>
+                  </div>
+                  
+                  <button 
+                    type="button"
+                    onClick={() => {
+                        const key = `${view}:${view === 'artist' ? selectedArtist : view === 'genre' ? selectedGenre : selectedCategory}`;
+                        browserCache.delete(key);
+                        if (view === 'artist' && selectedArtist) browseArtist(selectedArtist, { reloadSameView: true });
+                        else if (view === 'genre') browseGenre(selectedGenre!);
+                        else if (view === 'category') browseCategory(selectedCategory!);
+                        toast.success('لیست به‌روز شد');
+                    }}
+                    className="self-end sm:self-center p-3 bg-white/5 hover:bg-white/10 rounded-xl transition-all group border border-white/5 active:scale-90"
+                    aria-label="به‌روزرسانی لیست"
+                  >
+                    <Repeat size={20} className="text-gray-400 group-hover:text-teal-500 transition-transform group-hover:rotate-180" />
+                  </button>
+                </div>
+
+                {isBrowsingLoading ? (
+                  <div className="flex flex-col items-center justify-center py-16 sm:py-20 gap-4">
+                    <Loader2 className="animate-spin text-teal-500" size={40} />
+                    <p className="text-xs font-bold text-white/40">در حال بارگذاری…</p>
+                  </div>
+                ) : (
+                  <div className="mt-2 sm:mt-4 px-0 sm:px-0">
+                    <TrackTable 
+                      tracks={tracks} 
+                      onPlay={(t) => {
+                        const index = tracks.findIndex(tr => tr.path === t.path);
+                        playTrack(t, tracks.slice(index + 1));
+                      }}
+                      currentTrack={currentTrack}
+                      isPlaying={isPlaying}
+                      isBuffering={isBuffering}
+                  pendingPlayPath={pendingPlayPath}
+                      favorites={favorites}
+                      userPlaylists={userPlaylists}
+                      view={view}
+                      currentPlaylist={null}
+                      user={user}
+                      addToQueue={addToQueue}
+                      addToQueueEnd={addToQueueEnd}
+                      toggleFavorite={toggleFavorite}
+                      addToPlaylist={addToPlaylist}
+                      removeFromPlaylist={removeFromPlaylist}
+                      shareTrack={shareTrack}
+                      goToArtistIfKnown={goToArtistIfKnown}
+                    />
+                  </div>
+                )}
+                </div>
+              </div>
+            </div>
+          ) : view === 'search' ? (
+            <div className="px-4 py-4 sm:p-8 pb-32">
+              {/* Mobile inline search bar */}
+              <div className="md:hidden mb-4 flex flex-col gap-1.5">
+                <div className="relative">
+                  <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" size={18} />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    inputMode="search"
+                    enterKeyHint="search"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={searchQuery}
+                    onChange={(e) => handleSearch(e.target.value)}
+                    onKeyDown={onSearchKeyDown}
+                    placeholder="جستجوی نوا، آلبوم، هنرمند، کاربر..."
+                    className="w-full bg-[#242424] rounded-full py-3 pl-11 pr-10 text-sm focus:ring-2 focus:ring-teal-400 outline-none"
+                    autoFocus
+                    aria-busy={searchWorking}
+                  />
+                  {searchQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => { handleSearch(''); searchInputRef.current?.focus(); }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-gray-400 hover:text-white hover:bg-white/10"
+                      aria-label="پاک کردن جستجو"
+                    >
+                      <X size={16} />
+                    </button>
+                  ) : null}
+                </div>
+                {searchWorking ? (
+                  <div className="flex items-center gap-2 text-teal-400 text-xs font-bold">
+                    <Loader2 size={14} className="animate-spin shrink-0" />
+                    <span>در حال جستجو…</span>
+                  </div>
+                ) : null}
+              </div>
+
+              {(() => {
+                const matchedArtists = searchResults.artists || [];
+                const matchedProfiles = searchResults.users || [];
+                const searchPlaylists = searchResults.playlists || [];
+                const tracks = searchResults.tracks || [];
+                const hasTracks = tracks.length > 0;
+                const hasArtists = matchedArtists.length > 0;
+                const hasProfiles = matchedProfiles.length > 0;
+                const hasPlaylists = searchPlaylists.length > 0;
+                const hasMeiliHits = searchMeiliHits.some((h) => h.snippet);
+                const hasAnyResults = hasTracks || hasArtists || hasProfiles || hasPlaylists || hasMeiliHits;
+                const openSearchPlaylist = (pl: Playlist) => {
+                  if (pl.id === 'latest-new-uploads' || pl.path === 'latest-new-uploads') {
+                    void openLatestUploadsPlaylist();
+                    return;
+                  }
+                  const path = pl.path || (pl.name ? `Playlists/${pl.name}` : '');
+                  openSavedLibraryPlaylist({
+                    ...pl,
+                    path,
+                    owner: pl.owner || 'public',
+                    id: pl.id || pl.name,
+                    catalogRef: pl.catalogRef || `khime-public:${path}`,
+                    cover: pl.cover || (pl.name ? `/api/playlist/cover/public/${encodeURIComponent(pl.name)}` : null),
+                  });
+                };
+                return !searchQuery.trim() ? (
+                <div className="space-y-7" dir="rtl">
+                  {searchRecent.length > 0 && (
+                    <section>
+                      <div className="flex items-center justify-between mb-3">
+                        <h3 className="text-[11px] font-black text-gray-400">جستجوهای اخیر</h3>
+                        <button type="button" onClick={clearSearchRecent} className="text-[10px] font-bold text-gray-400 hover:text-white">پاک کردن</button>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {searchRecent.map((s) => (
+                          <button
+                            key={s}
+                            type="button"
+                            onClick={() => commitSearchQuery(s)}
+                            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-sm text-white border border-white/10"
+                          >
+                            <Search size={12} className="text-gray-400" /> {s}
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  <section>
+                    <h3 className="text-[11px] uppercase tracking-[0.2em] font-black text-gray-400 mb-3">گشت و گذار</h3>
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                      {([
+                        { label: 'سبک‌ها', icon: <Music size={20} />, color: 'from-purple-600 to-indigo-700', onClick: () => { setActiveExploreSection('genres'); setView('genres_list'); } },
+                        { label: 'هنرمندان', icon: <Users size={20} />, color: 'from-blue-600 to-cyan-700', onClick: () => { setActiveExploreSection('artists'); setView('genres_list'); void loadAllCatalogArtists(''); } },
+                        { label: 'نمایه‌ها', icon: <Clapperboard size={20} />, color: 'from-violet-600 to-teal-700', onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
+                        { label: 'پسندیده‌ها', icon: <Heart size={20} />, color: 'from-red-600 to-orange-700', onClick: () => { setView('favorites'); navigate('/favorites'); } },
+                      ] as const).map((card) => (
+                        <button
+                          key={card.label}
+                          type="button"
+                          onClick={card.onClick}
+                          className={`aspect-[16/9] sm:aspect-[16/10] rounded-2xl bg-gradient-to-br ${card.color} p-3 sm:p-4 flex items-end justify-between font-black text-white text-sm sm:text-base shadow-xl active:scale-[0.98] transition-transform`}
+                        >
+                          <span className="uppercase tracking-wide">{card.label}</span>
+                          <span className="opacity-80">{card.icon}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
+                  <SearchRecentPlaysSection
+                    tracks={searchPlayedTracks}
+                    currentTrackPath={currentTrack?.path}
+                    onPlay={(t, queue) => playTrack(t, queue)}
+                  />
+                </div>
+              ) : searchWorking ? (
+                <div className="flex flex-col items-center justify-center py-20 sm:py-28 gap-4 text-center px-6" dir="rtl" role="status" aria-live="polite">
+                  <Loader2 size={40} className="animate-spin text-teal-400" />
+                  <p className="text-sm font-bold text-gray-200">در حال جستجو در کتابخانه…</p>
+                  <div className="search-progress-track w-full max-w-md">
+                    <div className="search-progress-fill" />
+                  </div>
+                </div>
+              ) : hasAnyResults ? (
+                <div className="space-y-6 sm:space-y-8" dir="rtl">
+                  <style>{`mark { background: transparent; color: #00d4aa; font-weight: 600; }`}</style>
+
+                  {/* SECTION 1 — Exact title match */}
+                  {(() => {
+                    const q = searchQuery.trim().toLowerCase();
+                    const featured = tracks.find(
+                      (t) => (t.title || t.name || '').toLowerCase() === q,
+                    );
+                    if (!featured) return null;
+                    return (
+                      <button
+                        type="button"
+                        dir="rtl"
+                        onClick={() => playTrack(featured, tracks.filter((t) => t.path !== featured.path))}
+                        className="w-full flex items-center gap-4 p-4 rounded-2xl bg-gradient-to-l from-teal-900/30 to-white/[0.03] border border-teal-500/20 text-right active:scale-[0.99] transition-all"
+                      >
+                        <div className="w-16 h-16 rounded-2xl bg-[#282828] overflow-hidden shrink-0 shadow-lg">
+                          <img
+                            src={`/api/cover?file=${encodeURIComponent(featured.path)}`}
+                            alt=""
+                            className="w-full h-full object-cover"
+                            onError={(e) => { e.currentTarget.src = '/khime.png'; }}
+                          />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-base font-black text-white truncate">{featured.title || featured.name}</p>
+                          <p className="text-sm text-gray-400 truncate mt-0.5">{featured.artist}</p>
+                        </div>
+                      </button>
+                    );
+                  })()}
+
+                  {/* SECTION 2 — Artists (max 3, verified first) */}
+                  {hasArtists && (() => {
+                    const sorted = [...matchedArtists]
+                      .sort((a, b) => (b.verified ? 1 : 0) - (a.verified ? 1 : 0))
+                      .slice(0, 3);
+                    return (
+                      <section>
+                        <h3 className="text-xs sm:text-sm font-black text-gray-400 mb-3">هنرمندان</h3>
+                        <div className="flex flex-col gap-2">
+                          {sorted.map((u) => (
+                            <button
+                              key={u.username}
+                              type="button"
+                              dir="rtl"
+                              onClick={() =>
+                                u.verified
+                                  ? openArtistProfile(u.username)
+                                  : goToArtistIfKnown(u.displayName || u.username)
+                              }
+                              className="flex items-center gap-3 p-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.07] border border-white/[0.06] text-right active:scale-[0.99] transition-all"
+                            >
+                              <div className="w-11 h-11 rounded-full bg-[#282828] overflow-hidden shrink-0">
+                                <UserAvatar profilePic={u.profilePic} profileColor={u.profileColor} className="w-full h-full" />
+                              </div>
+                              <div className="flex-1 min-w-0">
+                                <p className="text-sm font-bold text-white truncate flex items-center gap-1.5">
+                                  {u.displayName || u.username}
+                                  {u.verified && <span className="text-[10px] font-black text-teal-300 bg-teal-500/15 px-1.5 py-0.5 rounded-md shrink-0">تأییدشده</span>}
+                                </p>
+                                <p className="text-[11px] text-gray-500 mt-0.5">
+                                  {(u as typeof u & { trackCount?: number }).trackCount != null && (u as typeof u & { trackCount?: number }).trackCount! > 0
+                                    ? `${(u as typeof u & { trackCount?: number }).trackCount!.toLocaleString('fa-IR')} نوا`
+                                    : u.verified ? 'مشاهده پروفایل' : 'جستجو در نواها'}
+                                </p>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })()}
+
+                  {/* SECTION 3 — Lyrics matches */}
+                  {hasMeiliHits && (() => {
+                    const lyricsHits = searchMeiliHits.filter((h) => h.snippet);
+                    const visible = lyricsHits.slice(0, lyricsLimit);
+                    const remaining = Math.min(lyricsHits.length - lyricsLimit, 3);
+                    return (
+                      <section>
+                        <h3 className="text-xs sm:text-sm font-black text-gray-400 mb-3">در متن نواها</h3>
+                        <div className="space-y-2">
+                          {visible.map((hit) => {
+                            const trackObj = tracks.find((t) => t.path === hit.path) || {
+                              name: hit.title || hit.path, path: hit.path, size: 0, modified: 0,
+                              artist: hit.artist, title: hit.title, hasCover: !!hit.coverUrl,
+                            };
+                            return (
+                              <button
+                                key={hit.path}
+                                type="button"
+                                dir="rtl"
+                                onClick={() => playTrack(trackObj as Track, [])}
+                                className="w-full flex items-center gap-3 p-3 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.06] text-right active:scale-[0.99] transition-all"
+                              >
+                                <div className="w-10 h-10 rounded-xl bg-[#282828] overflow-hidden shrink-0">
+                                  <img
+                                    src={`/api/cover?file=${encodeURIComponent(hit.path)}`}
+                                    alt=""
+                                    className="w-full h-full object-cover"
+                                    onError={(e) => { e.currentTarget.src = '/khime.png'; }}
+                                  />
+                                </div>
+                                <div className="flex-1 min-w-0 text-right">
+                                  <p className="text-sm font-bold text-white truncate">{hit.title || hit.path}</p>
+                                  <p className="text-[11px] text-gray-400 truncate">{hit.artist}</p>
+                                  <p
+                                    className="text-[11px] text-gray-500 mt-0.5 line-clamp-2 leading-relaxed"
+                                    dangerouslySetInnerHTML={{ __html: hit.snippet }}
+                                  />
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {remaining > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setLyricsLimit((prev) => Math.min(prev + 3, 12))}
+                            className="mt-3 w-full py-2.5 rounded-xl text-xs font-bold text-teal-300 bg-teal-500/10 hover:bg-teal-500/15 border border-teal-500/20 transition-colors"
+                          >
+                            نمایش بیشتر ({remaining.toLocaleString('fa-IR')} نتیجه دیگر)
+                          </button>
+                        )}
+                      </section>
+                    );
+                  })()}
+
+                  {/* SECTION 4 — Track title matches (max 5) */}
+                  {hasTracks && (() => {
+                    const q = searchQuery.trim().toLowerCase();
+                    const featuredPath = tracks.find(
+                      (t) => (t.title || t.name || '').toLowerCase() === q,
+                    )?.path;
+                    const lyricsPathSet = new Set(searchMeiliHits.map((h) => h.path));
+                    const titleTracks = tracks
+                      .filter((t) => t.path !== featuredPath && !lyricsPathSet.has(t.path))
+                      .slice(0, 5);
+                    if (!titleTracks.length) return null;
+                    return (
+                      <section>
+                        <h3 className="text-xs sm:text-sm font-black text-gray-400 mb-3">نواها</h3>
+                        <TrackTable
+                          tracks={titleTracks}
+                          onPlay={(t) => {
+                            const idx = titleTracks.findIndex((tr) => tr.path === t.path);
+                            playTrack(t, titleTracks.slice(idx + 1));
+                          }}
+                          currentTrack={currentTrack}
+                          isPlaying={isPlaying}
+                          isBuffering={isBuffering}
+                          pendingPlayPath={pendingPlayPath}
+                          favorites={favorites}
+                          userPlaylists={userPlaylists}
+                          view={view}
+                          currentPlaylist={currentPlaylist}
+                          user={user}
+                          addToQueue={addToQueue}
+                          addToQueueEnd={addToQueueEnd}
+                          toggleFavorite={toggleFavorite}
+                          addToPlaylist={addToPlaylist}
+                          removeFromPlaylist={removeFromPlaylist}
+                          shareTrack={shareTrack}
+                          goToArtistIfKnown={goToArtistIfKnown}
+                        />
+                      </section>
+                    );
+                  })()}
+
+                  {/* Playlists */}
+                  {hasPlaylists && (
+                    <section>
+                      <h3 className="text-xs sm:text-sm font-black text-gray-400 mb-3">لیست‌پخش</h3>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+                        {searchPlaylists.map((pl) => (
+                          <button
+                            key={pl.id || pl.path || pl.name}
+                            type="button"
+                            onClick={() => openSearchPlaylist(pl)}
+                            className="bg-[#181818]/60 p-3 rounded-2xl hover:bg-[#282828] transition active:scale-95 border border-white/5 text-right"
+                          >
+                            <div className="w-full aspect-square bg-[#222] rounded-xl overflow-hidden mb-2">
+                              <PlaylistCoverThumb playlist={pl} className="w-full h-full" />
+                            </div>
+                            <p className="font-black truncate text-xs sm:text-sm">{pl.name}</p>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center h-64 text-gray-500 text-center px-6" dir="rtl">
+                  <Search size={56} className="mb-3 opacity-20" />
+                  <p className="text-base sm:text-xl font-bold">نتیجه‌ای برای «{searchQuery}» پیدا نشد</p>
+                  <p className="text-xs sm:text-sm text-gray-400 mt-1">کلمهٔ دیگری امتحان کنید.</p>
+                </div>
+              );
+              })()}
+            </div>
+          ) : view === 'user' && selectedUser ? (
+            <PublicUserProfilePage
+              username={selectedUser.username}
+              initialUser={selectedUser}
+              onBack={closePublicUserProfile}
+              setCurrentPlaylist={setCurrentPlaylist}
+              setView={setView}
+            />
+          ) : view === 'favorites' ? (
+            <div className="flex-1">
+              {/* Hero — square cover, stacked on mobile */}
+              <div className="px-4 sm:px-6 md:px-8 pt-4 sm:pt-6 md:pt-8 pb-6 sm:pb-8 md:pb-10 bg-gradient-to-b from-purple-900/50 to-transparent">
+                <div className="flex flex-row items-end gap-4 sm:gap-6 w-full" dir="rtl">
+                  <div className="aspect-square w-40 sm:w-48 md:w-52 bg-gradient-to-br from-purple-700 to-blue-500 rounded-lg md:rounded-md shadow-2xl flex items-center justify-center shrink-0">
+                    <Heart size={64} fill="white" className="text-white sm:size-20" />
+                  </div>
+                  <div className="flex-1 min-w-0 text-right pb-1">
+                    <p className="text-[10px] sm:text-xs font-bold uppercase tracking-widest mb-1 sm:mb-2 text-gray-300">لیست‌پخش</p>
+                    <h1 className="text-3xl sm:text-5xl md:text-7xl font-black mb-2 sm:mb-4 md:mb-6 tracking-tighter break-words leading-none">نواهای پسندیده</h1>
+                    <div className="flex items-center justify-start gap-2 text-xs sm:text-sm font-bold flex-wrap">
+                      <span className="text-white">{user.displayName}</span>
+                      <span className="text-gray-400">
+                        • {formatNoheCountMicro(favorites.length)}{' '}
+                        <span className="text-[10px] text-gray-500 font-normal">نوحه / نوا</span>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="px-2 sm:px-6 md:px-8 pt-2 sm:pt-0 pb-32">
+                {/* Mobile controls */}
+                <div className="md:hidden flex items-center gap-3 px-2 mb-3">
+                  <button
+                    onClick={togglePlay}
+                    className="w-12 h-12 bg-[#14b8a6] rounded-full flex items-center justify-center text-black active:scale-95 transition-transform shadow-xl"
+                  >
+                    {isPlaying ? <Pause fill="black" size={22} /> : <Play fill="black" size={22} className="ml-0.5" />}
+                  </button>
+                  <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">
+                    {formatNoheCountMicro(favorites.length)}{' '}
+                    <span className="text-[10px] text-gray-500 font-normal normal-case">نوحه / نوا</span>
+                  </p>
+                </div>
+                <TrackTable 
+                  tracks={favorites} 
+                  onPlay={(t) => {
+                    const index = favorites.findIndex(tr => tr.path === t.path);
+                    playTrack(t, favorites.slice(index + 1));
+                  }}
+                  currentTrack={currentTrack}
+                  isPlaying={isPlaying}
+                  isBuffering={isBuffering}
+                  pendingPlayPath={pendingPlayPath}
+                  favorites={favorites}
+                  userPlaylists={userPlaylists}
+                  view={view}
+                  currentPlaylist={currentPlaylist}
+                  user={user}
+                  addToQueue={addToQueue}
+                  addToQueueEnd={addToQueueEnd}
+                  toggleFavorite={toggleFavorite}
+                  addToPlaylist={addToPlaylist}
+                  removeFromPlaylist={removeFromPlaylist}
+                  shareTrack={shareTrack}
+                  goToArtistIfKnown={goToArtistIfKnown}
+                />
+              </div>
+            </div>
+          ) : (
+            <PullToDismiss
+              onDismiss={() => {
+                goBackFromPlaylist();
+              }}
+            >
+              <div className="bg-[#121212] min-h-full">
+              {/* Hero Section — square cover, stacked on mobile */}
+              <motion.div className="relative px-4 sm:px-6 md:px-8 pt-[14px] sm:pt-6 md:pt-8 pb-6 sm:pb-8 md:pb-10 overflow-hidden bg-[#121212]">
+                <div className="md:hidden pb-2">
+                  <button
+                    type="button"
+                    onClick={goBackFromPlaylist}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-gray-300 hover:text-white active:opacity-70 transition"
+                  >
+                    <ArrowLeft size={16} />
+                    برگشت
+                  </button>
+                </div>
+                <div aria-hidden className="absolute inset-0 bg-gradient-to-b from-teal-900/50 via-[#0a1210]/55 to-transparent pointer-events-none hidden md:block" />
+                <div aria-hidden className="absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/80 via-black/35 to-transparent pointer-events-none hidden md:block" />
+                <div className="relative flex flex-row items-end gap-4 sm:gap-6 w-full" dir="rtl">
+                  <div className="aspect-square w-28 sm:w-48 md:w-52 bg-[#282828] rounded-lg md:rounded-md shadow-2xl overflow-hidden relative group/cover shrink-0">
+                  {(() => {
+                    const pl = currentPlaylist;
+                    const mosaic = pl?.coverMosaic;
+                    const hasMosaic = Array.isArray(mosaic) && mosaic.length > 0;
+                    const gridFallback =
+                      pl?.cover ||
+                      (mosaic?.[0] ? `/api/cover?file=${encodeURIComponent(mosaic[0])}` : null);
+                    const canChangeCover =
+                      !!user &&
+                      !!pl?.path &&
+                      !String(pl.path).startsWith('Albums/') &&
+                      pl.owner !== 'public-album' &&
+                      pl.owner !== 'khime-daily' &&
+                      pl.owner !== 'khime-taste' &&
+                      pl.owner !== 'khime-prefs';
+                    if (isNewReleasesSystemPlaylist(pl || {})) {
+                      return (
+                        <PlaylistCoverThumb playlist={pl || {}} className="w-full h-full object-cover" iconSize={48} />
+                      );
+                    }
+                    if (isUploadedMusicsPlaylist(pl || {})) {
+                      return (
+                        <img
+                          src={UPLOADED_MUSICS_PLAYLIST_COVER_URL}
+                          alt=""
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      );
+                    }
+                    return (
+                      <>
+                        {hasMosaic ? (
+                          <CoverMosaic paths={mosaic} fallbackCover={gridFallback} />
+                        ) : pl?.cover ? (
+                          <img src={pl.cover} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                        ) : playlistUsesEmptyDefaultArt({ ...pl, tracks }) ? (
+                          <img
+                            src={DEFAULT_EMPTY_PLAYLIST_COVER_URL}
+                            alt=""
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          <img
+                            key={pl?.id}
+                            src={`/api/playlist/cover/${pl?.owner || user?.username}/${pl?.id}`}
+                            alt=""
+                            className="w-full h-full object-cover"
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.src = DEFAULT_EMPTY_PLAYLIST_COVER_URL;
+                            }}
+                          />
+                        )}
+                        {canChangeCover ? (
+                          <label className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center opacity-0 group-hover/cover:opacity-100 transition-opacity cursor-pointer z-10">
+                            <PlusSquare size={32} />
+                            <span className="text-xs font-bold mt-2">تغییر کاور</span>
+                            <input type="file" className="hidden" accept="image/*" onChange={handleCoverUpload} disabled={isUploadingCover} />
+                          </label>
+                        ) : null}
+                      </>
+                    );
+                  })()}
+                  </div>
+                  <div className="flex-1 min-w-0 text-right pb-1">
+                    <p className="text-[10px] sm:text-xs font-bold uppercase tracking-widest mb-1 sm:mb-2 text-gray-300 text-right">
+                      {isNewReleasesSystemPlaylist(currentPlaylist || {})
+                        ? 'لیست سیستمی'
+                        : currentPlaylist?.owner === 'public-album'
+                          ? 'آلبوم'
+                          : 'لیست‌پخش'}
+                    </p>
+                    <h1 className="text-2xl sm:text-5xl md:text-7xl font-black mb-1 sm:mb-4 md:mb-6 tracking-tighter break-words leading-tight sm:leading-none text-right">
+                      {isNewReleasesSystemPlaylist(currentPlaylist || {})
+                        ? NEW_RELEASES_PLAYLIST_NAME
+                        : isUploadedMusicsPlaylist(currentPlaylist || {})
+                        ? UPLOADED_PLAYLIST_DISPLAY_NAME
+                        : currentPlaylist?.owner === 'khime-daily' ||
+                            currentPlaylist?.owner === 'khime-taste' ||
+                            currentPlaylist?.owner === 'khime-prefs'
+                          ? suggestionDisplayName(currentPlaylist.kind, currentPlaylist.name)
+                          : stripPlaylistFlairFromName(currentPlaylist?.name || '') || 'یک لیست‌پخش انتخاب کنید'}
+                    </h1>
+                    <p className="text-xs sm:text-sm font-bold text-gray-400 text-right leading-relaxed">
+                      <span className="text-white">{khimePlaylistOwnerLabel(currentPlaylist?.owner)}</span>
+                      {' • '}
+                      {playlistShellLoading && tracks.length === 0 ? (
+                        <span className="inline-block h-3 w-16 rounded bg-white/10 animate-pulse align-middle" aria-hidden />
+                      ) : (
+                        <>
+                          {formatNoheCountMicro(tracks.length)}{' '}
+                          <span className="text-[10px] text-gray-500 font-normal">نوحه / نوا</span>
+                        </>
+                      )}
+                      {playlistPlayCount != null && playlistPlayCount > 0 ? (
+                        <>
+                          {' • '}
+                          {playlistPlayCount.toLocaleString('fa-IR')} پخش
+                        </>
+                      ) : null}
+                      {currentPlaylist?.owner === user?.username ? (
+                        <>
+                          {' • '}
+                          {currentPlaylist?.isPublic ? 'عمومی' : 'خصوصی'}
+                        </>
+                      ) : null}
+                    </p>
+                  </div>
+                </div>
+              </motion.div>
+
+              {/* Controls — play, like, share, shuffle, download all, more */}
+              <div className="px-2 sm:px-6 md:px-8 pb-32 bg-[#121212]">
+                <div className="flex items-center justify-center md:justify-start gap-3 sm:gap-5 md:gap-6 mb-4 sm:mb-6 md:mb-8 px-2 sm:px-0">
+                  <button 
+                    onClick={() => {
+                      if (tracks.length === 0) return;
+                      const first = tracks[0];
+                      // If we're already in this playlist, just toggle play/pause.
+                      if (currentTrack && tracks.some(t => t.path === currentTrack.path)) {
+                        togglePlay();
+                      } else {
+                        playTrack(first, tracks.slice(1));
+                      }
+                    }}
+                    className="w-13 h-13 sm:w-14 sm:h-14 bg-[#14b8a6] rounded-full flex items-center justify-center text-black hover:scale-105 active:scale-95 transition-all shadow-xl shrink-0"
+                    aria-label={isPlaying ? 'Pause' : 'Play playlist'}
+                  >
+                    {isPlaying && currentTrack && tracks.some(t => t.path === currentTrack.path)
+                      ? <Pause fill="black" size={24} className="sm:size-7" />
+                      : <Play fill="black" size={24} className="ml-0.5 sm:size-7" />}
+                  </button>
+                  {showPlaylistLibraryActions(currentPlaylist) ? (
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); currentPlaylist && toggleFavoritePlaylist(currentPlaylist); }}
+                      className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${playlistIsInLibrary(currentPlaylist) ? 'text-[#14b8a6]' : 'text-gray-400 hover:text-white'}`}
+                      aria-label={playlistIsInLibrary(currentPlaylist) ? 'Remove from library' : 'Add to library'}
+                    >
+                      <Heart size={26} fill={playlistIsInLibrary(currentPlaylist) ? 'currentColor' : 'none'} />
+                    </button>
+                  ) : null}
+                  {isShareablePlaylist(currentPlaylist) ? (
+                    <button
+                      type="button"
+                      onClick={() => currentPlaylist && sharePlaylist(currentPlaylist)}
+                      className="w-11 h-11 rounded-full flex items-center justify-center text-gray-400 hover:text-white transition-colors"
+                      aria-label="اشتراک‌گذاری لیست پخش"
+                    >
+                      <Share2 size={22} />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (tracks.length === 0) return;
+                      setIsShuffle(true);
+                      const idx = Math.floor(Math.random() * tracks.length);
+                      const first = tracks[idx];
+                      playTrack(first, [...tracks.slice(0, idx), ...tracks.slice(idx + 1)]);
+                    }}
+                    className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${isShuffle ? 'text-[#14b8a6]' : 'text-gray-400 hover:text-white'}`}
+                    aria-label="پخش تصادفی"
+                  >
+                    <Shuffle size={22} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlaylistMoreOpen(true)}
+                    className="w-11 h-11 rounded-full flex items-center justify-center text-gray-400 hover:text-white transition-colors"
+                    aria-label="گزینه‌های بیشتر"
+                  >
+                    <MoreHorizontal size={24} />
+                  </button>
+                </div>
+
+                {playlistShellLoading && tracks.length === 0 ? (
+                  <PlaylistTrackListSkeleton
+                    rows={10}
+                    kind={currentPlaylist?.owner === 'public-album' ? 'album' : 'playlist'}
+                  />
+                ) : (
+                  <TrackTable 
+                    tracks={tracks} 
+                    onPlay={(t) => {
+                      const index = tracks.findIndex(tr => tr.path === t.path);
+                      playTrack(t, tracks.slice(index + 1));
+                    }}
+                    currentTrack={currentTrack}
+                    isPlaying={isPlaying}
+                    isBuffering={isBuffering}
+                  pendingPlayPath={pendingPlayPath}
+                    favorites={favorites}
+                    userPlaylists={userPlaylists}
+                    view={view}
+                    currentPlaylist={currentPlaylist}
+                    user={user}
+                    addToQueue={addToQueue}
+                    addToQueueEnd={addToQueueEnd}
+                    toggleFavorite={toggleFavorite}
+                    addToPlaylist={addToPlaylist}
+                    removeFromPlaylist={removeFromPlaylist}
+                    shareTrack={shareTrack}
+                    goToArtistIfKnown={goToArtistIfKnown}
+                  />
+                )}
+              </div>
+              </div>
+            </PullToDismiss>
+          )}
+          </>
+        </div>
+        
+        {/* Queue — mobile bottom drawer, desktop centered modal */}
+        <AnimatePresence>
+          {isRightSidebarVisible && (
+            <>
+              {/* Backdrop closes on tap */}
+              <motion.div
+                key="queue-backdrop"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                className="fixed inset-0 z-[88] bg-black/70 backdrop-blur-sm"
+                onClick={() => setIsRightSidebarVisible(false)}
+                aria-hidden="true"
+              />
+            <motion.aside 
+                key="queue-panel"
+                initial={{ y: '100%', opacity: 0, scale: 1 }}
+                animate={{ y: 0, opacity: 1, scale: 1 }}
+                exit={{ y: '100%', opacity: 0, scale: 1 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 38 }}
+                className={
+                  // Mobile (default): bottom sheet sliding up. Sits above the
+                  // mobile expanded player (z-[80]) and the mobile menu (z-[90]).
+                  'fixed z-[95] left-0 right-0 bottom-0 h-[min(85vh,38rem)] max-h-[88vh] ' +
+                  'rounded-t-3xl border-t border-white/10 ' +
+                  // Desktop (md+): centered popup with rounded corners. Override
+                  // bottom drawer positioning back to a centered modal.
+                  'md:top-1/2 md:bottom-auto md:left-1/2 md:right-auto md:-translate-x-1/2 md:-translate-y-1/2 ' +
+                  'md:h-[min(82vh,44rem)] md:w-[30rem] md:max-w-[92vw] ' +
+                  'md:rounded-3xl md:border ' +
+                  'bg-[#141414] ' +
+                  'flex flex-col shadow-[0_30px_80px_-15px_rgba(0,0,0,0.85)] ' +
+                  'pb-[env(safe-area-inset-bottom,0px)] md:pb-0'
+                }
+              >
+                {/* Drag handle on mobile (visual only) */}
+                <div className="md:hidden flex justify-center pt-2 pb-1">
+                  <span className="block w-10 h-1 rounded-full bg-white/15" />
+              </div>
+                {/* Sticky header */}
+                <div className="shrink-0 px-4 pt-2 md:pt-4 pb-3 border-b border-white/10 bg-[#141414] flex items-center justify-between">
+                  <div className="min-w-0">
+                    <p className="text-[10px] uppercase tracking-[0.25em] font-black text-teal-300">
+                      'بعدی'
+                    </p>
+                    <h2 className="text-xl font-black tracking-tight">'صف پخش'</h2>
+                      </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {queue.length > 0 ? (
+                      <button onClick={clearQueue} className="text-[11px] uppercase tracking-wider font-black text-gray-300 hover:text-white px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10">
+                        پاک کردن
+                      </button>
+                    ) : null}
+                    <button onClick={() => setIsRightSidebarVisible(false)} className="w-10 h-10 rounded-full hover:bg-white/10 text-gray-300 hover:text-white flex items-center justify-center" aria-label="بستن صف">
+                      <X size={18} />
+                    </button>
+                      </div>
+                    </div>
+                
+              <div className="flex-1 overflow-y-auto custom-scrollbar px-3 py-3 space-y-5">
+                {/* Now Playing — animated equalizer accent */}
+                {currentTrack && (
+                <div>
+                    <h3 className="text-[10px] uppercase tracking-[0.25em] font-black text-gray-500 mb-2 px-1">در حال پخش</h3>
+                    <div className="flex items-center gap-3 p-2.5 bg-gradient-to-r from-teal-500/15 to-transparent border border-teal-500/20 rounded-2xl">
+                      <div className="w-14 h-14 bg-[#282828] rounded-xl overflow-hidden shrink-0 relative">
+                        <Music size={20} className="text-gray-600 absolute inset-0 m-auto z-0" />
+                        <img
+                          key={currentTrack.path}
+                          src={`/api/cover?file=${encodeURIComponent(currentTrack.path)}`}
+                              alt="" 
+                              className="w-full h-full object-cover absolute inset-0 z-10"
+                              referrerPolicy="no-referrer"
+                          onError={applyCoverImageFallback}
+                            />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                        <p className="text-sm font-black truncate text-teal-300">{currentTrack.title || currentTrack.name}</p>
+                        <span className="hidden md:inline-block text-xs text-gray-400 truncate text-left max-w-full min-w-0">
+                          {trackArtistsList(currentTrack).length ? (
+                            trackArtistsList(currentTrack).slice(0, 4).map((a, idx) => (
+                              <React.Fragment key={`${a}-${idx}`}>
+                                <button
+                                  type="button"
+                                  className="hover:text-white hover:underline"
+                                  onClick={() => goToArtistIfKnown(a)}
+                                >
+                                  {a}
+                                </button>
+                                {idx < trackArtistsList(currentTrack).length - 1 ? (
+                                  <span className="text-gray-600 mx-1">·</span>
+                                ) : null}
+                              </React.Fragment>
+                            ))
+                          ) : (
+                            <span>Unknown Artist</span>
+                          )}
+                        </span>
+                        <span className="md:hidden text-xs text-gray-400 truncate block w-full">
+                          {trackArtistsList(currentTrack).join(' · ') || 'Unknown Artist'}
+                        </span>
+                            </div>
+                      <div className="eq-bars text-teal-400 inline-flex items-end gap-[2px] h-5" data-playing={isPlaying ? 'true' : 'false'}>
+                        <span className="eq-bar h-3" style={{ animationDelay: '0s' }} />
+                        <span className="eq-bar h-4" style={{ animationDelay: '0.15s' }} />
+                        <span className="eq-bar h-5" style={{ animationDelay: '0.3s' }} />
+                          </div>
+                        </div>
+                    </div>
+                  )}
+
+                <div>
+                  <>
+                    <h3 className="text-[10px] uppercase tracking-[0.25em] font-black text-gray-500 mb-2 px-1">
+                      {'بعدی در صف'} · {queue.length.toLocaleString('fa-IR')}
+                    </h3>
+                    {queue.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-white/10 bg-white/[0.02] p-5 text-center">
+                        <ListMusic size={22} className="mx-auto text-gray-600 mb-2" />
+                        <p className="text-sm font-bold text-gray-400">صف خالی است</p>
+                        <p className="text-[11px] text-gray-500 mt-1">
+                          روی موبایل به راست بکشید یا از منو «افزودن به صف» را بزنید.
+                        </p>
+                      </div>
+                    ) : (
+                      <QueueList
+                        items={queue}
+                        currentTrackPath={currentTrack?.path}
+                        onArtistClick={goToArtistIfKnown}
+                        onPlay={(i) => {
+                          const item = queue[i];
+                          if (!item) return;
+                          setQueue(queue.slice(i + 1));
+                          playTrack(item);
+                        }}
+                        onRemove={(i) => removeFromQueue(i)}
+                        onReorder={(from, to) => {
+                          if (from === to) return;
+                          const next = queue.slice();
+                          const [moved] = next.splice(from, 1);
+                          next.splice(to, 0, moved);
+                          setQueue(next);
+                        }}
+                      />
+                    )}
+                  </>
+                </div>
+
+                {/* Next Up (From Playlist) */}
+                {tracks.length > 0 && currentTrack && (
+                  <div>
+                    <h3 className="text-xs font-bold text-gray-500 uppercase mb-3">Next Up</h3>
+                    <div className="space-y-1 opacity-60">
+                      {(() => {
+                        const currentIndex = tracks.findIndex(t => t.path === currentTrack.path);
+                        const nextUp = tracks.slice(currentIndex + 1, currentIndex + 11); // Show next 10
+                        if (nextUp.length === 0) return <p className="text-[10px] text-gray-500 italic">قطعه دیگری در لیست پخش وجود ندارد</p>;
+                        return nextUp.map((track, i) => (
+                          <div key={`nextup-${track.path}-${i}`} className="flex items-center gap-3 p-2 rounded-md group hover:bg-white/5 transition-colors">
+                            <div className="w-8 h-8 bg-[#282828] rounded flex items-center justify-center overflow-hidden shrink-0 relative">
+                               <img
+                                src={`/api/cover?file=${encodeURIComponent(track.path)}`}
+                                alt=""
+                                className="w-full h-full object-cover"
+                                referrerPolicy="no-referrer"
+                                onError={applyCoverImageFallback}
+                              />
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <p className="text-xs font-bold truncate">{track.title || track.name}</p>
+                              <span className="md:hidden text-[10px] text-gray-400 truncate block w-full">
+                                {trackArtistsList(track).join(' · ') || 'Unknown Artist'}
+                              </span>
+                              <span className="hidden md:inline-block text-[10px] text-gray-400 truncate text-left max-w-full min-w-0">
+                                {trackArtistsList(track).length ? (
+                                  trackArtistsList(track).slice(0, 4).map((a, idx) => (
+                                    <React.Fragment key={`${a}-${idx}`}>
+                                      <button
+                                        type="button"
+                                        className="hover:text-white hover:underline"
+                                        onClick={() => goToArtistIfKnown(a)}
+                                      >
+                                        {a}
+                                      </button>
+                                      {idx < trackArtistsList(track).length - 1 ? (
+                                        <span className="text-gray-600 mx-1">·</span>
+                                      ) : null}
+                                    </React.Fragment>
+                                  ))
+                                ) : (
+                                  <span>Unknown Artist</span>
+                                )}
+                              </span>
+                            </div>
+                          </div>
+                        ));
+                      })()}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </motion.aside>
+            </>
+          )}
+        </AnimatePresence>
+      </main>
+
+      {/* Player Bar - desktop & expanded mobile */}
+      <footer className={`bg-black/95 backdrop-blur-xl border-t border-white/5 hidden md:flex fixed left-0 right-0 bottom-0 z-50 h-24 px-6 items-center justify-between shadow-[0_-8px_30px_rgba(0,0,0,0.5)] transition-[height,bottom,transform] duration-400 ease-out ${immersiveNamayeh ? '!hidden' : ''} ${isPlayerExpanded ? 'inset-0 !h-full flex-col py-12 px-8 bottom-0' : ''}`}>
+        {/* Track Info */}
+        <div className={`flex items-center gap-4 ${isPlayerExpanded ? 'flex-col w-full text-center' : 'w-[30%]'}`}>
+          {currentTrack ? (
+            <>
+              <div className={`${isPlayerExpanded ? 'w-64 h-64 mb-8' : 'w-14 h-14'} bg-[#282828] rounded shadow-lg overflow-hidden flex items-center justify-center relative shrink-0`}>
+                <Music size={isPlayerExpanded ? 48 : 24} className="text-gray-500 absolute z-0" />
+                <img
+                  key={currentTrack.path}
+                  src={`/api/cover?file=${encodeURIComponent(currentTrack.path)}`}
+                  alt=""
+                  className="w-full h-full object-cover absolute inset-0 z-10"
+                  referrerPolicy="no-referrer"
+                  onError={applyCoverImageFallback}
+                />
+                {isPlayerExpanded && (
+                  <div className="absolute bottom-0 inset-x-0 z-20 flex items-center justify-end gap-1 px-2.5 py-2 pointer-events-none bg-gradient-to-t from-black/40 to-transparent">
+                    <img src="/khime.png" alt="خیمه" className="w-4 h-4 rounded-sm opacity-60" />
+                    <span className="text-[10px] font-bold text-white/60 tracking-wide">خیمه</span>
+                  </div>
+                )}
+              </div>
+              <div className={`flex-1 min-w-0 ${isPlayerExpanded ? 'mb-8' : ''}`}>
+                <p className={`${isPlayerExpanded ? 'text-2xl' : 'text-sm'} font-bold truncate hover:underline cursor-pointer`}>{currentTrack.title || currentTrack.name}</p>
+                <span
+                  className={`${isPlayerExpanded ? 'text-lg' : 'text-xs'} text-gray-400 truncate text-left inline-block max-w-full min-w-0`}
+                >
+                  {trackArtistsList(currentTrack).length ? (
+                    trackArtistsList(currentTrack).slice(0, 4).map((a, idx) => (
+                      <React.Fragment key={`${a}-${idx}`}>
+                        <button
+                          type="button"
+                          className="hover:text-white hover:underline"
+                          onClick={() => goToArtistIfKnown(a)}
+                        >
+                          {a}
+                        </button>
+                        {idx < trackArtistsList(currentTrack).length - 1 ? (
+                          <span className="text-gray-600 mx-1">·</span>
+                        ) : null}
+                      </React.Fragment>
+                    ))
+                  ) : (
+                    <span>Unknown Artist</span>
+                  )}
+                </span>
+              </div>
+              {!isPlayerExpanded && (
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); e.preventDefault(); toggleFavorite(currentTrack); }}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors hover:bg-white/5 ${favorites.some(f => f.path === currentTrack.path) ? 'text-[#14b8a6]' : 'text-gray-300 hover:text-white'}`}
+                  aria-label="پسندیدن"
+                >
+                  <Heart size={18} fill={favorites.some(f => f.path === currentTrack.path) ? 'currentColor' : 'none'} />
+                </button>
+              )}
+            </>
+          ) : (
+            <div className="flex items-center gap-4 opacity-50">
+              <div className="w-14 h-14 bg-[#282828] rounded" />
+              <div className="space-y-2">
+                <div className="w-24 h-3 bg-[#282828] rounded" />
+                <div className="w-16 h-2 bg-[#282828] rounded" />
+              </div>
+            </div>
+          )}
+          {isPlayerExpanded && (
+            <button type="button" onClick={closeExpandedPlayer} className="absolute top-8 left-8 p-2 hover:bg-white/10 rounded-full">
+              <ChevronDown size={32} />
+            </button>
+          )}
+        </div>
+
+        {/* Controls — every button is the same hit-area (w-9 h-9) so they line up */}
+        <div className={`flex flex-col items-center gap-2 ${isPlayerExpanded ? 'w-full' : 'flex w-[40%] max-w-[600px]'}`}>
+          <div className={`flex items-center ${isPlayerExpanded ? 'gap-6 mb-8 mt-2' : 'gap-1'}`} dir="ltr">
+            <button
+              type="button"
+              onClick={() => setIsShuffle(!isShuffle)}
+              className={`${isPlayerExpanded ? 'w-12 h-12' : 'w-9 h-9'} rounded-full flex items-center justify-center transition-colors hover:bg-white/5 ${isShuffle ? 'text-teal-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.4)]' : 'text-gray-300 hover:text-white'}`}
+              aria-label="تصادفی"
+            >
+              <Shuffle size={isPlayerExpanded ? 22 : 18} />
+            </button>
+            <button 
+              type="button"
+              onClick={prevTrack}
+              className={`${isPlayerExpanded ? 'w-12 h-12' : 'w-9 h-9'} rounded-full flex items-center justify-center text-gray-300 hover:text-white hover:bg-white/5 transition-colors`}
+              aria-label="قبلی"
+            >
+              <SkipBack size={isPlayerExpanded ? 26 : 20} fill="currentColor" />
+            </button>
+            <button
+              type="button"
+              onClick={togglePlay}
+              className={`${isPlayerExpanded ? 'w-16 h-16' : 'w-10 h-10'} bg-white rounded-full flex items-center justify-center text-black hover:scale-105 active:scale-95 transition-all shadow-lg`}
+              aria-label={isPlaying ? 'Pause' : 'Play'}
+            >
+              {isBuffering ? (
+                <Loader2 size={isPlayerExpanded ? 28 : 18} className="animate-spin text-black" />
+              ) : isPlaying ? (
+                <Pause fill="black" size={isPlayerExpanded ? 28 : 18} />
+              ) : (
+                <Play fill="black" size={isPlayerExpanded ? 28 : 18} className="ml-0.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={nextTrack}
+              className={`${isPlayerExpanded ? 'w-12 h-12' : 'w-9 h-9'} rounded-full flex items-center justify-center text-gray-300 hover:text-white hover:bg-white/5 transition-colors`}
+              aria-label="بعدی"
+            >
+              <SkipForward size={isPlayerExpanded ? 26 : 20} fill="currentColor" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setRepeatMode(repeatMode === 'none' ? 'all' : repeatMode === 'all' ? 'one' : 'none')}
+              className={`${isPlayerExpanded ? 'w-12 h-12' : 'w-9 h-9'} rounded-full flex items-center justify-center transition-colors hover:bg-white/5 ${repeatMode !== 'none' ? 'text-teal-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.4)]' : 'text-gray-300 hover:text-white'}`}
+              aria-label="تکرار"
+            >
+              <Repeat size={isPlayerExpanded ? 22 : 18} />
+            </button>
+          </div>
+          <PlayerSeekBar variant="desktop" onSeek={seekToTime} />
+        </div>
+
+        {/* Volume & Extra */}
+        <div className={`flex items-center justify-end gap-3 ${isPlayerExpanded ? 'w-full mt-8' : 'flex w-[30%]'}`}>
+          {LYRICS_UI_ENABLED && currentTrack ? (
+            <button
+              onClick={() => openLyricsView(currentTrack)}
+              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-black uppercase tracking-wider text-teal-200 hover:text-white bg-teal-500/10 hover:bg-teal-500/20 border border-teal-400/20 shadow-lg shadow-teal-500/5"
+              title="Lyrics"
+            >
+              <FileText size={12} /> Lyrics
+            </button>
+          ) : null}
+          <button 
+            onClick={() => setIsRightSidebarVisible(!isRightSidebarVisible)}
+            className={`p-2 transition-colors ${isRightSidebarVisible ? 'text-teal-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.3)]' : 'text-gray-400 hover:text-white'}`}
+            title="صف پخش"
+          >
+            <PanelRight size={20} />
+          </button>
+          <div className="flex items-center gap-2 group player-controls-ltr">
+            <button onClick={toggleMute}>
+              {isMuted || volume === 0 ? <VolumeX size={18} className="text-gray-400" /> : <Volume2 size={18} className="text-gray-400 group-hover:text-white" />}
+            </button>
+            <input 
+              type="range" 
+              min={0}
+              max={100}
+              step={1}
+              value={isMuted ? 0 : volume}
+              onChange={handleVolumeChange}
+              className="w-24 h-1 bg-white/10 rounded-full appearance-none cursor-pointer accent-teal-500 hover:accent-teal-400 transition-all"
+              aria-label="بلندی صدا"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={isMuted ? 0 : volume}
+            />
+          </div>
+        </div>
+      </footer>
+
+      {/* Mobile Mini Player (above bottom nav) — swipe up opens queue */}
+      {!isPlayerExpanded && !immersiveNamayeh && (
+        <div
+          className="md:hidden fixed left-2 right-2 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-50"
+          onTouchStart={(e) => {
+            (e.currentTarget as any)._touchStartY = e.touches[0].clientY;
+            (e.currentTarget as any)._touchStartX = e.touches[0].clientX;
+          }}
+          onTouchEnd={(e) => {
+            const el = e.currentTarget as any;
+            const startY = el._touchStartY;
+            const startX = el._touchStartX;
+            const endY = e.changedTouches[0].clientY;
+            const endX = e.changedTouches[0].clientX;
+            const dy = endY - (startY ?? endY);
+            const dx = endX - (startX ?? endX);
+            if (dy < -55 && Math.abs(dx) < 60 && currentTrack) {
+              // Swipe up → open the queue view (mobile) instead of dragging the mini-player.
+              setIsRightSidebarVisible(true);
+            }
+          }}
+        >
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => currentTrack && setIsPlayerExpanded(true)}
+            onKeyDown={(e) => {
+              if (!currentTrack) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setIsPlayerExpanded(true);
+              }
+            }}
+            className={`w-full bg-gradient-to-r from-[#1f1f1f] to-[#181818] border border-white/10 rounded-2xl shadow-2xl px-2.5 py-2 flex items-center gap-3 active:scale-[0.99] transition-transform cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-teal-500/60 ${currentTrack ? '' : 'opacity-60'}`}
+            dir="rtl"
+          >
+            <div className="w-11 h-11 bg-[#282828] rounded-lg overflow-hidden flex items-center justify-center relative shrink-0">
+              {currentTrack ? (
+                <>
+                  <Music size={20} className="text-gray-500 absolute z-0" />
+                  <img
+                    key={currentTrack.path}
+                    src={`/api/cover?file=${encodeURIComponent(currentTrack.path)}`}
+                    alt=""
+                    className="w-full h-full object-cover absolute inset-0 z-10"
+                    referrerPolicy="no-referrer"
+                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                  />
+                  {isBuffering ? (
+                    <span className="absolute inset-0 z-20 bg-black/50 flex items-center justify-center">
+                      <Loader2 size={18} className="animate-spin text-teal-400" />
+                    </span>
+                  ) : null}
+                </>
+              ) : (
+                <Music size={20} className="text-gray-600" />
+              )}
+            </div>
+            <div className="flex-1 min-w-0 text-right">
+              <p className="text-[13px] font-bold truncate leading-tight">
+                {currentTrack ? (currentTrack.title || currentTrack.name) : 'چیزی پخش نمی‌شود'}
+              </p>
+              <p className="text-[11px] text-gray-400 truncate leading-tight mt-0.5 pointer-events-none select-none">
+                {currentTrack ? (trackArtistsList(currentTrack).join(' · ') || 'هنرمند نامشخص') : 'یک نوحه انتخاب کنید'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1 shrink-0" dir="ltr">
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); prevTrack(); }}
+                className="w-9 h-9 rounded-full text-white/80 flex items-center justify-center active:scale-95 transition-transform hover:bg-white/10"
+                aria-label="قبلی"
+              >
+                <SkipBack size={20} fill="currentColor" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); togglePlay(); }}
+                className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-lg active:scale-95 transition-transform"
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+              >
+                {isBuffering ? (
+                  <Loader2 size={18} className="animate-spin text-black" />
+                ) : isPlaying ? (
+                  <Pause fill="black" size={18} />
+                ) : (
+                  <Play fill="black" size={18} className="ml-0.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); nextTrack(); }}
+                className="w-9 h-9 rounded-full text-white/80 flex items-center justify-center active:scale-95 transition-transform hover:bg-white/10"
+                aria-label="بعدی"
+              >
+                <SkipForward size={20} fill="currentColor" />
+              </button>
+            </div>
+          </div>
+          <MiniPlayerProgress visible={!!currentTrack} />
+        </div>
+      )}
+
+      {/* Mobile Expanded Player */}
+      <AnimatePresence>
+        {isPlayerExpanded && (
+        <motion.div
+          key="mobile-expanded-player"
+          initial={playerShellReducedMotion ? false : { y: '100%' }}
+          animate={{ y: 0 }}
+          exit={playerShellReducedMotion ? undefined : { y: '100%' }}
+          transition={playerShellReducedMotion ? { duration: 0 } : { type: 'spring', damping: 30, stiffness: 340 }}
+          className="md:hidden mobile-expanded-player-shell fixed inset-0 z-[80] bg-black flex flex-col will-change-transform overflow-hidden min-h-[100dvh] max-h-[100dvh]"
+        >
+          <motion.div
+            initial={playerShellReducedMotion ? false : { opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22 }}
+            className="flex items-center justify-between px-4 pt-[max(0.75rem,env(safe-area-inset-top,0px)+0.25rem)] pb-2 shrink-0"
+            dir="rtl"
+          >
+            {currentTrack ? (
+              <button
+                type="button"
+                onClick={() => void handleReportCurrentTrack()}
+                className="w-10 h-10 rounded-full flex items-center justify-center bg-black/40 border border-white/10 text-white/85 hover:text-white active:scale-95 transition-transform shrink-0"
+                aria-label="گزارش نوا"
+              >
+                <Flag size={18} />
+              </button>
+            ) : (
+              <span className="w-10 shrink-0" aria-hidden />
+            )}
+            <div className="text-center min-w-0 px-2 flex-1">
+              <p className="text-[11px] tracking-[0.2em] text-teal-400 font-bold">در حال پخش</p>
+            </div>
+            <button
+              type="button"
+              onClick={closeExpandedPlayer}
+              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 active:scale-95 transition-transform shrink-0"
+              aria-label="بستن پخش‌کننده"
+            >
+              <ChevronDown size={26} />
+            </button>
+          </motion.div>
+
+          <div
+            ref={mobilePlayerScrollRef}
+            className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar smooth-scroll-y"
+          >
+          <motion.div
+            initial={playerShellReducedMotion ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={playerShellReducedMotion ? { duration: 0 } : { delay: 0.05, duration: 0.28 }}
+            className="flex flex-col min-h-full px-4 sm:px-5 pb-0 mobile-expanded-player-controls"
+          >
+            <LayoutGroup id="mobile-player-layout">
+              <div className="flex flex-col w-full flex-1">
+              {/* Top spacer — pushes the cover/controls cluster down toward the
+                  vertical centre so the player breathes and the lyrics gap is small. */}
+              <div className="flex-1" style={{ minHeight: '4vh' }} />
+              <motion.div
+                layout
+                transition={mobilePlayerLayoutTransition}
+                className="flex-none flex items-center justify-center py-2 sm:py-3"
+              >
+                <motion.div
+                  layout
+                  transition={mobilePlayerLayoutTransition}
+                  className="mobile-expanded-player-art mobile-expanded-player-art--compact shrink-0 bg-[#282828] rounded-2xl overflow-hidden shadow-2xl relative"
+                  style={{ maxHeight: '35vh' }}
+                >
+                  <Music size={48} className="text-gray-600 absolute inset-0 m-auto z-0" />
+                  {currentTrack ? (
+                    <img
+                      key={currentTrack.path}
+                      src={`/api/cover?file=${encodeURIComponent(currentTrack.path)}`}
+                      alt=""
+                      className="w-full h-full object-cover absolute inset-0 z-10"
+                      referrerPolicy="no-referrer"
+                      onLoad={() => setMobilePlayerCoverReady(true)}
+                      onError={(e) => {
+                        applyCoverImageFallback(e);
+                        setMobilePlayerCoverReady(true);
+                      }}
+                    />
+                  ) : null}
+                  {/* Khime watermark */}
+                  <div className="absolute bottom-0 inset-x-0 z-20 flex items-center justify-end gap-1 px-2.5 py-2 pointer-events-none bg-gradient-to-t from-black/40 to-transparent">
+                    <img src="/khime.png" alt="خیمه" className="w-4 h-4 rounded-sm opacity-60" />
+                    <span className="text-[10px] font-bold text-white/60 tracking-wide">خیمه</span>
+                  </div>
+                </motion.div>
+              </motion.div>
+
+              <motion.div
+                layout
+                transition={mobilePlayerLayoutTransition}
+                className="flex flex-col flex-none gap-3"
+                dir="rtl"
+              >
+                <div className="relative px-1 pt-1">
+                  <div className="min-w-0 px-11 mx-auto">
+                    <div className="overflow-hidden text-center">
+                      <p
+                        ref={mobileTitleMarqueeRef}
+                        className="inline-block text-2xl font-black whitespace-nowrap leading-tight text-white"
+                      >
+                        {currentTrack ? (currentTrack.title || currentTrack.name) : 'چیزی پخش نمی‌شود'}
+                      </p>
+                    </div>
+                    <div className="overflow-hidden text-center mt-1">
+                      <div
+                        ref={mobileArtistMarqueeRef}
+                        className="inline-flex gap-x-1 text-sm text-gray-400 whitespace-nowrap"
+                      >
+                        {currentTrack ? (
+                          trackArtistsList(currentTrack).length ? trackArtistsList(currentTrack).map((a, i, arr) => (
+                            <React.Fragment key={`${a}-${i}`}>
+                              <button type="button" className="hover:text-white hover:underline" onClick={() => goToArtistFromMobileExpandedPlayer(a)}>{a}</button>
+                              {i < arr.length - 1 && <span className="text-gray-600">·</span>}
+                            </React.Fragment>
+                          )) : <span>هنرمند نامشخص</span>
+                        ) : <span>یک نوحه انتخاب کنید</span>}
+                      </div>
+                    </div>
+                  </div>
+                  {currentTrack ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleFavorite(currentTrack)}
+                      className="absolute top-0 right-0 w-10 h-10 rounded-full flex items-center justify-center active:scale-95 transition-transform"
+                      aria-label="مورد علاقه"
+                    >
+                      <Heart
+                        size={24}
+                        className={favorites.some((f) => f.path === currentTrack.path) ? 'text-[#14b8a6]' : 'text-gray-500'}
+                        fill={favorites.some((f) => f.path === currentTrack.path) ? 'currentColor' : 'none'}
+                      />
+                    </button>
+                  ) : null}
+                  {currentTrack ? (
+                    <div className="absolute top-0 left-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          toggleMute();
+                          setMobileVolumeOpen((o) => !o);
+                        }}
+                        className="w-10 h-10 rounded-full flex items-center justify-center active:scale-95 transition-transform text-gray-400 hover:text-white"
+                        aria-label={isMuted ? 'صدا روشن' : 'کنترل صدا'}
+                      >
+                        {isMuted || volume === 0 ? <VolumeX size={22} /> : <Volume2 size={22} />}
+                      </button>
+                      <AnimatePresence>
+                        {mobileVolumeOpen ? (
+                          <motion.div
+                            initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                            transition={{ duration: 0.18 }}
+                            className="absolute left-0 top-11 z-20 w-36 rounded-xl border border-white/10 bg-[#1a1a1a]/95 backdrop-blur-md p-3 shadow-xl"
+                            dir="ltr"
+                          >
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={1}
+                              value={isMuted ? 0 : volume}
+                              onChange={handleVolumeChange}
+                              className="w-full h-1.5 accent-teal-500"
+                              aria-label="بلندی صدا"
+                            />
+                          </motion.div>
+                        ) : null}
+                      </AnimatePresence>
+                    </div>
+                  ) : null}
+                </div>
+
+                <PlayerSeekBar variant="mobile-expanded" onSeek={seekToTime} />
+
+                <div className="flex items-center justify-center gap-5 py-1 w-full" dir="ltr">
+                  <button
+                    type="button"
+                    onClick={() => setIsShuffle(!isShuffle)}
+                    className={`w-10 h-10 rounded-full flex items-center justify-center ${isShuffle ? 'text-[#14b8a6]' : 'text-gray-400 hover:text-white'}`}
+                    aria-label="تصادفی"
+                  >
+                    <Shuffle size={20} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={prevTrack}
+                    className="w-11 h-11 rounded-full flex items-center justify-center text-white active:scale-95 transition-transform hover:text-[#14b8a6]"
+                    aria-label="قبلی"
+                  >
+                    <SkipBack size={28} fill="currentColor" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePlay}
+                    className="w-16 h-16 rounded-full bg-[#14b8a6] text-black flex items-center justify-center shadow-xl active:scale-95 transition-transform hover:bg-[#0d9488]"
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                  >
+                    {isBuffering ? (
+                      <Loader2 size={28} className="animate-spin text-black" />
+                    ) : isPlaying ? (
+                      <Pause fill="black" size={28} />
+                    ) : (
+                      <Play fill="black" size={28} className="ml-1" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={nextTrack}
+                    className="w-11 h-11 rounded-full flex items-center justify-center text-white active:scale-95 transition-transform hover:text-[#14b8a6]"
+                    aria-label="بعدی"
+                  >
+                    <SkipForward size={28} fill="currentColor" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRepeatMode(repeatMode === 'none' ? 'all' : repeatMode === 'all' ? 'one' : 'none')}
+                    className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
+                      repeatMode !== 'none'
+                        ? 'text-teal-200 bg-teal-500/25 ring-2 ring-teal-400/60 shadow-[0_0_12px_rgba(20,184,166,0.35)]'
+                        : 'text-gray-400 hover:text-white'
+                    }`}
+                    aria-label={repeatMode === 'one' ? 'تکرار یک نوا' : repeatMode === 'all' ? 'تکرار لیست' : 'تکرار خاموش'}
+                  >
+                    {repeatMode === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
+                  </button>
+                </div>
+
+                 <button
+                   type="button"
+                   onClick={() => setIsRightSidebarVisible(true)}
+                   className="mx-auto mb-3 inline-flex items-center gap-2 px-4 py-2 rounded-full border border-white/15 bg-white/5 text-sm font-bold text-gray-200 hover:bg-white/10 active:scale-95 transition-transform"
+                 >
+                   <ListMusic size={18} className="text-teal-400" />
+                   صف پخش
+                   {queue.length > 0 ? (
+                     <span className="text-[11px] tabular-nums text-teal-300/90">
+                       {queue.length.toLocaleString('fa-IR')}
+                     </span>
+                   ) : null}
+                 </button>
+
+                 {/* Small fixed gap before lyrics — the growing space now lives above
+                     the cover (top spacer), so the queue→lyrics gap stays tight. */}
+                 <div className="shrink-0 h-3" />
+
+                 <div
+                   ref={mobileLyricsSectionRef}
+                   className="w-full bg-[#0a0a0a]/90 border-t border-l border-r border-white/10 rounded-t-[12px] mb-0 shrink-0"
+                 >
+                   <div className="px-4 py-3 flex items-center justify-center gap-2 border-b border-white/5">
+                     <span className="text-sm font-black text-teal-400 text-center">متن شعر</span>
+                     {mobileLyricsStatus === 'empty' ? (
+                       <span className="text-[10px] text-gray-500 font-bold">موجود نیست</span>
+                     ) : mobileLyricsStatus === 'error' ? (
+                       <span className="text-[10px] text-red-400/80 font-bold">لود نشد</span>
+                     ) : null}
+                   </div>
+                   <div className="p-4 pb-8 text-center min-h-[4.5rem]">
+                     {mobileLyricsStatus === 'loading' ? (
+                       <div className="flex flex-col items-center justify-center gap-3 py-5">
+                         <div className="relative w-9 h-9">
+                           <div className="absolute inset-0 rounded-full border-2 border-teal-500/20" />
+                           <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-teal-400 animate-spin" />
+                         </div>
+                         <p className="text-xs font-bold text-teal-300/90 animate-pulse">در حال بارگذاری متن شعر…</p>
+                       </div>
+                     ) : mobileLyricsStatus === 'ready' && mobileLyrics ? (
+                       <div className="text-sm sm:text-base text-gray-200 leading-[1.85] font-medium select-none" dir="rtl" style={{ textAlign: 'center' }}>
+                         {mobileLyrics.split('\n').map((line, i) => (
+                           <p key={i} style={{ textAlign: 'center' }}>{line || ' '}</p>
+                         ))}
+                       </div>
+                     ) : mobileLyricsStatus === 'error' ? (
+                       <p className="text-sm text-gray-500 py-4">متن شعر لود نشد</p>
+                     ) : mobileLyricsStatus === 'empty' ? (
+                       <p className="text-sm text-gray-500 py-4">متن شعر برای این نوا موجود نیست</p>
+                     ) : (
+                       <p className="text-sm text-gray-600 py-4">با پخش نوا، متن شعر اینجا نمایش داده می‌شود</p>
+                     )}
+                   </div>
+                 </div>
+              </motion.div>
+              </div>
+            </LayoutGroup>
+          </motion.div>
+          </div>
+        </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Mobile — add current track to playlist */}
+      <AnimatePresence>
+        {mobileAddToPlaylistOpen && currentTrack ? (
+          <div
+            className="md:hidden fixed inset-0 z-[95] flex items-end justify-center bg-black/70 backdrop-blur-sm"
+            onClick={() => setMobileAddToPlaylistOpen(false)}
+          >
+            <motion.div
+              initial={{ y: 48, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 48, opacity: 0 }}
+              className="w-full max-h-[70vh] bg-[#1f1f1f] rounded-t-2xl border border-white/10 overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+              dir="rtl"
+            >
+              <div className="px-5 py-4 border-b border-white/5">
+                <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">افزودن به لیست‌پخش</p>
+                <p className="text-sm font-bold text-white truncate mt-1">{currentTrack.title || currentTrack.name}</p>
+              </div>
+              <ul className="overflow-y-auto max-h-[50vh] py-2">
+                {privateLibraryPlaylists.length === 0 ? (
+                  <li className="px-5 py-6 text-center text-sm text-gray-500">لیست پخشی ندارید</li>
+                ) : (
+                  privateLibraryPlaylists.map((p) => (
+                    <li key={p.id}>
+                      <button
+                        type="button"
+                        className="w-full text-right px-5 py-3 text-sm hover:bg-white/5 flex items-center gap-3"
+                        onClick={() => {
+                          if (p.id) addToPlaylist(p.id, currentTrack);
+                          toast.success(`به «${p.name}» اضافه شد`);
+                          setMobileAddToPlaylistOpen(false);
+                        }}
+                      >
+                        <PlusSquare size={18} className="text-teal-400 shrink-0" />
+                        <span className="truncate">{p.name}</span>
+                      </button>
+                    </li>
+                  ))
+                )}
+              </ul>
+              <div className="px-5 py-3 border-t border-white/5">
+                <button
+                  type="button"
+                  onClick={() => setMobileAddToPlaylistOpen(false)}
+                  className="w-full py-2.5 rounded-full text-sm font-bold text-gray-300 bg-white/5"
+                >
+                  بستن
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        ) : null}
+      </AnimatePresence>
+
+      {/* Upload Music Modal */}
+      <AnimatePresence>
+        {isUploadModalOpen && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" onClick={() => !uploadInFlight && setIsUploadModalOpen(false)}>
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0, y: 12 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.92, opacity: 0, y: 12 }}
+              transition={{ duration: 0.25 }}
+              className="w-full max-w-md bg-[#181818] rounded-2xl shadow-2xl relative border border-white/10 overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 pt-5 pb-3 flex items-center gap-3 border-b border-white/5">
+                <div className="w-10 h-10 rounded-xl bg-teal-500/10 border border-teal-500/30 flex items-center justify-center">
+                  <UploadCloud size={20} className="text-teal-400" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-[10px] uppercase tracking-[0.25em] font-black text-teal-400">بارگذاری</p>
+                  <h2 className="text-lg font-black">بارگذاری نوا</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !uploadInFlight && setIsUploadModalOpen(false)}
+                  className="text-gray-400 hover:text-white p-1"
+                  aria-label="بستن"
+                  disabled={!!uploadInFlight}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="px-5 py-4 space-y-4">
+                <p className="text-xs sm:text-sm text-gray-400 leading-6">
+                  فایل‌هایی که اینجا بارگذاری می‌کنید در لیست‌پخش عمومی
+                  <span className="text-white font-bold mx-1"> {UPLOADED_PLAYLIST_DISPLAY_NAME} </span>
+                  قرار می‌گیرند و برای همه قابل پخش است. لطفاً حق نشر را رعایت کنید.
+                </p>
+
+                <div className="rounded-xl bg-white/5 border border-white/10 p-3">
+                  <div className="flex items-center justify-between text-[11px] uppercase tracking-widest font-black text-gray-400 mb-2">
+                    <span>سهمیه روزانه</span>
+                    <span className="text-white tabular-nums">{uploadQuota ? `${uploadQuota.used.toLocaleString('fa-IR')} / ${uploadQuota.limit.toLocaleString('fa-IR')}` : '…'}</span>
+                  </div>
+                  <div className="h-2 bg-black/40 rounded-full overflow-hidden player-controls-ltr">
+                    <div
+                      className="h-full bg-teal-500 transition-all"
+                      style={{ width: uploadQuota ? `${Math.min(100, (uploadQuota.used / uploadQuota.limit) * 100)}%` : '0%' }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-gray-500 mt-2">
+                    {uploadQuota
+                      ? `${uploadQuota.remaining.toLocaleString('fa-IR')} بارگذاری باقی‌مانده امروز • حداکثر ${(uploadQuota.maxBytes / (1024 * 1024)).toFixed(0)} مگابایت برای هر فایل`
+                      : 'در حال بارگذاری سهمیه…'}
+                  </p>
+                </div>
+
+                {uploadDiskStats ? (
+                  <div className="rounded-xl bg-white/5 border border-white/10 p-3">
+                    <div className="flex items-center gap-2 text-[11px] uppercase tracking-widest font-black text-gray-400 mb-1">
+                      <HardDrive size={12} />
+                      <span>فضای سرور</span>
+                    </div>
+                    <p className="text-2xl font-black text-white tabular-nums">
+                      {(uploadDiskStats.total / (1024 * 1024 * 1024)).toFixed(2)} گیگابایت
+                    </p>
+                    <p className="text-[11px] text-gray-500 mt-1">
+                      آزاد: {(uploadDiskStats.free / (1024 * 1024 * 1024)).toFixed(2)} گیگابایت
+                    </p>
+                    <p className="text-[10px] text-gray-600 mt-2 leading-relaxed">
+                      کتابخانه روی دیسک: {(uploadDiskStats.appUsage / (1024 * 1024 * 1024)).toFixed(2)} گیگابایت
+                    </p>
+                  </div>
+                ) : storageInfo ? (
+                  <div className="rounded-xl bg-white/5 border border-white/10 p-3">
+                    <p className="text-[11px] text-gray-500">در حال بارگذاری آمار دیسک…</p>
+                    <p className="text-[10px] text-gray-600 mt-2">
+                      پوشه بارگذاری عمومی ~{(storageInfo.uploadsUsedBytes / (1024 * 1024)).toFixed(0)} مگابایت
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-xl bg-white/5 border border-white/10 p-3">
+                    <p className="text-[11px] text-gray-500">در حال بارگذاری فضای ذخیره‌سازی…</p>
+                  </div>
+                )}
+
+                {uploadInFlight ? (
+                  <div className="rounded-xl border border-teal-500/30 bg-teal-500/10 p-4 space-y-2">
+                    <p className="text-sm font-bold text-white truncate">{uploadInFlight.name}</p>
+                    <div className="h-2 bg-black/40 rounded-full overflow-hidden">
+                      <div className="h-full bg-teal-400 transition-all" style={{ width: `${uploadInFlight.progress}%` }} />
+                    </div>
+                    <p className="text-[11px] text-teal-300 font-mono">{uploadInFlight.progress}% آپلود شد...</p>
+                  </div>
+                ) : (
+                  <label
+                    htmlFor="track-upload-input"
+                    className={`block rounded-2xl border-2 border-dashed border-white/15 hover:border-teal-500/50 hover:bg-teal-500/[0.04] transition-all p-6 sm:p-8 text-center cursor-pointer ${uploadQuota && uploadQuota.remaining === 0 ? 'opacity-50 pointer-events-none' : ''}`}
+                  >
+                    <div className="w-14 h-14 rounded-full bg-teal-500/10 border border-teal-500/30 flex items-center justify-center mx-auto mb-3">
+                      <UploadCloud size={28} className="text-teal-400" />
+                    </div>
+                    <p className="font-black text-base">فایل صوتی را بکشید و رها کنید یا انتخاب کنید</p>
+                    <p className="text-xs text-gray-400 mt-1">MP3 · WAV · FLAC · M4A · OGG · AAC</p>
+                    <input
+                      id="track-upload-input"
+                      type="file"
+                      multiple
+                      accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg,.aac,.wma"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files) handleTrackUpload(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                )}
+
+                <p className="text-[10px] text-gray-500 leading-5">
+                  با آپلود کردن، تایید می‌کنید که حق اشتراک‌گذاری این فایل‌ها را دارید. قطعات آپلود شده برای تمامی کاربران خیمه قابل مشاهده است.
+                </p>
+              </div>
+
+              <div className="px-5 pb-5 pt-1 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsUploadModalOpen(false)}
+                  disabled={!!uploadInFlight}
+                  className="px-4 py-2 rounded-full text-sm font-bold text-gray-300 hover:text-white disabled:opacity-40"
+                >
+                  بستن
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Playlist "more" menu — share, queue all, download all (if uploads-only), like */}
+      {/* Playlist "more" menu — share, queue all, download all (if uploads-only), like */}
+      <AnimatePresence>
+        {playlistMoreOpen && currentPlaylist ? (
+          <div
+            className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-sm"
+            onClick={() => setPlaylistMoreOpen(false)}
+          >
+            <motion.div
+              initial={{ y: 40, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: 40, opacity: 0 }}
+              transition={{ duration: 0.22 }}
+              className="w-full sm:max-w-sm bg-[#1f1f1f] rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden border border-white/10 text-right"
+              dir="rtl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 pt-4 pb-3 border-b border-white/5 text-right">
+                <p className="text-[10px] uppercase tracking-[0.2em] font-black text-gray-400">منوی لیست پخش</p>
+                <p className="text-base font-black truncate mt-0.5">{currentPlaylist.name}</p>
+              </div>
+              <div className="py-1">
+                {isShareablePlaylist(currentPlaylist) ? (
+                  <button
+                    type="button"
+                    onClick={() => { sharePlaylist(currentPlaylist); setPlaylistMoreOpen(false); }}
+                    className="w-full text-right px-5 py-3 text-sm hover:bg-white/5 flex items-center gap-3 text-white"
+                  >
+                    <Share2 size={18} /> اشتراک‌گذاری
+                  </button>
+                ) : null}
+                {currentPlaylist?.owner === user?.username ? (
+                  <button
+                    type="button"
+                    onClick={() => { togglePlaylistVisibility(); setPlaylistMoreOpen(false); }}
+                    className="w-full text-right px-5 py-3 text-sm hover:bg-white/5 flex items-center gap-3 text-white"
+                  >
+                    {currentPlaylist.isPublic ? <Lock size={18} /> : <Globe size={18} />}
+                    {currentPlaylist.isPublic ? 'خصوصی کردن' : 'عمومی کردن'}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetTracks = (currentPlaylist?.tracks && currentPlaylist.tracks.length > 0)
+                      ? currentPlaylist.tracks
+                      : tracks;
+                    if (!targetTracks || targetTracks.length === 0) return;
+                    targetTracks.forEach((t) => addToQueueEnd(t as any));
+                    toast.success(`${targetTracks.length.toLocaleString('fa-IR')} نوحه به صف پخش اضافه شد`);
+                    setPlaylistMoreOpen(false);
+                  }}
+                  className="w-full text-right px-5 py-3 text-sm hover:bg-white/5 flex items-center gap-3 text-white"
+                >
+                  <ListMusic size={18} /> افزودن همه به صف پخش
+                </button>
+                {showPlaylistLibraryActions(currentPlaylist) ? (
+                  <button
+                    type="button"
+                    onClick={() => { currentPlaylist && toggleFavoritePlaylist(currentPlaylist); setPlaylistMoreOpen(false); }}
+                    className="w-full text-right px-5 py-3 text-sm hover:bg-white/5 flex items-center gap-3 text-white"
+                  >
+                    <Heart size={18} /> {playlistIsInLibrary(currentPlaylist) ? 'حذف از کتابخانه' : 'افزودن به کتابخانه'}
+                  </button>
+                ) : null}
+              </div>
+              <div className="px-5 py-3 border-t border-white/5">
+                <button
+                  type="button"
+                  onClick={() => setPlaylistMoreOpen(false)}
+                  className="w-full px-4 py-2 rounded-full text-sm font-bold text-gray-300 hover:text-white bg-white/5 hover:bg-white/10"
+                >
+                  بستن
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        ) : null}
+      </AnimatePresence>
+
+      {/* Lyrics editor — disabled until LYRICS_UI_ENABLED */}
+      <AnimatePresence>
+        {LYRICS_UI_ENABLED && lyricsTarget && (
+            <div
+              className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md"
+              onClick={() => !lyricsSaving && setLyricsTarget(null)}
+            >
+              <motion.div
+                initial={{ scale: 0.94, opacity: 0, y: 16 }}
+                animate={{ scale: 1, opacity: 1, y: 0 }}
+                exit={{ scale: 0.94, opacity: 0, y: 16 }}
+                transition={{ duration: 0.2 }}
+                className="w-full max-w-xl bg-[#0c1914] rounded-2xl shadow-2xl relative border border-teal-500/25 overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-5 pt-5 pb-3 border-b border-teal-500/15 flex items-center gap-3 bg-teal-950/40">
+                  <div className="w-10 h-10 rounded-xl bg-teal-500/15 border border-teal-400/30 flex items-center justify-center">
+                    <Pencil size={18} className="text-teal-300" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[10px] uppercase tracking-[0.25em] font-black text-teal-400/90">Lyrics Editor</p>
+                    <h3 className="text-lg font-black tracking-tight truncate">{lyricsTarget.title || lyricsTarget.name}</h3>
+                    <span className="flex flex-wrap gap-x-1 text-[11px] text-gray-400 w-full">
+                      {trackArtistsList(lyricsTarget).length ? trackArtistsList(lyricsTarget).map((a, i, arr) => (
+                        <React.Fragment key={`${a}-${i}`}>
+                          <button type="button" className="hover:text-white hover:underline" onClick={() => { goToArtistIfKnown(a); setLyricsTarget(null); }}>{a}</button>
+                          {i < arr.length - 1 && <span className="text-gray-600">·</span>}
+                        </React.Fragment>
+                      )) : <span>Unknown Artist</span>}
+                    </span>
+                  </div>
+                  <button onClick={() => !lyricsSaving && setLyricsTarget(null)} className="text-gray-400 hover:text-white p-1" aria-label="بستن">
+                    <X size={20} />
+                  </button>
+                </div>
+                <div className="px-5 py-4 space-y-2 bg-[#0a1612]">
+                  {lyricsLoading ? (
+                    <div className="h-64 flex flex-col items-center justify-center gap-4">
+                      <Loader2 className="animate-spin text-teal-500" size={32} />
+                      <p className="text-[10px] font-mono text-teal-400/40 uppercase tracking-widest">Loading_Content...</p>
+                    </div>
+                  ) : (
+                    <textarea
+                      value={lyricsText}
+                      onChange={(e) => setLyricsText(e.target.value.slice(0, 20000))}
+                      placeholder="متن شعر را اینجا وارد کنید..."
+                      rows={12}
+                      className="w-full bg-[#061210] rounded-xl px-4 py-3 text-[15px] text-teal-50 placeholder:text-gray-600 focus:ring-2 focus:ring-teal-500/60 outline-none resize-y min-h-[300px] leading-relaxed border border-teal-500/15 transition-all"
+                    />
+                  )}
+                  {!lyricsLoading && lyricsKind === 'synced' && lyricsSyncedLines.length > 0 ? (
+                    <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                      This track has synced (timed) lyrics. Saving from the editor converts it to plain text only.
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-center">
+                    <button
+                      type="button"
+                      disabled={!user || lyricsSyncing || lyricsLoading}
+                      onClick={() => void syncLyricsForTrack(lyricsTarget)}
+                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-500/15 border border-teal-500/30 text-[11px] font-black text-teal-200 hover:bg-teal-500/25 disabled:opacity-40"
+                    >
+                      {lyricsSyncing ? <Loader2 size={14} className="animate-spin" /> : <CloudDownload size={14} />}
+                      Sync Lyrics
+                    </button>
+                    <span className="text-[10px] text-gray-500 w-full sm:w-auto">
+                      Source:{' '}
+                      {lyricsSource === 'lrclib'
+                        ? 'LRCLIB'
+                        : lyricsSource === 'lyrics.ovh'
+                          ? 'lyrics.ovh'
+                          : lyricsSource === 'manual'
+                            ? 'Manual'
+                            : '—'}{' '}
+                      · Kind: {lyricsKind === 'synced' ? 'Synced' : 'Plain'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] uppercase font-black tracking-widest text-teal-500/50">
+                    <span>{lyricsText.length} / 20,000 CHARS</span>
+                    {lyricsMeta?.updatedBy ? (
+                      <span>Updated by @{lyricsMeta.updatedBy}</span>
+                    ) : (
+                      <span>New Entry</span>
+                    )}
+                  </div>
+                </div>
+                <div className="px-5 pb-5 pt-1 flex justify-end gap-3 bg-[#0a1612] border-t border-teal-500/10">
+                  <button
+                    type="button"
+                    onClick={() => setLyricsTarget(null)}
+                    disabled={lyricsSaving}
+                    className="px-5 py-2.5 rounded-full text-sm font-black text-gray-400 hover:text-white hover:bg-white/5 active:scale-95 transition-all disabled:opacity-40"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveLyrics}
+                    disabled={lyricsSaving || lyricsLoading}
+                    className="px-7 py-2.5 rounded-full text-sm font-black bg-teal-500 text-black hover:bg-teal-400 shadow-lg shadow-teal-500/20 active:scale-95 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                  >
+                    {lyricsSaving ? (
+                      <>
+                        <Loader2 size={16} className="animate-spin text-black" />
+                        Saving
+                      </>
+                    ) : 'Save Changes'}
+                  </button>
+                </div>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
+
+        {dailyAllOpen ? (
+          dailyAllLoading && dailyAllPlaylists.length === 0 ? (
+            <div
+              className="fixed inset-0 z-[180] flex items-center justify-center bg-black/70 backdrop-blur-sm"
+              onClick={() => setDailyAllOpen(false)}
+            >
+              <Loader2 size={32} className="animate-spin text-teal-400" />
+            </div>
+          ) : (
+            <DailyPlaylistsAllModal
+              playlists={dailyAllPlaylists}
+              onClose={() => setDailyAllOpen(false)}
+              onOpen={(pl) => openSuggestionPlaylist(pl as DailyPlaylist)}
+            />
+          )
+        ) : null}
+
+        {isSupportOpen ? (
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+            onClick={() => setIsSupportOpen(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0, y: 12 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.92, opacity: 0, y: 12 }}
+              transition={{ duration: 0.22 }}
+              className="w-full max-w-md bg-[#181818] rounded-2xl shadow-2xl relative border border-white/10 overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 pt-5 pb-3 border-b border-white/5 flex items-center gap-3" dir="rtl">
+                <div className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-center shrink-0">
+                  <HelpCircle size={20} className="text-sky-300" />
+                </div>
+                <div className="flex-1 min-w-0 text-right">
+                  <p className="text-[10px] uppercase tracking-[0.25em] font-black text-sky-300">پشتیبانی</p>
+                  <h3 className="text-lg font-black tracking-tight text-white">ارتباط با پشتیبانی</h3>
+                </div>
+                <button onClick={() => setIsSupportOpen(false)} className="text-gray-400 hover:text-white p-1" aria-label="بستن">
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="px-5 py-4 space-y-2.5 text-right" dir="rtl">
+                <p className="text-xs sm:text-sm text-gray-400 leading-6">
+                  برای راهنمایی، پیشنهاد یا فقط برای احوالپرسی پیام دهید. ما همه پیامها را میخوانیم.
+                </p>
+                {[
+                  { label: 'بله (ایران)', value: SUPPORT.bale, href: SUPPORT.bale_url },
+                  { label: 'تلگرام', value: SUPPORT.telegram, href: SUPPORT.telegram_url },
+                  { label: 'گیت‌هاب', value: SUPPORT.github, href: SUPPORT.github_url },
+                ].map((row) => (
+                  <a
+                    key={row.label}
+                    href={row.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-3 p-3 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 transition-colors text-right"
+                  >
+                    <div className="text-[10px] uppercase tracking-widest font-black text-gray-400 w-24 shrink-0 text-right">{row.label}</div>
+                    <div className="text-sm font-bold text-white truncate flex-1 text-right">{row.value}</div>
+                  </a>
+                ))}
+              </div>
+            </motion.div>
+          </div>
+        ) : null}
+
+        {isFeedbackOpen ? (
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+            onClick={() => !feedbackSending && setIsFeedbackOpen(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0, y: 16 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.92, opacity: 0, y: 16 }}
+              transition={{ duration: 0.22 }}
+              className="w-full max-w-md bg-[#181818] rounded-2xl shadow-2xl relative border border-white/10 overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 pt-5 pb-3 border-b border-white/5">
+                <p className="text-[10px] uppercase tracking-[0.25em] font-black text-teal-300">به شکل‌دادن {BRAND_NAME} کمک کنید</p>
+                <h3 className="text-xl font-black tracking-tight mt-0.5">ارسال بازخورد</h3>
+                <p className="text-xs sm:text-sm text-gray-400 mt-1.5 leading-6">
+                  بگویید چه چیزی خراب است، چه چیزی کم است، یا چه قابلیتی دوست دارید بعداً ببینید. ادمین‌ها این پیام را در داشبورد می‌بینند.
+                </p>
+              </div>
+              <div className="px-5 py-4 space-y-3">
+                <textarea
+                  value={feedbackMessage}
+                  onChange={(e) => setFeedbackMessage(e.target.value.slice(0, 4000))}
+                  placeholder="بازخورد خود را اینجا بنویسید..."
+                  rows={6}
+                  className="w-full bg-[#2a2a2a] rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-teal-400 outline-none resize-none"
+                />
+                <div className="flex items-center justify-between text-[11px] text-gray-500">
+                  <span>{feedbackMessage.length}/4000</span>
+                  <span>از مارک‌داون پشتیبانی نمی‌شود.</span>
+                </div>
+              </div>
+              <div className="px-5 pb-5 pt-1 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsFeedbackOpen(false)}
+                  disabled={feedbackSending}
+                  className="px-4 py-2 rounded-full text-sm font-bold text-gray-300 hover:text-white disabled:opacity-40"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="button"
+                  onClick={submitFeedback}
+                  disabled={feedbackSending || !feedbackMessage.trim()}
+                  className="px-5 py-2 rounded-full text-sm font-black bg-teal-400 text-black hover:bg-teal-300 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {feedbackSending ? 'در حال ارسال…' : 'ارسال'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        ) : null}
+
+      {/* Genre Preferences Picker Modal */}
+      <AnimatePresence>
+        {isGenrePickerOpen && (
+          <div
+            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+            onClick={() => setIsGenrePickerOpen(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.92, opacity: 0, y: 12 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.92, opacity: 0, y: 12 }}
+              transition={{ duration: 0.25 }}
+              className="w-full max-w-lg bg-[#181818] rounded-2xl shadow-2xl relative border border-white/10 overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 pt-5 pb-3 border-b border-white/5">
+                <p className="text-[10px] uppercase tracking-[0.25em] font-black text-teal-300">انتخاب‌های روزانه</p>
+                <h3 className="text-xl font-black tracking-tight mt-0.5">سبک‌های مورد علاقه شما</h3>
+                <p className="text-xs sm:text-sm text-gray-400 mt-1.5 leading-6">
+                  حداکثر ۱۲ سبک را انتخاب کنید. ما هر روز بر اساس این سبک‌ها یک لیست پخش ۲۵ قطعه‌ای جدید برای شما می‌سازیم.
+                </p>
+              </div>
+
+              <div className="px-5 py-4 max-h-[60vh] overflow-y-auto">
+                {availableGenres.length === 0 ? (
+                  <p className="text-sm text-gray-400 text-center py-6">هیچ سبکی در دسترس نیست.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {availableGenres.map((g) => {
+                      const selected = genrePickerDraft.includes(g.name);
+                      return (
+                        <button
+                          key={g.name}
+                          type="button"
+                          onClick={() => {
+                            setGenrePickerDraft((prev) => {
+                              if (prev.includes(g.name)) return prev.filter((x) => x !== g.name);
+                              if (prev.length >= 12) return prev;
+                              return [...prev, g.name];
+                            });
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs sm:text-sm font-bold transition-all ${
+                            selected
+                              ? 'bg-teal-400 text-black shadow-lg'
+                              : 'bg-white/5 text-gray-200 hover:bg-white/10 border border-white/10'
+                          }`}
+                        >
+                          {selected ? <Check size={14} /> : null}
+                          <span>{g.name}</span>
+                          <span className={`text-[10px] ${selected ? 'text-black/60' : 'text-gray-500'}`}>{g.count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 pb-5 pt-1 flex items-center justify-between gap-2 border-t border-white/5">
+                <p className="text-[11px] text-gray-500">
+                  {genrePickerDraft.length}/12 selected
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsGenrePickerOpen(false)}
+                    className="px-4 py-2 rounded-full text-sm font-bold text-gray-300 hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={genrePickerSaving || genrePickerDraft.length === 0}
+                    onClick={async () => {
+                      if (genrePickerSaving || genrePickerDraft.length === 0) return;
+                      setGenrePickerSaving(true);
+                      try {
+                        const ok = await saveGenrePreferences([...genrePickerDraft]);
+                        if (ok) {
+                          setIsGenrePickerOpen(false);
+                          toast.success('سبک‌ها ذخیره شدند');
+                        } else {
+                          toast.error('خطا در ذخیره سبک‌ها. دوباره تلاش کنید.');
+                        }
+                      } finally {
+                        setGenrePickerSaving(false);
+                      }
+                    }}
+                    className="px-5 py-2 rounded-full text-sm font-black bg-teal-400 text-black hover:bg-teal-300 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {genrePickerSaving ? 'Saving…' : 'Save'}
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Profile Modal */}
+      <AnimatePresence>
+        {isCreatePlaylistModalOpen && (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setIsCreatePlaylistModalOpen(false)} />
+            <div className="relative w-full max-w-sm bg-card/90 backdrop-blur-xl border border-white/10 rounded-3xl shadow-2xl p-6 sm:p-8 animate-slide-up" dir="rtl">
+              <h2 className="text-2xl font-black text-white mb-6 tracking-tight">ایجاد لیست پخش جدید</h2>
+              <form onSubmit={handleCreatePlaylistSubmit} className="space-y-6">
+                <div>
+                  <label className="block text-xs font-bold text-slate-400 mb-2">نام لیست پخش</label>
+                  <input
+                    type="text"
+                    required
+                    value={newPlaylistName}
+                    onChange={(e) => setNewPlaylistName(e.target.value)}
+                    className="w-full bg-popover/85 border border-white/10 rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-teal-500 focus:bg-popover transition-all outline-none text-white placeholder:text-slate-600"
+                    placeholder="نام لیست پخش را وارد کنید..."
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-bold text-white">لیست پخش عمومی</p>
+                    <p className="text-xs font-medium text-slate-400">قابل مشاهده برای همه کاربران</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setNewPlaylistIsPublic(!newPlaylistIsPublic)}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${newPlaylistIsPublic ? 'bg-teal-500' : 'bg-slate-700'}`}
+                  >
+                    <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${newPlaylistIsPublic ? '-translate-x-5' : 'translate-x-0'}`} />
+                  </button>
+                </div>
+                <div className="flex items-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsCreatePlaylistModalOpen(false)}
+                    className="flex-1 py-3 text-sm font-bold text-slate-300 bg-white/5 hover:bg-white/10 rounded-xl transition-colors"
+                  >
+                    انصراف
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 py-3 text-sm font-bold text-black bg-teal-500 hover:bg-teal-400 rounded-xl transition-colors"
+                  >
+                    ایجاد
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {isProfileModalOpen && user ? (
+          <UserProfileSheet
+            user={user}
+            onClose={() => setIsProfileModalOpen(false)}
+            onSubmit={handleProfileUpdate}
+            onBannerUpload={handleUserBannerUpload}
+            profileUploadProgress={profileUploadProgress}
+            bannerUploadProgress={bannerUploadProgress}
+            preferredGenres={preferredGenres}
+            onOpenGenrePicker={() => {
+              setIsProfileModalOpen(false);
+              setIsGenrePickerOpen(true);
+            }}
+            onOpenArtist={openArtistProfile}
+          />
+        ) : null}
+      </AnimatePresence>
+    </div>
+  );
+
+}
+

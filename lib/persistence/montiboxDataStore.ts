@@ -1,0 +1,762 @@
+import fs from 'fs';
+import crypto from 'crypto';
+import path from 'path';
+import type { Db, MongoClient } from 'mongodb';
+import { Binary, MongoClient as MongoClientCtor } from 'mongodb';
+import {
+  emptyLyricsFetchStats,
+  type LyricsFetchLogDoc,
+  type LyricsFetchStatsDoc,
+} from '../services/lyricsFetcher';
+import { mergeUserPreferences } from '../services/userPreferences';
+
+export type AppConfigState = {
+  fmPassword: string;
+  referralCodes: string[];
+  expiredReferralCodes: string[];
+  /** When false, clients cannot browse public Telpat rooms (server sends empty public lists). */
+  publicTelpatDiscoveryEnabled: boolean;
+  /** Max concurrent open Telpat rooms (active + idle, not closed). */
+  telpatMaxOpenRooms: number;
+};
+
+export type UserRow = {
+  id?: string;
+  username: string;
+  profile: Record<string, unknown>;
+  playlists: unknown[];
+  favorites: unknown[];
+  favoritePlaylists: unknown[];
+  listeningHistory: unknown[];
+  listeningStats: { daily?: Record<string, number> };
+  preferences?: { genres?: string[]; [key: string]: unknown };
+  /** Cached "Picked for You" playlist for the current day (built from genre prefs). */
+  pickedForYou?: { date: string; preferredGenres: string[]; playlist: unknown } | null;
+  profileFiles?: Record<string, Buffer>;
+  recentlyPlayed?: unknown[];
+};
+
+const defaultAppConfig = (): AppConfigState => ({
+  fmPassword: process.env.DELETE_PASSWORD || '8888',
+  referralCodes: ['Monty'],
+  expiredReferralCodes: [],
+  publicTelpatDiscoveryEnabled: true,
+  telpatMaxOpenRooms: 10,
+});
+
+/**
+ * Single persistence layer for Khime user data and shared app blobs.
+ * When MONGO_URI is set, all reads/writes go to MongoDB (no per-user JSON under users/).
+ * Without MONGO_URI, the same methods use the legacy users/ directory layout.
+ */
+export class MontiboxDataStore {
+  readonly mongo: boolean;
+  readonly usersDir: string;
+  readonly activityLogPath: string;
+  readonly configPath: string;
+  readonly notificationsPath: string;
+  readonly musicIndexCachePath: string;
+
+  appConfig: AppConfigState = defaultAppConfig();
+  notifications: any[] = [];
+
+  private client: MongoClient | null = null;
+  private db: Db | null = null;
+
+  constructor(private readonly root: string) {
+    this.usersDir = path.join(root, 'users');
+    this.activityLogPath = path.join(this.usersDir, 'activity.json');
+    this.configPath = path.join(this.usersDir, 'config.json');
+    this.notificationsPath = path.join(this.usersDir, 'notifications.json');
+    this.musicIndexCachePath = path.join(this.usersDir, 'music_index_cache.json');
+    this.mongo = Boolean(process.env.MONGO_URI?.trim());
+  }
+
+  /** Returns the live MongoClient; throws if not yet initialized. */
+  getClient(): MongoClient {
+    if (!this.client) throw new Error('MongoClient not initialized');
+    return this.client;
+  }
+
+  /** Connects to MongoDB (or loads flat-file bootstrap) and seeds default config/notifications. */
+  async init(): Promise<void> {
+    if (!this.mongo) {
+      this.loadFilesBootstrap();
+      return;
+    }
+    const uri = process.env.MONGO_URI!;
+    const dbName = process.env.MONGO_DB_NAME || 'montibox';
+    this.client = new MongoClientCtor(uri, { maxPoolSize: 20 });
+    await this.client.connect();
+    this.db = this.client.db(dbName);
+    await this.db.collection('users').createIndex({ username: 1 }, { unique: true }).catch(() => {});
+    await this.db.collection('users').createIndex({ email: 1 }).catch(() => {});
+    await this.db.collection('app_documents').createIndex({ type: 1, ownerId: 1 }).catch(() => {});
+    await this.db.collection('activity_events').createIndex({ userId: 1, timestamp: 1 }).catch(() => {});
+
+    const cfg = await this.db.collection('app_documents').findOne({ _id: 'config' as any });
+    if (cfg && typeof cfg.payload === 'object' && cfg.payload) {
+      this.appConfig = { ...defaultAppConfig(), ...(cfg.payload as AppConfigState) };
+    } else {
+      this.appConfig = defaultAppConfig();
+      await this.persistAppDocument('config', this.appConfig);
+    }
+
+    const notif = await this.db.collection('app_documents').findOne({ _id: 'notifications' as any });
+    if (notif && Array.isArray(notif.payload)) {
+      this.notifications = notif.payload;
+    } else {
+      this.notifications = [];
+      await this.persistAppDocument('notifications', this.notifications);
+    }
+  }
+
+  private loadFilesBootstrap(): void {
+    if (fs.existsSync(this.configPath)) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(this.configPath, 'utf-8'));
+        this.appConfig = { ...defaultAppConfig(), ...saved };
+      } catch {
+        this.appConfig = defaultAppConfig();
+      }
+    } else {
+      fs.mkdirSync(this.usersDir, { recursive: true });
+      fs.writeFileSync(this.configPath, JSON.stringify(this.appConfig, null, 2));
+    }
+
+    if (fs.existsSync(this.notificationsPath)) {
+      try {
+        this.notifications = JSON.parse(fs.readFileSync(this.notificationsPath, 'utf-8'));
+      } catch {
+        this.notifications = [];
+      }
+    }
+  }
+
+  /** Closes the MongoDB connection if open. */
+  async shutdown(): Promise<void> {
+    if (this.client) await this.client.close();
+    this.client = null;
+    this.db = null;
+  }
+
+  /** Persists appConfig to MongoDB or the flat-file config.json. */
+  saveAppConfig(): void {
+    if (this.mongo) {
+      void this.persistAppDocument('config', this.appConfig);
+      return;
+    }
+    fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
+    fs.writeFileSync(this.configPath, JSON.stringify(this.appConfig, null, 2));
+  }
+
+  /** Persists the in-memory notifications array to MongoDB or flat-file. */
+  async saveNotifications(): Promise<void> {
+    if (this.mongo) {
+      await this.persistAppDocument('notifications', this.notifications);
+      return;
+    }
+    fs.writeFileSync(this.notificationsPath, JSON.stringify(this.notifications, null, 2));
+  }
+
+  private async persistAppDocument(_id: string, payload: unknown): Promise<void> {
+    if (!this.db) return;
+    await this.db.collection('app_documents').updateOne(
+      { _id: _id as any },
+      { $set: { _id, payload, updatedAt: new Date() } },
+      { upsert: true },
+    );
+  }
+
+  /** Appends one activity-log entry to MongoDB activity_events or the flat-file activity.json. */
+  async appendActivity(log: Record<string, unknown>): Promise<void> {
+    if (this.mongo) {
+      if (!this.db) return;
+      await this.db.collection('activity_events').insertOne({ ...log, _at: new Date() });
+      return;
+    }
+    fs.mkdirSync(this.usersDir, { recursive: true });
+    fs.appendFileSync(this.activityLogPath, JSON.stringify(log) + '\n');
+  }
+
+  /** Returns the most recent activity-log entries (newest first) up to the given limit. */
+  async readActivityLogs(limit: number): Promise<any[]> {
+    if (this.mongo) {
+      const rows = await this.db!
+        .collection('activity_events')
+        .find({})
+        .sort({ _at: -1, timestamp: -1 })
+        .limit(limit)
+        .toArray();
+      return rows.map((r) => {
+        const { _id, _at, ...rest } = r;
+        return rest;
+      });
+    }
+    if (!fs.existsSync(this.activityLogPath)) return [];
+    const content = fs.readFileSync(this.activityLogPath, 'utf-8');
+    const lines = content.trim().split('\n').filter((l) => l.trim());
+    const logs = lines
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean) as any[];
+    return logs.reverse().slice(0, limit);
+  }
+
+  /**
+   * Generic app-document getter/setter used by the upload tracker and other
+   * lightweight global blobs. In Mongo mode the document is stored in the
+   * `app_documents` collection; otherwise it falls back to a JSON file under
+   * `users/<id>.json`. Returns `null` when the document does not exist yet.
+   */
+  async loadAppDocument<T = unknown>(id: string): Promise<T | null> {
+    if (this.mongo) {
+      const doc = await this.db!.collection('app_documents').findOne({ _id: id as any });
+      return (doc?.payload as T) || null;
+    }
+    const p = path.join(this.usersDir, `${id}.json`);
+    if (!fs.existsSync(p)) return null;
+    try {
+      return JSON.parse(fs.readFileSync(p, 'utf-8')) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Writes (upserts) an app-document blob identified by id. */
+  async saveAppDocument(id: string, payload: unknown): Promise<void> {
+    if (this.mongo) {
+      await this.db!.collection('app_documents').replaceOne(
+        { _id: id as any },
+        { _id: id, payload, updatedAt: new Date() },
+        { upsert: true },
+      );
+      return;
+    }
+    const p = path.join(this.usersDir, `${id}.json`);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(payload, null, 2));
+  }
+
+  /** Loads the music index cache document; returns fallback if missing or unreadable. */
+  async loadMusicIndexCache<T>(fallback: T): Promise<T> {
+    if (this.mongo) {
+      const doc = await this.db!.collection('app_documents').findOne({ _id: 'music_index_cache' as any });
+      if (doc?.payload) return doc.payload as T;
+      return fallback;
+    }
+    try {
+      if (!fs.existsSync(this.musicIndexCachePath)) return fallback;
+      const raw = fs.readFileSync(this.musicIndexCachePath, 'utf-8').trim();
+      if (!raw) return fallback;
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+
+  /** Atomically writes the music index cache (temp-file rename to avoid partial reads). */
+  saveMusicIndexCache(payload: unknown): void {
+    if (this.mongo) {
+      void this.persistAppDocument('music_index_cache', payload);
+      return;
+    }
+    fs.mkdirSync(path.dirname(this.musicIndexCachePath), { recursive: true });
+    const tmp = `${this.musicIndexCachePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload));
+    fs.renameSync(tmp, this.musicIndexCachePath);
+  }
+
+  /** Lists user directory names from the flat-file store (throws if MongoDB mode). */
+  listUserFolderNames(): string[] {
+    if (this.mongo) throw new Error('Use listUsernames() with Mongo');
+    const internal = new Set(['temp', 'sessions']);
+    return fs
+      .readdirSync(this.usersDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !internal.has(d.name) && fs.existsSync(path.join(this.usersDir, d.name, 'profile.json')))
+      .map((d) => d.name);
+  }
+
+  /** Returns all registered usernames (MongoDB or flat-file), deduped and sorted. */
+  async listUsernames(): Promise<string[]> {
+    if (this.mongo) {
+      const rows = await this.db!
+        .collection('users')
+        .find({}, { projection: { username: 1, profile: 1, _id: 0 } })
+        .toArray();
+      const out = new Set<string>();
+      for (const n of rows as { username?: string; profile?: { username?: string } }[]) {
+        const u = (typeof n.username === 'string' && n.username.trim()) ? n.username.trim()
+          : (typeof n.profile?.username === 'string' && n.profile.username.trim()) ? n.profile.username.trim()
+          : '';
+        if (u) out.add(u);
+      }
+      return [...out].sort();
+    }
+    return this.listUserFolderNames();
+  }
+
+  /** Loads a user's full row (profile, playlists, history, etc.) or null if not found. */
+  async getUserRow(username: string): Promise<UserRow | null> {
+    if (this.mongo) {
+      let doc = await this.db!.collection('users').findOne({ username });
+      if (!doc) {
+        doc = await this.db!.collection('users').findOne({ 'profile.username': username } as Record<string, unknown>);
+      }
+      if (!doc) return null;
+      const { _id, migratedAt, ...row } = doc as any;
+      const out = row as UserRow;
+      if (!out.username && typeof (out.profile as { username?: string })?.username === 'string') {
+        out.username = (out.profile as { username: string }).username;
+      }
+      if (out.profileFiles && typeof out.profileFiles === 'object') {
+        for (const k of Object.keys(out.profileFiles)) {
+          const v = (out.profileFiles as any)[k];
+          if (Buffer.isBuffer(v)) continue;
+          if (v instanceof Binary) {
+            (out.profileFiles as any)[k] = Buffer.from(v.buffer);
+          }
+        }
+      }
+      out.preferences = mergeUserPreferences(out);
+      return out;
+    }
+    const userPath = path.join(this.usersDir, username);
+    if (!fs.existsSync(path.join(userPath, 'profile.json'))) return null;
+    const readJson = <T,>(fp: string, fb: T): T => {
+      try {
+        if (!fs.existsSync(fp)) return fb;
+        const raw = fs.readFileSync(fp, 'utf-8').trim();
+        if (!raw) return fb;
+        return JSON.parse(raw);
+      } catch {
+        return fb;
+      }
+    };
+    const profile = readJson<Record<string, unknown>>(path.join(userPath, 'profile.json'), {});
+    const id = readJson<string | undefined>(path.join(userPath, 'id.json'), undefined);
+    const pickedForYou = readJson(path.join(userPath, 'picked_for_you.json'), null) as UserRow['pickedForYou'];
+    const row: UserRow = {
+      id,
+      username,
+      profile,
+      playlists: readJson(path.join(userPath, 'playlists.json'), []),
+      favorites: readJson(path.join(userPath, 'favorites.json'), []),
+      favoritePlaylists: readJson(path.join(userPath, 'favorite_playlists.json'), []),
+      listeningHistory: readJson(path.join(userPath, 'listening_history.json'), []),
+      listeningStats: readJson(path.join(userPath, 'listening_stats.json'), { daily: {} }),
+      preferences: readJson(path.join(userPath, 'preferences.json'), {}),
+      pickedForYou,
+      profileFiles: {},
+      recentlyPlayed: readJson(path.join(userPath, 'recently_played.json'), []),
+    };
+    row.preferences = mergeUserPreferences(row);
+    // Backward compatibility: generate id if missing when loaded from file
+    if (!row.id) row.id = crypto.randomUUID();
+    return row;
+  }
+
+  /** Looks up a user by their UUID id field; slower than getUserRow in file mode. */
+  async getUserRowById(id: string): Promise<UserRow | null> {
+    if (this.mongo) {
+      const doc = await this.db!.collection('users').findOne({ id });
+      if (!doc) return null;
+      return this.getUserRow(doc.username as string);
+    }
+    // File mode fallback
+    const usernames = await this.listUsernames();
+    for (const un of usernames) {
+      const row = await this.getUserRow(un);
+      if (row && row.id === id) return row;
+    }
+    return null;
+  }
+
+  /** Persists all fields of a user row (upsert by username in both MongoDB and flat-file mode). */
+  async saveUserRow(row: UserRow): Promise<void> {
+    const effectiveUsername =
+      (typeof row.username === 'string' && row.username.trim()) ? row.username.trim()
+        : (typeof (row.profile as { username?: string })?.username === 'string' && (row.profile as { username: string }).username.trim())
+          ? (row.profile as { username: string }).username.trim()
+          : '';
+    if (!effectiveUsername) {
+      console.error('[KhimeDataStore] saveUserRow: missing username on row');
+      return;
+    }
+    row.username = effectiveUsername;
+    if (!row.id) row.id = crypto.randomUUID();
+
+    if (this.mongo) {
+      const updatePayload: Record<string, any> = {};
+      if (row.id !== undefined) updatePayload.id = row.id;
+      if (row.profile !== undefined) updatePayload.profile = row.profile;
+      if (row.playlists !== undefined) updatePayload.playlists = row.playlists;
+      if (row.favorites !== undefined) updatePayload.favorites = row.favorites;
+      if (row.favoritePlaylists !== undefined) updatePayload.favoritePlaylists = row.favoritePlaylists;
+      if (row.listeningHistory !== undefined) updatePayload.listeningHistory = row.listeningHistory;
+      if (row.listeningStats !== undefined) updatePayload.listeningStats = row.listeningStats;
+      if (row.preferences !== undefined) updatePayload.preferences = row.preferences;
+      if (row.pickedForYou !== undefined) updatePayload.pickedForYou = row.pickedForYou;
+      if (row.profileFiles !== undefined) updatePayload.profileFiles = row.profileFiles;
+      if (row.recentlyPlayed !== undefined) updatePayload.recentlyPlayed = row.recentlyPlayed;
+
+      await this.db!.collection('users').updateOne(
+        { username: row.username },
+        { $set: updatePayload },
+        { upsert: true }
+      );
+      return;
+    }
+    const userPath = path.join(this.usersDir, row.username);
+    fs.mkdirSync(userPath, { recursive: true });
+    if (row.id) fs.writeFileSync(path.join(userPath, 'id.json'), JSON.stringify(row.id));
+    fs.writeFileSync(path.join(userPath, 'profile.json'), JSON.stringify(row.profile, null, 2));
+    fs.writeFileSync(path.join(userPath, 'playlists.json'), JSON.stringify(row.playlists, null, 2));
+    fs.writeFileSync(path.join(userPath, 'favorites.json'), JSON.stringify(row.favorites, null, 2));
+    fs.writeFileSync(path.join(userPath, 'favorite_playlists.json'), JSON.stringify(row.favoritePlaylists || [], null, 2));
+    fs.writeFileSync(path.join(userPath, 'listening_history.json'), JSON.stringify(row.listeningHistory, null, 2));
+    fs.writeFileSync(path.join(userPath, 'listening_stats.json'), JSON.stringify(row.listeningStats, null, 2));
+    fs.writeFileSync(
+      path.join(userPath, 'preferences.json'),
+      JSON.stringify(mergeUserPreferences(row), null, 2),
+    );
+    fs.writeFileSync(
+      path.join(userPath, 'picked_for_you.json'),
+      JSON.stringify(row.pickedForYou ?? null, null, 2),
+    );
+    if (row.profileFiles) {
+      for (const [name, buf] of Object.entries(row.profileFiles)) {
+        fs.writeFileSync(path.join(userPath, name), buf);
+      }
+    }
+    fs.writeFileSync(path.join(userPath, 'recently_played.json'), JSON.stringify(row.recentlyPlayed || [], null, 2));
+  }
+
+  /** Permanently deletes a user account and all their flat-file data. */
+  async deleteUser(username: string): Promise<void> {
+    if (this.mongo) {
+      await this.db!.collection('users').deleteOne({
+        $or: [{ username }, { 'profile.username': username }],
+      });
+      return;
+    }
+    const userPath = path.join(this.usersDir, username);
+    if (!fs.existsSync(userPath)) return;
+    fs.rmSync(userPath, { recursive: true, force: true });
+  }
+
+  /** Returns true if a user with the given username exists in the store. */
+  async userExists(username: string): Promise<boolean> {
+    if (this.mongo) {
+      const c = await this.db!.collection('users').countDocuments({
+        $or: [{ username }, { 'profile.username': username }],
+      });
+      return c > 0;
+    }
+    return fs.existsSync(path.join(this.usersDir, username, 'profile.json'));
+  }
+
+  /** Returns the absolute path to a user's profile photo file, or null if not found (flat-file mode only). */
+  readProfilePhotoFile(username: string, file: string): string | null {
+    const userPath = path.join(this.usersDir, username);
+    const filePath = path.join(userPath, file);
+    if (fs.existsSync(filePath)) return filePath;
+    return null;
+  }
+
+  /** Reads a profile photo as a file path (flat-file) or Buffer (MongoDB). */
+  async readProfilePhoto(username: string, file: string): Promise<{ path?: string; buffer?: Buffer } | null> {
+    if (this.mongo) {
+      const row = await this.getUserRow(username);
+      const bin = row?.profileFiles?.[file];
+      if (bin && Buffer.isBuffer(bin)) return { buffer: bin };
+      return null;
+    }
+    const p = this.readProfilePhotoFile(username, file);
+    return p ? { path: p } : null;
+  }
+
+  /** Moves a temporary upload file into the user's profile photo slot (MongoDB or flat-file). */
+  async writeProfilePhotoFromTemp(username: string, fileName: string, tempPath: string): Promise<void> {
+    const buf = fs.readFileSync(tempPath);
+    if (this.mongo) {
+      const row = (await this.getUserRow(username)) || this.emptyUser(username);
+      if (!row.profileFiles) row.profileFiles = {};
+      row.profileFiles[fileName] = buf;
+      await this.saveUserRow(row);
+      fs.rmSync(tempPath, { force: true });
+      return;
+    }
+    const userPath = path.join(this.usersDir, username);
+    fs.mkdirSync(userPath, { recursive: true });
+    const dest = path.join(userPath, fileName);
+    try {
+      fs.renameSync(tempPath, dest);
+    } catch (err: any) {
+      if (err.code === 'EXDEV') {
+        fs.copyFileSync(tempPath, dest);
+        fs.unlinkSync(tempPath);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  /** Writes full + thumb profile photo buffers directly (no temp file needed). */
+  async writeProfilePhotoVariants(username: string, full: Buffer, thumb: Buffer): Promise<void> {
+    if (this.mongo) {
+      const row = (await this.getUserRow(username)) || this.emptyUser(username);
+      if (!row.profileFiles) row.profileFiles = {};
+      row.profileFiles['profile.webp'] = full;
+      row.profileFiles['profile_thumb.webp'] = thumb;
+      await this.saveUserRow(row);
+      return;
+    }
+    const userPath = path.join(this.usersDir, username);
+    fs.mkdirSync(userPath, { recursive: true });
+    fs.writeFileSync(path.join(userPath, 'profile.webp'), full);
+    fs.writeFileSync(path.join(userPath, 'profile_thumb.webp'), thumb);
+  }
+
+  /** Creates an empty UserRow with a fresh UUID for the given username. */
+  emptyUser(username: string): UserRow {
+    return {
+      id: crypto.randomUUID(),
+      username,
+      profile: {},
+      playlists: [],
+      favorites: [],
+      favoritePlaylists: [],
+      listeningHistory: [],
+      listeningStats: { daily: {} },
+      profileFiles: {},
+      recentlyPlayed: [],
+    };
+  }
+
+  private static readonly LYRICS_LOGS_FILE_CAP = 500;
+
+  /** Inserts one lyrics-fetch audit log entry and updates aggregate stats. */
+  async insertLyricsFetchLog(log: LyricsFetchLogDoc): Promise<void> {
+    if (this.mongo && this.db) {
+      await this.db.collection('lyrics_fetch_logs').insertOne({ ...log, _at: new Date(log.createdAt) });
+      await this.db.collection('lyrics_fetch_logs').createIndex({ createdAt: -1 }).catch(() => undefined);
+    } else {
+      const existing =
+        (await this.loadAppDocument<LyricsFetchLogDoc[]>('lyrics_fetch_logs')) || [];
+      const next = [log, ...existing].slice(0, MontiboxDataStore.LYRICS_LOGS_FILE_CAP);
+      await this.saveAppDocument('lyrics_fetch_logs', next);
+    }
+    await this.applyLyricsFetchStatsFromLog(log);
+  }
+
+  /** Returns the most recent lyrics-fetch log entries (capped at 100). */
+  async listLyricsFetchLogs(limit: number): Promise<LyricsFetchLogDoc[]> {
+    const cap = Math.max(1, Math.min(100, limit));
+    if (this.mongo && this.db) {
+      const rows = await this.db
+        .collection('lyrics_fetch_logs')
+        .find({})
+        .sort({ createdAt: -1 })
+        .limit(cap)
+        .toArray();
+      return rows.map((r) => {
+        const { _id, _at, ...rest } = r as LyricsFetchLogDoc & { _id?: unknown; _at?: unknown };
+        return rest as LyricsFetchLogDoc;
+      });
+    }
+    const all = (await this.loadAppDocument<LyricsFetchLogDoc[]>('lyrics_fetch_logs')) || [];
+    return all.slice(0, cap);
+  }
+
+  /** Loads cumulative lyrics-fetch statistics (attempts, success, not-found, errors). */
+  async loadLyricsFetchStats(): Promise<LyricsFetchStatsDoc> {
+    if (this.mongo && this.db) {
+      const doc = await this.db.collection('app_documents').findOne({ _id: 'lyrics_fetch_stats' as any });
+      if (doc?.payload && typeof doc.payload === 'object') {
+        return { ...emptyLyricsFetchStats(), ...(doc.payload as LyricsFetchStatsDoc) };
+      }
+      return emptyLyricsFetchStats();
+    }
+    const saved = await this.loadAppDocument<LyricsFetchStatsDoc>('lyrics_fetch_stats');
+    return saved ? { ...emptyLyricsFetchStats(), ...saved } : emptyLyricsFetchStats();
+  }
+
+  private async saveLyricsFetchStats(stats: LyricsFetchStatsDoc): Promise<void> {
+    if (this.mongo && this.db) {
+      await this.db.collection('app_documents').updateOne(
+        { _id: 'lyrics_fetch_stats' as any },
+        { $set: { _id: 'lyrics_fetch_stats', payload: stats, updatedAt: new Date() } },
+        { upsert: true },
+      );
+      return;
+    }
+    await this.saveAppDocument('lyrics_fetch_stats', stats);
+  }
+
+  private async applyLyricsFetchStatsFromLog(log: LyricsFetchLogDoc): Promise<void> {
+    const stats = await this.loadLyricsFetchStats();
+    stats.totals.attempts += 1;
+    const isSuccess = log.status === 'success';
+    const isNotFound = log.status === 'not_found';
+    if (isSuccess) {
+      stats.totals.success += 1;
+      stats.lastSuccessAt = log.createdAt;
+    } else {
+      stats.totals.failed += 1;
+      stats.lastErrorAt = log.createdAt;
+      if (log.status === 'not_found') stats.totals.not_found += 1;
+      else if (log.status === 'timeout') stats.totals.timeout += 1;
+      else if (log.status === 'parse_error') stats.totals.parse_error += 1;
+      else stats.totals.error += 1;
+    }
+
+    const uid = log.username || log.userId || 'anonymous';
+    if (!stats.byUser[uid]) {
+      stats.byUser[uid] = {
+        lyricsFetchAttempts: 0,
+        lyricsFetchedSuccess: 0,
+        lyricsNotFound: 0,
+        lyricsFetchErrors: 0,
+        lastLyricsFetchAt: null,
+      };
+    }
+    const u = stats.byUser[uid];
+    u.lyricsFetchAttempts += 1;
+    u.lastLyricsFetchAt = log.createdAt;
+    if (isSuccess) u.lyricsFetchedSuccess += 1;
+    else if (isNotFound) u.lyricsNotFound += 1;
+    else u.lyricsFetchErrors += 1;
+
+    if (!isSuccess && !isNotFound) {
+      const key = `${log.trackName}\0${log.artistName}`;
+      const existing = stats.topErrors.find((e) => `${e.trackName}\0${e.artistName}` === key);
+      if (existing) {
+        existing.count += 1;
+        existing.lastAt = log.createdAt;
+      } else {
+        stats.topErrors.push({
+          trackName: log.trackName,
+          artistName: log.artistName,
+          count: 1,
+          lastAt: log.createdAt,
+        });
+      }
+      stats.topErrors.sort((a, b) => b.count - a.count);
+      stats.topErrors = stats.topErrors.slice(0, 30);
+    }
+
+    await this.saveLyricsFetchStats(stats);
+  }
+
+  /** Increments a user's play count for a song, creating the history entry if it doesn't exist. */
+  async incrementPlayCount(username: string, songId: string, songName?: string, artist?: string, coverUrl?: string): Promise<void> {
+    if (this.mongo) {
+      const result = await this.db!.collection('users').updateOne(
+        { username, 'listeningHistory.songId': songId },
+        {
+          $inc: { 'listeningHistory.$.playCount': 1 },
+          $set: {
+            ...(songName ? { 'listeningHistory.$.songName': songName } : {}),
+            ...(artist ? { 'listeningHistory.$.artist': artist } : {}),
+            ...(coverUrl ? { 'listeningHistory.$.coverUrl': coverUrl } : {}),
+          }
+        }
+      );
+      if (result.matchedCount === 0) {
+        await this.db!.collection('users').updateOne(
+          { username },
+          {
+            $push: {
+              listeningHistory: {
+                songId,
+                songName: songName || null,
+                artist: artist || null,
+                coverUrl: coverUrl || null,
+                playCount: 1,
+                totalDuration: 0
+              }
+            } as any
+          }
+        );
+      }
+      return;
+    }
+
+    const row = await this.getUserRow(username);
+    if (!row) return;
+    let history = Array.isArray(row.listeningHistory) ? [...row.listeningHistory] : [];
+    const existingSong = history.find((s: any) => s.songId === songId) as any;
+    if (existingSong) {
+      existingSong.playCount = (Number(existingSong.playCount) || 0) + 1;
+      if (songName) existingSong.songName = songName;
+      if (artist) existingSong.artist = artist;
+      if (coverUrl) existingSong.coverUrl = coverUrl;
+    } else {
+      history.push({ songId, songName, artist, coverUrl, playCount: 1, totalDuration: 0 });
+    }
+    row.listeningHistory = history;
+    await this.saveUserRow(row);
+  }
+
+  /** Adds seconds to a song's totalDuration and the user's daily listening stats. */
+  async incrementListeningDuration(username: string, songId: string, duration: number): Promise<void> {
+    const d = Number(duration);
+    if (isNaN(d) || d <= 0) return;
+
+    if (this.mongo) {
+      const today = new Date().toISOString().split('T')[0];
+      const result = await this.db!.collection('users').updateOne(
+        { username, 'listeningHistory.songId': songId },
+        {
+          $inc: {
+            'listeningHistory.$.totalDuration': d,
+            [`listeningStats.daily.${today}`]: d
+          }
+        }
+      );
+      if (result.matchedCount === 0) {
+        await this.db!.collection('users').updateOne(
+          { username },
+          {
+            $push: {
+              listeningHistory: {
+                songId,
+                playCount: 0,
+                totalDuration: d
+              }
+            } as any,
+            $inc: {
+              [`listeningStats.daily.${today}`]: d
+            }
+          }
+        );
+      }
+      return;
+    }
+
+    const row = await this.getUserRow(username);
+    if (!row) return;
+    let history = Array.isArray(row.listeningHistory) ? [...row.listeningHistory] : [];
+    let song = history.find((s: any) => s.songId === songId) as any;
+    if (!song) {
+      song = { songId, playCount: 0, totalDuration: 0 };
+      history.push(song);
+    }
+    song.totalDuration = Number(song.totalDuration || 0) + d;
+    row.listeningHistory = history;
+
+    const today = new Date().toISOString().split('T')[0];
+    const stats = row.listeningStats && typeof row.listeningStats === 'object' ? row.listeningStats : { daily: {} as Record<string, number> };
+    if (!stats.daily) stats.daily = {};
+    stats.daily[today] = Number(stats.daily[today] || 0) + d;
+    row.listeningStats = stats;
+
+    await this.saveUserRow(row);
+  }
+}

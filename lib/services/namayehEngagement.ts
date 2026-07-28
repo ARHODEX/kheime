@@ -1,0 +1,125 @@
+import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+
+const VIEWS_ID = 'namayeh_views';
+const SAVES_ID = 'namayeh_saves';
+const REPORTS_ID = 'namayeh_reports';
+
+type CountsDoc = { version: 1; updatedAt: number; counts: Record<string, number> };
+type SavesDoc = { version: 1; updatedAt: number; userVotes: Record<string, boolean> };
+type ReportsDoc = { version: 1; updatedAt: number; entries: { itemId: string; username: string; reason: string; at: number }[] };
+
+async function loadCounts(store: MontiboxDataStore, id: string): Promise<CountsDoc> {
+  const raw = await store.loadAppDocument<CountsDoc | null>(id);
+  if (raw?.version === 1 && raw.counts) return raw;
+  return { version: 1, updatedAt: Date.now(), counts: {} };
+}
+
+async function saveCounts(store: MontiboxDataStore, id: string, doc: CountsDoc): Promise<void> {
+  doc.updatedAt = Date.now();
+  await store.saveAppDocument(id, doc);
+}
+
+export async function getNamayehViewCounts(store: MontiboxDataStore, ids: string[]): Promise<Record<string, number>> {
+  const doc = await loadCounts(store, VIEWS_ID);
+  const out: Record<string, number> = {};
+  for (const id of ids) out[id] = doc.counts[id] ?? 0;
+  return out;
+}
+
+export async function recordNamayehView(store: MontiboxDataStore, itemId: string, viewerKey: string): Promise<number> {
+  const doc = await loadCounts(store, VIEWS_ID);
+  const dedupeKey = `seen:${viewerKey}:${itemId}`;
+  const seenDoc = await store.loadAppDocument<Record<string, boolean> | null>('namayeh_view_dedupe');
+  const seen = seenDoc && typeof seenDoc === 'object' ? seenDoc : {};
+  if (seen[dedupeKey]) return doc.counts[itemId] ?? 0;
+  seen[dedupeKey] = true;
+  await store.saveAppDocument('namayeh_view_dedupe', seen);
+  doc.counts[itemId] = (doc.counts[itemId] ?? 0) + 1;
+  await saveCounts(store, VIEWS_ID, doc);
+  return doc.counts[itemId];
+}
+
+function saveVoteKey(username: string, itemId: string): string {
+  return `${username}:${itemId}`;
+}
+
+export async function userSavedNamayehIds(
+  store: MontiboxDataStore,
+  username: string,
+  ids: string[],
+): Promise<Record<string, boolean>> {
+  const raw = await store.loadAppDocument<SavesDoc | null>(SAVES_ID);
+  const doc = raw?.version === 1 && raw.userVotes ? raw : { version: 1 as const, updatedAt: 0, userVotes: {} };
+  const out: Record<string, boolean> = {};
+  for (const id of ids) out[id] = !!doc.userVotes[saveVoteKey(username, id)];
+  return out;
+}
+
+export async function toggleNamayehSave(
+  store: MontiboxDataStore,
+  itemId: string,
+  username: string,
+): Promise<{ saved: boolean }> {
+  const raw = await store.loadAppDocument<SavesDoc | null>(SAVES_ID);
+  const doc: SavesDoc =
+    raw?.version === 1 && raw.userVotes ? raw : { version: 1, updatedAt: Date.now(), userVotes: {} };
+  const key = saveVoteKey(username, itemId);
+  const had = !!doc.userVotes[key];
+  if (had) delete doc.userVotes[key];
+  else doc.userVotes[key] = true;
+  doc.updatedAt = Date.now();
+  await store.saveAppDocument(SAVES_ID, doc);
+  return { saved: !had };
+}
+
+export async function reportNamayeh(
+  store: MontiboxDataStore,
+  itemId: string,
+  username: string,
+  reason: string,
+): Promise<void> {
+  const raw = await store.loadAppDocument<ReportsDoc | null>(REPORTS_ID);
+  const doc: ReportsDoc =
+    raw?.version === 1 && Array.isArray(raw.entries)
+      ? raw
+      : { version: 1, updatedAt: Date.now(), entries: [] };
+  doc.entries.push({
+    itemId,
+    username,
+    reason: String(reason || 'other').trim().slice(0, 200),
+    at: Date.now(),
+  });
+  if (doc.entries.length > 5000) doc.entries = doc.entries.slice(-4000);
+  doc.updatedAt = Date.now();
+  await store.saveAppDocument(REPORTS_ID, doc);
+}
+
+export type NamayehReportRow = {
+  itemId: string;
+  username: string;
+  reason: string;
+  at: number;
+};
+
+export async function listNamayehReports(
+  store: MontiboxDataStore,
+  limit = 100,
+): Promise<NamayehReportRow[]> {
+  const raw = await store.loadAppDocument<ReportsDoc | null>(REPORTS_ID);
+  const entries = raw?.version === 1 && Array.isArray(raw.entries) ? raw.entries : [];
+  return [...entries].sort((a, b) => b.at - a.at).slice(0, Math.min(500, limit));
+}
+
+export async function getNamayehStatsForOwner(
+  store: MontiboxDataStore,
+  itemIds: string[],
+): Promise<Record<string, { views: number; likes: number }>> {
+  const views = await getNamayehViewCounts(store, itemIds);
+  const { getNamayehLikeCounts } = await import('./namayehLikes');
+  const likes = await getNamayehLikeCounts(store, itemIds);
+  const out: Record<string, { views: number; likes: number }> = {};
+  for (const id of itemIds) {
+    out[id] = { views: views[id] ?? 0, likes: likes[id] ?? 0 };
+  }
+  return out;
+}

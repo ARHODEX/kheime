@@ -1,0 +1,17 @@
+{
+  "name": "khime-pre-register",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Standalone Khime pre-registration — sms.ir OTP + direct MongoDB (no app server)",
+  "type": "module",
+  "bin": {
+    "khime-pre-register": "./pre-register-user.mjs"
+  },
+  "scripts": {
+    "start": "node pre-register-server.mjs",
+    "cli": "node pre-register-user.mjs"
+  },
+  "dependencies": {
+    "mongodb": "^6.16.0"
+  }
+}

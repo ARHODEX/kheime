@@ -1,0 +1,1269 @@
+import fs from 'fs';
+import path from 'path';
+import multer from 'multer';
+import { randomBytes } from 'crypto';
+import type { Express, Request, Response } from 'express';
+import { parseFile } from 'music-metadata';
+import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { paginateArray, parseListQuery } from '../utils/apiPagination';
+import {
+  loadArtistIndex,
+  rebuildArtistIndex,
+  resolveArtistUsername,
+  searchArtistIndex,
+  upsertArtistIndexEntry,
+} from '../services/artistIndex';
+import {
+  canUseArtistStudio,
+  getArtistProfile,
+  getArtistVerification,
+  isArtistUser,
+  isVerifiedArtist,
+  isProfilePublic,
+  loadNamayehCatalog,
+  publicStageName,
+  resolveUsernameAlias,
+  saveNamayehCatalog,
+  type NamayehItem,
+} from '../services/namayehStore';
+import { setupFfmpeg, isFfmpegAvailable } from '../media/ffmpegSetup';
+import { getNamayehLikeCounts, toggleNamayehLike, userLikedNamayehIds } from '../services/namayehLikes';
+import {
+  getNamayehViewCounts,
+  recordNamayehView,
+  reportNamayeh,
+  toggleNamayehSave,
+  userSavedNamayehIds,
+} from '../services/namayehEngagement';
+import { extractNamayehThumbnail, namayehFileSizeBytes, probeVideoDurationSec, trimNamayehVideo } from '../services/namayehVideo';
+import { enqueue, registerWorker } from '../queue/queue';
+import sharp from 'sharp';
+import { followArtist, followState, listFollowingArtists, unfollowArtist } from '../services/artistFollows';
+import { getRequestUser, optionalUserSession } from '../utils/auth';
+
+const MAX_NAMAYEH_BYTES = Number(process.env.NAMAYEH_MAX_BYTES || 80 * 1024 * 1024);
+const MAX_NAMAYEH_DURATION_SEC = Number(process.env.NAMAYEH_MAX_DURATION_SEC || 240);
+const VIDEO_EXTS = ['.mp4', '.webm', '.mov', '.m4v'];
+
+export type NamayehRouteDeps = {
+  store: MontiboxDataStore;
+  storageDir: string;
+  allowedAudioExts: string[];
+  usersMusicsDirName: string;
+  sanitizeFileName: (raw: string) => string;
+  authenticate: (req: Request, res: Response, next: () => void) => void;
+  getMusicIndex: () => Record<string, unknown>[];
+  rebuildMusicIndexPathMap: () => void;
+  appendTrackToUploadedPlaylist: (playlists: unknown[], username: string, track: Record<string, unknown>) => void;
+  ensureUploadedMusicsPlaylist: (playlists: unknown[], username: string) => unknown;
+};
+
+function safePath(storageDir: string, rel: string): string | null {
+  const full = path.resolve(path.join(storageDir, rel));
+  const root = path.resolve(storageDir);
+  if (!full.startsWith(root)) return null;
+  return full;
+}
+
+function normalizeKey(s: string): string {
+  return String(s || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
+  void setupFfmpeg();
+
+  const {
+    store,
+    storageDir,
+    allowedAudioExts,
+    usersMusicsDirName,
+    sanitizeFileName,
+    authenticate,
+    getMusicIndex,
+    rebuildMusicIndexPathMap,
+    appendTrackToUploadedPlaylist,
+    ensureUploadedMusicsPlaylist,
+  } = deps;
+
+  const namayehRoot = path.join(storageDir, 'Namayeh');
+  fs.mkdirSync(namayehRoot, { recursive: true });
+
+  const artistBannerDir = path.join(storageDir, 'ArtistBanners');
+  fs.mkdirSync(artistBannerDir, { recursive: true });
+
+  const tempDir = path.join(storageDir, 'uploads', 'namayeh-temp');
+  fs.mkdirSync(tempDir, { recursive: true });
+
+  const videoUpload = multer({
+    storage: multer.diskStorage({
+      destination: (_req, _file, cb) => cb(null, tempDir),
+      filename: (_req, file, cb) => cb(null, `${Date.now()}_${sanitizeFileName(file.originalname)}`),
+    }),
+    limits: { fileSize: MAX_NAMAYEH_BYTES },
+  });
+
+  const requireArtist = async (req: Request, res: Response, next: () => void) => {
+    const username = req.session.user?.username;
+    if (!username) return res.status(401).json({ error: 'login_required' });
+    const row = await store.getUserRow(username);
+    if (!row) return res.status(401).json({ error: 'login_required' });
+    const profile = row.profile as Record<string, unknown>;
+    const isAdmin = !!(req.session.adminRole || username === 'admin');
+    if (!canUseArtistStudio(profile, isAdmin)) {
+      return res.status(403).json({ error: 'artist_required' });
+    }
+    next();
+  };
+
+  const serializeItem = (item: NamayehItem) => ({
+    ...item,
+    videoUrl: `/api/namayeh/media/${encodeURIComponent(item.id)}`,
+  });
+
+  const enrichFeedItems = async (items: NamayehItem[], username?: string) => {
+    const ids = items.map((i) => i.id);
+    const [counts, views, liked, saved] = await Promise.all([
+      getNamayehLikeCounts(store, ids),
+      getNamayehViewCounts(store, ids),
+      username ? userLikedNamayehIds(store, username, ids) : Promise.resolve({} as Record<string, boolean>),
+      username ? userSavedNamayehIds(store, username, ids) : Promise.resolve({} as Record<string, boolean>),
+    ]);
+    const verifiedCache = new Map<string, boolean>();
+    const profilePicCache = new Map<string, string | null>();
+    const artistIsVerified = async (artistUsername: string) => {
+      if (verifiedCache.has(artistUsername)) return verifiedCache.get(artistUsername)!;
+      const row = await store.getUserRow(artistUsername);
+      const profile = (row?.profile || {}) as Record<string, unknown>;
+      const v = isVerifiedArtist(profile, artistUsername);
+      verifiedCache.set(artistUsername, v);
+      return v;
+    };
+    const getArtistProfilePic = async (artistUsername: string) => {
+      if (profilePicCache.has(artistUsername)) return profilePicCache.get(artistUsername)!;
+      const row = await store.getUserRow(artistUsername);
+      const profile = (row?.profile || {}) as Record<string, unknown>;
+      const pic = typeof profile.profilePic === 'string' ? profile.profilePic : null;
+      profilePicCache.set(artistUsername, pic);
+      return pic;
+    };
+    const out = [];
+    for (const item of items) {
+      // Fallback: older items (esp. manager-uploaded) saved an empty linkedTrackTitle,
+      // which made the client show the raw file path. Resolve it from the index here so
+      // both the feed bar and the web player show the track name. Also repair the path
+      // itself when it was stored mojibake (UTF-8 bytes saved as latin1) so the cover
+      // thumbnail resolves too.
+      let linkedTrackTitle = item.linkedTrackTitle;
+      let linkedTrackArtist = item.linkedTrackArtist;
+      let linkedTrackPath = item.linkedTrackPath;
+      if (!String(linkedTrackTitle || '').trim() && item.linkedTrackPath) {
+        const norm = String(item.linkedTrackPath).replace(/\\/g, '/').replace(/^\/+/, '');
+        const idx = getMusicIndex();
+        const byPath = (p: string) => idx.find((t) => String(t.path || '').replace(/\\/g, '/') === p);
+        // 1) exact, 2) mojibake repair (latin1→utf8), 3) basename match
+        let lt = byPath(norm);
+        if (!lt) {
+          try {
+            const repaired = Buffer.from(norm, 'latin1').toString('utf8');
+            if (repaired && repaired !== norm) { const r = byPath(repaired); if (r) { lt = r; linkedTrackPath = repaired; } }
+          } catch { /* not mojibake */ }
+        }
+        if (!lt) {
+          const base = norm.split('/').pop() || norm;
+          lt = idx.find((t) => (String(t.path || '').replace(/\\/g, '/').split('/').pop() || '') === base);
+          if (lt) linkedTrackPath = String(lt.path || '').replace(/\\/g, '/');
+        }
+        if (lt) {
+          linkedTrackTitle = String(lt.title || lt.name || '');
+          if (!String(linkedTrackArtist || '').trim()) linkedTrackArtist = String(lt.artist || '');
+        }
+      }
+      out.push({
+        ...serializeItem(item),
+        linkedTrackTitle,
+        linkedTrackArtist,
+        linkedTrackPath,
+        aspectMode: item.aspectMode === 'landscape' ? 'landscape' : 'story',
+        likeCount: counts[item.id] ?? 0,
+        viewCount: views[item.id] ?? 0,
+        likedByMe: !!liked[item.id],
+        savedByMe: !!saved[item.id],
+        artistVerified: await artistIsVerified(item.artistUsername),
+        artistProfilePic: await getArtistProfilePic(item.artistUsername),
+      });
+    }
+    return out;
+  };
+
+  app.post('/api/namayeh/items/:id/view', authenticate, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const username = req.session.user?.username || 'guest';
+    if (!id) return res.status(400).json({ error: 'id_required' });
+    const doc = await loadNamayehCatalog(store);
+    if (!doc.items.some((i) => i.id === id)) return res.status(404).json({ error: 'not_found' });
+    try {
+      const viewCount = await recordNamayehView(store, id, username);
+      res.json({ viewCount });
+    } catch (err) {
+      console.error('[namayeh/view]', err);
+      res.status(500).json({ error: 'view_failed' });
+    }
+  });
+
+  app.post('/api/namayeh/items/:id/save', authenticate, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const username = req.session.user?.username;
+    if (!username) return res.status(401).json({ error: 'login_required' });
+    if (!id) return res.status(400).json({ error: 'id_required' });
+    const doc = await loadNamayehCatalog(store);
+    if (!doc.items.some((i) => i.id === id)) return res.status(404).json({ error: 'not_found' });
+    try {
+      const result = await toggleNamayehSave(store, id, username);
+      res.json(result);
+    } catch (err) {
+      console.error('[namayeh/save]', err);
+      res.status(500).json({ error: 'save_failed' });
+    }
+  });
+
+  app.post('/api/namayeh/items/:id/report', authenticate, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const username = req.session.user?.username;
+    if (!username) return res.status(401).json({ error: 'login_required' });
+    if (!id) return res.status(400).json({ error: 'id_required' });
+    const doc = await loadNamayehCatalog(store);
+    if (!doc.items.some((i) => i.id === id)) return res.status(404).json({ error: 'not_found' });
+    try {
+      await reportNamayeh(store, id, username, String(req.body?.reason || 'other'));
+      res.json({ success: true });
+    } catch (err) {
+      console.error('[namayeh/report]', err);
+      res.status(500).json({ error: 'report_failed' });
+    }
+  });
+
+  app.post('/api/namayeh/items/:id/like', authenticate, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const username = req.session.user?.username;
+    if (!username) return res.status(401).json({ error: 'login_required' });
+    if (!id) return res.status(400).json({ error: 'id_required' });
+    const doc = await loadNamayehCatalog(store);
+    if (!doc.items.some((i) => i.id === id)) return res.status(404).json({ error: 'not_found' });
+    try {
+      const result = await toggleNamayehLike(store, id, username);
+      res.json(result);
+    } catch (err) {
+      console.error('[namayeh/like]', err);
+      res.status(500).json({ error: 'like_failed' });
+    }
+  });
+
+  app.get('/api/namayeh/feed', optionalUserSession, async (req, res) => {
+    const query = parseListQuery(req, { defaultLimit: 8, maxLimit: 20 });
+    const q = query.q.toLowerCase();
+    const username = req.session.user?.username;
+
+    const doc = await loadNamayehCatalog(store);
+    let items = [...doc.items].sort((a, b) => b.createdAt - a.createdAt);
+    if (q) {
+      items = items.filter((it) => {
+        const hay = [it.title, it.description, it.artistDisplayName, it.linkedTrackTitle, it.linkedTrackArtist]
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    const page = paginateArray(items, query);
+    const enriched = await enrichFeedItems(page.items, username);
+    res.json({
+      items: enriched,
+      total: page.total,
+      page: page.page,
+      limit: page.limit,
+      offset: page.offset,
+      hasMore: page.hasMore,
+    });
+  });
+
+  app.get('/api/namayeh/items/:id', optionalUserSession, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const doc = await loadNamayehCatalog(store);
+    const item = doc.items.find((i) => i.id === id);
+    if (!item) return res.status(404).json({ error: 'not_found' });
+    res.json({ item: serializeItem(item) });
+  });
+
+  app.get('/api/namayeh/media/:id', optionalUserSession, async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const doc = await loadNamayehCatalog(store);
+    const item = doc.items.find((i) => i.id === id);
+    if (!item) return res.status(404).json({ error: 'not_found' });
+    const full = safePath(storageDir, item.videoRelPath);
+    if (!full || !fs.existsSync(full)) return res.status(404).json({ error: 'file_missing' });
+    const ext = path.extname(full).toLowerCase();
+    const type =
+      ext === '.webm' ? 'video/webm' : ext === '.mov' ? 'video/quicktime' : 'video/mp4';
+    // Stream with manual range handling. res.sendFile() lets the `send` module parse the
+    // Range header and throws RangeNotSatisfiableError (416) up to Express — which spams the
+    // logs — whenever a player asks for a byte range past EOF (common while seeking, and
+    // guaranteed for any 0-byte/corrupt upload). Handling ranges here returns a clean 416 and
+    // lets us swallow client-abort stream errors quietly.
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(full);
+    } catch {
+      return res.status(404).json({ error: 'file_missing' });
+    }
+    const fileSize = stat.size;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.type(type);
+    const onStreamError = () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    };
+    const range = req.headers.range;
+    if (range) {
+      // RFC 7233: an absent or oversized range end means "to EOF" — clamp it, don't reject
+      // with 416 (which breaks seeking and fails range-aware clients/load tests).
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      if (!m || (!m[1] && !m[2]) || fileSize === 0) {
+        res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
+        return res.end();
+      }
+      let start: number;
+      let end: number;
+      if (!m[1]) {
+        const suffix = parseInt(m[2], 10);
+        start = Math.max(0, fileSize - suffix);
+        end = fileSize - 1;
+      } else {
+        start = parseInt(m[1], 10);
+        end = m[2] ? Math.min(parseInt(m[2], 10), fileSize - 1) : fileSize - 1;
+      }
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= fileSize) {
+        res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
+        return res.end();
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+      res.setHeader('Content-Length', end - start + 1);
+      const stream = fs.createReadStream(full, { start, end, highWaterMark: 64 * 1024 });
+      stream.on('error', onStreamError);
+      stream.pipe(res);
+      return;
+    }
+    res.setHeader('Content-Length', fileSize);
+    const stream = fs.createReadStream(full, { highWaterMark: 64 * 1024 });
+    stream.on('error', onStreamError);
+    stream.pipe(res);
+  });
+
+  const thumbDir = path.join(namayehRoot, 'thumbnails');
+  fs.mkdirSync(thumbDir, { recursive: true });
+
+  // Phase 1 — pre-generate namayeh thumbnails off the request path (ffmpeg is heavy). The
+  // GET /api/namayeh/thumbnail/:id handler below still extracts inline on a cache miss, so
+  // this is purely additive: when the queue is off/down nothing changes (lazy generation on
+  // first view); when it's on, the thumbnail is ready before anyone asks.
+  registerWorker(
+    'namayeh-thumb',
+    async (job) => {
+      const { id, videoRelPath } = (job.data || {}) as { id?: string; videoRelPath?: string };
+      if (!id || !videoRelPath) return;
+      const thumbPath = path.join(thumbDir, `${id}.webp`);
+      if (fs.existsSync(thumbPath)) return; // already generated
+      const videoFull = safePath(storageDir, videoRelPath);
+      if (!videoFull || !fs.existsSync(videoFull)) return;
+      await extractNamayehThumbnail(videoFull, thumbPath);
+      console.log('[namayeh-thumb] generated thumbnail for', id);
+    },
+    { concurrency: 2 },
+  );
+
+  app.get('/api/namayeh/thumbnail/:id', async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).end();
+    const doc = await loadNamayehCatalog(store);
+    const item = doc.items.find((i) => i.id === id);
+    if (!item) return res.status(404).end();
+
+    const thumbPath = path.join(thumbDir, `${id}.webp`);
+    if (fs.existsSync(thumbPath)) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.type('image/webp');
+      return res.sendFile(thumbPath);
+    }
+
+    const videoFull = safePath(storageDir, item.videoRelPath);
+    if (!videoFull || !fs.existsSync(videoFull)) return res.status(404).end();
+
+    try {
+      await extractNamayehThumbnail(videoFull, thumbPath);
+      if (!fs.existsSync(thumbPath)) return res.status(404).end();
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.type('image/webp');
+      res.sendFile(thumbPath);
+    } catch {
+      return res.status(404).end();
+    }
+  });
+
+  app.post(
+    '/api/namayeh/upload',
+    authenticate,
+    requireArtist,
+    videoUpload.single('video'),
+    async (req, res) => {
+      const file = req.file;
+      const username = req.session.user!.username;
+      if (!file) return res.status(400).json({ error: 'no_file' });
+
+      try {
+        const ext = path.extname(file.originalname).toLowerCase();
+        if (!VIDEO_EXTS.includes(ext)) {
+          fs.existsSync(file.path) && fs.unlinkSync(file.path);
+          return res.status(400).json({ error: 'invalid_video_format', allowed: VIDEO_EXTS });
+        }
+
+        const title = String(req.body?.title || '').trim();
+        const description = String(req.body?.description || '').trim().slice(0, 280);
+        const linkedTrackPath = String(req.body?.linkedTrackPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!title || !linkedTrackPath) {
+          fs.unlinkSync(file.path);
+          return res.status(400).json({ error: 'title_and_track_required' });
+        }
+
+        const track = getMusicIndex().find((t) => String(t.path) === linkedTrackPath);
+        if (!track) {
+          fs.unlinkSync(file.path);
+          return res.status(400).json({ error: 'track_not_found' });
+        }
+
+        const row = await store.getUserRow(username);
+        const profile = (row?.profile || {}) as Record<string, unknown>;
+        const displayName = publicStageName(profile, username);
+
+        const trimStartRaw = Number(req.body?.trimStartSec);
+        const trimEndRaw = Number(req.body?.trimEndSec);
+        const hasTrim =
+          Number.isFinite(trimStartRaw) &&
+          Number.isFinite(trimEndRaw) &&
+          trimEndRaw > trimStartRaw + 0.4;
+
+        const id = randomBytes(8).toString('hex');
+        const userDir = path.join(namayehRoot, username);
+        fs.mkdirSync(userDir, { recursive: true });
+        const finalName = `${id}${ext}`;
+        const destFull = path.join(userDir, finalName);
+
+        if (hasTrim) {
+          await setupFfmpeg();
+          if (!isFfmpegAvailable()) {
+            fs.unlinkSync(file.path);
+            return res.status(503).json({
+              error: 'ffmpeg_unavailable',
+              message:
+                '??? ????? ??? ???? ???? ????. ffmpeg ?? ??? ???? ?? FFMPEG_PATH ?? ????? ????? ?? ???? ??? ????? ????.',
+            });
+          }
+          const clipLen = trimEndRaw - trimStartRaw;
+          if (clipLen > MAX_NAMAYEH_DURATION_SEC) {
+            fs.unlinkSync(file.path);
+            return res.status(400).json({
+              error: 'video_too_long',
+              maxSec: MAX_NAMAYEH_DURATION_SEC,
+            });
+          }
+          await trimNamayehVideo(file.path, destFull, trimStartRaw, trimEndRaw);
+          try {
+            fs.unlinkSync(file.path);
+          } catch {
+            /* ignore */
+          }
+        } else {
+          fs.renameSync(file.path, destFull);
+        }
+
+        const videoRelPath = `Namayeh/${username}/${finalName}`;
+        const fileSizeBytes = namayehFileSizeBytes(destFull);
+
+        let durationSec: number | null = null;
+        try {
+          durationSec = await probeVideoDurationSec(destFull);
+          if (durationSec != null && durationSec > MAX_NAMAYEH_DURATION_SEC) {
+            fs.unlinkSync(destFull);
+            return res.status(400).json({
+              error: 'video_too_long',
+              maxSec: MAX_NAMAYEH_DURATION_SEC,
+            });
+          }
+        } catch {
+          durationSec = null;
+        }
+
+        const aspectRaw = String(req.body?.aspectMode || '').trim().toLowerCase();
+        const aspectMode = aspectRaw === 'landscape' ? 'landscape' : 'story';
+
+        const item: NamayehItem = {
+          id,
+          artistId: row.id,
+          artistUsername: username,
+          artistDisplayName: displayName,
+          title,
+          description,
+          videoRelPath,
+          linkedTrackPath,
+          linkedTrackTitle: String(track.title || track.name || ''),
+          linkedTrackArtist: String(track.artist || ''),
+          durationSec,
+          fileSizeBytes,
+          aspectMode,
+          createdAt: Date.now(),
+        };
+
+        const doc = await loadNamayehCatalog(store);
+        doc.items.unshift(item);
+        await saveNamayehCatalog(store, doc);
+
+        // Fire-and-forget: pre-generate the thumbnail in the background. If the queue is
+        // off/down this returns false and we simply skip — the thumbnail endpoint still
+        // generates it lazily on first view (unchanged behaviour).
+        void enqueue('namayeh-thumb', 'extract', { id, videoRelPath });
+
+        res.json({ success: true, item: serializeItem(item) });
+      } catch (err: unknown) {
+        try {
+          if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        } catch {
+          /* ignore */
+        }
+        const errMsg = err instanceof Error ? err.message : '';
+        console.error('[namayeh/upload]', err);
+        if (errMsg === 'ffmpeg_unavailable' || /cannot find ffmpeg/i.test(errMsg)) {
+          return res.status(503).json({
+            error: 'ffmpeg_unavailable',
+            message: 'ffmpeg ??? ???? ???? ???. ???? ffmpeg-static ?? ??? ???? ?? apt install ffmpeg',
+          });
+        }
+        res.status(500).json({ error: 'upload_failed' });
+      }
+    },
+  );
+
+  const collectArtistTracks = (username: string, profile: Record<string, unknown>) => {
+    const stage = publicStageName(profile, username);
+    const stageKey = normalizeKey(stage);
+    const displayKey = normalizeKey(String(profile.displayName || ''));
+
+    const catalogTracks = getMusicIndex().filter((t) => {
+      const artist = normalizeKey(String(t.artist || ''));
+      const uploadedBy = String((t as { uploadedBy?: string }).uploadedBy || '');
+      return artist === stageKey || artist === displayKey || uploadedBy === username;
+    });
+
+    return catalogTracks;
+  };
+
+  const mergeArtistTracks = (
+    username: string,
+    profile: Record<string, unknown>,
+    row: { playlists?: unknown },
+  ) => {
+    const catalogTracks = collectArtistTracks(username, profile);
+    const userPlaylists = Array.isArray(row.playlists) ? (row.playlists as Record<string, unknown>[]) : [];
+    const playlistTracks: Record<string, unknown>[] = [];
+    for (const pl of userPlaylists) {
+      const tr = Array.isArray(pl.tracks) ? (pl.tracks as Record<string, unknown>[]) : [];
+      for (const t of tr) playlistTracks.push(t);
+    }
+    const indexByPath = new Map(getMusicIndex().map((t) => [String(t.path || ''), t]));
+    const byPath = new Map<string, Record<string, unknown>>();
+    for (const t of [...catalogTracks, ...playlistTracks]) {
+      const p = String(t.path || '');
+      if (!p) continue;
+      const indexed = indexByPath.get(p);
+      const merged = indexed
+        ? {
+            ...t,
+            hasCover: Boolean((t as { hasCover?: boolean }).hasCover) || Boolean(indexed.hasCover),
+            title: (t as { title?: string }).title || indexed.title || indexed.name,
+            name: (t as { name?: string }).name || indexed.name,
+            artist: (t as { artist?: string }).artist || indexed.artist,
+            duration: (t as { duration?: number }).duration ?? indexed.duration,
+          }
+        : t;
+      byPath.set(p, merged);
+    }
+    return Array.from(byPath.values()).sort((a, b) => {
+      const am = Number((a as { modified?: number }).modified) || 0;
+      const bm = Number((b as { modified?: number }).modified) || 0;
+      return bm - am;
+    });
+  };
+
+  app.get('/api/studio/track-options', authenticate, requireArtist, async (req, res) => {
+    const query = parseListQuery(req, { defaultLimit: 100, maxLimit: 500 });
+    const username = req.session.user!.username;
+    const row = await store.getUserRow(username);
+    const profile = (row?.profile || {}) as Record<string, unknown>;
+    const isAdmin = !!(req.session.adminRole || username === 'admin');
+
+    let pool: Record<string, unknown>[];
+    if (isArtistUser(profile) && row) {
+      pool = mergeArtistTracks(username, profile, row);
+    } else if (isAdmin) {
+      pool = getMusicIndex().map((t) => ({
+        path: t.path,
+        title: t.title || t.name,
+        artist: t.artist,
+        modified: t.modified,
+      }));
+    } else {
+      pool = [];
+    }
+
+    if (query.q) {
+      const low = query.q.toLowerCase();
+      pool = pool.filter((t) => {
+        const hay = [t.title, t.name, t.artist, t.path].map((x) => String(x || '').toLowerCase()).join(' ');
+        return hay.includes(low);
+      });
+    }
+
+    const page = paginateArray(pool, query);
+    res.json({
+      items: page.items.map((t) => ({
+        path: String(t.path || ''),
+        title: String(t.title || t.name || ''),
+        artist: String(t.artist || ''),
+      })),
+      total: page.total,
+      page: page.page,
+      limit: page.limit,
+      offset: page.offset,
+      hasMore: page.hasMore,
+    });
+  });
+
+  /** Resolve artist account id (username) from display/stage name via index � not a full DB scan. */
+  app.get('/api/artists/resolve', async (req, res) => {
+    const name = String(req.query.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'name_required' });
+    const username = await resolveArtistUsername(store, name);
+    if (!username) return res.status(404).json({ error: 'not_found' });
+    const row = await store.getUserRow(username);
+    if (!row) return res.status(404).json({ error: 'not_found' });
+    const profile = row.profile as Record<string, unknown>;
+    if (!isArtistUser(profile)) return res.status(404).json({ error: 'not_found' });
+    res.json({
+      username,
+      stageName: publicStageName(profile, username),
+      verified: isVerifiedArtist(profile, username),
+    });
+  });
+
+  /** @deprecated Use GET /api/artists/resolve?name= */
+  app.get('/api/artists/lookup', async (req, res) => {
+    const name = String(req.query.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'name_required' });
+    const username = await resolveArtistUsername(store, name);
+    if (!username) return res.status(404).json({ error: 'not_found' });
+    const row = await store.getUserRow(username);
+    if (!row) return res.status(404).json({ error: 'not_found' });
+    const profile = row.profile as Record<string, unknown>;
+    if (!isArtistUser(profile)) return res.status(404).json({ error: 'not_found' });
+    res.json({
+      username,
+      stageName: publicStageName(profile, username),
+      verified: isVerifiedArtist(profile, username),
+    });
+  });
+
+  app.get('/api/artists/search', async (req, res) => {
+    const query = parseListQuery(req, { defaultLimit: 20, maxLimit: 50 });
+    const rawQ = String(req.query.q || '').trim();
+    const low = normalizeKey(rawQ);
+
+    // Pre-compute catalog artist name → track count (split multi-artist fields)
+    const catalogArtistMap = new Map<string, { displayName: string; count: number }>();
+    for (const track of getMusicIndex()) {
+      const raw = String((track as Record<string, unknown>).artist || '').trim();
+      if (!raw) continue;
+      for (const name of raw.split(/[،,\/|]/).map((s) => s.trim()).filter(Boolean)) {
+        const key = normalizeKey(name);
+        if (!key) continue;
+        if (!catalogArtistMap.has(key)) catalogArtistMap.set(key, { displayName: name, count: 0 });
+        catalogArtistMap.get(key)!.count++;
+      }
+    }
+
+    const trackCountFor = (stageName: string, displayName: string): number => {
+      const byStage = catalogArtistMap.get(normalizeKey(stageName))?.count ?? 0;
+      const byDisplay = catalogArtistMap.get(normalizeKey(displayName))?.count ?? 0;
+      return Math.max(byStage, byDisplay);
+    };
+
+    // 1. Registered artists via index
+    let doc = await loadArtistIndex(store);
+    if (!Object.keys(doc.byName).length) doc = await rebuildArtistIndex(store);
+    const indexMatches = searchArtistIndex(doc, rawQ, { offset: 0, limit: 2000 });
+
+    const seen = new Set<string>();
+    const allResults: {
+      username: string | null; displayName: string; stageName: string;
+      profilePic: string | null; verified: boolean; trackCount: number;
+    }[] = [];
+
+    for (const { username } of indexMatches) {
+      if (seen.has(username)) continue;
+      seen.add(username);
+      const row = await store.getUserRow(username);
+      if (!row) continue;
+      const profile = row.profile as Record<string, unknown>;
+      const stageName = publicStageName(profile, username);
+      const displayName = String(profile.displayName || stageName || username);
+      allResults.push({
+        username,
+        displayName,
+        stageName,
+        profilePic: (profile.profilePic as string) || null,
+        verified: isVerifiedArtist(profile, username),
+        trackCount: trackCountFor(stageName, displayName),
+      });
+    }
+
+    // 2. Catalog-only artists (not registered as Khime users)
+    for (const [key, { displayName, count }] of catalogArtistMap) {
+      if (low && !key.includes(low) && !displayName.toLowerCase().includes(low)) continue;
+      const registeredUsername = doc.byName[key];
+      if (registeredUsername && seen.has(registeredUsername)) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      allResults.push({
+        username: null,
+        displayName,
+        stageName: displayName,
+        profilePic: null,
+        verified: false,
+        trackCount: count,
+      });
+    }
+
+    // Sort: verified first, then by track count descending
+    allResults.sort((a, b) => {
+      if (a.verified !== b.verified) return a.verified ? -1 : 1;
+      return b.trackCount - a.trackCount;
+    });
+
+    const total = allResults.length;
+    const paged = allResults.slice(query.offset, query.offset + query.limit);
+    res.json({
+      items: paged,
+      total,
+      page: query.page,
+      limit: query.limit,
+      offset: query.offset,
+      hasMore: query.offset + query.limit < total,
+    });
+  });
+
+  app.get('/api/artists/:username', async (req, res) => {
+    let username = String(req.params.username || '').trim();
+    if (['lookup', 'resolve', 'search'].includes(username)) {
+      return res.status(400).json({ error: 'invalid_username' });
+    }
+    let row = await store.getUserRow(username);
+
+    // The caller may have passed a stage/display name (common from mobile and from track
+    // rows) rather than the account username — which for verified artists is often a phone
+    // number. Resolve it to the real username via the artist index, then retry. This is why
+    // some (especially verified) artist profiles failed to load.
+    if (!row) {
+      const resolvedUser = await resolveArtistUsername(store, username);
+      if (resolvedUser && resolvedUser !== username) {
+        const resolvedRow = await store.getUserRow(resolvedUser);
+        if (resolvedRow) {
+          username = resolvedUser;
+          row = resolvedRow;
+        }
+      }
+    }
+
+    if (!row) {
+      // Check if this is an old username that was renamed — redirect to current username
+      const redirectTo = await resolveUsernameAlias(store, username);
+      if (redirectTo) return res.redirect(301, `/api/artists/${encodeURIComponent(redirectTo)}`);
+
+      // Artist has no Khime account — build a synthetic profile from Namayeh catalog
+      const doc = await loadNamayehCatalog(store);
+      const artistItems = doc.items.filter(
+        (i) => i.artistId === username || i.artistUsername === username,
+      );
+      if (!artistItems.length) return res.status(404).json({ error: 'not_found' });
+      const first = artistItems[0];
+      return res.json({
+        username,
+        displayName: first.artistDisplayName,
+        profilePic: null,
+        profileColor: null,
+        role: 'user',
+        artistProfile: {
+          stageName: first.artistDisplayName,
+          headline: '',
+          bio: '',
+          bannerUrl: null,
+        },
+        isArtist: true,
+        verified: false,
+        trackCount: 0,
+        namayehCount: artistItems.length,
+        followerCount: 0,
+        isFollowing: false,
+      });
+    }
+
+    const profile = row.profile as Record<string, unknown>;
+    const stage = publicStageName(profile, username);
+    const ap = getArtistProfile(profile);
+    const allTracks = mergeArtistTracks(username, profile, row);
+    const doc = await loadNamayehCatalog(store);
+    const namayehCount = doc.items.filter(
+      (i) => i.artistId === username || i.artistUsername === username,
+    ).length;
+    const viewer = getRequestUser(req)?.username || null;
+    const follow = await followState(store, username, viewer);
+
+    res.json({
+      username,
+      displayName: String(profile.displayName || username),
+      profilePic: profile.profilePic || null,
+      role: profile.role || 'user',
+      artistProfile: {
+        stageName: stage,
+        headline: ap.headline || '',
+        bio: ap.bio || String(profile.bio || ''),
+        bannerUrl: ap.bannerUrl || null,
+      },
+      isArtist: isArtistUser(profile),
+      verified: isVerifiedArtist(profile, username),
+      trackCount: allTracks.length,
+      namayehCount,
+      followerCount: follow.followerCount,
+      isFollowing: follow.isFollowing,
+    });
+  });
+
+  // Follow system (artists only)
+  app.get('/api/artists/:username/follow', async (req, res) => {
+    const username = String(req.params.username || '').trim();
+    if (!username) return res.status(400).json({ error: 'username_required' });
+    const viewer = getRequestUser(req)?.username || null;
+    const state = await followState(store, username, viewer);
+    res.json(state);
+  });
+
+  app.post('/api/artists/:username/follow', authenticate, async (req, res) => {
+    const username = String(req.params.username || '').trim();
+    const viewer = getRequestUser(req)?.username;
+    if (!viewer) return res.status(401).json({ error: 'login_required' });
+    if (!username) return res.status(400).json({ error: 'username_required' });
+    if (viewer === username) return res.status(400).json({ error: 'cannot_follow_self' });
+    const row = await store.getUserRow(username);
+    if (!row) return res.status(404).json({ error: 'not_found' });
+    try {
+      const result = await followArtist(store, username, viewer);
+      res.json(result);
+    } catch (err) {
+      console.error('[artists/follow POST]', err);
+      res.status(500).json({ error: 'follow_failed' });
+    }
+  });
+
+  app.delete('/api/artists/:username/follow', authenticate, async (req, res) => {
+    const username = String(req.params.username || '').trim();
+    const viewer = getRequestUser(req)?.username;
+    if (!viewer) return res.status(401).json({ error: 'login_required' });
+    if (!username) return res.status(400).json({ error: 'username_required' });
+    try {
+      const result = await unfollowArtist(store, username, viewer);
+      res.json(result);
+    } catch (err) {
+      console.error('[artists/follow DELETE]', err);
+      res.status(500).json({ error: 'unfollow_failed' });
+    }
+  });
+
+  app.get('/api/user/following', authenticate, async (req, res) => {
+    const viewer = getRequestUser(req)?.username;
+    if (!viewer) return res.status(401).json({ error: 'login_required' });
+    try {
+      const usernames = await listFollowingArtists(store, viewer);
+      const artists = await Promise.all(
+        usernames.map(async (username) => {
+          const row = await store.getUserRow(username);
+          if (!row) return { username, displayName: username, stageName: username, profilePic: null };
+          const profile = row.profile as Record<string, unknown>;
+          return {
+            username,
+            displayName: String(profile.displayName || username),
+            stageName: publicStageName(profile, username),
+            profilePic: (profile.profilePic as string) || null,
+            verified: isVerifiedArtist(profile, username),
+          };
+        }),
+      );
+      res.json({ artists, total: artists.length });
+    } catch (err) {
+      console.error('[user/following]', err);
+      res.status(500).json({ error: 'load_failed' });
+    }
+  });
+
+  app.get('/api/users/:username/following', async (req, res) => {
+    const target = String(req.params.username || '').trim();
+    if (!target) return res.status(400).json({ error: 'username_required' });
+    const viewer = getRequestUser(req)?.username || null;
+    if (viewer !== target) {
+      const row = await store.getUserRow(target);
+      if (!row) return res.status(404).json({ error: 'not_found' });
+      const profile = row.profile as Record<string, unknown>;
+      if (!isProfilePublic(profile, target)) {
+        return res.status(403).json({ error: 'profile_private' });
+      }
+    }
+    try {
+      const usernames = await listFollowingArtists(store, target);
+      const artists = await Promise.all(
+        usernames.map(async (username) => {
+          const row = await store.getUserRow(username);
+          if (!row) return { username, displayName: username, stageName: username, profilePic: null };
+          const profile = row.profile as Record<string, unknown>;
+          return {
+            username,
+            displayName: String(profile.displayName || username),
+            stageName: publicStageName(profile, username),
+            profilePic: (profile.profilePic as string) || null,
+            verified: isVerifiedArtist(profile, username),
+          };
+        }),
+      );
+      res.json({ artists, total: artists.length });
+    } catch (err) {
+      console.error('[users/following]', err);
+      res.status(500).json({ error: 'load_failed' });
+    }
+  });
+
+  app.get('/api/artists/:username/tracks', async (req, res) => {
+    const username = String(req.params.username || '').trim();
+    const row = await store.getUserRow(username);
+    if (!row) return res.status(404).json({ error: 'not_found' });
+    const profile = row.profile as Record<string, unknown>;
+    const query = parseListQuery(req, { defaultLimit: 50, maxLimit: 100 });
+    const allTracks = mergeArtistTracks(username, profile, row);
+    const page = paginateArray(allTracks, query);
+    res.json({
+      items: page.items,
+      total: page.total,
+      page: page.page,
+      limit: page.limit,
+      offset: page.offset,
+      hasMore: page.hasMore,
+    });
+  });
+
+  app.get('/api/artists/:username/namayehs', async (req, res) => {
+    const username = String(req.params.username || '').trim();
+    const row = await store.getUserRow(username);
+    if (!row) {
+      const redirectTo = await resolveUsernameAlias(store, username);
+      if (redirectTo) {
+        const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+        return res.redirect(301, `/api/artists/${encodeURIComponent(redirectTo)}/namayehs${qs}`);
+      }
+      return res.status(404).json({ error: 'not_found' });
+    }
+    const query = parseListQuery(req, { defaultLimit: 12, maxLimit: 50 });
+    const doc = await loadNamayehCatalog(store);
+    const sorted = doc.items
+      .filter((i) => (row.id && i.artistId === row.id) || i.artistUsername === username)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    const page = paginateArray(sorted, query);
+    const viewer = getRequestUser(req)?.username;
+    const enriched = await enrichFeedItems(page.items, viewer);
+    res.json({
+      items: enriched,
+      total: page.total,
+      page: page.page,
+      limit: page.limit,
+      offset: page.offset,
+      hasMore: page.hasMore,
+    });
+  });
+
+  // ── GET /api/artists/:username/top-tracks ────────────────────────────
+  app.get('/api/artists/:username/top-tracks', async (req, res) => {
+    const username = String(req.params.username || '').trim();
+    const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 5));
+    const row = await store.getUserRow(username);
+    if (!row) return res.status(404).json({ error: 'not_found' });
+    const profile = row.profile as Record<string, unknown>;
+    const allTracks = mergeArtistTracks(username, profile, row);
+    let playStats: Record<string, number> = {};
+    try {
+      const { loadTrackPlayStats } = await import('../services/trackPlayStats');
+      const ps = await loadTrackPlayStats(store);
+      for (const [p, v] of Object.entries(ps.tracks || {})) {
+        playStats[p] = (v as { playCount?: number }).playCount ?? 0;
+      }
+    } catch { /* ignore */ }
+    const sorted = [...allTracks].sort((a, b) => {
+      const pa = playStats[String(a.path || '')] ?? 0;
+      const pb = playStats[String(b.path || '')] ?? 0;
+      return pb - pa;
+    });
+    res.json({ tracks: sorted.slice(0, limit) });
+  });
+
+  // ── GET /api/artists/:username/albums ────────────────────────────────
+  app.get('/api/artists/:username/albums', async (req, res) => {
+    const username = String(req.params.username || '').trim();
+    const row = await store.getUserRow(username);
+    if (!row) return res.status(404).json({ error: 'not_found' });
+    const profile = row.profile as Record<string, unknown>;
+    const allTracks = mergeArtistTracks(username, profile, row);
+    const albumMap = new Map<string, { tracks: typeof allTracks; image: string | null }>();
+    for (const t of allTracks) {
+      const album = String((t as Record<string, unknown>).album || '').trim();
+      if (!album) continue;
+      if (!albumMap.has(album)) albumMap.set(album, { tracks: [], image: null });
+      const entry = albumMap.get(album)!;
+      entry.tracks.push(t);
+      if (!entry.image && (t as Record<string, unknown>).hasCover && t.path) {
+        entry.image = `/api/cover?file=${encodeURIComponent(String(t.path))}`;
+      }
+    }
+    // Load manager-uploaded album cover overrides
+    let albumMeta: Record<string, { coverUrl?: string; createdAt?: number }> = {};
+    try {
+      albumMeta = await store.loadAppDocument<Record<string, { coverUrl?: string; createdAt?: number }>>(`manager_album_meta_${username}`) ?? {};
+    } catch { /* ignore */ }
+
+    const albums = Array.from(albumMap.entries()).map(([name, data]) => ({
+      name,
+      coverUrl: albumMeta[name]?.coverUrl ?? data.image,
+      trackCount: data.tracks.length,
+      createdDate: albumMeta[name]?.createdAt ?? null,
+    }));
+    res.json({ albums });
+  });
+
+  // ── GET /api/albums/:albumName/tracks ────────────────────────────────
+  app.get('/api/albums/:albumName/tracks', async (req, res) => {
+    const albumName = decodeURIComponent(String(req.params.albumName || '')).trim();
+    const artistName = String(req.query.artistName || '').trim();
+    const musicIndex = getMusicIndex();
+    const tracks = musicIndex.filter((t) => {
+      const album = String(t.album || '').trim();
+      if (album !== albumName) return false;
+      if (artistName) {
+        const a = String(t.artist || '').trim().toLowerCase();
+        return a === artistName.toLowerCase();
+      }
+      return true;
+    });
+    const trackCoverUrl = tracks.find((t) => t.hasCover && t.path)
+      ? `/api/cover?file=${encodeURIComponent(String(tracks.find((t) => t.hasCover && t.path)!.path))}`
+      : null;
+    let managerCoverUrl: string | null = null;
+    const resolvedArtist = artistName ? await resolveArtistUsername(store, artistName) : null;
+    if (resolvedArtist) {
+      try {
+        const meta = await store.loadAppDocument<Record<string, { coverUrl?: string }>>(
+          `manager_album_meta_${resolvedArtist}`,
+        );
+        managerCoverUrl = meta?.[albumName]?.coverUrl ?? null;
+      } catch { /* ignore */ }
+    }
+    const coverUrl = managerCoverUrl ?? trackCoverUrl;
+    res.json({
+      album: { name: albumName, coverUrl, artistName: tracks[0]?.artist ?? artistName, trackCount: tracks.length },
+      tracks,
+    });
+  });
+
+  const serveBanner = async (req: import('express').Request, res: import('express').Response) => {
+    const username = String(req.params.username || '').trim();
+    const full = path.join(artistBannerDir, `${username}.webp`);
+    if (!fs.existsSync(full)) return res.status(404).end();
+    // The banner is mutable (re-uploaded to the same path). Revalidate instead of
+    // caching for an hour — sendFile sets Last-Modified/ETag, so the browser gets a
+    // cheap 304 when unchanged and the fresh image immediately after a re-upload.
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    res.type('image/webp');
+    res.sendFile(full);
+  };
+  app.get('/api/artist/banner/:username', serveBanner);
+  // Legacy alias — old manager uploads returned /api/artist-banner/:username
+  app.get('/api/artist-banner/:username', serveBanner);
+
+  app.post(
+    '/api/artist/profile/banner',
+    authenticate,
+    requireArtist,
+    multer({
+      storage: multer.diskStorage({
+        destination: (_req, _file, cb) => cb(null, tempDir),
+        filename: (_req, file, cb) => cb(null, `banner_${Date.now()}_${sanitizeFileName(file.originalname)}`),
+      }),
+      limits: { fileSize: 8 * 1024 * 1024 },
+    }).single('banner'),
+    async (req, res) => {
+      const username = req.session.user!.username;
+      const file = req.file;
+      if (!file) return res.status(400).json({ error: 'no_file' });
+      try {
+        const dest = path.join(artistBannerDir, `${username}.webp`);
+        await sharp(file.path).resize(1800, 600, { fit: 'cover' }).webp({ quality: 88 }).toFile(dest);
+        fs.unlinkSync(file.path);
+        const bannerUrl = `/api/artist/banner/${encodeURIComponent(username)}?v=${Date.now()}`;
+        const row = await store.getUserRow(username);
+        if (!row) return res.status(404).json({ error: 'not_found' });
+        const profile = row.profile as Record<string, unknown>;
+        const prev = getArtistProfile(profile);
+        profile.artistProfile = { ...prev, bannerUrl };
+        row.profile = profile;
+        await store.saveUserRow(row);
+        await upsertArtistIndexEntry(store, username, profile);
+        res.json({ success: true, bannerUrl });
+      } catch (err) {
+        try {
+          if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        } catch {
+          /* ignore */
+        }
+        console.error('[artist/banner]', err);
+        res.status(500).json({ error: 'banner_upload_failed' });
+      }
+    },
+  );
+
+  app.patch('/api/artist/profile', authenticate, requireArtist, async (req, res) => {
+    const username = req.session.user!.username;
+    const row = await store.getUserRow(username);
+    if (!row) return res.status(404).json({ error: 'not_found' });
+    const profile = row.profile as Record<string, unknown>;
+    const prev = getArtistProfile(profile);
+    const next = {
+      ...prev,
+      ...(req.body?.stageName != null ? { stageName: String(req.body.stageName).trim() } : {}),
+      ...(req.body?.headline != null ? { headline: String(req.body.headline).trim() } : {}),
+      ...(req.body?.bio != null ? { bio: String(req.body.bio).trim() } : {}),
+      ...(req.body?.bannerUrl != null ? { bannerUrl: String(req.body.bannerUrl).trim() || null } : {}),
+    };
+    profile.artistProfile = next;
+    if (req.body?.bio != null) profile.bio = String(req.body.bio).trim();
+    row.profile = profile;
+    await store.saveUserRow(row);
+    await upsertArtistIndexEntry(store, username, profile);
+    res.json({ success: true, artistProfile: next });
+  });
+
+  void rebuildArtistIndex(store).catch((err) => console.warn('[artist-index] rebuild failed', err));
+
+  /** Artist music upload with genre (extends user upload destination). */
+  app.post(
+    '/api/artist/uploads/track',
+    authenticate,
+    requireArtist,
+    multer({
+      storage: multer.diskStorage({
+        destination: (_req, _file, cb) => cb(null, tempDir),
+        filename: (_req, file, cb) => cb(null, `audio_${Date.now()}_${sanitizeFileName(file.originalname)}`),
+      }),
+      limits: { fileSize: MAX_NAMAYEH_BYTES },
+    }).single('file'),
+    async (req, res) => {
+      const username = req.session.user!.username;
+      const file = req.file;
+      if (!file) return res.status(400).json({ error: 'no_file' });
+
+      try {
+        const ext = path.extname(file.originalname).toLowerCase();
+        if (!allowedAudioExts.includes(ext)) {
+          fs.unlinkSync(file.path);
+          return res.status(400).json({ error: 'invalid_format' });
+        }
+
+        const title = String(req.body?.title || '').trim();
+        const album = String(req.body?.album || '').trim() || '???????';
+        const genre = String(req.body?.genre || '').trim();
+        if (!genre) {
+          fs.unlinkSync(file.path);
+          return res.status(400).json({ error: 'genre_required' });
+        }
+        const genres = [genre];
+
+        const usersMusicsDir = path.join(storageDir, 'Playlists', usersMusicsDirName);
+        fs.mkdirSync(usersMusicsDir, { recursive: true });
+
+        const baseName = sanitizeFileName(path.basename(file.originalname, ext)) || 'track';
+        const finalName = `${Date.now().toString(36)}_${username}_${baseName}${ext}`;
+        const destPath = path.join(usersMusicsDir, finalName);
+        fs.renameSync(file.path, destPath);
+
+        const row = await store.getUserRow(username);
+        const profile = (row?.profile || {}) as Record<string, unknown>;
+        const metaArtist = publicStageName(profile, username);
+
+        let metaTitle = title;
+        let duration = 0;
+        let hasCover = false;
+        try {
+          const m = await parseFile(destPath);
+          if (!metaTitle) metaTitle = m.common.title || baseName;
+          duration = m.format.duration || 0;
+          hasCover = !!m.common.picture?.[0];
+        } catch {
+          if (!metaTitle) metaTitle = baseName;
+        }
+
+        const stats = fs.statSync(destPath);
+        const relativePath = `Playlists/${usersMusicsDirName}/${finalName}`;
+        const trackEntry: Record<string, unknown> = {
+          name: finalName,
+          path: relativePath,
+          title: metaTitle,
+          artist: metaArtist,
+          album,
+          duration,
+          hasCover,
+          genres,
+          modified: stats.mtimeMs,
+          size: stats.size,
+          uploadedBy: username,
+        };
+
+        const list = getMusicIndex();
+        list.push(trackEntry);
+        rebuildMusicIndexPathMap();
+
+        if (row) {
+          const playlists = Array.isArray(row.playlists) ? [...row.playlists] : [];
+          ensureUploadedMusicsPlaylist(playlists, username);
+          appendTrackToUploadedPlaylist(playlists, username, trackEntry);
+          row.playlists = playlists;
+          await store.saveUserRow(row);
+        }
+
+        res.json({ success: true, track: trackEntry });
+      } catch (err) {
+        console.error('[artist/uploads/track]', err);
+        res.status(500).json({ error: 'upload_failed' });
+      }
+    },
+  );
+}

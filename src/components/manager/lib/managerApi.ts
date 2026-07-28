@@ -1,0 +1,380 @@
+// All fetch calls for the manager panel — completely isolated from app and admin clients.
+
+export type ManagerPermissions = {
+  uploadMusic: boolean;
+  uploadNamayeh: boolean;
+  editProfile: boolean;
+  editLyrics: boolean;
+  manageAlbums: boolean;
+  editBanner: boolean;
+};
+
+export type ManagerSession = {
+  loggedIn: boolean;
+  managerUsername?: string;
+  artistUsername?: string;
+  displayName?: string;
+  permissions?: ManagerPermissions;
+};
+
+export type ManagerTrack = {
+  path: string;
+  name: string;
+  title?: string;
+  artist?: string;
+  album?: string;
+  duration?: number;
+  hasCover?: boolean;
+  modified?: number;
+  size?: number;
+  plays?: number;
+  hasLyrics?: boolean;
+};
+
+export type ManagerNamayehItem = {
+  id: string;
+  artistUsername: string;
+  artistDisplayName: string;
+  title: string;
+  videoRelPath: string;
+  videoUrl?: string;
+  linkedTrackPath: string;
+  durationSec: number | null;
+  fileSizeBytes?: number;
+  createdAt: number;
+  viewCount?: number;
+  likeCount?: number;
+};
+
+export type ManagerAlbum = {
+  name: string;
+  trackCount: number;
+  coverUrl?: string | null;
+  createdAt?: number | null;
+  source?: 'db' | 'metadata';
+};
+
+export type ManagerProfile = {
+  username: string;
+  displayName?: string;
+  stageName?: string;
+  headline?: string;
+  bio?: string;
+  bannerUrl?: string | null;
+  profilePic?: string | null;
+};
+
+export type ManagerStats = {
+  totalTracks: number;
+  totalAlbums: number;
+  totalPlays: number;
+  totalNamayehs: number;
+  topTrack: ManagerTrack | null;
+  recentUploads: ManagerTrack[];
+};
+
+export type AnalyticsTrack = {
+  path: string;
+  title: string;
+  album: string;
+  coverUrl: string | null;
+  playCount: number;
+  likeCount: number;
+  uniqueListeners: number;
+  createdDate: number | null;
+};
+
+export type AnalyticsAlbum = {
+  name: string;
+  trackCount: number;
+  totalPlays: number;
+  totalLikes: number;
+};
+
+export type AnalyticsNamayeh = {
+  id: string;
+  title: string;
+  viewCount: number;
+  likeCount: number;
+  saveCount: number;
+};
+
+export type AnalyticsData = {
+  range: 7 | 30 | 90;
+  summary: {
+    totalTracks: number;
+    totalPlays: number;
+    totalLikes: number;
+    totalNamayehs: number;
+    totalNamayehViews: number;
+    uniqueListeners: number;
+    followerCount: number;
+    tracksWithCovers: number;
+    tracksWithLyrics: number;
+  };
+  topTracks: AnalyticsTrack[];
+  allTracks: AnalyticsTrack[];
+  playTrend: { date: string; plays: number; tracks: string[] }[];
+  weeklyTrend: { label: string; plays: number }[];
+  hourlyDist: { hour: number; plays: number }[];
+  dayOfWeekDist: { day: number; label: string; plays: number }[];
+  peakDay: { date: string; plays: number } | null;
+  albums: AnalyticsAlbum[];
+  namayehs: AnalyticsNamayeh[];
+};
+
+/** Extract a human message from the API error body ({ error: { code, message } } or { error: "code" }). */
+function apiErrorMessage(d: unknown, fallback: string): string {
+  const err = (d as { error?: unknown })?.error;
+  if (err && typeof err === 'object' && typeof (err as { message?: unknown }).message === 'string') {
+    return (err as { message: string }).message;
+  }
+  if (typeof err === 'string' && err) return err;
+  return fallback;
+}
+
+async function mfetch(url: string, init?: RequestInit): Promise<Response> {
+  return fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers || {}),
+    },
+  });
+}
+
+async function mfetchForm(url: string, body: FormData, method = 'POST'): Promise<Response> {
+  return fetch(url, {
+    method,
+    credentials: 'include',
+    body,
+  });
+}
+
+/** XHR-based upload that reports real progress (0-100) via callback. Rejects on HTTP error. */
+export function uploadWithProgress<T = unknown>(
+  url: string,
+  formData: FormData,
+  onProgress: (pct: number) => void,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.withCredentials = true;
+    xhr.responseType = 'json';
+    xhr.upload.addEventListener('progress', (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+    });
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(xhr.response as T);
+      } else {
+        const body = xhr.response as Record<string, unknown> | null;
+        const errObj = body?.error;
+        const msg = typeof errObj === 'string' ? errObj
+          : (errObj as Record<string, unknown> | null)?.message as string | undefined
+          ?? `HTTP ${xhr.status}`;
+        reject(Object.assign(new Error(msg), { status: xhr.status }));
+      }
+    };
+    xhr.onerror = () => reject(new Error('network_error'));
+    xhr.send(formData);
+  });
+}
+
+export const managerApi = {
+  // AUTH
+  async me(): Promise<ManagerSession> {
+    const r = await mfetch('/api/manager/auth/me');
+    return r.json();
+  },
+
+  async login(username: string, password: string): Promise<{ success: boolean; error?: string; artistUsername?: string; displayName?: string; permissions?: ManagerPermissions }> {
+    const r = await mfetch('/api/manager/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await r.json();
+    if (!r.ok) return { success: false, error: data?.error?.message || 'خطا در ورود' };
+    return { success: true, ...data };
+  },
+
+  async logout(): Promise<void> {
+    await mfetch('/api/manager/auth/logout', { method: 'POST' });
+  },
+
+  // PROFILE
+  async getProfile(): Promise<ManagerProfile> {
+    const r = await mfetch('/api/manager/profile');
+    return r.json();
+  },
+
+  async updateProfile(data: Partial<Pick<ManagerProfile, 'displayName' | 'bio' | 'headline' | 'stageName'>>): Promise<void> {
+    await mfetch('/api/manager/profile', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async uploadProfilePhoto(file: File): Promise<{ profilePic: string }> {
+    const fd = new FormData();
+    fd.append('photo', file);
+    const r = await mfetchForm('/api/manager/profile/photo', fd);
+    return r.json();
+  },
+
+  async uploadBanner(file: File): Promise<{ bannerUrl: string }> {
+    const fd = new FormData();
+    fd.append('banner', file);
+    const r = await mfetchForm('/api/manager/banner', fd);
+    return r.json();
+  },
+
+  // MUSIC
+  async getMusic(page = 1, pageSize = 20): Promise<{ tracks: ManagerTrack[]; total: number; page: number; totalPages: number }> {
+    const r = await mfetch(`/api/manager/music?page=${page}&pageSize=${pageSize}`);
+    return r.json();
+  },
+
+  async getAllMusic(): Promise<ManagerTrack[]> {
+    const first = await this.getMusic(1, 50);
+    if (first.totalPages <= 1) return first.tracks;
+    const rest = await Promise.all(
+      Array.from({ length: first.totalPages - 1 }, (_, i) => this.getMusic(i + 2, 50)),
+    );
+    return [first.tracks, ...rest.map((r) => r.tracks)].flat();
+  },
+
+  async uploadMusic(file: File, meta: { title?: string; album?: string; category?: string }): Promise<{ success: boolean; path?: string; error?: string }> {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (meta.title) fd.append('title', meta.title);
+    if (meta.album) fd.append('album', meta.album);
+    // Send the style/genre too — the backend stores it as the track's genres.
+    if (meta.category) fd.append('category', meta.category);
+    const r = await mfetchForm('/api/manager/music/upload', fd);
+    const data = await r.json();
+    if (!r.ok) return { success: false, error: data?.error?.message || 'خطا در آپلود' };
+    return { success: true, ...data };
+  },
+
+  async updateTrack(encodedPath: string, patch: { title?: string; album?: string; category?: string; year?: number | null; created_date?: string }): Promise<void> {
+    const r = await mfetch(`/api/manager/music/${encodedPath}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error((d as Record<string, unknown>)?.error as string || 'update_failed'); }
+  },
+
+  async deleteTrack(encodedPath: string): Promise<void> {
+    const r = await mfetch(`/api/manager/music/${encodedPath}`, { method: 'DELETE' });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error((d as Record<string, unknown>)?.error as string || 'delete_failed'); }
+  },
+
+  async uploadCover(encodedPath: string, file: File): Promise<void> {
+    const fd = new FormData();
+    fd.append('cover', file);
+    await mfetchForm(`/api/manager/music/${encodedPath}/cover`, fd);
+  },
+
+  async setLyrics(encodedPath: string, lyrics: string): Promise<void> {
+    await mfetch(`/api/manager/music/${encodedPath}/lyrics`, {
+      method: 'POST',
+      body: JSON.stringify({ lyrics }),
+    });
+  },
+
+  // GENRES / STYLES
+  async getGenres(): Promise<string[]> {
+    const r = await mfetch('/api/manager/genres');
+    if (!r.ok) return [];
+    const d = await r.json().catch(() => ({}));
+    return Array.isArray(d.genres) ? d.genres : [];
+  },
+
+  async createGenre(name: string): Promise<void> {
+    const r = await mfetch('/api/manager/genres', { method: 'POST', body: JSON.stringify({ name }) });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error((d as Record<string, unknown>)?.error as string || 'create_failed'); }
+  },
+
+  // ALBUMS
+  async getAlbums(): Promise<{ albums: ManagerAlbum[] }> {
+    const r = await mfetch('/api/manager/albums');
+    return r.json();
+  },
+
+  async createAlbum(name: string): Promise<{ name?: string }> {
+    const r = await mfetch('/api/manager/albums', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'ساخت آلبوم ناموفق بود'));
+    return d as { name?: string };
+  },
+
+  async renameAlbum(name: string, newName: string): Promise<void> {
+    const r = await mfetch(`/api/manager/albums/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ newName }),
+    });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(apiErrorMessage(d, 'تغییر نام ناموفق بود')); }
+  },
+
+  async deleteAlbum(name: string): Promise<{ trackCount?: number; removedDir?: boolean }> {
+    const r = await mfetch(`/api/manager/albums/${encodeURIComponent(name)}`, { method: 'DELETE' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'حذف آلبوم ناموفق بود'));
+    return d as { trackCount?: number; removedDir?: boolean };
+  },
+
+  async uploadAlbumCover(albumName: string, file: File, onProgress: (pct: number) => void): Promise<{ coverUrl: string }> {
+    const fd = new FormData();
+    fd.append('cover', file);
+    return uploadWithProgress(`/api/manager/albums/${encodeURIComponent(albumName)}/cover`, fd, onProgress);
+  },
+
+  // NAMAYEH
+  async getNamayeh(): Promise<{ items: ManagerNamayehItem[] }> {
+    const r = await mfetch('/api/manager/namayeh');
+    return r.json();
+  },
+
+  async uploadNamayeh(file: File, meta: { title?: string; linkedTrackPath?: string }): Promise<{ success: boolean; id?: string; error?: string }> {
+    const fd = new FormData();
+    fd.append('video', file);
+    if (meta.title) fd.append('title', meta.title);
+    if (meta.linkedTrackPath) fd.append('linkedTrackPath', meta.linkedTrackPath);
+    const r = await mfetchForm('/api/manager/namayeh/upload', fd);
+    const data = await r.json();
+    if (!r.ok) return { success: false, error: data?.error?.message || 'خطا در آپلود' };
+    return { success: true, ...data };
+  },
+
+  async deleteNamayeh(id: string): Promise<void> {
+    await mfetch(`/api/manager/namayeh/${id}`, { method: 'DELETE' });
+  },
+
+  async editNamayeh(id: string, patch: { title?: string; linkedTrackPath?: string }): Promise<void> {
+    const r = await mfetch(`/api/manager/namayeh/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error((d as Record<string, unknown>)?.error as string || 'edit_failed'); }
+  },
+
+  // STATS
+  async getStats(): Promise<ManagerStats> {
+    const r = await mfetch('/api/manager/stats');
+    return r.json();
+  },
+
+  // ANALYTICS
+  async getAnalytics(range: 7 | 30 | 90 = 30, bust = false): Promise<AnalyticsData> {
+    const params = new URLSearchParams({ range: String(range) });
+    if (bust) params.set('bust', '1');
+    const r = await mfetch(`/api/manager/analytics?${params}`);
+    return r.json();
+  },
+};

@@ -1,0 +1,71 @@
+﻿export function apiScopeAllows(scope: string, requestPath: string): boolean {
+  if (scope === 'all') return true;
+  if (requestPath.startsWith('/api/docs')) return true;
+  if (requestPath.startsWith('/api/system/loading')) return true;
+  if (requestPath.startsWith('/api/auth')) return true;
+
+  const scopePrefixes: Record<string, string[]> = {
+    fileify: [
+      '/api/storage-info',
+      '/api/list',
+      '/api/upload',
+      '/api/create_folder',
+      '/api/delete',
+      '/api/rename',
+      '/api/copy',
+      '/api/move',
+      '/api/download',
+      '/api/stream',
+      '/api/thumbnail',
+      '/api/sidebar',
+      '/api/file-manager/',
+    ],
+    montify: [
+      '/api/music',
+      '/api/search',
+      '/api/browse',
+      '/api/admin/request-metrics',
+      '/api/admin/system-stats',
+      '/api/admin/monitoring',
+      '/api/admin/online-users',
+      '/api/admin/config',
+      '/api/admin/suggestions-config',
+      '/api/admin/users',
+      '/api/admin/login',
+      '/api/admin/logs',
+      '/api/admin/notifications',
+      '/api/admin/feedback',
+      '/api/admin/readiness',
+      '/api/admin/analytics',
+      '/api/admin/visit-log',
+      '/api/admin/health-timeline',
+      '/api/admin/incidents',
+      '/api/admin/broadcast-capacity',
+      '/api/public/config',
+      '/api/public/trust',
+      '/api/file-manager/',
+      '/api/admin/music-reindex',
+      '/api/admin/lyrics-settings',
+      '/api/admin/lyrics-count',
+      '/api/admin/lyrics/import',
+      '/api/admin/lyrics/export',
+      '/api/admin/lyrics/search',
+      '/api/notifications',
+      '/api/user',
+      '/api/users',
+      '/api/playlists',
+      '/api/albums',
+      '/api/cover',
+      '/api/playlist/cover',
+      '/api/stream',
+      '/api/thumbnail',
+      '/api/suggestions',
+      '/api/feedback',
+      '/api/share',
+      '/api/uploads',
+      '/api/lyrics',
+    ],
+  };
+
+  return (scopePrefixes[scope] || []).some((prefix) => requestPath.startsWith(prefix));
+}

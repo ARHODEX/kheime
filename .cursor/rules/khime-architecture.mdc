@@ -1,0 +1,20 @@
+---
+description: Where to edit Khime/Montibox code — read docs/ARCHITECTURE.md first
+globs:
+  - "**/*"
+alwaysApply: true
+---
+
+Before editing Khime UI, read `docs/ARCHITECTURE.md`.
+
+Quick routing:
+- Namayeh/reels → `src/features/khime/components/namayeh/` or `src/components/khime/components/namayeh/`
+- Artist upload/profile → `components/artist/`, `src/lib/namayehApi.ts`, `lib/registerNamayehRoutes.ts`
+- Track lists/tables → `src/features/khime/components/tracks/`
+- Player/queue → `components/player/` + `KhimeMain.tsx` (until hooks split)
+- Admin artists → `src/components/admin/AdminArtistsPanel.tsx`
+- Admin catalog → `AdminMusicCatalog.tsx`
+- List pagination → `lib/apiPagination.ts`
+- Do NOT grow `KhimeMain.tsx`; extract new code to `src/features/khime/`
+
+Legacy entry: `src/components/khime/KhimeMain.tsx` re-exports `features/khime/KhimeApp`.
