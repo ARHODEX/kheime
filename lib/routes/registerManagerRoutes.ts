@@ -289,7 +289,6 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     if (!file) return sendApiError(res, 400, 'bad_request', 'فایل تصویر ارسال نشد.');
     const artistUsername = getManagedArtist(req);
     const artistSlug = artistUsername.replace(/\s+/g, '_');
-    console.log('[manager/photo] artist:', artistUsername, '| slug:', artistSlug);
     try {
       // Full-res profile image: the app renders this as the large profile header, so keep it
       // crisp on high-DPI phones. The old 400px (and worse, the 80px thumb below was what
@@ -302,7 +301,6 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       await fs.promises.mkdir(artistPhotoDir, { recursive: true });
       await fs.promises.writeFile(path.join(artistPhotoDir, 'profile.webp'), webpBuf);
       await fs.promises.writeFile(path.join(artistPhotoDir, 'profile_thumb.webp'), thumbBuf);
-      console.log('[manager/photo] saved to', artistPhotoDir);
 
       const ts = Date.now();
       // Serve the FULL-resolution profile.webp (not the 80px thumb) — the app uses this URL for
@@ -315,9 +313,6 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       if (artistRow) {
         artistRow.profile = { ...artistRow.profile, profilePic: photoUrl };
         await store.saveUserRow(artistRow).catch((e: unknown) => console.error('[manager/photo] saveUserRow failed:', e));
-        console.log('[manager/photo] UserRow updated');
-      } else {
-        console.log('[manager/photo] no UserRow for artist (catalog-only), skipping UserRow update');
       }
 
       // Update catalog_artist_covers so the browse list reflects the new photo
@@ -1195,38 +1190,51 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       return res.json(cached.data);
     }
 
-    const start = Date.now();
-
-    // Artist tracks from music index — multi-strategy matching
+    // Same matching as /api/manager/stats — username often differs from displayName on tracks.
     const artistLower = artistUsername.trim().toLowerCase();
+    const artistRow = await store.getUserRow(artistUsername);
+    const displayLower = String(
+      (artistRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername,
+    )
+      .trim()
+      .toLowerCase();
+    const prefix = `Artists/${artistUsername}/`.replace(/\\/g, '/').toLowerCase();
     const allTracks = getMusicIndex();
 
-    console.log('[manager/analytics] artistUsername:', artistUsername);
-    console.log('[manager/analytics] allTracks count:', allTracks.length);
 
     const artistTracks = allTracks.filter((t) => {
-      // Strategy 1: track.artist field matches (primary)
-      const trackArtist = String(t.artist || (t as Record<string, unknown>).artistName || '').trim().toLowerCase();
-      if (trackArtist === artistLower) return true;
+      const trackArtist = String(t.artist || (t as Record<string, unknown>).artistName || '')
+        .trim()
+        .toLowerCase();
+      if (trackArtist === artistLower || trackArtist === displayLower) return true;
 
-      // Strategy 2: first folder in path matches artist name
-      const folder = String(t.path || '').replace(/\\/g, '/').split('/')[0].toLowerCase();
+      const p = String(t.path || '').replace(/\\/g, '/').toLowerCase();
+      if (p.startsWith(prefix)) return true;
+
+      const folder = p.split('/')[0];
       if (folder === artistLower) return true;
 
-      // Strategy 3: artists array contains this artist (multi-artist tracks)
       if (Array.isArray(t.artists)) {
-        return (t.artists as unknown[]).some((a) =>
-          String((a as Record<string, unknown>)?.name ?? a ?? '').trim().toLowerCase() === artistLower,
-        );
+        return (t.artists as unknown[]).some((a) => {
+          const name = String((a as Record<string, unknown>)?.name ?? a ?? '')
+            .trim()
+            .toLowerCase();
+          return name === artistLower || name === displayLower;
+        });
       }
 
       return false;
     });
 
-    console.log('[manager/analytics] artistTracks found:', artistTracks.length);
-    console.log('[manager/analytics] sample paths:', artistTracks.slice(0, 3).map((t) => t.path));
 
-    const artistPathSet = new Set(artistTracks.map((t) => String(t.path || '').replace(/\\/g, '/')));
+    // Include both raw and stats-normalized keys so daily trends match playStats writers.
+    const artistPathSet = new Set<string>();
+    for (const t of artistTracks) {
+      const raw = String(t.path || '').replace(/\\/g, '/');
+      if (!raw) continue;
+      artistPathSet.add(raw);
+      artistPathSet.add(trackStatsKey(raw));
+    }
 
     // Play counts + unique listeners from stats doc
     const statsDoc = await loadTrackPlayStats(store);
@@ -1461,7 +1469,6 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     };
 
     analyticsCache.set(cacheKey, { data, ts: Date.now() });
-    console.log('[manager/analytics] computed in', Date.now() - start, 'ms');
     res.json(data);
   });
 }

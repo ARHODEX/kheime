@@ -155,10 +155,30 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
   const [admins, setAdmins] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [newAdmin, setNewAdmin] = useState({ username: '', password: '' });
-  const [newOwnerCredentials, setNewOwnerCredentials] = useState({ username: '', password: '' });
+  const [newOwnerCredentials, setNewOwnerCredentials] = useState({
+    currentPassword: '',
+    username: '',
+    password: '',
+  });
+  const [securityProfile, setSecurityProfile] = useState<{
+    username: string;
+    role: string;
+    twoFactorEnabled: boolean;
+  } | null>(null);
+  const [twoFactorSetup, setTwoFactorSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [twoFactorCode, setTwoFactorCode] = useState('');
+  const [disable2faPassword, setDisable2faPassword] = useState('');
+  const [sessions, setSessions] = useState<
+    Array<{ sid: string; username: string; role: string; current: boolean; lastSeenAt: number; expiresAt: number | null }>
+  >([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
 
   useEffect(() => {
-    if (activeTab === 'admins') loadAdmins();
+    if (activeTab === 'admins') {
+      void loadAdmins();
+      void loadSecurityProfile();
+      void loadSessions();
+    }
   }, [activeTab]);
 
   const loadAdmins = async () => {
@@ -171,6 +191,30 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
       }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadSecurityProfile = async () => {
+    try {
+      const res = await adminFetch('/api/admin/security/profile');
+      if (!res.ok) return;
+      const data = await res.json();
+      setSecurityProfile(data);
+      setNewOwnerCredentials((prev) => ({ ...prev, username: data.username || '' }));
+    } catch {
+      /* noop */
+    }
+  };
+
+  const loadSessions = async () => {
+    setSessionsLoading(true);
+    try {
+      const res = await adminFetch('/api/admin/security/sessions');
+      if (!res.ok) return;
+      const data = await res.json();
+      setSessions(Array.isArray(data.sessions) ? data.sessions : []);
+    } finally {
+      setSessionsLoading(false);
     }
   };
 
@@ -227,22 +271,105 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
   };
 
   const updateOwnerCredentials = async () => {
-    if (!newOwnerCredentials.username || !newOwnerCredentials.password) return alert('فیلدها را پر کنید');
+    if (!newOwnerCredentials.currentPassword) return toast.error('رمز فعلی را وارد کنید');
+    if (!newOwnerCredentials.username && !newOwnerCredentials.password) {
+      return toast.error('نام کاربری جدید یا رمز جدید را وارد کنید');
+    }
     try {
-      const res = await adminFetch('/api/admin/owner/credentials', {
-        method: 'PUT',
+      const res = await adminFetch('/api/admin/security/change-credentials', {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newOwnerCredentials)
+        body: JSON.stringify({
+          currentPassword: newOwnerCredentials.currentPassword,
+          newUsername: newOwnerCredentials.username,
+          newPassword: newOwnerCredentials.password,
+        }),
       });
       if (res.ok) {
-        toast.success('اطلاعات ورود به‌روز شد! لطفاً با اطلاعات جدید وارد شوید.');
-        // Update localstorage
-        localStorage.setItem('admin_session', JSON.stringify(newOwnerCredentials));
-        setNewOwnerCredentials({ username: '', password: '' });
+        const data = await res.json().catch(() => ({}));
+        toast.success('اطلاعات ورود با موفقیت به‌روز شد');
+        setNewOwnerCredentials({ currentPassword: '', username: data?.username || '', password: '' });
+        void loadAdmins();
+        void loadSecurityProfile();
       } else {
         const d = await res.json();
         toast.error(d.error || 'ناموفق');
       }
+    } catch {
+      toast.error('خطای شبکه');
+    }
+  };
+
+  const begin2faSetup = async () => {
+    try {
+      const res = await adminFetch('/api/admin/security/2fa/setup', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return toast.error(data.error || 'شروع راه‌اندازی ناموفق بود');
+      setTwoFactorSetup({ secret: data.secret, otpauthUri: data.otpauthUri });
+      setTwoFactorCode('');
+    } catch {
+      toast.error('خطای شبکه');
+    }
+  };
+
+  const enable2fa = async () => {
+    if (!twoFactorCode.trim()) return toast.error('کد ۲مرحله‌ای را وارد کنید');
+    try {
+      const res = await adminFetch('/api/admin/security/2fa/enable', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: twoFactorCode.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return toast.error(data.error || 'فعال‌سازی ۲مرحله‌ای ناموفق بود');
+      toast.success('تایید دو مرحله‌ای فعال شد');
+      setTwoFactorSetup(null);
+      setTwoFactorCode('');
+      void loadSecurityProfile();
+    } catch {
+      toast.error('خطای شبکه');
+    }
+  };
+
+  const disable2fa = async () => {
+    if (!disable2faPassword.trim()) return toast.error('رمز فعلی را وارد کنید');
+    if (!twoFactorCode.trim()) return toast.error('کد ۲مرحله‌ای را وارد کنید');
+    try {
+      const res = await adminFetch('/api/admin/security/2fa/disable', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: disable2faPassword, code: twoFactorCode.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return toast.error(data.error || 'غیرفعال‌سازی ۲مرحله‌ای ناموفق بود');
+      toast.success('تایید دو مرحله‌ای غیرفعال شد');
+      setDisable2faPassword('');
+      setTwoFactorCode('');
+      void loadSecurityProfile();
+    } catch {
+      toast.error('خطای شبکه');
+    }
+  };
+
+  const revokeSession = async (sid: string) => {
+    try {
+      const res = await adminFetch(`/api/admin/security/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return toast.error(data.error || 'خروج نشست ناموفق بود');
+      toast.success('نشست بسته شد');
+      void loadSessions();
+    } catch {
+      toast.error('خطای شبکه');
+    }
+  };
+
+  const revokeOtherSessions = async () => {
+    try {
+      const res = await adminFetch('/api/admin/security/sessions/revoke-others', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return toast.error(data.error || 'ناموفق');
+      toast.success(`${Number(data.removed || 0).toLocaleString('fa-IR')} نشست دیگر بسته شد`);
+      void loadSessions();
     } catch {
       toast.error('خطای شبکه');
     }
@@ -309,8 +436,15 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
 
         <div className="bg-[#2a2a2a] rounded-2xl p-6 shadow-xl border border-amber-500/20">
           <h3 className="text-xl font-black mb-4 text-amber-500">به‌روزرسانی اطلاعات مالک</h3>
-          <p className="text-sm text-gray-400 mb-4">نام کاربری و رمزعبور اصلی خود را تغییر دهید. تغییرات بلافاصله اعمال می‌شود.</p>
+          <p className="text-sm text-gray-400 mb-4">با ورود رمز فعلی، نام کاربری یا رمز عبور خود را امن تغییر دهید.</p>
           <div className="space-y-4">
+            <input
+              type="password"
+              placeholder="رمز فعلی"
+              value={newOwnerCredentials.currentPassword}
+              onChange={e => setNewOwnerCredentials({ ...newOwnerCredentials, currentPassword: e.target.value })}
+              className="w-full bg-black/40 border border-amber-500/20 rounded-xl px-4 py-3 text-white placeholder-gray-500 outline-none focus:border-amber-500 transition-colors"
+            />
             <input 
               type="text" 
               placeholder="نام کاربری جدید" 
@@ -320,7 +454,7 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
             />
             <input 
               type="password" 
-              placeholder="رمز عبور جدید" 
+              placeholder="رمز عبور جدید (اختیاری)" 
               value={newOwnerCredentials.password} 
               onChange={e => setNewOwnerCredentials({...newOwnerCredentials, password: e.target.value})}
               className="w-full bg-black/40 border border-amber-500/20 rounded-xl px-4 py-3 text-white placeholder-gray-500 outline-none focus:border-amber-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
@@ -334,11 +468,148 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
           </div>
         </div>
       </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-8">
+        <div className="bg-gradient-to-b from-[#252f44] to-[#1d2638] rounded-2xl p-6 shadow-xl border border-[#d4af78]/25">
+          <h3 className="text-xl font-black mb-3 text-[#f1d9a6]">تایید دو مرحله‌ای (2FA)</h3>
+          <p className="text-xs text-slate-300 mb-4">
+            وضعیت فعلی: {securityProfile?.twoFactorEnabled ? 'فعال' : 'غیرفعال'}
+          </p>
+          {!securityProfile?.twoFactorEnabled ? (
+            <div className="space-y-3">
+              <button
+                onClick={begin2faSetup}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold"
+              >
+                شروع فعال‌سازی
+              </button>
+              {twoFactorSetup ? (
+                <div className="rounded-xl border border-white/10 bg-black/25 p-3 space-y-2">
+                  <p className="text-[11px] text-slate-300">Secret:</p>
+                  <p className="font-mono text-xs break-all text-emerald-300">{twoFactorSetup.secret}</p>
+                  <p className="text-[10px] text-slate-400">این secret را در Google Authenticator / Authy اضافه کنید.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(twoFactorSetup.otpauthUri);
+                      toast.success('لینک otpauth کپی شد');
+                    }}
+                    className="px-3 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-[11px] text-white"
+                  >
+                    کپی لینک otpauth
+                  </button>
+                  <input
+                    type="text"
+                    value={twoFactorCode}
+                    onChange={(e) => setTwoFactorCode(e.target.value)}
+                    placeholder="کد ۶ رقمی"
+                    className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white"
+                  />
+                  <button
+                    onClick={enable2fa}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold"
+                  >
+                    تایید و فعال‌سازی
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <input
+                type="password"
+                value={disable2faPassword}
+                onChange={(e) => setDisable2faPassword(e.target.value)}
+                placeholder="رمز فعلی"
+                className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white"
+              />
+              <input
+                type="text"
+                value={twoFactorCode}
+                onChange={(e) => setTwoFactorCode(e.target.value)}
+                placeholder="کد ۶ رقمی اپ"
+                className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white"
+              />
+              <button
+                onClick={disable2fa}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-bold"
+              >
+                غیرفعال‌سازی 2FA
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="bg-[#222b3c] rounded-2xl p-6 shadow-xl border border-white/10">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-xl font-black text-white">نشست‌های فعال</h3>
+            <button
+              onClick={revokeOtherSessions}
+              className="px-3 py-1.5 text-xs rounded-lg bg-amber-600/80 hover:bg-amber-500 text-white font-bold"
+            >
+              خروج از سایر نشست‌ها
+            </button>
+          </div>
+          {sessionsLoading ? (
+            <p className="text-sm text-slate-400">در حال بارگذاری…</p>
+          ) : sessions.length === 0 ? (
+            <p className="text-sm text-slate-500">نشستی ثبت نشده.</p>
+          ) : (
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              {sessions.map((s) => (
+                <div key={s.sid} className="rounded-xl border border-white/10 bg-black/20 px-3 py-2 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">
+                      {s.username} {s.current ? <span className="text-emerald-300">(این نشست)</span> : null}
+                    </p>
+                    <p className="text-[10px] text-slate-400">
+                      {new Date(s.lastSeenAt).toLocaleString('fa-IR')} · {s.role}
+                    </p>
+                  </div>
+                  <button
+                    disabled={s.current}
+                    onClick={() => void revokeSession(s.sid)}
+                    className="px-2.5 py-1 text-[11px] rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white disabled:opacity-40"
+                  >
+                    بستن
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
 
 export default function AdminPanel() {
+  type AdminTab =
+    | 'users'
+    | 'artists'
+    | 'namayeh'
+    | 'home-explore'
+    | 'home-promo'
+    | 'donate'
+    | 'capacity'
+    | 'readiness'
+    | 'analytics'
+    | 'requests'
+    | 'incidents'
+    | 'activity'
+    | 'monitoring'
+    | 'backup'
+    | 'user-reports'
+    | 'settings'
+    | 'referrals'
+    | 'notifications'
+    | 'uploads'
+    | 'feedback'
+    | 'suggestions'
+    | 'music-catalog'
+    | 'lyrics'
+    | 'admins'
+    | 'managers';
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [adminRole, setAdminRole] = useState<'owner' | 'limited' | null>(null);
   const [users, setUsers] = useState<User[]>([]);
@@ -346,11 +617,13 @@ export default function AdminPanel() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [userStats, setUserStats] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<'users' | 'artists' | 'namayeh' | 'home-explore' | 'home-promo' | 'donate' | 'capacity' | 'readiness' | 'analytics' | 'requests' | 'incidents' | 'activity' | 'monitoring' | 'backup' | 'user-reports' | 'settings' | 'referrals' | 'notifications' | 'uploads' | 'feedback' | 'suggestions' | 'music-catalog' | 'lyrics' | 'admins' | 'managers'>('users');
+  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const adminMainScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     adminMainScrollRef.current?.scrollTo({ top: 0, behavior: 'instant' });
+    setMobileMenuOpen(false);
   }, [activeTab]);
   const [uploads, setUploads] = useState<any[]>([]);
   const [uploadsByDate, setUploadsByDate] = useState<Record<string, Record<string, number>>>({});
@@ -379,6 +652,7 @@ export default function AdminPanel() {
   const [logs, setLogs] = useState<any[]>([]);
   const [logsLoading, setLogsLoading] = useState(false);
   const [fmPassword, setFmPassword] = useState('');
+  const [fmPasswordConfigured, setFmPasswordConfigured] = useState(false);
   const [donateConfig, setDonateConfig] = useState<{enabled: boolean, url: string, label: string}>({ enabled: false, url: '', label: 'حمایت مالی' });
   type AppVersionConfig = {
     minVersion: { android: string; ios: string };
@@ -425,7 +699,6 @@ export default function AdminPanel() {
   const [readiness, setآمادگی] = useState<{ items: { id: string; label: string; ok: boolean; hint: string }[]; score: { passed: number; total: number } } | null>(null);
   const [requestMetrics, setRequestMetrics] = useState<any>(null);
   const [requestMetricsLoading, setRequestMetricsLoading] = useState(false);
-  const [analyticsBundle, setآمارBundle] = useState<any>(null);
   type VisitLogRow = { at: number; ip: string; userAgent: string; path: string; username: string | null };
   const [visitLogOpen, setVisitLogOpen] = useState(false);
   const [visitLogLoading, setVisitLogLoading] = useState(false);
@@ -455,24 +728,21 @@ export default function AdminPanel() {
   };
 
   useEffect(() => {
-    const savedSession = localStorage.getItem('admin_session');
-    if (savedSession) {
-      const { username, password } = JSON.parse(savedSession);
-      // Attempt login with saved credentials
-      adminFetch('/api/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
-      }).then(async res => {
-        if (res.ok) {
-            const data = await res.json();
-            setIsLoggedIn(true);
-            setAdminRole(data.role);
-        } else {
-            localStorage.removeItem('admin_session');
-        }
-      });
-    }
+    let cancelled = false;
+    void adminFetch('/api/auth/session?issueToken=0')
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled || !data?.authenticated || !data?.adminRole) return;
+        setIsLoggedIn(true);
+        setAdminRole(data.adminRole === 'owner' ? 'owner' : 'limited');
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -539,13 +809,6 @@ export default function AdminPanel() {
     if (!isLoggedIn || activeTab !== 'readiness') return;
     void adminFetch('/api/admin/readiness').then(async (r) => {
       if (r.ok) setآمادگی(await r.json());
-    });
-  }, [isLoggedIn, activeTab]);
-
-  useEffect(() => {
-    if (!isLoggedIn || activeTab !== 'analytics') return;
-    void adminFetch('/api/admin/analytics?days=21').then(async (r) => {
-      if (r.ok) setآمارBundle(await r.json());
     });
   }, [isLoggedIn, activeTab]);
 
@@ -687,6 +950,8 @@ export default function AdminPanel() {
       const res = await adminFetch('/api/admin/config');
       if (res.ok) {
         const data = await res.json();
+        setFmPasswordConfigured(!!data.fmPasswordConfigured);
+        setReferralCodes(Array.isArray(data.referralCodes) ? data.referralCodes : []);
         setExpiredReferralCodes(data.expiredReferralCodes || []);
       }
       
@@ -1066,11 +1331,15 @@ export default function AdminPanel() {
         body: JSON.stringify({ newPassword: passwordToSet })
       });
       if (res.ok) {
-        setFmPassword(passwordToSet);
-        alert('FM Password updated successfully');
+        setFmPassword('');
+        setFmPasswordConfigured(true);
+        toast.success('رمز فایل‌منیجر با موفقیت به‌روزرسانی شد');
+      } else {
+        const data = await res.json().catch(() => ({}));
+        toast.error(data?.error || 'به‌روزرسانی رمز فایل‌منیجر ناموفق بود');
       }
     } catch (err) {
-      alert('Failed to update FM password');
+      toast.error('خطای شبکه هنگام به‌روزرسانی رمز فایل‌منیجر');
     }
   };
 
@@ -1380,31 +1649,33 @@ export default function AdminPanel() {
     const formData = new FormData(e.currentTarget);
     const username = formData.get('username') as string;
     const password = formData.get('password') as string;
+    const otpCode = String(formData.get('otpCode') || '').trim();
 
     try {
       const res = await adminFetch('/api/admin/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
+        body: JSON.stringify({ username, password, otpCode })
       });
       if (res.ok) {
         const data = await res.json();
         setIsLoggedIn(true);
         setAdminRole(data.role);
-        localStorage.setItem('admin_session', JSON.stringify({ username, password }));
         loadUsers();
       } else {
-        alert('Invalid credentials');
+        const err = await res.json().catch(() => ({}));
+        toast.error(err?.error || 'ورود ناموفق');
       }
     } catch (err) {
       console.error('Login failed:', err);
-      alert('Login failed');
+      toast.error('خطای شبکه در ورود');
     }
   };
 
   const handleLogout = () => {
     setIsLoggedIn(false);
-    localStorage.removeItem('admin_session');
+    setAdminRole(null);
+    void adminFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
   };
 
   const handleCopyApiDocs = () => {
@@ -1574,6 +1845,16 @@ Response:
                 placeholder="رمز عبور مدیر"
               />
             </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-500 uppercase mb-2 ml-1">کد دو مرحله‌ای (در صورت فعال بودن)</label>
+              <input
+                name="otpCode"
+                type="text"
+                inputMode="numeric"
+                className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 transition-all outline-none"
+                placeholder="123456"
+              />
+            </div>
             <button 
               type="submit"
               className="w-full bg-blue-600 text-white font-bold py-4 rounded-xl hover:bg-blue-500 transition-all shadow-lg shadow-blue-600/20 mt-4 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
@@ -1587,15 +1868,37 @@ Response:
   }
 
   return (
-    <div className="min-h-screen bg-[#0f172a] text-slate-200 font-sans flex overflow-hidden" dir="rtl">
+    <div className="min-h-screen bg-[#0f172a] text-slate-200 font-sans lg:flex overflow-hidden relative" dir="rtl">
       <Toaster position="top-right" theme="dark" closeButton richColors />
+      {mobileMenuOpen ? (
+        <button
+          type="button"
+          aria-label="بستن منوی کناری"
+          onClick={() => setMobileMenuOpen(false)}
+          className="fixed inset-0 z-40 bg-black/55 lg:hidden"
+        />
+      ) : null}
       {/* Sidebar */}
-      <aside className="w-64 min-h-0 bg-[#1e293b] border-r border-white/5 flex flex-col shrink-0">
-        <div className="p-6 flex items-center gap-3">
+      <aside
+        className={`fixed right-0 top-0 z-50 h-full w-[85vw] max-w-72 min-h-0 bg-[#1e293b] border-l border-white/5 flex flex-col shrink-0 transition-transform duration-300 lg:static lg:z-auto lg:w-64 lg:max-w-none lg:border-l-0 lg:border-r ${
+          mobileMenuOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
+        }`}
+      >
+        <div className="p-4 sm:p-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
           <div className="w-10 h-10 bg-blue-600 rounded-lg flex items-center justify-center">
             <Shield size={20} className="text-white" />
           </div>
           <span className="font-black text-xl text-white tracking-tight">خیمه</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="lg:hidden p-2 rounded-lg text-slate-300 hover:bg-white/10"
+            aria-label="بستن منو"
+          >
+            <X size={18} />
+          </button>
         </div>
         
         <nav className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 space-y-2 custom-scrollbar">
@@ -1772,33 +2075,43 @@ Response:
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 flex flex-col overflow-hidden">
+      <main className="min-w-0 flex-1 flex flex-col overflow-hidden">
         {/* Header */}
-        <header className="h-20 bg-[#1e293b]/50 backdrop-blur-md border-b border-white/5 px-8 flex items-center justify-between">
-          <div className="relative w-96">
+        <header className="h-16 sm:h-20 bg-[#1e293b]/50 backdrop-blur-md border-b border-white/5 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 lg:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/5 p-2 text-slate-200"
+              aria-label="باز کردن منوی مدیریت"
+            >
+              <GripVertical size={16} />
+            </button>
+          </div>
+          <div className="relative w-full max-w-[14rem] sm:max-w-sm lg:w-96">
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500" size={18} />
             <input 
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="جستجوی کاربران بر اساس نام یا نام کاربری..."
-              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl py-2.5 pl-12 pr-4 text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl py-2 pl-10 pr-3 sm:py-2.5 sm:pl-12 sm:pr-4 text-xs sm:text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             />
           </div>
           
-          <div className="flex items-center gap-4">
-            <div className="text-right">
+          <div className="flex items-center gap-2 sm:gap-4">
+            <div className="text-right hidden sm:block">
               <p className="text-sm font-bold text-white">مدیر</p>
               <p className="text-xs text-slate-500 uppercase font-black">پنل خیمه</p>
             </div>
-            <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 border-2 border-white/10" />
+            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 border-2 border-white/10" />
           </div>
         </header>
 
         {/* Dashboard Content */}
         <div
           ref={adminMainScrollRef}
-          className="flex-1 overflow-y-auto p-8 custom-scrollbar"
+          className="flex-1 overflow-y-auto p-3 sm:p-5 lg:p-8 custom-scrollbar"
         >
           {activeTab === 'users' ? (
             <>
@@ -1914,11 +2227,11 @@ Response:
                   </div>
                   <div className="flex gap-2">
                     <input 
-                      type="text"
+                      type="password"
                       value={fmPassword}
                       onChange={(e) => setFmPassword(e.target.value)}
                       className="flex-1 bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                      placeholder="رمز عبور جدید را وارد کنید"
+                      placeholder="رمز قوی جدید (حداقل ۱۰ کاراکتر)"
                     />
                     <button 
                       onClick={() => handleUpdateFmPassword()}
@@ -1927,7 +2240,9 @@ Response:
                       ذخیره
                     </button>
                   </div>
-                  <p className="text-[10px] text-slate-500 mt-2 italic">فعلی: {fmPassword || '8888'}</p>
+                  <p className="text-[10px] text-slate-500 mt-2 italic">
+                    وضعیت: {fmPasswordConfigured ? 'تنظیم شده' : 'تنظیم نشده'}
+                  </p>
                 </div>
 
                 <div className="bg-black/20 rounded-2xl border border-white/5 p-6 backdrop-blur-xl">
@@ -2645,6 +2960,19 @@ Response:
                     >
                       ثبت پیش‌ثبت‌نام
                     </button>
+                  </div>
+
+                  <div className="bg-black/20 p-6 rounded-xl border border-white/5 md:col-span-2 space-y-3">
+                    <div className="flex items-center gap-3">
+                      <Shield className="text-emerald-400" size={20} />
+                      <h3 className="font-bold text-white">نکات امنیتی پیشخوان</h3>
+                    </div>
+                    <ul className="text-xs text-slate-400 space-y-1.5 leading-6">
+                      <li>• آدرس ادمین: <span dir="ltr" className="font-mono text-slate-300">{window.location.origin}/admin</span></li>
+                      <li>• آدرس منیجر: <span dir="ltr" className="font-mono text-slate-300">{window.location.origin}/manager/login</span></li>
+                      <li>• تغییر رمز ادمین‌ها از تب «نقش‌های مدیر» انجام می‌شود.</li>
+                      <li>• رمزها را دوره‌ای بچرخانید و از رمز قوی با حروف کوچک/بزرگ و عدد استفاده کنید.</li>
+                    </ul>
                   </div>
 
                 </div>

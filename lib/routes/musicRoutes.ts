@@ -8,6 +8,7 @@ import type { Server } from 'socket.io';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { bumpPlatformMetric } from '../services/platformAnalytics';
 import { tryIncrementTrackPlayCount } from '../services/trackPlayStats';
+import { detectClientDevice } from '../services/analyticsDevice';
 import { requireUserSession, optionalUserSession, sanitizePublicProfile } from '../utils/auth';
 import { sendApiError } from '../utils/http';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
@@ -39,7 +40,7 @@ import {
   resolveCatalogArtistDisplay,
   trackMatchesCatalogArtist,
 } from '../services/homeExploreCuration';
-import { buildGenreRowsFromRegistry, loadCatalogGenreRegistry } from '../services/catalogGenreRegistry';
+import { buildGenreRowsFromRegistry, enrichGenreRowsWithCoverMosaic, loadCatalogGenreRegistry } from '../services/catalogGenreRegistry';
 import {
   UPLOADED_MUSICS_PLAYLIST_ID,
   appendTrackToUploadedPlaylist,
@@ -1435,7 +1436,11 @@ export function registerMusicRoutes(app: express.Express, deps: MusicRoutesDeps)
       }
     }
     const registry = await loadCatalogGenreRegistry(store);
-    const genres = buildGenreRowsFromRegistry(registry, counts);
+    const genres = enrichGenreRowsWithCoverMosaic(
+      buildGenreRowsFromRegistry(registry, counts),
+      getMusicIndex(),
+      pickMosaic,
+    );
     res.json({ genres });
   });
 
@@ -2087,8 +2092,9 @@ export function registerMusicRoutes(app: express.Express, deps: MusicRoutesDeps)
   });
 
   app.post('/api/music/play', authenticate, async (req, res) => {
-    const { songId, songName, artist, coverUrl } = req.body;
+    const { songId, songName, artist, coverUrl, device: bodyDevice } = req.body || {};
     const username = req.session.user.username;
+    const device = detectClientDevice(req, bodyDevice);
     const existing = await store.getUserRow(username);
     if (!existing) return res.status(404).json({ error: 'User not found' });
 
@@ -2110,7 +2116,7 @@ export function registerMusicRoutes(app: express.Express, deps: MusicRoutesDeps)
       row.listeningHistory = history;
       await store.saveUserRow(row);
       if (songId) {
-        void tryIncrementTrackPlayCount(store, String(songId), username).catch((err) => {
+        void tryIncrementTrackPlayCount(store, String(songId), username, device).catch((err) => {
           console.warn('[track play stats]', err);
         });
       }
@@ -2127,7 +2133,7 @@ export function registerMusicRoutes(app: express.Express, deps: MusicRoutesDeps)
 
     nextUpdate
       .then(() => {
-        res.json({ success: true });
+        res.json({ success: true, device });
       })
       .catch(() => {
         res.status(500).json({ error: 'Failed to log play' });
@@ -2140,6 +2146,7 @@ export function registerMusicRoutes(app: express.Express, deps: MusicRoutesDeps)
   // cooldown still applies to the manager-facing trackPlayStats, exactly like single plays.
   app.post('/api/music/play/batch', authenticate, async (req, res) => {
     const username = req.session.user.username;
+    const device = detectClientDevice(req, req.body?.device);
     const rawPlays = Array.isArray(req.body?.plays) ? req.body.plays : [];
     if (!rawPlays.length) return res.status(400).json({ error: 'plays array required' });
 
@@ -2185,7 +2192,7 @@ export function registerMusicRoutes(app: express.Express, deps: MusicRoutesDeps)
       row.listeningHistory = history;
       await store.saveUserRow(row);
       for (const item of agg.values()) {
-        void tryIncrementTrackPlayCount(store, item.songId, username).catch((err) => {
+        void tryIncrementTrackPlayCount(store, item.songId, username, device).catch((err) => {
           console.warn('[track play stats batch]', err);
         });
       }
@@ -2200,7 +2207,7 @@ export function registerMusicRoutes(app: express.Express, deps: MusicRoutesDeps)
 
     userUpdateQueues.set(username, nextUpdate);
     nextUpdate
-      .then(() => res.json({ success: true, recorded: agg.size }))
+      .then(() => res.json({ success: true, recorded: agg.size, device }))
       .catch(() => res.status(500).json({ error: 'Failed to log plays' }));
   });
 
@@ -2610,7 +2617,16 @@ export function registerMusicRoutes(app: express.Express, deps: MusicRoutesDeps)
       favorites.splice(index, 1);
     } else {
       favorites.push(track);
+      const device = detectClientDevice(req, (req.body as { device?: unknown } | undefined)?.device);
       void bumpPlatformMetric(store, 'likesAdded', 1).catch(() => undefined);
+      try {
+        const { bumpCampaignMetric, touchCampaignUser } = await import('../services/campaignAnalytics');
+        const username = req.session.user!.username;
+        void bumpCampaignMetric(store, 'likesAdded', 1, { device, username }).catch(() => undefined);
+        void touchCampaignUser(store, username, { device, kind: 'like' }).catch(() => undefined);
+      } catch {
+        /* optional */
+      }
     }
     row.favorites = favorites;
     await store.saveUserRow(row);

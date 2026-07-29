@@ -191,7 +191,9 @@ export const managerApi = {
   // AUTH
   async me(): Promise<ManagerSession> {
     const r = await mfetch('/api/manager/auth/me');
-    return r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'خطا در بررسی نشست مدیر برنامه'));
+    return d as ManagerSession;
   },
 
   async login(username: string, password: string): Promise<{ success: boolean; error?: string; artistUsername?: string; displayName?: string; permissions?: ManagerPermissions }> {
@@ -211,34 +213,46 @@ export const managerApi = {
   // PROFILE
   async getProfile(): Promise<ManagerProfile> {
     const r = await mfetch('/api/manager/profile');
-    return r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'خطا در بارگذاری پروفایل'));
+    return d as ManagerProfile;
   },
 
   async updateProfile(data: Partial<Pick<ManagerProfile, 'displayName' | 'bio' | 'headline' | 'stageName'>>): Promise<void> {
-    await mfetch('/api/manager/profile', {
+    const r = await mfetch('/api/manager/profile', {
       method: 'PUT',
       body: JSON.stringify(data),
     });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(apiErrorMessage(d, 'خطا در ذخیره پروفایل'));
+    }
   },
 
   async uploadProfilePhoto(file: File): Promise<{ profilePic: string }> {
     const fd = new FormData();
     fd.append('photo', file);
     const r = await mfetchForm('/api/manager/profile/photo', fd);
-    return r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'خطا در آپلود تصویر پروفایل'));
+    return d as { profilePic: string };
   },
 
   async uploadBanner(file: File): Promise<{ bannerUrl: string }> {
     const fd = new FormData();
     fd.append('banner', file);
     const r = await mfetchForm('/api/manager/banner', fd);
-    return r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'خطا در آپلود بنر'));
+    return d as { bannerUrl: string };
   },
 
   // MUSIC
   async getMusic(page = 1, pageSize = 20): Promise<{ tracks: ManagerTrack[]; total: number; page: number; totalPages: number }> {
     const r = await mfetch(`/api/manager/music?page=${page}&pageSize=${pageSize}`);
-    return r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'خطا در بارگذاری نواها'));
+    return d as { tracks: ManagerTrack[]; total: number; page: number; totalPages: number };
   },
 
   async getAllMusic(): Promise<ManagerTrack[]> {
@@ -279,14 +293,22 @@ export const managerApi = {
   async uploadCover(encodedPath: string, file: File): Promise<void> {
     const fd = new FormData();
     fd.append('cover', file);
-    await mfetchForm(`/api/manager/music/${encodedPath}/cover`, fd);
+    const r = await mfetchForm(`/api/manager/music/${encodedPath}/cover`, fd);
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(apiErrorMessage(d, 'خطا در آپلود کاور'));
+    }
   },
 
   async setLyrics(encodedPath: string, lyrics: string): Promise<void> {
-    await mfetch(`/api/manager/music/${encodedPath}/lyrics`, {
+    const r = await mfetch(`/api/manager/music/${encodedPath}/lyrics`, {
       method: 'POST',
       body: JSON.stringify({ lyrics }),
     });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(apiErrorMessage(d, 'خطا در ذخیره متن شعر'));
+    }
   },
 
   // GENRES / STYLES
@@ -305,7 +327,9 @@ export const managerApi = {
   // ALBUMS
   async getAlbums(): Promise<{ albums: ManagerAlbum[] }> {
     const r = await mfetch('/api/manager/albums');
-    return r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'خطا در بارگذاری آلبوم‌ها'));
+    return d as { albums: ManagerAlbum[] };
   },
 
   async createAlbum(name: string): Promise<{ name?: string }> {
@@ -342,7 +366,9 @@ export const managerApi = {
   // NAMAYEH
   async getNamayeh(): Promise<{ items: ManagerNamayehItem[] }> {
     const r = await mfetch('/api/manager/namayeh');
-    return r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'خطا در بارگذاری نمایه‌ها'));
+    return d as { items: ManagerNamayehItem[] };
   },
 
   async uploadNamayeh(file: File, meta: { title?: string; linkedTrackPath?: string }): Promise<{ success: boolean; id?: string; error?: string }> {
@@ -357,7 +383,11 @@ export const managerApi = {
   },
 
   async deleteNamayeh(id: string): Promise<void> {
-    await mfetch(`/api/manager/namayeh/${id}`, { method: 'DELETE' });
+    const r = await mfetch(`/api/manager/namayeh/${id}`, { method: 'DELETE' });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(apiErrorMessage(d, 'خطا در حذف نمایه'));
+    }
   },
 
   async editNamayeh(id: string, patch: { title?: string; linkedTrackPath?: string }): Promise<void> {
@@ -371,7 +401,9 @@ export const managerApi = {
   // STATS
   async getStats(): Promise<ManagerStats> {
     const r = await mfetch('/api/manager/stats');
-    return r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'خطا در بارگذاری داشبورد'));
+    return d as ManagerStats;
   },
 
   // ANALYTICS
@@ -383,6 +415,8 @@ export const managerApi = {
     const params = new URLSearchParams({ range: String(range), device });
     if (bust) params.set('bust', '1');
     const r = await mfetch(`/api/manager/analytics?${params}`);
-    return r.json();
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(apiErrorMessage(d, 'خطا در بارگذاری آمار'));
+    return d as AnalyticsData;
   },
 };

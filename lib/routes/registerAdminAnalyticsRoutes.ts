@@ -38,7 +38,7 @@ export function registerAdminAnalyticsRoutes(app: Express, deps: Deps) {
         trackTitle: body.trackTitle != null ? String(body.trackTitle) : undefined,
         trackArtist: body.trackArtist != null ? String(body.trackArtist) : undefined,
         progress: body.progress != null ? Number(body.progress) : undefined,
-        kind: body.isPlaying === true ? 'play' : 'heartbeat',
+        kind: 'heartbeat',
       });
       res.json({ ok: true, device });
     } catch (e) {

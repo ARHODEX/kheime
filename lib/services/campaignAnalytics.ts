@@ -361,8 +361,9 @@ export async function getActiveNow(
     .filter(([, u]) => now - (u.lastSeenAt || 0) <= windowMs)
     .map(([username, u]) => ({
       username,
+      displayName: username,
       lastSeenAt: u.lastSeenAt,
-      device: u.device || 'unknown',
+      device: u.device || ('unknown' as ClientDevice),
       isPlaying: !!u.isPlaying,
       trackPath: u.trackPath || null,
       trackTitle: u.trackTitle || null,
@@ -374,6 +375,15 @@ export async function getActiveNow(
   if (deviceFilter !== 'all') {
     users = users.filter((u) => u.device === deviceFilter);
   }
+
+  const labels = await resolveUserLabels(
+    store,
+    users.map((u) => u.username),
+  );
+  users = users.map((u) => ({
+    ...u,
+    displayName: labels.get(u.username) || u.username,
+  }));
 
   const playing = users.filter((u) => u.isPlaying);
   const byDevice = emptyDeviceCounters();
@@ -407,11 +417,13 @@ export async function getActivityUsers(
     string,
     {
       username: string;
+      displayName: string;
       device: ClientDevice;
       lastSeenAt: number;
       plays: number;
       likes: number;
       heartbeats: number;
+      listens: number;
       lastTrackTitle?: string;
     }
   >();
@@ -419,22 +431,56 @@ export async function getActivityUsers(
   for (const e of filtered) {
     const cur = byUser.get(e.username) || {
       username: e.username,
+      displayName: e.username,
       device: e.device,
       lastSeenAt: 0,
       plays: 0,
       likes: 0,
       heartbeats: 0,
+      listens: 0,
     };
     cur.lastSeenAt = Math.max(cur.lastSeenAt, e.at);
     cur.device = e.device || cur.device;
     if (e.kind === 'play') cur.plays += 1;
     if (e.kind === 'like') cur.likes += 1;
     if (e.kind === 'heartbeat') cur.heartbeats += 1;
+    if (e.kind === 'listen') cur.listens += 1;
     if (e.trackTitle) cur.lastTrackTitle = e.trackTitle;
     byUser.set(e.username, cur);
   }
 
-  const users = [...byUser.values()].sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  let users = [...byUser.values()].sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  const labels = await resolveUserLabels(
+    store,
+    users.map((u) => u.username),
+  );
+  users = users.map((u) => ({
+    ...u,
+    displayName: labels.get(u.username) || u.username,
+  }));
+
+  const byKind = {
+    play: 0,
+    like: 0,
+    heartbeat: 0,
+    listen: 0,
+    login: 0,
+    namayeh: 0,
+    follow: 0,
+    other: 0,
+  };
+  for (const e of filtered) {
+    const k = e.kind;
+    if (k === 'play') byKind.play += 1;
+    else if (k === 'like') byKind.like += 1;
+    else if (k === 'heartbeat') byKind.heartbeat += 1;
+    else if (k === 'listen') byKind.listen += 1;
+    else if (k === 'login') byKind.login += 1;
+    else if (k === 'namayeh') byKind.namayeh += 1;
+    else if (k === 'follow') byKind.follow += 1;
+    else byKind.other += 1;
+  }
+
   const byDevice = emptyDeviceCounters();
   for (const u of users) byDevice[u.device] = (byDevice[u.device] || 0) + 1;
 
@@ -442,9 +488,32 @@ export async function getActivityUsers(
     sinceMs: opts.sinceMs,
     uniqueUsers: users.length,
     eventCount: filtered.length,
+    byKind,
     byDevice,
     users: users.slice(0, opts.limit ?? 500),
   };
+}
+
+/** Resolve profile displayName for usernames (phone logins → نام نمایشی). */
+async function resolveUserLabels(
+  store: MontiboxDataStore,
+  usernames: string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const unique = [...new Set(usernames.map((u) => String(u || '').trim()).filter(Boolean))];
+  await Promise.all(
+    unique.map(async (username) => {
+      try {
+        const row = await store.getUserRow(username);
+        const profile = (row?.profile || {}) as Record<string, unknown>;
+        const display = String(profile.displayName || '').trim();
+        out.set(username, display || username);
+      } catch {
+        out.set(username, username);
+      }
+    }),
+  );
+  return out;
 }
 
 function publicRow(row: CampaignDailyRow, device: ClientDevice | 'all' = 'all') {
@@ -840,6 +909,7 @@ export async function buildCampaignOverview(
       windowMs: activityWindowMs,
       uniqueUsers: activity.uniqueUsers,
       eventCount: activity.eventCount,
+      byKind: activity.byKind,
       byDevice: activity.byDevice,
       users: activity.users.slice(0, 100),
     },
@@ -872,7 +942,8 @@ export async function buildCampaignOverview(
     notes: [
       'تفکیک دستگاه از هدر X-Khime-Client (وب/ios/android) یا User-Agent است.',
       'سری زمانی پخش+دستگاه از زمان فعال‌شدن این نسخه دقیق است؛ قبل از آن تقریبی/بدون دستگاه.',
-      'کاربران در حال پخش از heartbeat با isPlaying=true می‌آیند.',
+      'کاربران در حال پخش از heartbeat با isPlaying=true می‌آیند (heartbeat به‌عنوان پخش شمرده نمی‌شود).',
+      '«ثبت شروع پخش» در پنجرهٔ فعالیت فقط از رویدادهای واقعی /api/music/play است.',
     ],
   };
 }

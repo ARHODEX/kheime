@@ -95,7 +95,7 @@ import {
     resolveCatalogArtistDisplay,
     trackMatchesCatalogArtist,
 } from './lib/services/homeExploreCuration';
-import { buildGenreRowsFromRegistry, loadCatalogGenreRegistry } from './lib/services/catalogGenreRegistry';
+import { buildGenreRowsFromRegistry, enrichGenreRowsWithCoverMosaic, loadCatalogGenreRegistry } from './lib/services/catalogGenreRegistry';
 import { tryIncrementTrackPlayCount } from './lib/services/trackPlayStats';
 import { canUseArtistStudio } from './lib/services/namayehStore';
 import { isValidIranMobile, normalizePhone } from './src/shared/phoneNormalize';
@@ -300,6 +300,8 @@ declare module 'express-session' {
       code: string;
       expires: number;
     };
+    adminPending2FASecret?: string;
+    adminPending2FAIssuedAt?: number;
     verifiedMobile?: string;
     /** Manager panel session fields — populated by khime_manager_sid cookie only. */
     managerUsername?: string;
@@ -345,6 +347,72 @@ const getDirectorySize = async (dirPath: string): Promise<number> => {
     cachedDirSizes[dirPath] = { size, timestamp: now };
     return size;
 };
+
+const TOTP_PERIOD_SECONDS = 30;
+const TOTP_DIGITS = 6;
+
+function toBase32(buf: Buffer): string {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = 0;
+    let value = 0;
+    let out = '';
+    for (const byte of buf) {
+        value = (value << 8) | byte;
+        bits += 8;
+        while (bits >= 5) {
+            out += alphabet[(value >>> (bits - 5)) & 31];
+            bits -= 5;
+        }
+    }
+    if (bits > 0) out += alphabet[(value << (5 - bits)) & 31];
+    return out;
+}
+
+function fromBase32(raw: string): Buffer {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    const normalized = String(raw || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+    let bits = 0;
+    let value = 0;
+    const bytes: number[] = [];
+    for (const ch of normalized) {
+        const idx = alphabet.indexOf(ch);
+        if (idx < 0) continue;
+        value = (value << 5) | idx;
+        bits += 5;
+        if (bits >= 8) {
+            bytes.push((value >>> (bits - 8)) & 0xff);
+            bits -= 8;
+        }
+    }
+    return Buffer.from(bytes);
+}
+
+function computeTotp(secretBase32: string, unixSeconds = Math.floor(Date.now() / 1000)): string {
+    const secret = fromBase32(secretBase32);
+    if (!secret.length) return '';
+    const counter = Math.floor(unixSeconds / TOTP_PERIOD_SECONDS);
+    const counterBuf = Buffer.alloc(8);
+    counterBuf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
+    counterBuf.writeUInt32BE(counter >>> 0, 4);
+    const hmac = crypto.createHmac('sha1', secret).update(counterBuf).digest();
+    const offset = hmac[hmac.length - 1] & 0x0f;
+    const binary =
+        ((hmac[offset] & 0x7f) << 24) |
+        ((hmac[offset + 1] & 0xff) << 16) |
+        ((hmac[offset + 2] & 0xff) << 8) |
+        (hmac[offset + 3] & 0xff);
+    return String(binary % 10 ** TOTP_DIGITS).padStart(TOTP_DIGITS, '0');
+}
+
+function verifyTotpCode(secretBase32: string, rawCode: unknown): boolean {
+    const code = String(rawCode || '').trim();
+    if (!/^\d{6}$/.test(code)) return false;
+    const now = Math.floor(Date.now() / 1000);
+    for (const drift of [-1, 0, 1]) {
+        if (computeTotp(secretBase32, now + drift * TOTP_PERIOD_SECONDS) === code) return true;
+    }
+    return false;
+}
 
 async function startServer() {
     await setupFfmpeg();
@@ -892,6 +960,8 @@ async function startServer() {
         passwordHash: string;
         role: 'owner' | 'limited';
         createdAt: number;
+        twoFactorEnabled?: boolean;
+        twoFactorSecret?: string;
     };
     
     const getAdminUsers = async (): Promise<AdminUser[]> => {
@@ -910,6 +980,18 @@ async function startServer() {
     
     const saveAdminUsers = async (admins: AdminUser[]) => {
         await store.saveAppDocument('admin_users', { admins });
+    };
+
+    const PASSWORD_MIN_LEN = 10;
+    const normalizeAdminUsername = (raw: unknown): string => String(raw || '').trim().toLowerCase().slice(0, 60);
+    const hasStrongPassword = (raw: unknown): boolean => {
+        const s = String(raw || '');
+        return (
+            s.length >= PASSWORD_MIN_LEN &&
+            /[a-z]/.test(s) &&
+            /[A-Z]/.test(s) &&
+            /\d/.test(s)
+        );
     };
 
     const authenticate = requireUserSession;
@@ -2824,7 +2906,11 @@ async function startServer() {
             }
         }
         const registry = await loadCatalogGenreRegistry(store);
-        const genres = buildGenreRowsFromRegistry(registry, counts);
+        const genres = enrichGenreRowsWithCoverMosaic(
+            buildGenreRowsFromRegistry(registry, counts),
+            musicIndex,
+            pickMosaic,
+        );
         res.json({ genres });
     });
 
@@ -4084,11 +4170,11 @@ async function startServer() {
 
     // Admin API
     const isAdmin = (req: express.Request) => {
-        return req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole);
+        return !!req.session?.user && !!req.session?.adminRole;
     };
     
     const isOwner = (req: express.Request) => {
-        return req.session.user && (req.session.user.username === 'admin' || req.session.adminRole === 'owner');
+        return !!req.session?.user && req.session.adminRole === 'owner';
     };
 
     app.get('/api/admin/lyrics-count', async (req, res) => {
@@ -4673,10 +4759,9 @@ async function startServer() {
     });
 
     // Admin: Get Config
-    app.get('/api/admin/config', (req, res) => {
-        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+    app.get('/api/admin/config', adminAuthenticate, (req, res) => {
         res.json({ 
-            fmPassword: store.appConfig.fmPassword, 
+            fmPasswordConfigured: !!String(store.appConfig.fmPassword || '').trim(),
             referralCodes: store.appConfig.referralCodes,
             expiredReferralCodes: store.appConfig.expiredReferralCodes,
         });
@@ -4684,10 +4769,14 @@ async function startServer() {
 
 
     // Admin: Update FM Password
-    app.post('/api/admin/update-fm-password', (req, res) => {
-        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+    app.post('/api/admin/update-fm-password', ownerAuthenticate, (req, res) => {
         const { newPassword } = req.body;
         if (!newPassword) return res.status(400).json({ error: 'New password required' });
+        if (!hasStrongPassword(newPassword)) {
+            return res.status(400).json({
+                error: `Weak password. Use at least ${PASSWORD_MIN_LEN} chars including upper/lowercase and number.`,
+            });
+        }
         store.appConfig.fmPassword = newPassword;
         store.saveAppConfig();
         void logActivity(req, 'Update FM Password', 'Admin updated file manager password');
@@ -5263,12 +5352,32 @@ async function startServer() {
         res.json({ success: true });
     });
 
-    app.post('/api/admin/login', async (req, res) => {
-        const { username, password } = req.body;
+    const adminLoginLimiter = rateLimit({
+        windowMs: 10 * 60 * 1000,
+        max: 10,
+        standardHeaders: true,
+        legacyHeaders: false,
+        message: { error: 'Too many login attempts. Try again later.' },
+    });
+
+    app.post('/api/admin/login', adminLoginLimiter, async (req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        const username = normalizeAdminUsername(req.body?.username);
+        const password = String(req.body?.password || '');
+        const otpCode = String(req.body?.otpCode || '').trim();
+        if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
         
-        const envAdminUser = process.env.ADMIN_USERNAME || "admin";
-        const envAdminPass = process.env.ADMIN_PASSWORD || "kheime2026";
-        if (username === envAdminUser && password === envAdminPass) {
+        const envAdminUser = normalizeAdminUsername(process.env.ADMIN_USERNAME || '');
+        const envAdminPass = String(process.env.ADMIN_PASSWORD || '');
+        const envBypassEnabled = !!(envAdminUser && envAdminPass);
+        if (envBypassEnabled && username === envAdminUser && password === envAdminPass) {
+            const admins = await getAdminUsers();
+            const configured = admins.find((a) => normalizeAdminUsername(a.username) === username);
+            if (configured?.twoFactorEnabled) {
+                if (!configured.twoFactorSecret || !verifyTotpCode(configured.twoFactorSecret, otpCode)) {
+                    return res.status(401).json({ error: 'Invalid 2FA code' });
+                }
+            }
             let row = await store.getUserRow(username);
             if (!row) {
                 row = {
@@ -5295,9 +5404,14 @@ async function startServer() {
         }
 
         const admins = await getAdminUsers();
-        const adminUser = admins.find(a => a.username === username);
+        const adminUser = admins.find((a) => normalizeAdminUsername(a.username) === username);
         
         if (adminUser && await bcrypt.compare(password, adminUser.passwordHash)) {
+            if (adminUser.twoFactorEnabled) {
+                if (!adminUser.twoFactorSecret || !verifyTotpCode(adminUser.twoFactorSecret, otpCode)) {
+                    return res.status(401).json({ error: 'Invalid 2FA code' });
+                }
+            }
             // Found a valid admin!
             
             // Still ensure they have a standard user profile so that display names work nicely
@@ -5340,12 +5454,19 @@ async function startServer() {
         const { username, password, role } = req.body;
         if (!username || !password || !role) return res.status(400).json({ error: 'Missing fields' });
         if (role !== 'limited') return res.status(400).json({ error: 'Only limited admins can be created' });
+        if (!hasStrongPassword(password)) {
+            return res.status(400).json({
+                error: `Weak password. Use at least ${PASSWORD_MIN_LEN} chars including upper/lowercase and number.`,
+            });
+        }
         
         const admins = await getAdminUsers();
-        if (admins.some(a => a.username === username)) return res.status(400).json({ error: 'Admin already exists' });
+        const normalized = normalizeAdminUsername(username);
+        if (!normalized) return res.status(400).json({ error: 'Invalid username' });
+        if (admins.some(a => normalizeAdminUsername(a.username) === normalized)) return res.status(400).json({ error: 'Admin already exists' });
         
         admins.push({
-            username,
+            username: normalized,
             passwordHash: await bcrypt.hash(password, 10),
             role: 'limited',
             createdAt: Date.now()
@@ -5371,9 +5492,14 @@ async function startServer() {
         const { username } = req.params;
         const { password } = req.body;
         if (!password) return res.status(400).json({ error: 'Password required' });
+        if (!hasStrongPassword(password)) {
+            return res.status(400).json({
+                error: `Weak password. Use at least ${PASSWORD_MIN_LEN} chars including upper/lowercase and number.`,
+            });
+        }
         
         const admins = await getAdminUsers();
-        const adminIndex = admins.findIndex(a => a.username === username);
+        const adminIndex = admins.findIndex(a => normalizeAdminUsername(a.username) === normalizeAdminUsername(username));
         if (adminIndex === -1) return res.status(404).json({ error: 'Admin not found' });
         if (admins[adminIndex].role === 'owner') return res.status(400).json({ error: 'Use owner credentials endpoint' });
         
@@ -5383,15 +5509,24 @@ async function startServer() {
     });
 
     app.put('/api/admin/owner/credentials', ownerAuthenticate, async (req, res) => {
-        const { username, password } = req.body;
+        const username = normalizeAdminUsername(req.body?.username);
+        const password = String(req.body?.password || '');
         if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
+        if (!hasStrongPassword(password)) {
+            return res.status(400).json({
+                error: `Weak password. Use at least ${PASSWORD_MIN_LEN} chars including upper/lowercase and number.`,
+            });
+        }
         
         const admins = await getAdminUsers();
         const owner = admins.find(a => a.role === 'owner');
         if (!owner) return res.status(500).json({ error: 'Owner not found' });
         
         // Ensure new username doesn't conflict
-        if (username !== owner.username && admins.some(a => a.username === username && a.role !== 'owner')) {
+        if (
+            normalizeAdminUsername(username) !== normalizeAdminUsername(owner.username) &&
+            admins.some((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(username) && a.role !== 'owner')
+        ) {
             return res.status(400).json({ error: 'Username taken by another admin' });
         }
         
@@ -5422,6 +5557,202 @@ async function startServer() {
         res.json({ success: true });
     });
 
+    app.get('/api/admin/security/profile', adminAuthenticate, async (req, res) => {
+        const username = String(req.session.user?.username || '');
+        const admins = await getAdminUsers();
+        const admin = admins.find((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(username));
+        if (!admin) return res.status(404).json({ error: 'Admin not found' });
+        res.json({
+            username: admin.username,
+            role: admin.role,
+            twoFactorEnabled: !!admin.twoFactorEnabled,
+        });
+    });
+
+    app.post('/api/admin/security/change-credentials', adminAuthenticate, async (req, res) => {
+        const currentUsername = String(req.session.user?.username || '').trim();
+        const currentPassword = String(req.body?.currentPassword || '');
+        const newUsernameRaw = String(req.body?.newUsername || '').trim();
+        const newPasswordRaw = String(req.body?.newPassword || '');
+        if (!currentUsername) return res.status(401).json({ error: 'Unauthorized' });
+        if (!currentPassword) return res.status(400).json({ error: 'Current password is required' });
+
+        const newUsername = newUsernameRaw ? normalizeAdminUsername(newUsernameRaw) : '';
+        const newPassword = newPasswordRaw.trim();
+        if (!newUsername && !newPassword) {
+            return res.status(400).json({ error: 'Provide new username and/or new password' });
+        }
+
+        const admins = await getAdminUsers();
+        const idx = admins.findIndex((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(currentUsername));
+        if (idx === -1) return res.status(404).json({ error: 'Admin not found' });
+        const target = admins[idx];
+
+        const ok = await bcrypt.compare(currentPassword, target.passwordHash).catch(() => false);
+        if (!ok) return res.status(400).json({ error: 'Current password is incorrect' });
+
+        if (newUsername) {
+            if (newUsername.length < 3) return res.status(400).json({ error: 'Username must be at least 3 chars' });
+            const conflict = admins.some((a, i) => i !== idx && normalizeAdminUsername(a.username) === newUsername);
+            if (conflict) return res.status(400).json({ error: 'Username already taken by another admin' });
+            target.username = newUsername;
+        }
+        if (newPassword) {
+            if (!hasStrongPassword(newPassword)) {
+                return res.status(400).json({
+                    error: `Weak password. Use at least ${PASSWORD_MIN_LEN} chars including upper/lowercase and number.`,
+                });
+            }
+            target.passwordHash = await bcrypt.hash(newPassword, 10);
+        }
+        await saveAdminUsers(admins);
+        if (req.session.user) req.session.user.username = target.username;
+        void logActivity(req, 'admin_change_credentials', { username: target.username });
+        res.json({ success: true, username: target.username });
+    });
+
+    app.post('/api/admin/security/2fa/setup', adminAuthenticate, async (req, res) => {
+        const username = String(req.session.user?.username || '').trim();
+        if (!username) return res.status(401).json({ error: 'Unauthorized' });
+        const secret = toBase32(crypto.randomBytes(20));
+        req.session.adminPending2FASecret = secret;
+        req.session.adminPending2FAIssuedAt = Date.now();
+        const issuer = encodeURIComponent('Khime Admin');
+        const label = encodeURIComponent(`admin:${username}`);
+        const otpauthUri = `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
+        res.json({ success: true, secret, otpauthUri });
+    });
+
+    app.post('/api/admin/security/2fa/enable', adminAuthenticate, async (req, res) => {
+        const username = String(req.session.user?.username || '').trim();
+        const code = String(req.body?.code || '').trim();
+        const secret = String(req.session.adminPending2FASecret || '').trim();
+        const issuedAt = Number(req.session.adminPending2FAIssuedAt || 0);
+        if (!username) return res.status(401).json({ error: 'Unauthorized' });
+        if (!secret || !issuedAt || Date.now() - issuedAt > 10 * 60_000) {
+            return res.status(400).json({ error: '2FA setup expired, generate a new secret' });
+        }
+        if (!verifyTotpCode(secret, code)) return res.status(400).json({ error: 'Invalid verification code' });
+
+        const admins = await getAdminUsers();
+        const idx = admins.findIndex((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(username));
+        if (idx === -1) return res.status(404).json({ error: 'Admin not found' });
+        admins[idx].twoFactorEnabled = true;
+        admins[idx].twoFactorSecret = secret;
+        await saveAdminUsers(admins);
+        delete req.session.adminPending2FASecret;
+        delete req.session.adminPending2FAIssuedAt;
+        void logActivity(req, 'admin_2fa_enabled', { username });
+        res.json({ success: true, twoFactorEnabled: true });
+    });
+
+    app.post('/api/admin/security/2fa/disable', adminAuthenticate, async (req, res) => {
+        const username = String(req.session.user?.username || '').trim();
+        const currentPassword = String(req.body?.currentPassword || '');
+        const code = String(req.body?.code || '').trim();
+        if (!username) return res.status(401).json({ error: 'Unauthorized' });
+        if (!currentPassword) return res.status(400).json({ error: 'Current password required' });
+
+        const admins = await getAdminUsers();
+        const idx = admins.findIndex((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(username));
+        if (idx === -1) return res.status(404).json({ error: 'Admin not found' });
+        const admin = admins[idx];
+        const passOk = await bcrypt.compare(currentPassword, admin.passwordHash).catch(() => false);
+        if (!passOk) return res.status(400).json({ error: 'Current password is incorrect' });
+        if (admin.twoFactorEnabled && admin.twoFactorSecret && !verifyTotpCode(admin.twoFactorSecret, code)) {
+            return res.status(400).json({ error: 'Invalid 2FA code' });
+        }
+        admin.twoFactorEnabled = false;
+        delete admin.twoFactorSecret;
+        await saveAdminUsers(admins);
+        void logActivity(req, 'admin_2fa_disabled', { username });
+        res.json({ success: true, twoFactorEnabled: false });
+    });
+
+    app.get('/api/admin/security/sessions', adminAuthenticate, async (req, res) => {
+        const sessionsDir = path.join(store.usersDir, 'sessions');
+        if (!fs.existsSync(sessionsDir)) return res.json({ sessions: [] });
+        const files = fs.readdirSync(sessionsDir).filter((f) => f.endsWith('.json'));
+        const currentSid = String(req.sessionID || '');
+        const viewerUsername = String(req.session.user?.username || '');
+        const viewerRole = String(req.session.adminRole || 'limited');
+        const rows: Array<{
+            sid: string;
+            username: string;
+            role: string;
+            current: boolean;
+            lastSeenAt: number;
+            expiresAt: number | null;
+        }> = [];
+        for (const file of files) {
+            try {
+                const sid = decodeURIComponent(file.replace(/\.json$/, ''));
+                const full = path.join(sessionsDir, file);
+                const raw = JSON.parse(fs.readFileSync(full, 'utf8'));
+                if (!raw?.adminRole || !raw?.user?.username) continue;
+                if (viewerRole !== 'owner' && String(raw.user.username || '') !== viewerUsername) continue;
+                const stat = fs.statSync(full);
+                const expiresAt = raw?.cookie?.expires ? Date.parse(String(raw.cookie.expires)) : NaN;
+                rows.push({
+                    sid,
+                    username: String(raw.user.username),
+                    role: String(raw.adminRole),
+                    current: sid === currentSid,
+                    lastSeenAt: Number(stat.mtimeMs || Date.now()),
+                    expiresAt: Number.isFinite(expiresAt) ? expiresAt : null,
+                });
+            } catch {
+                /* ignore invalid session file */
+            }
+        }
+        rows.sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+        res.json({ sessions: rows });
+    });
+
+    app.delete('/api/admin/security/sessions/:sid', adminAuthenticate, async (req, res) => {
+        const sid = String(req.params.sid || '').trim();
+        if (!sid) return res.status(400).json({ error: 'sid required' });
+        const target = path.join(store.usersDir, 'sessions', `${encodeURIComponent(sid)}.json`);
+        if (!fs.existsSync(target)) return res.status(404).json({ error: 'session_not_found' });
+        if (req.session.adminRole !== 'owner') {
+            try {
+                const raw = JSON.parse(fs.readFileSync(target, 'utf8'));
+                if (String(raw?.user?.username || '') !== String(req.session.user?.username || '')) {
+                    return res.status(403).json({ error: 'forbidden' });
+                }
+            } catch {
+                return res.status(403).json({ error: 'forbidden' });
+            }
+        }
+        fs.rmSync(target, { force: true });
+        if (sid === String(req.sessionID || '')) req.session.destroy(() => undefined);
+        void logActivity(req, 'admin_session_revoked', { sid });
+        res.json({ success: true });
+    });
+
+    app.post('/api/admin/security/sessions/revoke-others', adminAuthenticate, async (req, res) => {
+        const sessionsDir = path.join(store.usersDir, 'sessions');
+        if (!fs.existsSync(sessionsDir)) return res.json({ success: true, removed: 0 });
+        const currentSid = String(req.sessionID || '');
+        const username = String(req.session.user?.username || '');
+        let removed = 0;
+        for (const file of fs.readdirSync(sessionsDir)) {
+            if (!file.endsWith('.json')) continue;
+            const sid = decodeURIComponent(file.replace(/\.json$/, ''));
+            if (!sid || sid === currentSid) continue;
+            const full = path.join(sessionsDir, file);
+            try {
+                const raw = JSON.parse(fs.readFileSync(full, 'utf8'));
+                if (String(raw?.user?.username || '') !== username) continue;
+                fs.rmSync(full, { force: true });
+                removed += 1;
+            } catch {
+                /* ignore parse errors */
+            }
+        }
+        void logActivity(req, 'admin_sessions_revoke_others', { removed });
+        res.json({ success: true, removed });
+    });
 
     const emitNotificationsSync = () => {
     };

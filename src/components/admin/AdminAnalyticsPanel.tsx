@@ -40,6 +40,7 @@ type Overview = {
     byDevice: Record<string, number>;
     activeUsers: Array<{
       username: string;
+      displayName?: string;
       lastSeenAt: number;
       device: string;
       isPlaying: boolean;
@@ -48,6 +49,7 @@ type Overview = {
     }>;
     playingUsers: Array<{
       username: string;
+      displayName?: string;
       device: string;
       trackTitle?: string | null;
       trackArtist?: string | null;
@@ -58,13 +60,26 @@ type Overview = {
     windowMs: number;
     uniqueUsers: number;
     eventCount: number;
+    byKind?: {
+      play: number;
+      like: number;
+      heartbeat: number;
+      listen: number;
+      login: number;
+      namayeh: number;
+      follow: number;
+      other: number;
+    };
     byDevice: Record<string, number>;
     users: Array<{
       username: string;
+      displayName?: string;
       device: string;
       lastSeenAt: number;
       plays: number;
       likes: number;
+      heartbeats?: number;
+      listens?: number;
       lastTrackTitle?: string;
     }>;
   };
@@ -93,6 +108,7 @@ type Overview = {
     listenHours: number;
     likesAdded: number;
     namayehViews: number;
+    namayehLikes?: number;
     playsByDevice?: Record<string, number>;
     likesByDevice?: Record<string, number>;
   };
@@ -104,6 +120,7 @@ type Overview = {
     likesAdded: number;
     listenSeconds: number;
     namayehViews: number;
+    namayehLikes?: number;
   }>;
   topTracks: Array<{
     path: string;
@@ -228,6 +245,14 @@ function formatListen(sec: number) {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   return m > 0 ? `${faNum(h)} ساعت و ${faNum(m)} دقیقه` : `${faNum(h)} ساعت`;
+}
+
+/** نام نمایشی | شماره/یوزرنیم */
+function userTitle(u: { displayName?: string | null; username: string }) {
+  const name = String(u.displayName || '').trim();
+  const id = String(u.username || '').trim();
+  if (name && id && name !== id) return `${name} | ${id}`;
+  return name || id || '—';
 }
 
 function formatFaDate(iso: string) {
@@ -479,9 +504,10 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
       chartData.map((d) => ({
         short: d.short,
         label: d.label,
+        'لایک موزیک': d.likesAdded,
+        'لایک نمایه': d.namayehLikes || 0,
+        بازدید_نمایه: d.namayehViews,
         ثبت‌نام: d.registrations,
-        لایک: d.likesAdded,
-        نمایه: d.namayehViews,
       })),
     [chartData],
   );
@@ -639,7 +665,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
         </div>
       ) : data ? (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-7">
             <HeroMetric label="پخش‌ها" value={faNum(data.period.plays)} hint="در بازهٔ انتخابی" tone="teal" />
             <HeroMetric
               label="ساعت شنیدن"
@@ -653,7 +679,13 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
               value={faNum(data.period.registrations || data.users.newInRange)}
               tone="gold"
             />
-            <HeroMetric label="لایک" value={faNum(data.period.likesAdded)} tone="rose" />
+            <HeroMetric label="لایک موزیک" value={faNum(data.period.likesAdded)} hint="علاقه‌مندی ترک" tone="rose" />
+            <HeroMetric
+              label="لایک نمایه"
+              value={faNum(data.period.namayehLikes || 0)}
+              hint="لایک ریلز"
+              tone="rose"
+            />
             <HeroMetric label="بازدید نمایه" value={faNum(data.period.namayehViews)} tone="slate" />
           </div>
 
@@ -691,20 +723,18 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                 <span>iOS {faNum(data.live.byDevice?.ios)}</span>
                 <span>اندروید {faNum(data.live.byDevice?.android)}</span>
               </div>
-              <div className="max-h-44 space-y-2 overflow-y-auto pe-1">
-                {data.live.playingUsers.length === 0 ? (
-                  <p className="py-6 text-center text-[12px] text-slate-600">کسی الان در حال پخش نیست</p>
-                ) : (
+              <div className="max-h-52 space-y-2 overflow-y-auto pe-1">
+                {data.live.playingUsers.length > 0 ? (
                   data.live.playingUsers.map((u) => (
                     <div
-                      key={u.username}
+                      key={`play-${u.username}`}
                       className="flex items-center gap-3 rounded-lg border border-white/[0.04] bg-black/20 px-3 py-2"
                     >
                       <Play size={12} className="shrink-0 text-teal-400" />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate font-mono text-[11px] text-slate-200">{u.username}</p>
+                        <p className="truncate text-[12px] font-medium text-slate-100">{userTitle(u)}</p>
                         <p className="truncate text-[10px] text-slate-500">
-                          {u.trackTitle || '—'}
+                          در حال پخش: {u.trackTitle || '—'}
                           {u.trackArtist ? ` · ${u.trackArtist}` : ''}
                         </p>
                       </div>
@@ -713,20 +743,81 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                       </span>
                     </div>
                   ))
+                ) : data.live.activeUsers.length > 0 ? (
+                  data.live.activeUsers.map((u) => (
+                    <div
+                      key={`online-${u.username}`}
+                      className="flex items-center gap-3 rounded-lg border border-white/[0.04] bg-black/20 px-3 py-2"
+                    >
+                      <LiveDot on />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[12px] font-medium text-slate-100">{userTitle(u)}</p>
+                        <p className="truncate text-[10px] text-slate-500">
+                          آنلاین
+                          {u.trackTitle ? ` · آخرین ترک: ${u.trackTitle}` : ''}
+                          {u.trackArtist ? ` · ${u.trackArtist}` : ''}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-[10px] text-slate-600">
+                        {DEVICE_LABEL[u.device] || u.device}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="py-6 text-center text-[12px] text-slate-600">کسی الان آنلاین نیست</p>
                 )}
               </div>
             </Panel>
 
             <Panel
               title="کاربران فعال در پنجره"
-              subtitle={`${faNum(data.activityWindow.eventCount)} رویداد ثبت‌شده`}
+              subtitle="جمع همهٔ لاگ‌های analytics در بازهٔ فیلتر — با KPI «پخش» یکی نیست"
               action={
                 <div className="flex items-center gap-1.5 text-[11px] text-sky-300/80">
                   <Users size={12} />
-                  {faNum(data.activityWindow.uniqueUsers)} نفر
+                  {faNum(data.activityWindow.uniqueUsers)} نفر · {faNum(data.activityWindow.eventCount)} لاگ
                 </div>
               }
             >
+              {(() => {
+                const k = data.activityWindow.byKind || {
+                  play: 0,
+                  like: 0,
+                  heartbeat: 0,
+                  listen: 0,
+                  login: 0,
+                  namayeh: 0,
+                  follow: 0,
+                  other: 0,
+                };
+                const other = (k.namayeh || 0) + (k.follow || 0) + (k.other || 0);
+                const cells: Array<{ label: string; value: number; tip: string }> = [
+                  { label: 'شروع پخش', value: k.play, tip: 'فراخوانی /api/music/play' },
+                  { label: 'لایک', value: k.like, tip: 'لایک موزیک در لاگ' },
+                  { label: 'پالس زنده', value: k.heartbeat, tip: 'هر ~۲ دقیقه از اپ باز' },
+                  { label: 'مدت شنیدن', value: k.listen, tip: 'گزارش listen بعد از پخش' },
+                  { label: 'ورود', value: k.login, tip: 'لاگ ورود' },
+                  { label: 'سایر', value: other, tip: 'نمایه، فالو، …' },
+                ];
+                return (
+                  <div className="mb-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
+                    {cells.map((c) => (
+                      <div
+                        key={c.label}
+                        title={c.tip}
+                        className="rounded-lg border border-white/[0.05] bg-black/25 px-2 py-2 text-center"
+                      >
+                        <p className="text-[13px] font-semibold tabular-nums text-slate-100">{faNum(c.value)}</p>
+                        <p className="mt-0.5 text-[9px] leading-tight text-slate-500">{c.label}</p>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+              <p className="mb-3 text-[10px] leading-relaxed text-slate-500">
+                معمولاً بیشترِ عدد «لاگ» از پالس زنده است. برای شمارش واقعی پخش از کارت KPI «پخش‌ها» یا ردیف
+                «شروع پخش» بالا استفاده کنید.
+              </p>
               <div className="mb-3 flex flex-wrap gap-3 text-[10px] text-slate-500">
                 <span>وب {faNum(data.activityWindow.byDevice?.web)}</span>
                 <span>iOS {faNum(data.activityWindow.byDevice?.ios)}</span>
@@ -742,15 +833,28 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                       className="flex items-center justify-between gap-3 rounded-lg px-2 py-1.5 hover:bg-white/[0.03]"
                     >
                       <div className="min-w-0">
-                        <p className="truncate font-mono text-[11px] text-slate-200">{u.username}</p>
+                        <p className="truncate text-[12px] font-medium text-slate-100">{userTitle(u)}</p>
                         <p className="truncate text-[10px] text-slate-600">
                           {DEVICE_LABEL[u.device] || u.device}
                           {u.lastTrackTitle ? ` · ${u.lastTrackTitle}` : ''}
                         </p>
                       </div>
-                      <span className="shrink-0 text-[11px] font-semibold tabular-nums text-teal-300/90">
-                        {faNum(u.plays)} پخش
-                      </span>
+                      <div className="shrink-0 text-left">
+                        <p className="text-[11px] font-semibold tabular-nums text-teal-300/90">
+                          {faNum(u.plays)} شروع پخش
+                        </p>
+                        {(u.likes > 0 || (u.heartbeats || 0) > 0 || (u.listens || 0) > 0) && (
+                          <p className="text-[9px] text-slate-600">
+                            {[
+                              u.likes > 0 ? `${faNum(u.likes)} لایک` : '',
+                              (u.listens || 0) > 0 ? `${faNum(u.listens)} شنیدن` : '',
+                              (u.heartbeats || 0) > 0 ? `${faNum(u.heartbeats)} پالس` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        )}
+                      </div>
                     </div>
                   ))
                 )}
@@ -884,8 +988,8 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
 
             <Panel
               className="lg:col-span-3"
-              title="ثبت‌نام، لایک و نمایه"
-              subtitle="مقایسهٔ روزانهٔ رشد و تعامل"
+              title="ثبت‌نام، لایک موزیک / نمایه، بازدید"
+              subtitle="مقایسهٔ روزانه — لایک موزیک و لایک نمایه جدا هستند"
             >
               <div className="h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">
@@ -918,21 +1022,29 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                       dataKey="ثبت‌نام"
                       fill={CHART.reg}
                       radius={[3, 3, 0, 0]}
-                      maxBarSize={14}
+                      maxBarSize={12}
                       activeBar={{ fill: '#fcd34d', stroke: 'rgba(252,211,77,0.5)', strokeWidth: 1 }}
                     />
                     <Bar
-                      dataKey="لایک"
+                      dataKey="لایک موزیک"
                       fill={CHART.like}
                       radius={[3, 3, 0, 0]}
-                      maxBarSize={14}
+                      maxBarSize={12}
                       activeBar={{ fill: '#fda4af', stroke: 'rgba(253,164,175,0.45)', strokeWidth: 1 }}
                     />
                     <Bar
-                      dataKey="نمایه"
+                      dataKey="لایک نمایه"
+                      fill="#c084fc"
+                      radius={[3, 3, 0, 0]}
+                      maxBarSize={12}
+                      activeBar={{ fill: '#d8b4fe', stroke: 'rgba(216,180,254,0.45)', strokeWidth: 1 }}
+                    />
+                    <Bar
+                      dataKey="بازدید_نمایه"
+                      name="بازدید نمایه"
                       fill={CHART.namayeh}
                       radius={[3, 3, 0, 0]}
-                      maxBarSize={14}
+                      maxBarSize={12}
                       activeBar={{ fill: '#cbd5e1', stroke: 'rgba(203,213,225,0.4)', strokeWidth: 1 }}
                     />
                   </BarChart>
@@ -1079,6 +1191,53 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
               </div>
             </Panel>
           </div>
+
+          <Panel
+            title="راهنمای برچسب‌ها"
+            subtitle="معنی متریک‌ها تا با هم قاطی نشوند"
+          >
+            <dl className="grid gap-3 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  t: 'پخش‌ها (KPI)',
+                  d: 'تعداد ثبت شروع پخش موزیک در بازهٔ کمپین.',
+                },
+                {
+                  t: 'لاگ / رویداد',
+                  d: 'جمع همهٔ انواع لاگ (پخش + لایک + پالس + …). عدد بزرگ معمولاً یعنی پالس زیاد.',
+                },
+                {
+                  t: 'پالس زنده / آنلاین',
+                  d: 'اپ هر چند دقیقه می‌گوید باز است؛ برای حضور لحظه‌ای، نه شمارش پخش.',
+                },
+                {
+                  t: 'در حال پخش',
+                  d: 'پالس با پرچم isPlaying — فقط وقتی پلیر واقعاً پخش می‌کند.',
+                },
+                {
+                  t: 'لایک موزیک / نمایه',
+                  d: 'جدا هستند؛ یکی favorites ترک، یکی لایک ریلز.',
+                },
+                {
+                  t: 'ساعت شنیدن',
+                  d: 'جمع مدت‌هایی که کلاینت بعد از پخش گزارش می‌کند.',
+                },
+                {
+                  t: 'کاربران فعال (پنجره)',
+                  d: 'افراد یکتایی با حداقل یک لاگ در بازهٔ فیلتر فعالیت.',
+                },
+                {
+                  t: 'DAU تقریبی',
+                  d: 'کاربران فعال روزانهٔ تجمیعی در بازهٔ کمپین — جدا از لیست پنجره.',
+                },
+              ].map((x) => (
+                <div key={x.t} className="rounded-lg border border-white/[0.04] bg-black/20 px-3 py-2.5">
+                  <dt className="font-medium text-slate-200">{x.t}</dt>
+                  <dd className="mt-1 leading-relaxed text-slate-500">{x.d}</dd>
+                </div>
+              ))}
+            </dl>
+          </Panel>
 
           {data.notes?.length ? (
             <div className="rounded-xl border border-white/[0.04] bg-black/20 px-4 py-3">
