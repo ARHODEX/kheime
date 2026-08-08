@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "updatedAt": 1785256126380,
+  "tracks": {
+    "Sample/ya-hossein.mp3": {
+      "playCount": 1322,
+      "updatedAt": 1785255932599,
+      "userLastCountedAt": {
+        "sara_web": 1785169532599,
+        "reza_ios": 1785169532599,
+        "mina_android": 1785169532599,
+        "ali_listener": 1785169532599,
+        "narges_fan": 1785169532599,
+        "madyah_artist": 1785169532599
+      },
+      "playsByDevice": {
+        "web": 420,
+        "ios": 310,
+        "android": 580,
+        "unknown": 12
+      }
+    },
+    "Sample/ashura-night.mp3": {
+      "playCount": 736,
+      "updatedAt": 1785256126380,
+      "userLastCountedAt": {
+        "sara_web": 1785169532599,
+        "reza_ios": 1785169532599,
+        "mina_android": 1785169532599,
+        "ali_listener": 1785169532599,
+        "narges_fan": 1785169532599,
+        "madyah_artist": 1785169532599,
+        "admin": 1785256126380
+      },
+      "playsByDevice": {
+        "web": 211,
+        "ios": 180,
+        "android": 340,
+        "unknown": 5
+      }
+    },
+    "Sample/monajat.mp3": {
+      "playCount": 457,
+      "updatedAt": 1785255932599,
+      "userLastCountedAt": {
+        "sara_web": 1785169532599,
+        "reza_ios": 1785169532599,
+        "mina_android": 1785169532599,
+        "ali_listener": 1785169532599,
+        "narges_fan": 1785169532599,
+        "madyah_artist": 1785169532599
+      },
+      "playsByDevice": {
+        "web": 95,
+        "ios": 140,
+        "android": 220,
+        "unknown": 2
+      }
+    },
+    "Sample/shab-gham.mp3": {
+      "playCount": 301,
+      "updatedAt": 1785255932599,
+      "userLastCountedAt": {
+        "sara_web": 1785169532599,
+        "reza_ios": 1785169532599,
+        "mina_android": 1785169532599,
+        "ali_listener": 1785169532599,
+        "narges_fan": 1785169532599,
+        "madyah_artist": 1785169532599
+      },
+      "playsByDevice": {
+        "web": 60,
+        "ios": 90,
+        "android": 150,
+        "unknown": 1
+      }
+    },
+    "Sample/zolfaghar.mp3": {
+      "playCount": 205,
+      "updatedAt": 1785255932599,
+      "userLastCountedAt": {
+        "sara_web": 1785169532599,
+        "reza_ios": 1785169532599,
+        "mina_android": 1785169532599,
+        "ali_listener": 1785169532599,
+        "narges_fan": 1785169532599,
+        "madyah_artist": 1785169532599
+      },
+      "playsByDevice": {
+        "web": 40,
+        "ios": 55,
+        "android": 110,
+        "unknown": 0
+      }
+    }
+  }
+}

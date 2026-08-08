@@ -1,0 +1,23 @@
+[
+  {
+    "songId": "Sample/ya-hossein.mp3",
+    "songName": "یا حسین",
+    "artist": "مداح نمونه",
+    "playCount": 55,
+    "totalDuration": 9800
+  },
+  {
+    "songId": "Sample/ashura-night.mp3",
+    "songName": "شب عاشورا",
+    "artist": "مداح نمونه",
+    "playCount": 25,
+    "totalDuration": 3200
+  },
+  {
+    "songId": "Sample/monajat.mp3",
+    "songName": "مناجات سحر",
+    "artist": "مداح نمونه",
+    "playCount": 20,
+    "totalDuration": 2100
+  }
+]

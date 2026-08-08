@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "days": {
+    "2026-07-28": {
+      "total": 2505,
+      "byCategory": {
+        "music": 7,
+        "cover": 93,
+        "playlist": 88,
+        "auth": 51,
+        "user": 120,
+        "namayeh": 0,
+        "lyrics": 2,
+        "admin": 1486,
+        "static": 0,
+        "other": 658
+      },
+      "byStatus": {
+        "200": 2322,
+        "206": 1,
+        "304": 81,
+        "401": 6,
+        "403": 2,
+        "404": 93
+      },
+      "topPaths": {
+        "/api/system/loading": 320,
+        "/api/admin/users/leaderboard": 314,
+        "/api/admin/users": 311,
+        "/api/admin/users/stats": 311,
+        "/api/cover": 93,
+        "/api/admin/donate-link": 73,
+        "/api/admin/feedback": 71,
+        "/api/admin/config": 71,
+        "/api/storage-info": 71,
+        "/api/admin/app-version": 71,
+        "/api/admin/login": 69,
+        "/api/admin/analytics/overview": 83,
+        "/api/catalog/version": 45,
+        "/api/playlists/playlists": 44,
+        "/api/albums/albums": 44,
+        "/api/browse/init": 40,
+        "/api/analytics/heartbeat": 28,
+        "/api/auth/session": 28,
+        "/api/suggestions/daily": 26,
+        "/api/suggestions/genres": 25,
+        "/api/user/preferences": 24,
+        "/api/user/playlists": 24,
+        "/api/user/favorites": 24,
+        "/api/users/:user": 24,
+        "/api/notifications": 24,
+        "/api/user/stats": 24,
+        "/api/app/donate-link": 23,
+        "/api/home/promo-slides": 22,
+        "/api/suggestions/foryou": 20,
+        "/api/admin/artists": 12,
+        "/api/admin/suggestions-config": 11,
+        "/api/admin/analytics": 11,
+        "/api/admin/namayeh/stats": 6,
+        "/api/admin/namayeh": 6,
+        "/api/admin/catalog/summary": 6,
+        "/api/browse/catalog-artists": 6,
+        "/api/admin/catalog/genres": 6,
+        "/api/admin/catalog/tracks": 6,
+        "/api/music/play": 5,
+        "/api/admin/analytics/active-now": 3
+      }
+    }
+  }
+}

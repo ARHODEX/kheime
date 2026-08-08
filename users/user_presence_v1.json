@@ -1,0 +1,69 @@
+{
+  "version": 2,
+  "users": {
+    "sara_web": {
+      "lastSeenAt": 1785255932599,
+      "device": "web",
+      "isPlaying": true,
+      "trackPath": "Sample/ya-hossein.mp3",
+      "trackTitle": "یا حسین",
+      "trackArtist": "مداح نمونه",
+      "progress": 0.15
+    },
+    "reza_ios": {
+      "lastSeenAt": 1785255907599,
+      "device": "ios",
+      "isPlaying": true,
+      "trackPath": "Sample/ashura-night.mp3",
+      "trackTitle": "شب عاشورا",
+      "trackArtist": "مداح نمونه",
+      "progress": 0.27
+    },
+    "mina_android": {
+      "lastSeenAt": 1785255882599,
+      "device": "android",
+      "isPlaying": true,
+      "trackPath": "Sample/monajat.mp3",
+      "trackTitle": "مناجات سحر",
+      "trackArtist": "مداح نمونه",
+      "progress": 0.39
+    },
+    "ali_listener": {
+      "lastSeenAt": 1785255857599,
+      "device": "web",
+      "isPlaying": true,
+      "trackPath": "Sample/shab-gham.mp3",
+      "trackTitle": "شب غم",
+      "trackArtist": "مداح نمونه",
+      "progress": 0.51
+    },
+    "narges_fan": {
+      "lastSeenAt": 1785255832599,
+      "device": "android",
+      "isPlaying": false,
+      "trackPath": "Sample/ya-hossein.mp3",
+      "trackTitle": "یا حسین",
+      "trackArtist": "مداح نمونه",
+      "progress": 0.63
+    },
+    "madyah_artist": {
+      "lastSeenAt": 1785255807599,
+      "device": "web",
+      "isPlaying": false,
+      "trackPath": "Sample/ashura-night.mp3",
+      "trackTitle": "شب عاشورا",
+      "trackArtist": "مداح نمونه",
+      "progress": 0.75
+    },
+    "admin": {
+      "lastSeenAt": 1785256245051,
+      "device": "web",
+      "isPlaying": false,
+      "trackPath": "Sample/ashura-night.mp3",
+      "trackTitle": "شب عاشورا",
+      "trackArtist": "مداح نمونه",
+      "progress": 0
+    }
+  },
+  "updatedAt": 1785256245051
+}

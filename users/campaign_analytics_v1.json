@@ -1,0 +1,1889 @@
+{
+  "version": 1,
+  "days": {
+    "2026-06-29": {
+      "registrations": 0,
+      "logins": 18,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener",
+        "madyah_artist"
+      ],
+      "plays": 50,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener"
+      ],
+      "listenSeconds": 4750,
+      "likesAdded": 6,
+      "playlistsCreated": 0,
+      "namayehViews": 23,
+      "namayehLikes": 4,
+      "namayehSaves": 2,
+      "follows": 0,
+      "pageViews": 70,
+      "playsByDevice": {
+        "web": 14,
+        "ios": 16,
+        "android": 19,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 2,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 5,
+        "ios": 6,
+        "android": 7,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 3,
+        "ios": 0,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener",
+          "madyah_artist"
+        ],
+        "ios": [],
+        "android": [
+          "mina_android"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-06-30": {
+      "registrations": 1,
+      "logins": 20,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener",
+        "narges_fan"
+      ],
+      "plays": 58,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener"
+      ],
+      "listenSeconds": 5510,
+      "likesAdded": 7,
+      "playlistsCreated": 0,
+      "namayehViews": 26,
+      "namayehLikes": 4,
+      "namayehSaves": 2,
+      "follows": 0,
+      "pageViews": 81,
+      "playsByDevice": {
+        "web": 16,
+        "ios": 19,
+        "android": 22,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 2,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 6,
+        "ios": 7,
+        "android": 8,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-01": {
+      "registrations": 0,
+      "logins": 23,
+      "dau": 4,
+      "dauKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "madyah_artist"
+      ],
+      "plays": 67,
+      "playUsers": 3,
+      "playUserKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan"
+      ],
+      "listenSeconds": 6365,
+      "likesAdded": 8,
+      "playlistsCreated": 1,
+      "namayehViews": 30,
+      "namayehLikes": 5,
+      "namayehSaves": 2,
+      "follows": 0,
+      "pageViews": 94,
+      "playsByDevice": {
+        "web": 19,
+        "ios": 21,
+        "android": 25,
+        "unknown": 2
+      },
+      "likesByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 3,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 7,
+        "ios": 8,
+        "android": 9,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "madyah_artist"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "mina_android",
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-02": {
+      "registrations": 0,
+      "logins": 26,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener",
+        "madyah_artist"
+      ],
+      "plays": 75,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener"
+      ],
+      "listenSeconds": 7125,
+      "likesAdded": 9,
+      "playlistsCreated": 0,
+      "namayehViews": 34,
+      "namayehLikes": 5,
+      "namayehSaves": 2,
+      "follows": 0,
+      "pageViews": 105,
+      "playsByDevice": {
+        "web": 21,
+        "ios": 24,
+        "android": 29,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 3,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 8,
+        "ios": 9,
+        "android": 10,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 3,
+        "ios": 0,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener",
+          "madyah_artist"
+        ],
+        "ios": [],
+        "android": [
+          "mina_android"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-03": {
+      "registrations": 2,
+      "logins": 35,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener",
+        "narges_fan"
+      ],
+      "plays": 101,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener"
+      ],
+      "listenSeconds": 9595,
+      "likesAdded": 12,
+      "playlistsCreated": 0,
+      "namayehViews": 45,
+      "namayehLikes": 7,
+      "namayehSaves": 3,
+      "follows": 0,
+      "pageViews": 141,
+      "playsByDevice": {
+        "web": 28,
+        "ios": 32,
+        "android": 38,
+        "unknown": 3
+      },
+      "likesByDevice": {
+        "web": 4,
+        "ios": 4,
+        "android": 4,
+        "unknown": 1
+      },
+      "loginsByDevice": {
+        "web": 10,
+        "ios": 12,
+        "android": 13,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-04": {
+      "registrations": 0,
+      "logins": 37,
+      "dau": 4,
+      "dauKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "madyah_artist"
+      ],
+      "plays": 107,
+      "playUsers": 3,
+      "playUserKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan"
+      ],
+      "listenSeconds": 10165,
+      "likesAdded": 13,
+      "playlistsCreated": 0,
+      "namayehViews": 48,
+      "namayehLikes": 8,
+      "namayehSaves": 3,
+      "follows": 1,
+      "pageViews": 150,
+      "playsByDevice": {
+        "web": 30,
+        "ios": 34,
+        "android": 41,
+        "unknown": 2
+      },
+      "likesByDevice": {
+        "web": 4,
+        "ios": 4,
+        "android": 5,
+        "unknown": 1
+      },
+      "loginsByDevice": {
+        "web": 11,
+        "ios": 13,
+        "android": 14,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "madyah_artist"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "mina_android",
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-05": {
+      "registrations": 0,
+      "logins": 31,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener",
+        "madyah_artist"
+      ],
+      "plays": 89,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener"
+      ],
+      "listenSeconds": 8455,
+      "likesAdded": 11,
+      "playlistsCreated": 0,
+      "namayehViews": 40,
+      "namayehLikes": 7,
+      "namayehSaves": 3,
+      "follows": 0,
+      "pageViews": 125,
+      "playsByDevice": {
+        "web": 25,
+        "ios": 28,
+        "android": 34,
+        "unknown": 2
+      },
+      "likesByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 4,
+        "unknown": 1
+      },
+      "loginsByDevice": {
+        "web": 9,
+        "ios": 11,
+        "android": 12,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 3,
+        "ios": 0,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener",
+          "madyah_artist"
+        ],
+        "ios": [],
+        "android": [
+          "mina_android"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-06": {
+      "registrations": 0,
+      "logins": 31,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener",
+        "narges_fan"
+      ],
+      "plays": 90,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener"
+      ],
+      "listenSeconds": 8550,
+      "likesAdded": 11,
+      "playlistsCreated": 0,
+      "namayehViews": 41,
+      "namayehLikes": 7,
+      "namayehSaves": 3,
+      "follows": 0,
+      "pageViews": 126,
+      "playsByDevice": {
+        "web": 25,
+        "ios": 29,
+        "android": 34,
+        "unknown": 2
+      },
+      "likesByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 4,
+        "unknown": 1
+      },
+      "loginsByDevice": {
+        "web": 9,
+        "ios": 11,
+        "android": 12,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-07": {
+      "registrations": 1,
+      "logins": 31,
+      "dau": 4,
+      "dauKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "madyah_artist"
+      ],
+      "plays": 89,
+      "playUsers": 3,
+      "playUserKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan"
+      ],
+      "listenSeconds": 8455,
+      "likesAdded": 11,
+      "playlistsCreated": 0,
+      "namayehViews": 40,
+      "namayehLikes": 7,
+      "namayehSaves": 3,
+      "follows": 0,
+      "pageViews": 125,
+      "playsByDevice": {
+        "web": 25,
+        "ios": 28,
+        "android": 34,
+        "unknown": 2
+      },
+      "likesByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 4,
+        "unknown": 1
+      },
+      "loginsByDevice": {
+        "web": 9,
+        "ios": 11,
+        "android": 12,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "madyah_artist"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "mina_android",
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-08": {
+      "registrations": 3,
+      "logins": 30,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener",
+        "madyah_artist"
+      ],
+      "plays": 86,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener"
+      ],
+      "listenSeconds": 8170,
+      "likesAdded": 10,
+      "playlistsCreated": 0,
+      "namayehViews": 39,
+      "namayehLikes": 6,
+      "namayehSaves": 3,
+      "follows": 0,
+      "pageViews": 120,
+      "playsByDevice": {
+        "web": 24,
+        "ios": 28,
+        "android": 33,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 4,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 9,
+        "ios": 10,
+        "android": 11,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 3,
+        "ios": 0,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener",
+          "madyah_artist"
+        ],
+        "ios": [],
+        "android": [
+          "mina_android"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-09": {
+      "registrations": 0,
+      "logins": 29,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener",
+        "narges_fan"
+      ],
+      "plays": 82,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener"
+      ],
+      "listenSeconds": 7790,
+      "likesAdded": 10,
+      "playlistsCreated": 0,
+      "namayehViews": 37,
+      "namayehLikes": 6,
+      "namayehSaves": 3,
+      "follows": 0,
+      "pageViews": 115,
+      "playsByDevice": {
+        "web": 23,
+        "ios": 26,
+        "android": 31,
+        "unknown": 2
+      },
+      "likesByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 4,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 8,
+        "ios": 10,
+        "android": 11,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-10": {
+      "registrations": 0,
+      "logins": 33,
+      "dau": 4,
+      "dauKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "madyah_artist"
+      ],
+      "plays": 94,
+      "playUsers": 3,
+      "playUserKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan"
+      ],
+      "listenSeconds": 8930,
+      "likesAdded": 11,
+      "playlistsCreated": 1,
+      "namayehViews": 42,
+      "namayehLikes": 7,
+      "namayehSaves": 3,
+      "follows": 1,
+      "pageViews": 132,
+      "playsByDevice": {
+        "web": 26,
+        "ios": 30,
+        "android": 36,
+        "unknown": 2
+      },
+      "likesByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 4,
+        "unknown": 1
+      },
+      "loginsByDevice": {
+        "web": 9,
+        "ios": 11,
+        "android": 12,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "madyah_artist"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "mina_android",
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-11": {
+      "registrations": 0,
+      "logins": 30,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener",
+        "madyah_artist"
+      ],
+      "plays": 85,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener"
+      ],
+      "listenSeconds": 8075,
+      "likesAdded": 10,
+      "playlistsCreated": 0,
+      "namayehViews": 38,
+      "namayehLikes": 6,
+      "namayehSaves": 3,
+      "follows": 0,
+      "pageViews": 119,
+      "playsByDevice": {
+        "web": 24,
+        "ios": 27,
+        "android": 32,
+        "unknown": 2
+      },
+      "likesByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 4,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 9,
+        "ios": 10,
+        "android": 11,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 3,
+        "ios": 0,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener",
+          "madyah_artist"
+        ],
+        "ios": [],
+        "android": [
+          "mina_android"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-12": {
+      "registrations": 0,
+      "logins": 21,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener",
+        "narges_fan"
+      ],
+      "plays": 60,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener"
+      ],
+      "listenSeconds": 5700,
+      "likesAdded": 7,
+      "playlistsCreated": 0,
+      "namayehViews": 27,
+      "namayehLikes": 4,
+      "namayehSaves": 2,
+      "follows": 0,
+      "pageViews": 84,
+      "playsByDevice": {
+        "web": 17,
+        "ios": 19,
+        "android": 23,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 2,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 6,
+        "ios": 7,
+        "android": 8,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-13": {
+      "registrations": 1,
+      "logins": 18,
+      "dau": 4,
+      "dauKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "madyah_artist"
+      ],
+      "plays": 51,
+      "playUsers": 3,
+      "playUserKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan"
+      ],
+      "listenSeconds": 4845,
+      "likesAdded": 6,
+      "playlistsCreated": 0,
+      "namayehViews": 23,
+      "namayehLikes": 4,
+      "namayehSaves": 2,
+      "follows": 0,
+      "pageViews": 71,
+      "playsByDevice": {
+        "web": 14,
+        "ios": 16,
+        "android": 19,
+        "unknown": 2
+      },
+      "likesByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 2,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 5,
+        "ios": 6,
+        "android": 7,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "madyah_artist"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "mina_android",
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-14": {
+      "registrations": 1,
+      "logins": 15,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener",
+        "madyah_artist"
+      ],
+      "plays": 42,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener"
+      ],
+      "listenSeconds": 3990,
+      "likesAdded": 5,
+      "playlistsCreated": 0,
+      "namayehViews": 19,
+      "namayehLikes": 3,
+      "namayehSaves": 1,
+      "follows": 0,
+      "pageViews": 59,
+      "playsByDevice": {
+        "web": 12,
+        "ios": 13,
+        "android": 16,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 2,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 4,
+        "ios": 5,
+        "android": 5,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 3,
+        "ios": 0,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener",
+          "madyah_artist"
+        ],
+        "ios": [],
+        "android": [
+          "mina_android"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-15": {
+      "registrations": 0,
+      "logins": 12,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener",
+        "narges_fan"
+      ],
+      "plays": 33,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener"
+      ],
+      "listenSeconds": 3135,
+      "likesAdded": 4,
+      "playlistsCreated": 0,
+      "namayehViews": 15,
+      "namayehLikes": 2,
+      "namayehSaves": 1,
+      "follows": 0,
+      "pageViews": 46,
+      "playsByDevice": {
+        "web": 9,
+        "ios": 11,
+        "android": 13,
+        "unknown": 0
+      },
+      "likesByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 3,
+        "ios": 4,
+        "android": 4,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-16": {
+      "registrations": 0,
+      "logins": 9,
+      "dau": 4,
+      "dauKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "madyah_artist"
+      ],
+      "plays": 25,
+      "playUsers": 3,
+      "playUserKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan"
+      ],
+      "listenSeconds": 2375,
+      "likesAdded": 3,
+      "playlistsCreated": 0,
+      "namayehViews": 11,
+      "namayehLikes": 2,
+      "namayehSaves": 1,
+      "follows": 1,
+      "pageViews": 35,
+      "playsByDevice": {
+        "web": 7,
+        "ios": 8,
+        "android": 10,
+        "unknown": 0
+      },
+      "likesByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 3,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "madyah_artist"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "mina_android",
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-17": {
+      "registrations": 0,
+      "logins": 8,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener",
+        "madyah_artist"
+      ],
+      "plays": 24,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener"
+      ],
+      "listenSeconds": 2280,
+      "likesAdded": 3,
+      "playlistsCreated": 0,
+      "namayehViews": 11,
+      "namayehLikes": 2,
+      "namayehSaves": 1,
+      "follows": 0,
+      "pageViews": 34,
+      "playsByDevice": {
+        "web": 7,
+        "ios": 8,
+        "android": 9,
+        "unknown": 0
+      },
+      "likesByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 2,
+        "ios": 3,
+        "android": 3,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 3,
+        "ios": 0,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener",
+          "madyah_artist"
+        ],
+        "ios": [],
+        "android": [
+          "mina_android"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-18": {
+      "registrations": 2,
+      "logins": 6,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener",
+        "narges_fan"
+      ],
+      "plays": 17,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener"
+      ],
+      "listenSeconds": 1615,
+      "likesAdded": 2,
+      "playlistsCreated": 0,
+      "namayehViews": 8,
+      "namayehLikes": 1,
+      "namayehSaves": 1,
+      "follows": 0,
+      "pageViews": 24,
+      "playsByDevice": {
+        "web": 5,
+        "ios": 5,
+        "android": 6,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-19": {
+      "registrations": 0,
+      "logins": 4,
+      "dau": 4,
+      "dauKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "madyah_artist"
+      ],
+      "plays": 10,
+      "playUsers": 3,
+      "playUserKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan"
+      ],
+      "listenSeconds": 950,
+      "likesAdded": 1,
+      "playlistsCreated": 1,
+      "namayehViews": 5,
+      "namayehLikes": 1,
+      "namayehSaves": 0,
+      "follows": 0,
+      "pageViews": 14,
+      "playsByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 4,
+        "unknown": 0
+      },
+      "likesByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "madyah_artist"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "mina_android",
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-20": {
+      "registrations": 0,
+      "logins": 3,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener",
+        "madyah_artist"
+      ],
+      "plays": 9,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener"
+      ],
+      "listenSeconds": 855,
+      "likesAdded": 1,
+      "playlistsCreated": 0,
+      "namayehViews": 4,
+      "namayehLikes": 1,
+      "namayehSaves": 0,
+      "follows": 0,
+      "pageViews": 13,
+      "playsByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 3,
+        "unknown": 0
+      },
+      "likesByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 3,
+        "ios": 0,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener",
+          "madyah_artist"
+        ],
+        "ios": [],
+        "android": [
+          "mina_android"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-21": {
+      "registrations": 1,
+      "logins": 4,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener",
+        "narges_fan"
+      ],
+      "plays": 10,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener"
+      ],
+      "listenSeconds": 950,
+      "likesAdded": 1,
+      "playlistsCreated": 0,
+      "namayehViews": 5,
+      "namayehLikes": 1,
+      "namayehSaves": 0,
+      "follows": 0,
+      "pageViews": 14,
+      "playsByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 4,
+        "unknown": 0
+      },
+      "likesByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-22": {
+      "registrations": 0,
+      "logins": 4,
+      "dau": 4,
+      "dauKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "madyah_artist"
+      ],
+      "plays": 12,
+      "playUsers": 3,
+      "playUserKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan"
+      ],
+      "listenSeconds": 1140,
+      "likesAdded": 1,
+      "playlistsCreated": 0,
+      "namayehViews": 5,
+      "namayehLikes": 1,
+      "namayehSaves": 0,
+      "follows": 1,
+      "pageViews": 17,
+      "playsByDevice": {
+        "web": 3,
+        "ios": 4,
+        "android": 5,
+        "unknown": 0
+      },
+      "likesByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "madyah_artist"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "mina_android",
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-23": {
+      "registrations": 3,
+      "logins": 6,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener",
+        "madyah_artist"
+      ],
+      "plays": 17,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener"
+      ],
+      "listenSeconds": 1615,
+      "likesAdded": 2,
+      "playlistsCreated": 0,
+      "namayehViews": 8,
+      "namayehLikes": 1,
+      "namayehSaves": 1,
+      "follows": 0,
+      "pageViews": 24,
+      "playsByDevice": {
+        "web": 5,
+        "ios": 5,
+        "android": 6,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 3,
+        "ios": 0,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener",
+          "madyah_artist"
+        ],
+        "ios": [],
+        "android": [
+          "mina_android"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-24": {
+      "registrations": 0,
+      "logins": 10,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener",
+        "narges_fan"
+      ],
+      "plays": 28,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener"
+      ],
+      "listenSeconds": 2660,
+      "likesAdded": 3,
+      "playlistsCreated": 0,
+      "namayehViews": 13,
+      "namayehLikes": 2,
+      "namayehSaves": 1,
+      "follows": 0,
+      "pageViews": 39,
+      "playsByDevice": {
+        "web": 8,
+        "ios": 9,
+        "android": 11,
+        "unknown": 0
+      },
+      "likesByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 3,
+        "ios": 3,
+        "android": 4,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-25": {
+      "registrations": 0,
+      "logins": 13,
+      "dau": 4,
+      "dauKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "madyah_artist"
+      ],
+      "plays": 37,
+      "playUsers": 3,
+      "playUserKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan"
+      ],
+      "listenSeconds": 3515,
+      "likesAdded": 4,
+      "playlistsCreated": 0,
+      "namayehViews": 17,
+      "namayehLikes": 2,
+      "namayehSaves": 1,
+      "follows": 0,
+      "pageViews": 52,
+      "playsByDevice": {
+        "web": 10,
+        "ios": 12,
+        "android": 14,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 4,
+        "ios": 4,
+        "android": 5,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 1,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "madyah_artist"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "mina_android",
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-26": {
+      "registrations": 0,
+      "logins": 13,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener",
+        "madyah_artist"
+      ],
+      "plays": 38,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "mina_android",
+        "ali_listener"
+      ],
+      "listenSeconds": 3610,
+      "likesAdded": 5,
+      "playlistsCreated": 0,
+      "namayehViews": 17,
+      "namayehLikes": 3,
+      "namayehSaves": 1,
+      "follows": 0,
+      "pageViews": 53,
+      "playsByDevice": {
+        "web": 11,
+        "ios": 12,
+        "android": 14,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 2,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 4,
+        "ios": 5,
+        "android": 5,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 3,
+        "ios": 0,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener",
+          "madyah_artist"
+        ],
+        "ios": [],
+        "android": [
+          "mina_android"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-27": {
+      "registrations": 0,
+      "logins": 16,
+      "dau": 4,
+      "dauKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener",
+        "narges_fan"
+      ],
+      "plays": 47,
+      "playUsers": 3,
+      "playUserKeys": [
+        "sara_web",
+        "reza_ios",
+        "ali_listener"
+      ],
+      "listenSeconds": 4465,
+      "likesAdded": 6,
+      "playlistsCreated": 0,
+      "namayehViews": 21,
+      "namayehLikes": 4,
+      "namayehSaves": 2,
+      "follows": 0,
+      "pageViews": 66,
+      "playsByDevice": {
+        "web": 13,
+        "ios": 15,
+        "android": 18,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 2,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 5,
+        "ios": 6,
+        "android": 6,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 1,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "sara_web",
+          "ali_listener"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    },
+    "2026-07-28": {
+      "registrations": 1,
+      "logins": 20,
+      "dau": 5,
+      "dauKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "madyah_artist",
+        "admin"
+      ],
+      "plays": 57,
+      "playUsers": 4,
+      "playUserKeys": [
+        "reza_ios",
+        "mina_android",
+        "narges_fan",
+        "admin"
+      ],
+      "listenSeconds": 5320,
+      "likesAdded": 7,
+      "playlistsCreated": 1,
+      "namayehViews": 25,
+      "namayehLikes": 4,
+      "namayehSaves": 2,
+      "follows": 1,
+      "pageViews": 81,
+      "playsByDevice": {
+        "web": 17,
+        "ios": 18,
+        "android": 21,
+        "unknown": 1
+      },
+      "likesByDevice": {
+        "web": 2,
+        "ios": 2,
+        "android": 2,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 6,
+        "ios": 7,
+        "android": 7,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 2,
+        "ios": 1,
+        "android": 2,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [
+          "madyah_artist",
+          "admin"
+        ],
+        "ios": [
+          "reza_ios"
+        ],
+        "android": [
+          "mina_android",
+          "narges_fan"
+        ],
+        "unknown": []
+      }
+    }
+  },
+  "updatedAt": 1785256245047
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "salt": "089c709dae838fd61db98faf74e0096f",
+  "days": {
+    "2026-07-28": {
+      "pageViews": 8,
+      "uniqueVisitors": 1,
+      "logins": 0,
+      "registrations": 0,
+      "listenSeconds": 0,
+      "playlistsCreated": 0,
+      "likesAdded": 0,
+      "telpatCreates": 0,
+      "telpatJoins": 0,
+      "visitorHashes": [
+        "5f2e2561fc04a74b75ff728785d85edecfd6c0eb"
+      ]
+    }
+  }
+}

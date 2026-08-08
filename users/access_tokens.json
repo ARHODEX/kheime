@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "tokens": {
+    "771dec75061227d831fc579bea9f6f37cfd60bf9ff26ce27b896df8448a9209e": {
+      "username": "admin",
+      "expiresAt": 1787847768136,
+      "createdAt": 1785255768136
+    },
+    "fe01a3752908d1d2268318edeaa569ad70f1c094a86a7e86bbd1f6eb84346081": {
+      "username": "admin",
+      "expiresAt": 1787847768147,
+      "createdAt": 1785255768147
+    }
+  },
+  "byUser": {
+    "admin": [
+      "771dec75061227d831fc579bea9f6f37cfd60bf9ff26ce27b896df8448a9209e",
+      "fe01a3752908d1d2268318edeaa569ad70f1c094a86a7e86bbd1f6eb84346081"
+    ]
+  }
+}

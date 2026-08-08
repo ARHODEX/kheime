@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "updatedAt": 1785255932599,
+  "counts": {
+    "ny_sample_1": 140,
+    "ny_sample_2": 88,
+    "ny_sample_3": 62
+  },
+  "userVotes": {
+    "sara_web:ny_sample_1": true,
+    "reza_ios:ny_sample_1": true,
+    "mina_android:ny_sample_1": true,
+    "sara_web:ny_sample_2": true,
+    "reza_ios:ny_sample_2": true,
+    "mina_android:ny_sample_2": true,
+    "sara_web:ny_sample_3": true,
+    "reza_ios:ny_sample_3": true,
+    "mina_android:ny_sample_3": true
+  }
+}
