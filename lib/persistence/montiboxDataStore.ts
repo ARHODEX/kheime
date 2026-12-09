@@ -34,6 +34,8 @@ export type UserRow = {
   pickedForYou?: { date: string; preferredGenres: string[]; playlist: unknown } | null;
   profileFiles?: Record<string, Buffer>;
   recentlyPlayed?: unknown[];
+  /** Download manifest only. Audio files are not stored on the user row. */
+  offlineLibrary?: unknown[];
 };
 
 const defaultAppConfig = (): AppConfigState => ({
@@ -354,6 +356,7 @@ export class MontiboxDataStore {
       pickedForYou,
       profileFiles: {},
       recentlyPlayed: readJson(path.join(userPath, 'recently_played.json'), []),
+      offlineLibrary: readJson(path.join(userPath, 'offline_library.json'), []),
     };
     row.preferences = mergeUserPreferences(row);
     // Backward compatibility: generate id if missing when loaded from file
@@ -404,6 +407,7 @@ export class MontiboxDataStore {
       if (row.pickedForYou !== undefined) updatePayload.pickedForYou = row.pickedForYou;
       if (row.profileFiles !== undefined) updatePayload.profileFiles = row.profileFiles;
       if (row.recentlyPlayed !== undefined) updatePayload.recentlyPlayed = row.recentlyPlayed;
+      if (row.offlineLibrary !== undefined) updatePayload.offlineLibrary = row.offlineLibrary;
 
       await this.db!.collection('users').updateOne(
         { username: row.username },
@@ -435,6 +439,10 @@ export class MontiboxDataStore {
       }
     }
     fs.writeFileSync(path.join(userPath, 'recently_played.json'), JSON.stringify(row.recentlyPlayed || [], null, 2));
+    fs.writeFileSync(
+      path.join(userPath, 'offline_library.json'),
+      JSON.stringify(row.offlineLibrary || [], null, 2),
+    );
   }
 
   /** Permanently deletes a user account and all their flat-file data. */

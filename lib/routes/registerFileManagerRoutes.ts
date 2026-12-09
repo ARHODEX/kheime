@@ -7,6 +7,7 @@ import pdfThumbnail from 'pdf-thumbnail';
 import ffmpeg from 'fluent-ffmpeg';
 import { parseFile } from 'music-metadata';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
+import { resolveInsideStorage } from '../utils/storagePath';
 import { collectAudioPathsUnder } from '../services/trackReferences';
 import { purgeDeletedTracksFromSystem } from '../services/trackCatalogCleanup';
 import { UPLOADED_MUSICS_PLAYLIST_ID, isUploadedMusicsPlaylist } from '../../src/shared/uploadedPlaylist';
@@ -406,8 +407,10 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
     };
 
     app.get('/api/stream', (req, res) => {
-        const file = req.query.file as string;
-        const fullPath = path.join(storageDir, file);
+        const fullPath = resolveInsideStorage(storageDir, req.query.file);
+        if (!fullPath) {
+            return res.status(400).send('Invalid file path');
+        }
         if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
             return res.status(404).send('File not found');
         }

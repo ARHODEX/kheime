@@ -113,6 +113,8 @@ import {
     markUserDeleted,
 } from './lib/utils/auth';
 import { extractBearerToken, issueAccessToken, revokeAccessToken, resolveAccessToken, revokeAllAccessTokens } from './lib/utils/accessToken';
+import { registerOfflineLibraryRoutes } from './lib/routes/offlineLibraryRoutes';
+import { resolveInsideStorage } from './lib/utils/storagePath';
 import { issueRefreshToken, resolveRefreshToken, revokeRefreshToken, revokeAllRefreshTokens } from './lib/utils/refreshToken';
 import {
     clearPendingOtp,
@@ -997,6 +999,8 @@ async function startServer() {
     const authenticate = requireUserSession;
     const adminAuthenticate = requireAdminSession;
     const ownerAuthenticate = requireOwnerSession;
+
+    registerOfflineLibraryRoutes(app, store, authenticate);
 
 
     // Admin: Get user listening history (Mongo or filesystem via store — never read JSON paths directly here)
@@ -2989,10 +2993,8 @@ async function startServer() {
         const requested = String(req.query.file || '');
         if (!requested) return res.status(400).json({ error: 'file parameter is required' });
 
-        const safeRel = requested.replace(/^[/\\]+/, '');
-        const absolute = path.join(storageDir, safeRel);
-        const normalized = path.normalize(absolute);
-        if (!normalized.startsWith(path.normalize(storageDir))) {
+        const normalized = resolveInsideStorage(storageDir, requested);
+        if (!normalized) {
             return res.status(400).json({ error: 'Invalid file path' });
         }
         if (!fs.existsSync(normalized) || !fs.statSync(normalized).isFile()) {
