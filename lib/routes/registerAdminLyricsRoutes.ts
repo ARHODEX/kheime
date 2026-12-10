@@ -4,6 +4,7 @@ import type { Express, Request, Response } from 'express';
 import multer from 'multer';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { meili, LYRICS_INDEX } from '../services/meiliClient';
+import { sanitizeHighlightHtml } from '../../src/shared/highlightHtml';
 import {
   applyLyricsBulkImport,
   buildLyricsExportPayload,
@@ -234,7 +235,7 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
         title: String(h.title || ''),
         artist: String(h.artist || ''),
         coverUrl: String(h.coverUrl || ''),
-        snippet: String(((h as { _formatted?: Record<string, unknown> })._formatted?.lyrics as string) || ''),
+        snippet: sanitizeHighlightHtml(String(((h as { _formatted?: Record<string, unknown> })._formatted?.lyrics as string) || '')),
       }));
       return res.json({ hits, total: results.estimatedTotalHits ?? hits.length, query: q, source: 'meili' });
     } catch (err) {

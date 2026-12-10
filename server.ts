@@ -23,6 +23,13 @@ import pdfThumbnail from 'pdf-thumbnail';
 import MongoStore from 'connect-mongo';
 import axios from 'axios';
 import { MontiboxDataStore } from './lib/persistence/montiboxDataStore';
+import {
+    hydrateCatalogIdentities,
+    isMediaAssetId,
+    isTrackId,
+    migrationPreservesLegacyKeys,
+} from './lib/identity/trackIdentity';
+import { loadTrackIdentityBook, saveTrackIdentityBook } from './lib/identity/trackIdentityStore';
 import { bumpPlatformMetric, recordShellPageView } from './lib/services/platformAnalytics';
 import {
     bumpCampaignMetric,
@@ -71,6 +78,7 @@ import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoute
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { registerPlaylistPlayRoutes } from './lib/routes/registerPlaylistPlayRoutes';
 import { registerPlaylistShortLinkRoutes } from './lib/routes/registerPlaylistShortLinkRoutes';
+import { followArtist, followState, unfollowArtist } from './lib/services/artistFollows';
 import {
     registerPreRegistrationRoutes,
     completeOtpLoginResponse,
@@ -85,7 +93,8 @@ import { registerHomePromoRoutes } from './lib/routes/registerHomePromoRoutes';
 import { registerFileManagerRoutes } from './lib/routes/registerFileManagerRoutes';
 import { registerManagerRoutes } from './lib/routes/registerManagerRoutes';
 import { registerAdminManagerRoutes } from './lib/routes/registerAdminManagerRoutes';
-import { createManagerSessionMiddleware } from './lib/utils/managerAuth';
+import { createManagerAuthenticate, createManagerSessionMiddleware } from './lib/utils/managerAuth';
+import { assertProductionSessionSecret, sessionCookieOptions } from './lib/utils/sessionHardening';
 import { registerDonateLinkRoutes } from './lib/routes/registerDonateLinkRoutes';
 import { registerAppVersionRoutes } from './lib/routes/registerAppVersionRoutes';
 import { buildNewReleasesPlaylistPayload } from './src/shared/newReleasesPlaylist';
@@ -114,7 +123,10 @@ import {
 } from './lib/utils/auth';
 import { extractBearerToken, issueAccessToken, revokeAccessToken, resolveAccessToken, revokeAllAccessTokens } from './lib/utils/accessToken';
 import { registerOfflineLibraryRoutes } from './lib/routes/offlineLibraryRoutes';
+import { registerPushRoutes } from './lib/routes/registerPushRoutes';
+import { broadcastPushDing } from './lib/services/webPush';
 import { resolveInsideStorage } from './lib/utils/storagePath';
+import { isAllowedPublicFile } from './lib/utils/publicMedia';
 import { issueRefreshToken, resolveRefreshToken, revokeRefreshToken, revokeAllRefreshTokens } from './lib/utils/refreshToken';
 import {
     clearPendingOtp,
@@ -125,7 +137,7 @@ import {
     setPendingOtp,
     verifyPendingOtp,
 } from './lib/utils/otpStore';
-import { loadArtistIndex, saveArtistIndex, upsertArtistIndexEntry } from './lib/services/artistIndex';
+import { loadArtistIndex, resolveArtistUsername, saveArtistIndex, upsertArtistIndexEntry } from './lib/services/artistIndex';
 import { getArtistVerification, isArtistUser, isProfilePublic, publicStageName, loadNamayehCatalog, saveNamayehCatalog } from './lib/services/namayehStore';
 import { playbackLeaseActive, sanitizePlaybackSession, type UserPlaybackSession } from './lib/services/userPlaybackSession';
 import { applyOverrideToTrack, loadMetadataOverrides, loadCatalogVersion } from './lib/services/musicMetadataOverrides';
@@ -422,7 +434,30 @@ async function startServer() {
     app.set('trust proxy', 1);
     app.set('strict routing', false);
     app.use(compression({ threshold: 1024 }));
-    app.use(helmet({ contentSecurityPolicy: false, crossOriginEmbedderPolicy: false }));
+    app.use(helmet({
+        contentSecurityPolicy: process.env.NODE_ENV === 'production'
+            ? {
+                useDefaults: true,
+                directives: {
+                    defaultSrc: ["'self'"],
+                    scriptSrc: ["'self'"],
+                    styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+                    imgSrc: ["'self'", 'data:', 'blob:', 'https://picsum.photos'],
+                    mediaSrc: ["'self'", 'blob:'],
+                    connectSrc: ["'self'"],
+                    fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+                    workerSrc: ["'self'", 'blob:'],
+                    objectSrc: ["'none'"],
+                    baseUri: ["'self'"],
+                    formAction: ["'self'"],
+                    frameAncestors: ["'none'"],
+                    upgradeInsecureRequests: [],
+                },
+            }
+            : false,
+        crossOriginEmbedderPolicy: false,
+        crossOriginResourcePolicy: { policy: 'cross-origin' },
+    }));
     app.disable('x-powered-by');
 
     // Rate limiters — default keyGenerator reads x-forwarded-for via trust proxy
@@ -505,6 +540,9 @@ async function startServer() {
 
     const store = new MontiboxDataStore(root);
     await store.init();
+    const loadedTrackIdentity = await loadTrackIdentityBook(store);
+    let trackIdentityBook = loadedTrackIdentity.book;
+    let trackIdentityWritable = loadedTrackIdentity.writable;
 
     // Boot the optional BullMQ job queue (no-op unless QUEUE_ENABLED=1 + Redis reachable).
     // Awaited so workers registered during route setup see a ready connection. Never throws.
@@ -595,9 +633,10 @@ async function startServer() {
 
             try {
                 let history = Array.isArray(row.listeningHistory) ? [...row.listeningHistory] : [];
-                let song = history.find((s: any) => s.songId === songId) as any;
+                const storedSongId = canonicalSongId(songId);
+                let song = history.find((s: any) => s.songId === storedSongId) as any;
                 if (!song) {
-                    song = { songId, playCount: 0, totalDuration: 0 };
+                    song = { songId: storedSongId, playCount: 0, totalDuration: 0 };
                     history.push(song);
                 }
                 song.totalDuration = Number(song.totalDuration || 0) + d;
@@ -658,23 +697,40 @@ async function startServer() {
         : new FileSessionStore(path.join(store.usersDir, 'sessions'));
 
     const sessionMiddleware = session({
-        secret: process.env.SESSION_SECRET || 'montify-secret-key',
+        secret: process.env.SESSION_SECRET || 'dev-only-session-secret',
         store: sessionStore,
         resave: false,
         saveUninitialized: false,
         rolling: true,
         proxy: true,
-        cookie: {
-            secure: process.env.SESSION_COOKIE_SECURE === '1',
-            sameSite: 'lax',
-            maxAge: 30 * 24 * 60 * 60 * 1000 // 30 days
-        }
+        cookie: sessionCookieOptions(30 * 24 * 60 * 60 * 1000, 'lax'),
     });
-    app.use(sessionMiddleware);
-    // Manager panel uses a completely separate session (different cookie, different store collection).
-    app.use('/api/manager', createManagerSessionMiddleware(store));
+    const managerSessionMiddleware = createManagerSessionMiddleware(store);
+    app.use((req, res, next) => {
+        const pathOnly = (req.originalUrl || '').split('?')[0];
+        if (pathOnly.startsWith('/api/manager')) return managerSessionMiddleware(req, res, next);
+        return sessionMiddleware(req, res, next);
+    });
     const attachAuthUser = createAttachAuthUserMiddleware(store);
     app.use(attachAuthUser);
+    const managerAuthenticateGate = createManagerAuthenticate(store);
+    app.use('/api/admin', (req, res, next) => {
+        const pathOnly = (req.originalUrl || '').split('?')[0];
+        if (pathOnly === '/api/admin/login') return next();
+        return requireAdminSession(req, res, next);
+    });
+    app.use('/api/manager', (req, res, next) => {
+        const pathOnly = (req.originalUrl || '').split('?')[0];
+        if (
+            pathOnly === '/api/manager/auth/login' ||
+            pathOnly === '/api/manager/auth/logout' ||
+            pathOnly === '/api/manager/auth/me' ||
+            pathOnly.startsWith('/api/manager/album-cover/')
+        ) {
+            return next();
+        }
+        return managerAuthenticateGate(req, res, next);
+    });
     app.use('/api', apiVersionMiddleware);
     app.use(createRequestMetricsMiddleware(store));
     if (API_SCOPE === 'all' || API_SCOPE === 'montify') {
@@ -1001,6 +1057,7 @@ async function startServer() {
     const ownerAuthenticate = requireOwnerSession;
 
     registerOfflineLibraryRoutes(app, store, authenticate);
+    registerPushRoutes(app, store, authenticate);
 
 
     // Admin: Get user listening history (Mongo or filesystem via store — never read JSON paths directly here)
@@ -1011,6 +1068,37 @@ async function startServer() {
         res.json({
             history: Array.isArray(row.listeningHistory) ? row.listeningHistory : [],
             stats: row.listeningStats && typeof row.listeningStats === 'object' ? row.listeningStats : { daily: {} },
+        });
+    });
+
+    app.get('/api/admin/track-identity', adminAuthenticate, (_req, res) => {
+        const doc = trackIdentityBook.toJSON();
+        res.json({
+            readMode: doc.readMode,
+            healthConfirmed: doc.healthConfirmed,
+            linkCount: doc.links.length,
+            auditCount: doc.audit.length,
+            recentAudit: doc.audit.slice(-20),
+            deletesLegacyKeys: false,
+        });
+    });
+
+    app.post('/api/admin/track-identity/rollback', adminAuthenticate, async (req, res) => {
+        const actor = `admin:${req.session.user?.username || 'unknown'}`;
+        trackIdentityBook.rollback(actor);
+        if (trackIdentityWritable) await saveTrackIdentityBook(store, trackIdentityBook);
+        res.json({ readMode: trackIdentityBook.readMode, healthConfirmed: trackIdentityBook.healthConfirmed, deleted: 0 });
+    });
+
+    app.post('/api/admin/track-identity/confirm-health', adminAuthenticate, async (req, res) => {
+        const actor = `admin:${req.session.user?.username || 'unknown'}`;
+        trackIdentityBook.confirmHealth(actor);
+        if (trackIdentityWritable) await saveTrackIdentityBook(store, trackIdentityBook);
+        res.json({
+            readMode: trackIdentityBook.readMode,
+            healthConfirmed: trackIdentityBook.healthConfirmed,
+            deleted: 0,
+            deletesLegacyKeys: false,
         });
     });
 
@@ -1026,12 +1114,15 @@ async function startServer() {
         const history = rawHistory.map((entry: any) => {
             const songId = entry?.songId;
             if (!songId) return entry;
-            const indexed =
-                musicIndex.find((t: any) => t.path === songId) ||
-                lookupMusicIndexByRelativePath(String(songId));
+            const indexed = lookupCatalogTrack(String(songId));
+            if (!indexed) return entry;
             const title = indexed?.title?.trim();
-            if (!title) return entry;
-            return { ...entry, title, songName: title };
+            return {
+                ...entry,
+                ...(title ? { title, songName: title } : {}),
+                ...(indexed.trackId ? { trackId: indexed.trackId } : {}),
+                ...(indexed.mediaAssetId ? { mediaAssetId: indexed.mediaAssetId } : {}),
+            };
         });
         res.json({
             history,
@@ -1041,7 +1132,8 @@ async function startServer() {
 
     // Music Play Event
     app.post('/api/music/play', authenticate, async (req, res) => {
-        const { songId, songName, artist, coverUrl, device: bodyDevice } = req.body || {};
+        const { songId: incomingSongId, songName, artist, coverUrl, device: bodyDevice } = req.body || {};
+        const songId = canonicalSongId(incomingSongId);
         const username = req.session.user.username;
         const device = detectClientDevice(req, bodyDevice);
         const existing = await store.getUserRow(username);
@@ -1103,7 +1195,7 @@ async function startServer() {
         type Agg = { songId: string; songName: string; artist: string; coverUrl: string; count: number; duration: number };
         const agg = new Map<string, Agg>();
         for (const p of rawPlays.slice(0, 1000)) {
-            const songId = String(p?.songId || '').trim();
+            const songId = canonicalSongId(p?.songId);
             if (!songId) continue;
             const cur: Agg = agg.get(songId) || { songId, songName: '', artist: '', coverUrl: '', count: 0, duration: 0 };
             cur.count += Math.max(1, Math.floor(Number(p?.playCount) || 1));
@@ -1153,7 +1245,8 @@ async function startServer() {
     });
 
     app.post('/api/music/duration', authenticate, async (req, res) => {
-        const { songId, duration } = req.body;
+        const { songId: incomingSongId, duration } = req.body;
+        const songId = canonicalSongId(incomingSongId);
         const username = req.session.user.username;
         if (!songId || duration === undefined) return res.status(400).json({ error: 'Missing data' });
         
@@ -1198,6 +1291,8 @@ async function startServer() {
     // Always load cached music for API functionality
     let musicIndex: any[] = [];
     let musicIndexByPath = new Map<string, any>();
+    let musicIndexByTrackId = new Map<string, any>();
+    let musicIndexByMediaAssetId = new Map<string, any>();
     let musicIndexCacheMtime = 0;
     let isIndexing = false;
     let musicIndexDebounce: ReturnType<typeof setTimeout> | null = null;
@@ -1208,11 +1303,43 @@ async function startServer() {
 
     const rebuildMusicIndexPathMap = () => {
         musicIndexByPath = new Map();
+        musicIndexByTrackId = new Map();
+        musicIndexByMediaAssetId = new Map();
         for (const t of musicIndex) {
-            if (!t?.path) continue;
-            musicIndexByPath.set(t.path, t);
-            musicIndexByPath.set(catalogPathFromLyricsClientInput(t.path), t);
+            if (t?.path) {
+                musicIndexByPath.set(t.path, t);
+                musicIndexByPath.set(catalogPathFromLyricsClientInput(t.path), t);
+            }
+            if (isTrackId(t?.trackId)) musicIndexByTrackId.set(t.trackId, t);
+            if (isMediaAssetId(t?.mediaAssetId)) musicIndexByMediaAssetId.set(t.mediaAssetId, t);
         }
+    };
+
+    const lookupCatalogTrack = (key: unknown): any | null => {
+        const raw = String(key || '').trim();
+        if (!raw) return null;
+        if (isTrackId(raw)) return musicIndexByTrackId.get(raw) || null;
+        if (isMediaAssetId(raw)) return musicIndexByMediaAssetId.get(raw) || null;
+        const byPath = lookupMusicIndexByRelativePath(raw);
+        if (byPath) return byPath;
+        const resolved = trackIdentityBook.resolve(raw);
+        if (!resolved) return null;
+        return musicIndexByTrackId.get(resolved.link.trackId)
+            || lookupMusicIndexByRelativePath(resolved.link.storagePath)
+            || lookupMusicIndexByRelativePath(resolved.link.songId)
+            || null;
+    };
+
+    const canonicalSongId = (key: unknown): string => trackIdentityBook.legacyWriteKey(key);
+
+    const persistTrackIdentityIfSafe = async (before: ReturnType<typeof trackIdentityBook.toJSON>, changed: boolean) => {
+        if (!changed || !trackIdentityWritable) return;
+        const after = trackIdentityBook.toJSON();
+        if (!migrationPreservesLegacyKeys(before, after)) {
+            console.error('[TrackIdentity] Skipped ledger write because a legacy key would be dropped.');
+            return;
+        }
+        await saveTrackIdentityBook(store, trackIdentityBook);
     };
 
     const musicIndexPurgeDeps = {
@@ -1248,9 +1375,16 @@ async function startServer() {
             .map((entry) => entry?.track)
             .filter(Boolean) as Record<string, unknown>[];
         tracks = await applyAllOverridesToMusicIndex(store, tracks);
-        musicIndex = tracks;
+        const assignIdentity = process.env.TRACK_IDENTITY_AUTOSAVE === '1';
+        const identityBefore = trackIdentityBook.toJSON();
+        const hydrated = hydrateCatalogIdentities(tracks, trackIdentityBook, {
+            actor: 'catalog',
+            assign: assignIdentity,
+        });
+        musicIndex = hydrated.tracks;
         musicIndexCacheMtime = cache.updatedAt || 0;
         rebuildMusicIndexPathMap();
+        if (assignIdentity) await persistTrackIdentityIfSafe(identityBefore, hydrated.changed);
     };
 
     const reloadMusicIndexFromCacheIfStale = async () => {
@@ -1428,6 +1562,9 @@ async function startServer() {
                         const track = {
                             name: path.basename(file.fullPath),
                             path: file.relativePath,
+                            trackId: cached?.track?.trackId,
+                            mediaAssetId: cached?.track?.mediaAssetId,
+                            songId: cached?.track?.songId,
                             size: file.stats.size,
                             modified,
                             artist: m.common.artist || 'Unknown Artist',
@@ -1491,8 +1628,27 @@ async function startServer() {
                 }
             }
 
-            musicIndex = await applyAllOverridesToMusicIndex(store, newIndex);
+            const overridden = await applyAllOverridesToMusicIndex(store, newIndex);
+            const assignIdentity = process.env.TRACK_IDENTITY_AUTOSAVE === '1';
+            const identityBefore = trackIdentityBook.toJSON();
+            const hydrated = hydrateCatalogIdentities(overridden, trackIdentityBook, {
+                actor: 'index',
+                assign: assignIdentity,
+            });
+            musicIndex = hydrated.tracks;
+            for (const track of musicIndex) {
+                const rel = String(track?.path || '');
+                const entry = nextCache.tracks[rel];
+                if (!entry?.track) continue;
+                entry.track = {
+                    ...entry.track,
+                    trackId: track.trackId,
+                    mediaAssetId: track.mediaAssetId,
+                    songId: track.songId,
+                };
+            }
             rebuildMusicIndexPathMap();
+            if (assignIdentity) await persistTrackIdentityIfSafe(identityBefore, hydrated.changed);
             saveMusicIndexCache(nextCache);
             musicIndexStatus.running = false;
             musicIndexStatus.updatedAt = Date.now();
@@ -1714,13 +1870,42 @@ async function startServer() {
 
     app.get('/api/browse/artist/:artist', async (req, res) => {
         const { artist } = req.params;
+        const account = await resolveArtistUsername(store, artist);
+        if (!account) return res.status(404).json({ error: 'artist_profile_required' });
         const curation = await loadHomeExploreCuration(store);
         const displayName = resolveCatalogArtistDisplay(artist, curation.catalogArtistAliases);
         const aliases = curation.catalogArtistAliases || {};
         const tracks = musicIndex.filter((track) =>
             trackMatchesCatalogArtist(artist, track, aliases),
         );
-        res.json({ artist, displayName, tracks });
+        const viewer = req.session.user?.username ?? null;
+        const follow = await followState(store, displayName, viewer);
+        res.json({
+            artist,
+            displayName,
+            tracks,
+            followedByMe: follow.isFollowing,
+            followerCount: follow.followerCount,
+        });
+    });
+
+    app.post('/api/browse/artist/:artist/follow', authenticate, async (req, res) => {
+        const { artist } = req.params;
+        const account = await resolveArtistUsername(store, artist);
+        if (!account) return res.status(404).json({ error: 'artist_profile_required' });
+        const username = req.session.user?.username;
+        if (!username) return res.status(401).json({ error: 'Unauthorized' });
+        const curation = await loadHomeExploreCuration(store);
+        const displayName =
+            resolveCatalogArtistDisplay(artist, curation.catalogArtistAliases) || artist;
+        const wantsFollow = req.body?.follow !== false;
+        const result = wantsFollow
+            ? await followArtist(store, displayName, username)
+            : await unfollowArtist(store, displayName, username);
+        res.json({
+            followedByMe: result.isFollowing,
+            followerCount: result.followerCount,
+        });
     });
 
     app.get('/api/browse/album/:album', (req, res) => {
@@ -2497,20 +2682,25 @@ async function startServer() {
             heardPaths.add(p);
         };
 
-        for (const entry of history) {
-            const songId: string = entry?.songId;
-            if (!songId) continue;
+        const datedHistory = history.filter((entry) => entry?.songId);
+        datedHistory.forEach((entry, index) => {
+            const songId: string = entry.songId;
             markHeard(songId);
-            const plays = Math.max(1, Number(entry.playCount) || 1);
+            const span = Math.max(datedHistory.length - 1, 1);
+            const recency = 1 + index / span;
+            const plays = Math.max(1, Number(entry.playCount) || 1) * recency;
             const indexed = indexByPath[songId] || lookupMusicIndexByRelativePath(songId);
-            if (indexed) {
-                markHeard(indexed.path);
-                const genres: string[] = (indexed.genres || []).filter(Boolean);
-                const artist: string = indexed.artist || entry.artist;
-                for (const g of genres) genreWeights[g] = (genreWeights[g] || 0) + plays;
-                if (artist) artistWeights[artist] = (artistWeights[artist] || 0) + plays;
+            if (!indexed) return;
+            markHeard(indexed.path);
+            const genres: string[] = (indexed.genres || []).filter(Boolean);
+            const artist: string = indexed.artist || entry.artist;
+            for (const g of genres) genreWeights[g] = (genreWeights[g] || 0) + plays;
+            const category = indexed.category;
+            if (category && !genres.includes(category)) {
+                genreWeights[category] = (genreWeights[category] || 0) + plays;
             }
-        }
+            if (artist) artistWeights[artist] = (artistWeights[artist] || 0) + plays;
+        });
 
         const rng = seededRng(hashString(`foryou:${dayKey}:${username}`));
         let preferredGenres = extractUserPreferredGenres(row);
@@ -2545,14 +2735,16 @@ async function startServer() {
 
         const buildHistoryPlaylistPayload = (tracks: any[]) => {
             const topGenre = Object.entries(genreWeights).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+            const topArtist = Object.entries(artistWeights).sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+            const tasteLabel = [topArtist, topGenre].filter(Boolean).join(' و ');
             const coverTrack = tracks.find((t: any) => t.hasCover) || tracks[0];
             const coverMosaic = pickMosaic(tracks, 4);
             return {
                 id: `foryou:history:${dayKey}:${username}`,
                 kind: 'taste' as const,
                 name: 'پیشنهاد ویژه برای شما',
-                description: topGenre
-                    ? `بر اساس علاقه شما به ${topGenre} و مداحان مشابه.`
+                description: tasteLabel
+                    ? `بر اساس علاقه شما به ${tasteLabel}.`
                     : 'گلچین روزانه شخصی‌سازی شده بر اساس سابقه گوش دادن شما.',
                 coverPath: coverTrack?.hasCover ? coverTrack.path : null,
                 coverMosaic,
@@ -2575,6 +2767,12 @@ async function startServer() {
                 if (track.artist && artistWeights[track.artist]) {
                     score += artistWeights[track.artist] * 3;
                 }
+                if (
+                    track.category &&
+                    !(Array.isArray(track.genres) && track.genres.includes(track.category))
+                ) {
+                    score += (genreWeights[track.category] || 0) * 2;
+                }
                 if (score > 0) scored.push({ track, score });
             }
             scored.sort((a, b) => b.score - a.score);
@@ -2593,8 +2791,34 @@ async function startServer() {
 
         const historyCount = history.filter((e) => e?.songId).length;
 
-        // 1) Listening history → "Suggested for You" (original order from docs).
-        if (historyCount >= TASTE_MIN_HISTORY) {
+        const persistTaste = async () => {
+            const next = {
+                updatedAt: Date.now(),
+                historyCount,
+                genres: genreWeights,
+                artists: artistWeights,
+            };
+            const prev = row.tasteProfile as
+                | { historyCount?: number; genres?: Record<string, number>; artists?: Record<string, number> }
+                | null
+                | undefined;
+            const unchanged =
+                !!prev &&
+                prev.historyCount === historyCount &&
+                JSON.stringify(prev.genres || {}) === JSON.stringify(genreWeights) &&
+                JSON.stringify(prev.artists || {}) === JSON.stringify(artistWeights);
+            if (unchanged) return;
+            row.tasteProfile = next;
+            try {
+                await store.saveUserRow(row);
+            } catch (e) {
+                console.error('[ForYou] Failed to persist tasteProfile:', e);
+            }
+        };
+
+        // One listened track is enough. Newer plays weigh more than older ones.
+        if (historyCount >= 1) {
+            await persistTaste();
             const historyTracks = buildHistoryTracks();
             if (historyTracks.length > 0) {
                 return res.json({
@@ -2994,7 +3218,7 @@ async function startServer() {
         if (!requested) return res.status(400).json({ error: 'file parameter is required' });
 
         const normalized = resolveInsideStorage(storageDir, requested);
-        if (!normalized) {
+        if (!normalized || !isAllowedPublicFile(requested, normalized, ['audio'])) {
             return res.status(400).json({ error: 'Invalid file path' });
         }
         if (!fs.existsSync(normalized) || !fs.statSync(normalized).isFile()) {
@@ -4492,8 +4716,8 @@ async function startServer() {
             if (idx === -1) return res.status(404).json({ error: 'Playlist not found' });
             const pl = custom[idx] as CustomDailyPlaylistConfig;
             if (pl.coverPath) {
-                const full = path.join(storageDir, pl.coverPath);
-                if (fs.existsSync(full)) fs.unlinkSync(full);
+                const full = resolveInsideStorage(storageDir, pl.coverPath);
+                if (full && fs.existsSync(full)) fs.unlinkSync(full);
             }
             custom[idx] = { ...pl, coverPath: null };
             const nextBust = (Number(raw.cacheBustNonce) || 0) + 1;
@@ -5046,8 +5270,8 @@ async function startServer() {
             {
                 id: 'session_secure',
                 label: 'کوکی نشست فقط روی HTTPS',
-                ok: process.env.SESSION_COOKIE_SECURE === '1',
-                hint: 'برای HTTPS مقدار SESSION_COOKIE_SECURE=1 بگذارید',
+                ok: process.env.NODE_ENV === 'production' || process.env.SESSION_COOKIE_SECURE === '1',
+                hint: 'در production کوکی با HTTPS خودش Secure می‌شود',
             },
             {
                 id: 'session_secret',
@@ -5808,6 +6032,11 @@ async function startServer() {
         
         // Emit to all connected clients
         emitNotificationsSync();
+        void broadcastPushDing(store, {
+            id: newNotification.id,
+            title: newNotification.title,
+            message: newNotification.message,
+        }).catch((err) => console.error('[push] ding failed', err));
         
         void logActivity(req, 'Create Notification', { title });
         res.json({ success: true, notification: newNotification });
@@ -5851,6 +6080,11 @@ async function startServer() {
         
         // Emit to all connected clients again
         emitNotificationsSync();
+        void broadcastPushDing(store, {
+            id: String(notification.id || ''),
+            title: String(notification.title || 'خیمه'),
+            message: String(notification.message || ''),
+        }).catch((err) => console.error('[push] ding failed', err));
         res.json({ success: true });
     });
 
@@ -7444,14 +7678,6 @@ async function startServer() {
     });
 }
 
-// Hard-fail if SESSION_SECRET is the insecure default
-if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET === 'change-me-in-production' || process.env.SESSION_SECRET === 'montify-secret-key') {
-    if (process.env.NODE_ENV === 'production') {
-        console.error('CRITICAL: SESSION_SECRET is missing or is an insecure default. Set a strong secret in your .env file.');
-        process.exit(1);
-    } else {
-        console.warn('[security] SESSION_SECRET is not set or is default — set it before deploying to production');
-    }
-}
+assertProductionSessionSecret();
 
 startServer();

@@ -5,6 +5,7 @@ import multer from 'multer';
 import type { Express, Request, Response } from 'express';
 import { parseFile } from 'music-metadata';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { containInsideStorage } from '../utils/storagePath';
 import {
   applyOverrideToTrack,
   bumpCatalogVersion,
@@ -63,10 +64,8 @@ export type CatalogAdminRouteDeps = {
 };
 
 function safeStoragePath(storageDir: string, relativeDir: string): string | null {
-  const full = path.resolve(path.join(storageDir, relativeDir || ''));
-  const root = path.resolve(storageDir);
-  if (!full.startsWith(root)) return null;
-  return full;
+  if (!String(relativeDir || '').trim()) return path.resolve(storageDir);
+  return containInsideStorage(storageDir, relativeDir);
 }
 
 async function notifyCatalogUpdated(store: MontiboxDataStore) {
@@ -315,7 +314,8 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     const patch = req.body?.metadata as TrackMetadataOverride | undefined;
     if (!patch || typeof patch !== 'object') return res.status(400).json({ error: 'metadata_required' });
 
-    const fullPath = path.join(storageDir, rel);
+    const fullPath = safeStoragePath(storageDir, rel);
+    if (!fullPath) return res.status(400).json({ error: 'invalid_path' });
     if (!fs.existsSync(fullPath)) return res.status(404).json({ error: 'not_found' });
 
     const filePatch: EmbedTrackMetadataInput = {};
@@ -406,8 +406,8 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
 
       const tracksByPath = new Map<string, Record<string, unknown>>();
       for (const rel of relPaths) {
-        const fullPath = path.join(storageDir, rel);
-        if (!fs.existsSync(fullPath)) continue;
+        const fullPath = safeStoragePath(storageDir, rel);
+        if (!fullPath || !fs.existsSync(fullPath)) continue;
         const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
         const track = await indexSingleTrackFromFile(fullPath, rel);
         // Preserve createdDate across publish re-indexes

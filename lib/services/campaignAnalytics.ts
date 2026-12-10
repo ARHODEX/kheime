@@ -10,6 +10,7 @@ import { loadNamayehCatalog } from './namayehStore';
 import { getNamayehViewCounts, getNamayehSaveCounts } from './namayehEngagement';
 import { getNamayehLikeCounts } from './namayehLikes';
 import { loadArtistFollows } from './artistFollows';
+import { signupSourceLabel } from './otpUserRegistration';
 import {
   bumpDeviceCounter,
   emptyDeviceCounters,
@@ -639,6 +640,62 @@ export function parseRangeQuery(query: {
   }
   const span = dayKeysBetween(from, to).length || days;
   return { from, to, days: span, preset: preset || `${span}` };
+}
+
+export type RangeSignup = {
+  username: string;
+  displayName: string;
+  createdAt: number;
+  day: string;
+  role: string;
+  signupSource: string;
+  signupLabel: string;
+};
+
+/** Users whose account was created inside the Tehran-day range. Newest first. */
+export async function listSignupsInRange(
+  store: MontiboxDataStore,
+  from: string,
+  to: string,
+): Promise<{ total: number; truncated: boolean; byDay: Array<{ date: string; count: number }>; users: RangeSignup[] }> {
+  const fromTs = Date.parse(`${from}T00:00:00+03:30`);
+  const toTs = Date.parse(`${to}T23:59:59.999+03:30`);
+  const names = await store.listUsernames();
+  const users: RangeSignup[] = [];
+  for (const username of names) {
+    const row = await store.getUserRow(username).catch(() => null);
+    if (!row) continue;
+    const profile = (row.profile || {}) as Record<string, unknown>;
+    const createdAt = Number(profile.createdAt || 0);
+    if (!createdAt || createdAt < fromTs || createdAt > toTs) continue;
+    const rawSource = String(profile.signupSource || 'app');
+    const signupSource =
+      rawSource === 'pre-registration' && profile.hasCompletedAppLogin === true ? 'app' : rawSource;
+    const uname = String(profile.username || username);
+    users.push({
+      username: uname,
+      displayName: String(profile.displayName || uname),
+      createdAt,
+      day: tehranDayKey(new Date(createdAt)),
+      role: String(profile.role || 'user'),
+      signupSource,
+      signupLabel: signupSourceLabel(signupSource),
+    });
+  }
+  users.sort((a, b) => b.createdAt - a.createdAt || a.username.localeCompare(b.username));
+  const cap = 1000;
+  const shown = users.slice(0, cap);
+  const counts = new Map<string, number>();
+  for (const user of shown) counts.set(user.day, (counts.get(user.day) || 0) + 1);
+  const byDay = [...counts.entries()]
+    .sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0))
+    .map(([date, count]) => ({ date, count }));
+  return {
+    total: users.length,
+    truncated: users.length > cap,
+    byDay,
+    users: shown,
+  };
 }
 
 export function parseDeviceFilter(raw: unknown): ClientDevice | 'all' {

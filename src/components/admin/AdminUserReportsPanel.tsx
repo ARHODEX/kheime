@@ -119,7 +119,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
           <p className="text-center text-slate-500 py-14 text-sm">گزارشی ثبت نشده است.</p>
         ) : (
           <div className="overflow-x-auto max-h-[min(70vh,640px)] overflow-y-auto custom-scrollbar">
-            <table className="w-full text-sm">
+            <table className="admin-stack w-full text-sm">
               <thead className="sticky top-0 bg-[#1e293b] z-10">
                 <tr className="text-slate-400 text-xs border-b border-white/5">
                   <th className="text-right p-3 font-bold">نوع</th>

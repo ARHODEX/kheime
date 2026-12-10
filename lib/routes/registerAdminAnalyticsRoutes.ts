@@ -5,6 +5,7 @@ import {
   buildCampaignSeries,
   getActiveNow,
   getActivityUsers,
+  listSignupsInRange,
   parseActivityWindow,
   parseDeviceFilter,
   parseRangeQuery,
@@ -116,6 +117,18 @@ export function registerAdminAnalyticsRoutes(app: Express, deps: Deps) {
     } catch (e) {
       console.error('[admin/analytics/leaderboard]', e);
       res.status(500).json({ error: 'analytics_leaderboard_failed' });
+    }
+  });
+
+  app.get('/api/admin/analytics/signups', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const range = parseRangeQuery(req.query as Record<string, unknown>);
+      const data = await listSignupsInRange(store, range.from, range.to);
+      res.json({ range: { from: range.from, to: range.to, preset: range.preset }, ...data });
+    } catch (e) {
+      console.error('[admin/analytics/signups]', e);
+      res.status(500).json({ error: 'analytics_signups_failed' });
     }
   });
 

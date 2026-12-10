@@ -14,6 +14,7 @@ import {
   type ManagerProfile,
 } from '../utils/managerAuth';
 import { sendApiError } from '../utils/http';
+import { containInsideStorage } from '../utils/storagePath';
 import {
   loadNamayehCatalog,
   saveNamayehCatalog,
@@ -30,7 +31,7 @@ import { loadCatalogGenreRegistry, saveCatalogGenreRegistry } from '../services/
 import { upsertArtistIndexEntry } from '../services/artistIndex';
 import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
 import { meili, LYRICS_INDEX } from '../services/meiliClient';
-import { invalidateCatalogArtistsCache } from './musicRoutes';
+import { invalidateCatalogArtistsCache } from '../services/catalogArtistsCache';
 import { followerCountFromDoc, loadArtistFollows } from '../services/artistFollows';
 import { getNamayehViewCounts, getNamayehSaveCounts } from '../services/namayehEngagement';
 import { getNamayehLikeCounts } from '../services/namayehLikes';
@@ -56,9 +57,7 @@ const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.ogg', '.wav', '.flac', '.aac', '.w
 const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v']);
 
 function safePath(root: string, rel: string): string | null {
-  const full = path.resolve(path.join(root, rel));
-  const base = path.resolve(root);
-  return full.startsWith(base) ? full : null;
+  return containInsideStorage(root, rel);
 }
 
 function artistStorageDir(storageDir: string, artistUsername: string): string {
@@ -212,9 +211,15 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     });
   });
 
-  app.get('/api/manager/auth/me', (req, res) => {
+  app.get('/api/manager/auth/me', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (!req.session?.managerUsername) {
+      return res.json({ loggedIn: false });
+    }
+    const stillManager = await store.getUserRow(req.session.managerUsername).catch(() => null);
+    const profile = stillManager?.profile as Record<string, unknown> | undefined;
+    if (!profile?.managerProfile) {
+      req.session.destroy(() => undefined);
       return res.json({ loggedIn: false });
     }
     res.json({

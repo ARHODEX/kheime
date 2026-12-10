@@ -1567,7 +1567,7 @@ export default function AdminMusicCatalog() {
                 <p className="text-sm font-bold">نوحه‌ای یافت نشد</p>
               </div>
             ) : (
-              <table className="w-full text-sm">
+              <table className="admin-stack w-full text-sm">
                 <thead>
                   <tr className="border-b border-white/5 text-[11px] text-slate-500 font-bold">
                     <th className="px-4 py-2.5 text-right w-10"></th>

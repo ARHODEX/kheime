@@ -23,9 +23,6 @@ import {
   TrendingUp,
   BarChart2,
   Plus,
-  PlusSquare,
-  Code,
-  Copy,
   Bell,
   Info,
   AlertCircle,
@@ -172,6 +169,9 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
     Array<{ sid: string; username: string; role: string; current: boolean; lastSeenAt: number; expiresAt: number | null }>
   >([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [adminPasswordTarget, setAdminPasswordTarget] = useState<string | null>(null);
+  const [adminPasswordDraft, setAdminPasswordDraft] = useState('');
+  const [adminPasswordBusy, setAdminPasswordBusy] = useState(false);
 
   useEffect(() => {
     if (activeTab === 'admins') {
@@ -219,7 +219,7 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
   };
 
   const addAdmin = async () => {
-    if (!newAdmin.username || !newAdmin.password) return alert('فیلدها را پر کنید');
+    if (!newAdmin.username || !newAdmin.password) return toast.error('نام کاربری و رمز را وارد کنید');
     try {
       const res = await adminFetch('/api/admin/admins', {
         method: 'POST',
@@ -254,19 +254,29 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
     }
   };
 
-  const changeAdminPassword = async (username: string) => {
-    const password = prompt('رمز عبور جدید برای ' + username + ':');
-    if (!password) return;
+  const submitAdminPassword = async () => {
+    if (!adminPasswordTarget) return;
+    const password = adminPasswordDraft.trim();
+    if (!password) {
+      toast.error('رمز جدید را وارد کنید');
+      return;
+    }
+    setAdminPasswordBusy(true);
     try {
-      const res = await adminFetch(`/api/admin/admins/${username}/password`, {
+      const res = await adminFetch(`/api/admin/admins/${adminPasswordTarget}/password`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password })
       });
-      if (res.ok) toast.success('رمز عبور به‌روز شد');
-      else toast.error('ناموفق');
+      if (res.ok) {
+        toast.success('رمز عبور به‌روز شد');
+        setAdminPasswordTarget(null);
+        setAdminPasswordDraft('');
+      } else toast.error('تغییر رمز ناموفق بود');
     } catch {
       toast.error('خطای شبکه');
+    } finally {
+      setAdminPasswordBusy(false);
     }
   };
 
@@ -396,7 +406,7 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
                 </div>
                 {a.role !== 'owner' && (
                   <div className="flex gap-2">
-                    <button onClick={() => changeAdminPassword(a.username)} className="px-3 py-1.5 bg-blue-500/20 text-blue-400 rounded-lg text-sm hover:bg-blue-500/30">بازنشانی رمزعبور</button>
+                    <button type="button" onClick={() => { setAdminPasswordDraft(''); setAdminPasswordTarget(a.username); }} className="px-3 py-1.5 bg-blue-500/20 text-blue-400 rounded-lg text-sm hover:bg-blue-500/30">بازنشانی رمز عبور</button>
                     <button onClick={() => deleteAdmin(a.username)} className="px-3 py-1.5 bg-red-500/20 text-red-400 rounded-lg text-sm hover:bg-red-500/30">حذف</button>
                   </div>
                 )}
@@ -579,9 +589,60 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
           )}
         </div>
       </div>
+      {adminPasswordTarget ? (
+        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">
+          <form
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] p-5 space-y-4"
+            onSubmit={(e) => { e.preventDefault(); void submitAdminPassword(); }}
+          >
+            <h2 className="text-lg font-black text-white">رمز جدید مدیر</h2>
+            <p className="text-xs text-slate-400" dir="ltr">{adminPasswordTarget}</p>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={adminPasswordDraft}
+              onChange={(e) => setAdminPasswordDraft(e.target.value)}
+              placeholder="رمز جدید"
+              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setAdminPasswordTarget(null)} className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black">انصراف</button>
+              <button type="submit" disabled={adminPasswordBusy} className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-black disabled:opacity-50">{adminPasswordBusy ? 'در حال ذخیره…' : 'ذخیره رمز'}</button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </div>
   );
 }
+
+const ADMIN_TAB_TITLE: Record<string, string> = {
+  users: 'کاربران',
+  analytics: 'آنالیز',
+  artists: 'آرتیست‌ها',
+  namayeh: 'نمایه‌ها',
+  capacity: 'ظرفیت زنده',
+  'music-catalog': 'مدیریت نوحه و مناجات',
+  suggestions: 'پلی‌لیست‌ها',
+  'home-explore': 'کاوش · صفحهٔ اصلی',
+  'home-promo': 'اسلایدر پیشنهاد ویژه',
+  donate: 'لینک دونیت',
+  readiness: 'آمادگی راه‌اندازی',
+  requests: 'درخواست‌های API',
+  incidents: 'حوادث',
+  notifications: 'اعلان‌ها',
+  activity: 'گزارش فعالیت‌ها',
+  monitoring: 'نظارت',
+  backup: 'بکاپ دیتابیس',
+  uploads: 'بارگذاری‌های کاربر',
+  lyrics: 'مدیریت شعر',
+  'user-reports': 'گزارش‌های کاربران',
+  feedback: 'بازخوردها',
+  settings: 'تنظیمات',
+  admins: 'نقش‌های مدیر',
+  managers: 'مدیران برنامه',
+  referrals: 'کد معرفی',
+};
 
 export default function AdminPanel() {
   type AdminTab =
@@ -615,6 +676,14 @@ export default function AdminPanel() {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [addUserOpen, setAddUserOpen] = useState(false);
+  const [passwordTarget, setPasswordTarget] = useState<string | null>(null);
+  const [passwordDraft, setPasswordDraft] = useState('');
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [nameTarget, setNameTarget] = useState<{ username: string; name: string } | null>(null);
+  const [nameBusy, setNameBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [userStats, setUserStats] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<AdminTab>('users');
@@ -663,8 +732,6 @@ export default function AdminPanel() {
   const emptyAppVersion: AppVersionConfig = { minVersion: { android: '', ios: '' }, latestVersion: { android: '', ios: '' }, updateUrl: { android: '', ios: '' }, message: '' };
   const [appVersionConfig, setAppVersionConfig] = useState<AppVersionConfig>(emptyAppVersion);
   const [appVersionSaving, setAppVersionSaving] = useState(false);
-  const [referralCodes, setReferralCodes] = useState<string[]>([]);
-  const [expiredReferralCodes, setExpiredReferralCodes] = useState<string[]>([]);
   const [configLoading, setConfigLoading] = useState(false);
   const [musicReindexBusy, setMusicReindexBusy] = useState(false);
   const [stats, setStats] = useState({
@@ -892,10 +959,12 @@ export default function AdminPanel() {
       if (res.ok) {
         setNewNotif({ title: '', message: '', type: 'info' });
         loadاعلان‌ها();
-        alert('اعلان با موفقیت ارسال شد');
+        toast.success('اعلان فرستاده شد. گوشی کاربرانی که اجازه داده‌اند زنگ می‌خورد.');
+      } else {
+        toast.error('ارسال اعلان ناموفق بود');
       }
     } catch (err) {
-      alert('ارسال اعلان ناموفق بود');
+      toast.error('ارسال اعلان ناموفق بود');
     }
   };
 
@@ -937,10 +1006,12 @@ export default function AdminPanel() {
         method: 'POST'
       });
       if (res.ok) {
-        alert('اعلان با موفقیت دوباره ارسال شد');
+        toast.success('اعلان دوباره فرستاده شد و گوشی‌ها زنگ می‌خورند.');
+      } else {
+        toast.error('ارسال دوباره ناموفق بود');
       }
     } catch (err) {
-      alert('Failed to resend notification');
+      toast.error('ارسال دوباره ناموفق بود');
     }
   };
 
@@ -951,8 +1022,6 @@ export default function AdminPanel() {
       if (res.ok) {
         const data = await res.json();
         setFmPasswordConfigured(!!data.fmPasswordConfigured);
-        setReferralCodes(Array.isArray(data.referralCodes) ? data.referralCodes : []);
-        setExpiredReferralCodes(data.expiredReferralCodes || []);
       }
       
       const donateRes = await adminFetch('/api/admin/donate-link');
@@ -1391,47 +1460,6 @@ export default function AdminPanel() {
     }
   };
 
-  const handleAddReferralCode = () => {
-    const code = prompt('Enter new referral code:');
-    if (!code) return;
-    if (referralCodes.includes(code)) return alert('Code already exists');
-    const newCodes = [...referralCodes, code];
-    updateReferralCodes(newCodes);
-  };
-
-  const handleDeleteReferralCode = (code: string) => {
-    if (!confirm(`Are you sure you want to delete code ${code}?`)) return;
-    const newCodes = referralCodes.filter(c => c !== code);
-    updateReferralCodes(newCodes);
-  };
-
-  const handleExpireReferralCode = (code: string) => {
-    if (!confirm(`Are you sure you want to expire code ${code}? New users won't be able to use it.`)) return;
-    const newActive = referralCodes.filter(c => c !== code);
-    const newExpired = [...expiredReferralCodes, code];
-    updateReferralCodes(newActive, newExpired);
-  };
-
-  const updateReferralCodes = async (codes: string[], expired?: string[]) => {
-    try {
-      const res = await adminFetch('/api/admin/referral-codes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          referralCodes: codes,
-          expiredReferralCodes: expired || expiredReferralCodes
-        })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setReferralCodes(data.referralCodes);
-        setExpiredReferralCodes(data.expiredReferralCodes);
-      }
-    } catch (err) {
-      alert('Failed to update referral codes');
-    }
-  };
-
   const loadStorageInfo = async () => {
     try {
       const res = await adminFetch('/api/storage-info');
@@ -1678,48 +1706,6 @@ export default function AdminPanel() {
     void adminFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
   };
 
-  const handleCopyApiDocs = () => {
-    const docs = `// Khime Referral API Documentation
-
-// 1. Check Referral Code Validity
-// Use this to validate a code before registration
-GET /api/auth/check-referral?code=YOUR_CODE
-Response: 
-{ 
-  "valid": boolean, 
-  "expired": boolean, 
-  "message": string (optional error message) 
-}
-
-// 2. Register User with Referral
-// Include the referralCode in the registration payload
-POST /api/auth/register
-Body: 
-{ 
-  "username": "...", 
-  "password": "...", 
-  "referralCode": "..." 
-}
-Response: 
-{ 
-  "success": boolean, 
-  "user": { ... } 
-}`;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(docs);
-      alert('API Documentation copied to clipboard!');
-    } else {
-      alert('Clipboard not available. Please copy manually.');
-    }
-  };
-
-  const handleCopyCode = (code: string) => {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(code);
-      toast?.success('Copied to clipboard');
-    }
-  };
-
   const [usersPage, setUsersPage] = useState(1);
   const [usersHasMore, setUsersHasMore] = useState(false);
   const [usersTotal, setUsersTotal] = useState(0);
@@ -1765,18 +1751,32 @@ Response:
     }
   };
 
-  const handlePasswordReset = async (username: string) => {
-    const newPassword = prompt(`Enter new password for ${username}:`);
-    if (!newPassword) return;
+  const submitPasswordReset = async () => {
+    if (!passwordTarget) return;
+    const newPassword = passwordDraft.trim();
+    if (!newPassword) {
+      toast.error('رمز جدید را وارد کنید');
+      return;
+    }
+    setPasswordBusy(true);
     try {
-      const res = await adminFetch(`/api/admin/users/${username}/password`, {
+      const res = await adminFetch(`/api/admin/users/${passwordTarget}/password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ newPassword })
       });
-      if (res.ok) alert('Password updated successfully');
-    } catch (err) {
-      alert('Failed to update password');
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast.error(typeof data.error === 'string' ? data.error : 'تغییر رمز ناموفق بود');
+        return;
+      }
+      toast.success('رمز کاربر به‌روز شد');
+      setPasswordTarget(null);
+      setPasswordDraft('');
+    } catch {
+      toast.error('خطای شبکه هنگام تغییر رمز');
+    } finally {
+      setPasswordBusy(false);
     }
   };
 
@@ -1787,12 +1787,82 @@ Response:
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates)
       });
-      if (res.ok) {
-        loadUsers();
-        alert('User updated successfully');
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast.error(typeof data.error === 'string' ? data.error : 'به‌روزرسانی کاربر ناموفق بود');
+        return false;
       }
-    } catch (err) {
-      alert('Update failed');
+      void loadUsers();
+      toast.success('کاربر به‌روز شد');
+      return true;
+    } catch {
+      toast.error('خطای شبکه هنگام به‌روزرسانی کاربر');
+      return false;
+    }
+  };
+
+  const submitDisplayName = async () => {
+    if (!nameTarget) return;
+    const displayName = nameTarget.name.trim();
+    if (!displayName) {
+      toast.error('نام نمایشی را وارد کنید');
+      return;
+    }
+    setNameBusy(true);
+    const ok = await handleUserUpdate(nameTarget.username, { displayName });
+    setNameBusy(false);
+    if (ok) setNameTarget(null);
+  };
+
+  const confirmDeleteUser = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    try {
+      const res = await adminFetch(`/api/admin/users/${deleteTarget}`, { method: 'DELETE' });
+      if (!res.ok) {
+        toast.error('حذف کاربر ناموفق بود');
+        return;
+      }
+      toast.success('کاربر حذف شد');
+      setDeleteTarget(null);
+      void loadUsers();
+    } catch {
+      toast.error('خطای شبکه هنگام حذف کاربر');
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const submitPreRegister = async () => {
+    const mobile = preRegMobile.trim();
+    const displayName = preRegName.trim();
+    if (!mobile || !displayName) {
+      toast.error('شماره و نام را وارد کنید');
+      return;
+    }
+    setPreRegBusy(true);
+    try {
+      const res = await adminFetch('/api/admin/users/pre-register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          entries: [{ mobile, displayName }],
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.results?.[0]?.ok) {
+        toast.error(data.results?.[0]?.error || data.error || 'پیش‌ثبت‌نام ناموفق بود');
+        return;
+      }
+      setPreRegMobile('');
+      setPreRegName('');
+      setAddUserOpen(false);
+      toast.success('پیش‌ثبت‌نام انجام شد');
+      void loadUsers();
+    } catch {
+      toast.error('خطای شبکه هنگام پیش‌ثبت‌نام');
+    } finally {
+      setPreRegBusy(false);
     }
   };
 
@@ -1868,7 +1938,7 @@ Response:
   }
 
   return (
-    <div className="min-h-screen bg-[#0f172a] text-slate-200 font-sans lg:flex overflow-hidden relative" dir="rtl">
+    <div className="h-dvh max-h-dvh min-h-0 bg-[#0f172a] text-slate-200 font-sans flex flex-col lg:flex-row overflow-hidden relative" dir="rtl">
       <Toaster position="top-right" theme="dark" closeButton richColors />
       {mobileMenuOpen ? (
         <button
@@ -2075,9 +2145,9 @@ Response:
       </aside>
 
       {/* Main Content */}
-      <main className="min-w-0 flex-1 flex flex-col overflow-hidden">
+      <main className="min-w-0 min-h-0 flex-1 flex flex-col overflow-hidden">
         {/* Header */}
-        <header className="h-16 sm:h-20 bg-[#1e293b]/50 backdrop-blur-md border-b border-white/5 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-3">
+        <header className="h-16 sm:h-20 shrink-0 bg-[#1e293b]/50 backdrop-blur-md border-b border-white/5 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 lg:hidden">
             <button
               type="button"
@@ -2088,16 +2158,20 @@ Response:
               <GripVertical size={16} />
             </button>
           </div>
+          {activeTab === 'users' ? (
           <div className="relative w-full max-w-[14rem] sm:max-w-sm lg:w-96">
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500" size={18} />
             <input 
-              type="text"
+              type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="جستجوی کاربران بر اساس نام یا نام کاربری..."
               className="w-full bg-[#0f172a] border border-slate-700 rounded-xl py-2 pl-10 pr-3 sm:py-2.5 sm:pl-12 sm:pr-4 text-xs sm:text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             />
           </div>
+          ) : (
+            <h1 className="min-w-0 flex-1 text-sm sm:text-base font-black text-white truncate">{ADMIN_TAB_TITLE[activeTab] || 'پنل مدیریت'}</h1>
+          )}
           
           <div className="flex items-center gap-2 sm:gap-4">
             <div className="text-right hidden sm:block">
@@ -2111,7 +2185,7 @@ Response:
         {/* Dashboard Content */}
         <div
           ref={adminMainScrollRef}
-          className="flex-1 overflow-y-auto p-3 sm:p-5 lg:p-8 custom-scrollbar"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-3 sm:p-5 lg:p-8 custom-scrollbar"
         >
           {activeTab === 'users' ? (
             <>
@@ -2366,14 +2440,18 @@ Response:
                     >
                       <RefreshCw size={18} />
                     </button>
-                    <button className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed">
+                    <button
+                      type="button"
+                      onClick={() => setAddUserOpen(true)}
+                      className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
                       <UserPlus size={18} /> افزودن کاربر
                     </button>
                   </div>
                 </div>
                 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left">
+                  <table className="admin-stack w-full text-left">
                     <thead>
                       <tr className="text-slate-500 text-xs font-black uppercase tracking-widest bg-black/20">
                         <th className="py-4 px-6">پروفایل کاربر</th>
@@ -2387,9 +2465,9 @@ Response:
                         <tr>
                           <td colSpan={4} className="py-20 text-center text-slate-500 italic">در حال بارگذاری کاربران...</td>
                         </tr>
-                      ) : filteredUsers.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)).map(u => (
+                      ) : [...filteredUsers].sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)).map(u => (
                         <tr key={u.username} className="hover:bg-white/5 transition-colors group cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed" onClick={() => handleUserClick(u)}>
-                          <td className="py-4 px-6">
+                          <td className="py-4 px-6" data-label="پروفایل کاربر">
                             <div className="flex items-center gap-4">
                               <UserAvatar
                                 profilePic={u.profilePic}
@@ -2416,7 +2494,7 @@ Response:
                               </div>
                             </div>
                           </td>
-                          <td className="py-4 px-6">
+                          <td className="py-4 px-6" data-label="آمار">
                             <div className="flex items-center gap-4">
                               <div className="flex flex-col">
                                 <span className="text-white font-bold">{u.playlistsCount}</span>
@@ -2429,30 +2507,29 @@ Response:
                               </div>
                             </div>
                           </td>
-                          <td className="py-4 px-6">
+                          <td className="py-4 px-6" data-label="تاریخ عضویت">
                             <div className="flex items-center gap-2 text-slate-400 text-sm">
                               <Calendar size={14} />
                               {new Date(u.createdAt).toLocaleDateString()}
                             </div>
                           </td>
-                          <td className="py-4 px-6">
+                          <td className="py-4 px-6" data-label="عملیات" onClick={(e) => e.stopPropagation()}>
                             <div className="flex items-center justify-end gap-2">
                               {adminRole === 'owner' && (
                                 <>
                                   <button 
-                                    onClick={() => handlePasswordReset(u.username)}
+                                    type="button"
+                                    onClick={() => { setPasswordDraft(''); setPasswordTarget(u.username); }}
                                     className="p-2 hover:bg-blue-600/20 text-blue-400 rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                                    title="بازنشانی رمزعبورword"
+                                    title="بازنشانی رمز عبور"
                                   >
                                     <Key size={18} />
                                   </button>
                                   <button 
-                                    onClick={() => {
-                                      const newName = prompt('Enter new display name:', u.displayName);
-                                      if (newName) handleUserUpdate(u.username, { displayName: newName });
-                                    }}
+                                    type="button"
+                                    onClick={() => setNameTarget({ username: u.username, name: u.displayName || '' })}
                                     className="p-2 hover:bg-teal-600/20 text-teal-400 rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                                    title="ویرایش کاربر"
+                                    title="ویرایش نام"
                                   >
                                     <Edit3 size={18} />
                                   </button>
@@ -2470,18 +2547,10 @@ Response:
                                   </button>
                                   {u.username !== 'admin' && (
                                     <button 
-                                      onClick={async () => {
-                                        if (confirm(`Are you sure you want to delete user ${u.username}?`)) {
-                                          try {
-                                            const res = await adminFetch(`/api/admin/users/${u.username}`, { method: 'DELETE' });
-                                            if (res.ok) loadUsers();
-                                          } catch (err) {
-                                            alert('حذف failed');
-                                          }
-                                        }
-                                      }}
+                                      type="button"
+                                      onClick={() => setDeleteTarget(u.username)}
                                       className="p-2 hover:bg-red-600/20 text-red-400 rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                                      title="حذف User"
+                                      title="حذف کاربر"
                                     >
                                       <Trash2 size={18} />
                                     </button>
@@ -2558,7 +2627,7 @@ Response:
                   </div>
                 </div>
                 <div className="overflow-x-auto max-h-[360px] overflow-y-auto">
-                  <table className="w-full text-left">
+                  <table className="admin-stack w-full text-left">
                     <thead>
                       <tr className="text-slate-500 text-xs font-black uppercase tracking-widest bg-black/20 sticky top-0">
                         <th className="py-3 px-6">کاربر</th>
@@ -2604,7 +2673,7 @@ Response:
                   <Cpu size={18} className="text-sky-400" /> سلامت فرایند (هر ۳۰ ثانیه)
                 </h3>
                 <div className="overflow-x-auto max-h-56 overflow-y-auto text-[11px] font-mono">
-                  <table className="w-full text-left text-slate-300">
+                  <table className="admin-stack w-full text-left text-slate-300">
                     <thead>
                       <tr className="text-slate-500 uppercase text-[10px]">
                         <th className="py-2 pr-4">زمان</th>
@@ -2765,7 +2834,7 @@ Response:
                       <p className="text-slate-500 text-sm py-6 text-center">هنوز موردی ثبت نشده.</p>
                     ) : (
                       <div className="max-h-[28rem] overflow-y-auto overflow-x-auto rounded-lg border border-white/5">
-                        <table className="w-full text-left text-xs whitespace-nowrap">
+                        <table className="admin-stack w-full text-left text-xs whitespace-nowrap">
                           <thead className="text-[10px] uppercase text-slate-500 bg-black/30 sticky top-0">
                             <tr>
                               <th className="py-2 px-2">زمان (محلی)</th>
@@ -2848,7 +2917,7 @@ Response:
                       <h3 className="text-sm font-black text-white">پرتکرارترین مسیرها</h3>
                       <button type="button" onClick={() => void loadRequestMetrics()} className="text-xs text-teal-400 font-bold">به‌روزرسانی</button>
                     </div>
-                    <table className="w-full text-left text-sm">
+                    <table className="admin-stack w-full text-left text-sm">
                       <thead className="text-xs uppercase text-slate-500 bg-black/20"><tr><th className="py-3 px-4">مسیر</th><th className="py-3 px-4">دسته</th><th className="py-3 px-4">تعداد</th></tr></thead>
                       <tbody className="divide-y divide-white/5 text-slate-300">
                         {(requestMetrics.topPathsAll || []).slice(0, 30).map((row: any) => (
@@ -2859,7 +2928,7 @@ Response:
                   </div>
                   <div className="bg-[#1e293b] rounded-2xl border border-white/5 overflow-hidden">
                     <h3 className="text-sm font-black text-white px-4 py-3 border-b border-white/5">روزانه (UTC)</h3>
-                    <table className="w-full text-left text-sm">
+                    <table className="admin-stack w-full text-left text-sm">
                       <thead className="text-xs uppercase text-slate-500 bg-black/20"><tr><th className="py-3 px-4">روز</th><th className="py-3 px-4">کل</th><th className="py-3 px-4">موزیک</th><th className="py-3 px-4">کاور</th><th className="py-3 px-4">پلی‌لیست</th><th className="py-3 px-4">نمایه</th><th className="py-3 px-4">کاربر</th></tr></thead>
                       <tbody className="divide-y divide-white/5 text-slate-300">
                         {(requestMetrics.days || []).map((d: any) => (
@@ -2933,29 +3002,7 @@ Response:
                     <button
                       type="button"
                       disabled={preRegBusy}
-                      onClick={async () => {
-                        setPreRegBusy(true);
-                        try {
-                          const res = await adminFetch('/api/admin/users/pre-register', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                              entries: [{ mobile: preRegMobile.trim(), displayName: preRegName.trim() }],
-                            }),
-                          });
-                          const data = await res.json();
-                          if (!res.ok || !data.results?.[0]?.ok) {
-                            alert(data.results?.[0]?.error || 'ناموفق');
-                            return;
-                          }
-                          setPreRegMobile('');
-                          setPreRegName('');
-                          alert('پیش‌ثبت‌نام انجام شد');
-                          void loadUsers();
-                        } finally {
-                          setPreRegBusy(false);
-                        }
-                      }}
+                      onClick={() => void submitPreRegister()}
                       className="bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded-xl text-xs font-bold disabled:opacity-50"
                     >
                       ثبت پیش‌ثبت‌نام
@@ -2981,9 +3028,10 @@ Response:
           ) : activeTab === 'notifications' ? (
             <div className="khime-notification-ui space-y-8">
               <div className="bg-[#1e293b] p-8 rounded-2xl border border-white/5 shadow-lg">
-                <h3 className="text-lg font-black text-white uppercase tracking-widest mb-6 flex items-center gap-3">
+                <h3 className="text-lg font-black text-white uppercase tracking-widest mb-2 flex items-center gap-3">
                   <Send size={24} className="text-purple-500" /> {editingNotif ? 'ویرایش اعلان' : 'ارسال اعلان جدید'}
                 </h3>
+                <p className="text-xs text-slate-400 mb-6 leading-6">با ارسال، گوشی کاربرانی که اعلان را روشن کرده‌اند زنگ می‌خورد. داخل برنامه هم مثل قبل دیده می‌شود.</p>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
                   <div className="space-y-2">
                     <label className="text-xs font-black text-slate-500 uppercase tracking-widest">عنوان</label>
@@ -3155,7 +3203,7 @@ Response:
                 ) : null}
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left">
+                  <table className="admin-stack w-full text-left">
                     <thead>
                       <tr className="text-slate-500 text-xs font-black uppercase tracking-widest bg-black/20">
                         <th className="py-4 px-6">تاریخ بارگذاری</th>
@@ -3936,7 +3984,7 @@ Response:
                 </div>
                 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left">
+                  <table className="admin-stack w-full text-left">
                     <thead>
                       <tr className="text-slate-500 text-xs font-black uppercase tracking-widest bg-black/20">
                         <th className="py-4 px-6">زمان</th>
@@ -4002,166 +4050,6 @@ Response:
             <div className="p-8 text-center text-slate-400">
               <p className="text-lg font-black text-white mb-2">کد معرفی</p>
               <p className="text-sm">در نسخه فعلی خیمه غیرفعال است.</p>
-            </div>
-          ) : (false as boolean) && activeTab === ('referrals_legacy' as typeof activeTab) ? (
-            <div className="space-y-6 hidden">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-xl">
-                  <div className="flex items-center justify-between mb-6">
-                    <h2 className="text-xl font-black text-white">کدهای معرفی فعال</h2>
-                    <button 
-                      onClick={handleAddReferralCode}
-                      className="bg-blue-600 hover:bg-blue-500 text-white p-2 rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <Plus size={20} />
-                    </button>
-                  </div>
-                    <div className="space-y-3">
-                      {referralCodes.length === 0 ? (
-                        <p className="text-slate-500 text-sm italic py-4 text-center">کد معرفی فعالی نیست.</p>
-                      ) : referralCodes.map(code => (
-                        <div key={code} className={`p-4 rounded-xl border flex items-center justify-between group transition-all ${
-                          code === 'Monty' 
-                            ? 'bg-teal-500/10 border-teal-500/30' 
-                            : 'bg-black/20 border-white/5'
-                        }`}>
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <p className="text-lg font-black text-white font-mono tracking-wider">{code}</p>
-                              {code === 'Monty' && (
-                                <span className="bg-teal-500 text-black text-[8px] font-black px-1.5 py-0.5 rounded uppercase tracking-tighter">پیش‌فرض</span>
-                              )}
-                              <button 
-                                onClick={() => handleCopyCode(code)}
-                                className="p-1 hover:bg-white/10 text-slate-500 hover:text-white rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                                title="Copy Code"
-                              >
-                                <Copy size={12} />
-                              </button>
-                            </div>
-                            <p className="text-[10px] text-slate-500 uppercase font-black">
-                              {users.filter(u => u.referralCode === code).length} کاربر ثبت‌شده
-                            </p>
-                          </div>
-                          <div className="flex gap-2">
-                            <button 
-                              onClick={() => handleExpireReferralCode(code)}
-                              className="p-2 hover:bg-orange-500/20 text-orange-500 rounded-lg transition-all opacity-0 group-hover:opacity-100 disabled:opacity-50 disabled:cursor-not-allowed"
-                              title="Expire Code"
-                            >
-                              <Clock size={18} />
-                            </button>
-                            <button 
-                              onClick={() => handleDeleteReferralCode(code)}
-                              className="p-2 hover:bg-red-500/20 text-red-500 rounded-lg transition-all opacity-0 group-hover:opacity-100 disabled:opacity-50 disabled:cursor-not-allowed"
-                              title="حذف Code"
-                            >
-                              <Trash2 size={18} />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-  
-                  <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-xl">
-                    <h2 className="text-xl font-black text-white mb-6">کدهای معرفی منقضی</h2>
-                    <div className="space-y-3">
-                      {expiredReferralCodes.length === 0 ? (
-                        <p className="text-slate-500 text-sm italic py-4 text-center">کد معرفی منقضی‌ای نیست.</p>
-                      ) : expiredReferralCodes.map(code => (
-                        <div key={code} className="bg-black/10 p-4 rounded-xl border border-white/5 flex items-center justify-between group opacity-60">
-                          <div>
-                            <p className="text-lg font-black text-slate-400 font-mono tracking-wider line-through">{code}</p>
-                            <p className="text-[10px] text-slate-500 uppercase font-black">
-                              {users.filter(u => u.referralCode === code).length} کاربر ثبت‌شده
-                            </p>
-                          </div>
-                          <button 
-                            onClick={() => {
-                              const newExpired = expiredReferralCodes.filter(c => c !== code);
-                              updateReferralCodes(referralCodes, newExpired);
-                            }}
-                            className="p-2 hover:bg-red-500/20 text-red-500 rounded-lg transition-all opacity-0 group-hover:opacity-100 disabled:opacity-50 disabled:cursor-not-allowed"
-                            title="Permanently حذف"
-                          >
-                            <Trash2 size={18} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-  
-                <div className="bg-blue-500/10 border border-blue-500/20 p-6 rounded-2xl">
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-3">
-                      <Code className="text-blue-500" size={20} />
-                      <h3 className="font-bold text-white">مستندات API موبایل</h3>
-                    </div>
-                    <button 
-                      onClick={handleCopyApiDocs}
-                      className="text-xs font-black uppercase tracking-widest text-blue-500 hover:text-blue-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      Copy Docs
-                    </button>
-                  </div>
-                  <pre className="bg-black/40 p-4 rounded-lg text-[10px] font-mono text-blue-300 overflow-x-auto whitespace-pre-wrap">
-                    {`// Check Referral Code
-GET /api/auth/check-referral?code=YOUR_CODE
-Response: { valid: boolean, expired: boolean, message?: string }
-
-// Register with Referral
-POST /api/auth/register
-Body: { username, password, referralCode }`}
-                  </pre>
-                </div>
-  
-                <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden">
-                <div className="p-6 border-b border-white/5">
-                  <h2 className="text-xl font-black text-white">پیگیری کاربران معرفی‌شده</h2>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left">
-                    <thead>
-                      <tr className="text-slate-500 text-xs font-black uppercase tracking-widest bg-black/20">
-                        <th className="py-4 px-6">کاربر</th>
-                        <th className="py-4 px-6">کد معرفی</th>
-                        <th className="py-4 px-6">تاریخ عضویت At</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/5">
-                      {users.filter(u => u.referralCode).length === 0 ? (
-                        <tr>
-                          <td colSpan={3} className="py-10 text-center text-slate-500 italic">هنوز کاربری با کد معرفی ثبت‌نام نکرده.</td>
-                        </tr>
-                      ) : users.filter(u => u.referralCode).map(u => (
-                        <tr key={u.username} className="hover:bg-white/5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-                          <td className="py-4 px-6">
-                            <div className="flex items-center gap-3">
-                              <UserAvatar
-                                profilePic={u.profilePic}
-                                className="w-8 h-8 border border-white/5"
-                                roundedClassName="rounded-lg"
-                                iconClassName="w-[50%] h-[50%]"
-                              />
-                              <span className="font-bold text-white text-sm">{u.displayName}</span>
-                            </div>
-                          </td>
-                          <td className="py-4 px-6">
-                            <span className="bg-purple-500/10 text-purple-400 text-xs px-2 py-1 rounded border border-purple-500/20 font-mono">
-                              {u.referralCode}
-                            </span>
-                          </td>
-                          <td className="py-4 px-6 text-slate-400 text-xs">
-                            {new Date(u.createdAt).toLocaleString()}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
             </div>
           ) : null}
         </div>
@@ -4247,7 +4135,9 @@ Body: { username, password, referralCode }`}
                           <ResponsiveContainer width="100%" height="100%">
                             <PieChart>
                               <Pie
-                                data={selectedUser.listeningHistory?.sort((a: any, b: any) => b.playCount - a.playCount).slice(0, 5)}
+                                data={[...(selectedUser.listeningHistory || [])]
+                                  .sort((a: any, b: any) => Number(b.playCount) - Number(a.playCount))
+                                  .slice(0, 5)}
                                 dataKey="playCount"
                                 nameKey="songName"
                                 cx="50%"
@@ -4256,7 +4146,10 @@ Body: { username, password, referralCode }`}
                                 outerRadius={60}
                                 paddingAngle={5}
                               >
-                                {selectedUser.listeningHistory?.slice(0, 5).map((_: any, index: number) => (
+                                {[...(selectedUser.listeningHistory || [])]
+                                  .sort((a: any, b: any) => Number(b.playCount) - Number(a.playCount))
+                                  .slice(0, 5)
+                                  .map((_: any, index: number) => (
                                   <Cell key={`cell-${index}`} fill={['#14b8a6', '#509bf5', '#f573a0', '#b49bc8', '#f5a623'][index % 5]} />
                                 ))}
                               </Pie>
@@ -4274,7 +4167,7 @@ Body: { username, password, referralCode }`}
                       <div className="p-4 border-b border-white/5 bg-white/10">
                         <h4 className="text-sm font-black uppercase tracking-widest text-gray-400">تاریخچه کامل گوش دادن</h4>
                       </div>
-                      <table className="w-full text-left text-sm">
+                      <table className="admin-stack w-full text-left text-sm">
                         <thead>
                           <tr className="text-gray-500 text-[10px] uppercase font-black tracking-widest border-b border-white/5">
                             <th className="p-4">قطعه</th>
@@ -4398,6 +4291,97 @@ Body: { username, password, referralCode }`}
                 {editUploadSaving ? <RefreshCw size={14} className="animate-spin" /> : null}
                 ذخیره
               </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {addUserOpen ? (
+        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">
+          <form
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] p-5 space-y-4"
+            onSubmit={(e) => { e.preventDefault(); void submitPreRegister(); }}
+          >
+            <h2 className="text-lg font-black text-white">افزودن کاربر</h2>
+            <p className="text-xs text-slate-400 leading-6">شماره و نام را وارد کنید. کاربر بعداً با کد یک‌بارمصرف وارد می‌شود.</p>
+            <input
+              type="text"
+              value={preRegMobile}
+              onChange={(e) => setPreRegMobile(e.target.value)}
+              placeholder="09123456789"
+              dir="ltr"
+              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
+            />
+            <input
+              type="text"
+              value={preRegName}
+              onChange={(e) => setPreRegName(e.target.value)}
+              placeholder="نام و نام خانوادگی"
+              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setAddUserOpen(false)} className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black">انصراف</button>
+              <button type="submit" disabled={preRegBusy} className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-black disabled:opacity-50">{preRegBusy ? 'در حال ثبت…' : 'ثبت پیش‌ثبت‌نام'}</button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {passwordTarget ? (
+        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">
+          <form
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] p-5 space-y-4"
+            onSubmit={(e) => { e.preventDefault(); void submitPasswordReset(); }}
+          >
+            <h2 className="text-lg font-black text-white">رمز جدید</h2>
+            <p className="text-xs text-slate-400" dir="ltr">@{passwordTarget}</p>
+            <input
+              type="password"
+              autoComplete="new-password"
+              value={passwordDraft}
+              onChange={(e) => setPasswordDraft(e.target.value)}
+              placeholder="رمز جدید"
+              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setPasswordTarget(null)} className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black">انصراف</button>
+              <button type="submit" disabled={passwordBusy} className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-black disabled:opacity-50">{passwordBusy ? 'در حال ذخیره…' : 'ذخیره رمز'}</button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {nameTarget ? (
+        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">
+          <form
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] p-5 space-y-4"
+            onSubmit={(e) => { e.preventDefault(); void submitDisplayName(); }}
+          >
+            <h2 className="text-lg font-black text-white">نام نمایشی</h2>
+            <p className="text-xs text-slate-400" dir="ltr">@{nameTarget.username}</p>
+            <input
+              type="text"
+              value={nameTarget.name}
+              onChange={(e) => setNameTarget({ ...nameTarget, name: e.target.value })}
+              placeholder="نام نمایشی"
+              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setNameTarget(null)} className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black">انصراف</button>
+              <button type="submit" disabled={nameBusy} className="px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-black disabled:opacity-50">{nameBusy ? 'در حال ذخیره…' : 'ذخیره نام'}</button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {deleteTarget ? (
+        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">
+          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] p-5 space-y-4">
+            <h2 className="text-lg font-black text-white">حذف کاربر</h2>
+            <p className="text-sm text-slate-300 leading-7">کاربر <span dir="ltr" className="font-mono">@{deleteTarget}</span> حذف شود؟ این کار برگشت‌پذیر نیست.</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDeleteTarget(null)} className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black">انصراف</button>
+              <button type="button" disabled={deleteBusy} onClick={() => void confirmDeleteUser()} className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-black disabled:opacity-50">{deleteBusy ? 'در حال حذف…' : 'حذف'}</button>
             </div>
           </div>
         </div>

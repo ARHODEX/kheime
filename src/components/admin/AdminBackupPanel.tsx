@@ -232,7 +232,7 @@ export function AdminBackupPanel({ adminFetch, isOwner }: Props) {
         </div>
         {status?.backups.length ? (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <table className="admin-stack w-full text-sm">
               <thead>
                 <tr className="text-[10px] uppercase tracking-widest text-slate-500 border-b border-white/5">
                   <th className="text-right px-5 py-3 font-black">فایل</th>

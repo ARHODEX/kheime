@@ -265,7 +265,7 @@ export function AdminNamayehPanel({ adminFetch }: Props) {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="admin-stack w-full text-sm">
             <thead>
               <tr className="text-slate-400 text-xs border-b border-white/5">
                 <th className="text-right p-3 font-bold">عنوان</th>

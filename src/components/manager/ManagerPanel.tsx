@@ -149,19 +149,21 @@ export default function ManagerPanel() {
       <Toaster position="top-center" theme="dark" closeButton richColors />
 
       {/* Bottom nav (mobile) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-[#0d1310]/95 backdrop-blur border-t border-white/6 flex items-center justify-around px-2 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] z-40">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-[#0d1310]/95 backdrop-blur border-t border-white/6 z-40 overflow-x-auto">
+        <div className="flex items-stretch min-w-full px-1 py-1.5 pb-[calc(0.4rem+env(safe-area-inset-bottom))]">
         {visibleTabs.map((n) => (
           <button
             key={n.id}
             onClick={() => setTab(n.id)}
-            className={`flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl transition-colors ${
+            className={`flex flex-1 min-w-[3.4rem] flex-col items-center gap-0.5 px-1 py-1.5 rounded-xl transition-colors ${
               tab === n.id ? 'text-teal-400' : 'text-gray-600 hover:text-gray-400'
             }`}
           >
             {n.icon}
-            <span className="text-[10px] font-semibold">{n.label}</span>
+            <span className="text-[9px] font-semibold leading-none whitespace-nowrap">{n.label}</span>
           </button>
         ))}
+        </div>
       </nav>
     </div>
   );

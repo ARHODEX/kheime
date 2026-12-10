@@ -3,7 +3,7 @@ import path from 'path';
 import multer from 'multer';
 import sharp from 'sharp';
 import type { Express, Request, Response } from 'express';
-import { invalidateCatalogArtistsCache } from './musicRoutes';
+import { invalidateCatalogArtistsCache } from '../services/catalogArtistsCache';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { buildGenreRowsFromRegistry, loadCatalogGenreRegistry } from '../services/catalogGenreRegistry';
 import {
@@ -18,6 +18,7 @@ import {
 } from '../services/homeExploreCuration';
 import { loadArtistIndex, rebuildArtistIndex, resolveArtistUsername } from '../services/artistIndex';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
+import { containInsideStorage } from '../utils/storagePath';
 import { loadSuggestionsConfig } from '../services/suggestionsHelper';
 import { buildNewReleasesExplorePreview } from '../../src/shared/newReleasesPlaylist';
 import {
@@ -148,6 +149,7 @@ export async function buildFeaturedArtistsList(
       if (seen.has(`u:${username}`)) continue;
       seen.add(`u:${username}`);
       const profile = (row?.profile || {}) as Record<string, unknown>;
+      if (!isArtistUser(profile)) continue;
       const verified = isVerifiedArtist(profile, username);
       const stage = publicStageName(profile, username);
       const pic = String(profile.profilePic || '').trim();
@@ -177,6 +179,7 @@ export async function buildFeaturedArtistsList(
 
     // Try to find a verified user account for this catalog artist
     const { pic, username, verified } = await resolveProfilePic(catalogName);
+    if (!username) continue;
 
     out.push({
       name: catalogName,
@@ -191,7 +194,7 @@ export async function buildFeaturedArtistsList(
     });
   }
 
-  return out;
+  return out.filter((artist) => Boolean(artist.username));
 }
 
 /** Public payload for GET /api/browse/featured-artists (???????? ???? / ????????). */
@@ -289,7 +292,7 @@ export async function fetchCatalogArtistsBrowse(
       const row = await store.getUserRow(username);
       if (!row) continue;
       const profile = row.profile as Record<string, unknown>;
-      if (!isVerifiedArtist(profile, username)) continue;
+      if (!isArtistUser(profile)) continue;
       const displayName = publicStageName(profile, username);
       const image = String(profile.profilePic || '').trim() || null;
       const existing = byKey.get(`u:${username}`) || byKey.get(normalizeCatalogArtistKey(displayName));
@@ -303,6 +306,8 @@ export async function fetchCatalogArtistsBrowse(
       }
     }
   } catch { /* non-critical — fall back to catalog-derived list */ }
+
+  artists = artists.filter((a) => Boolean(a.username));
 
   if (opts?.verifiedOnly) {
     artists = artists.filter((a) => a.verified);
@@ -350,8 +355,8 @@ function resolveNewReleaseItem(
     const title = String(ref.title || folderName).trim() || folderName;
     let cover: string | null = null;
     try {
-      const full = path.join(storageDir, rel);
-      if (fs.existsSync(full)) {
+      const full = containInsideStorage(storageDir, rel);
+      if (full && fs.existsSync(full)) {
         const files = fs.readdirSync(full).filter((f) => /\.(mp3|flac|m4a|wav|ogg)$/i.test(f));
         if (files[0]) cover = `/api/cover?file=${encodeURIComponent(`${rel}/${files[0]}`)}`;
       }
@@ -373,8 +378,8 @@ function resolveNewReleaseItem(
     const title = String(ref.title || folderName).trim() || folderName;
     let cover: string | null = null;
     try {
-      const full = path.join(storageDir, rel);
-      if (fs.existsSync(full)) {
+      const full = containInsideStorage(storageDir, rel);
+      if (full && fs.existsSync(full)) {
         const files = fs.readdirSync(full).filter((f) => /\.(mp3|flac|m4a|wav|ogg)$/i.test(f));
         if (files[0]) cover = `/api/cover?file=${encodeURIComponent(`${rel}/${files[0]}`)}`;
       }

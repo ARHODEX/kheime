@@ -5,6 +5,7 @@ import MongoStore from 'connect-mongo';
 import { FileSessionStore } from '../persistence/fileSessionStore';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { sendApiError } from './http';
+import { sessionCookieOptions } from './sessionHardening';
 
 // Short-lived cache so we don't hit the DB on every manager request.
 // Key = managerUsername, value = { valid, ts }
@@ -54,18 +55,13 @@ export function createManagerSessionMiddleware(store: MontiboxDataStore): Reques
 
   return session({
     name: 'khime_manager_sid',
-    secret: process.env.MANAGER_SESSION_SECRET || process.env.SESSION_SECRET || 'manager-fallback-key',
+    secret: process.env.MANAGER_SESSION_SECRET || process.env.SESSION_SECRET || 'dev-only-session-secret',
     store: sessStore,
     resave: false,
     saveUninitialized: false,
     rolling: true,
     proxy: true,
-    cookie: {
-      secure: process.env.SESSION_COOKIE_SECURE === '1',
-      sameSite: 'strict',
-      httpOnly: true,
-      maxAge: 8 * 60 * 60 * 1000, // 8 hours
-    },
+    cookie: sessionCookieOptions(8 * 60 * 60 * 1000, 'strict'),
   }) as RequestHandler;
 }
 

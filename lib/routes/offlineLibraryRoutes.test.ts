@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import express from 'express';
 import type { RequestHandler } from 'express';
 import { registerOfflineLibraryRoutes, type OfflineLibraryStore } from './offlineLibraryRoutes.ts';
-import { resolveInsideStorage } from '../utils/storagePath.ts';
+import { sanitizeHighlightHtml } from '../../src/shared/highlightHtml.ts';
+import { isAllowedPublicFile } from '../utils/publicMedia.ts';
+import { safeEqualString } from '../utils/secretEqual.ts';
+import {
+  containInsideStorage,
+  resolveInsideStorage,
+  resolveStorageChild,
+  resolveStorageDirectory,
+} from '../utils/storagePath.ts';
 
 const requireUserSession: RequestHandler = (req, res, next) => {
   const user = (req as { authUser?: { username?: string } }).authUser;
@@ -146,5 +157,50 @@ test('storage paths cannot escape the storage root', () => {
   assert.equal(resolveInsideStorage(root, '../etc/passwd'), null);
   assert.equal(resolveInsideStorage(root, '/etc/passwd'), null);
   assert.equal(resolveInsideStorage(root, 'a/../../etc/passwd'), null);
+  assert.equal(containInsideStorage(root, '../khime-storage-evil/x'), null);
+  assert.equal(resolveStorageDirectory(root, ''), path.resolve(root));
+  assert.equal(resolveStorageDirectory(root, '../etc'), null);
+  assert.equal(resolveStorageChild(root, '../etc', 'passwd'), null);
+  assert.equal(resolveStorageChild(root, 'Playlists', '..'), null);
+  const child = resolveStorageChild(root, 'Playlists', '../secret');
+  assert.ok(child?.endsWith(`${path.sep}Playlists${path.sep}secret`));
   assert.ok(resolveInsideStorage(root, 'artist/album/song.mp3')?.endsWith('/artist/album/song.mp3'));
+});
+
+test('a symlink inside storage cannot expose files outside it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'khime-storage-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'khime-outside-'));
+  try {
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'nope');
+    fs.symlinkSync(outside, path.join(root, 'link'));
+    fs.mkdirSync(path.join(root, 'Playlists'));
+    fs.writeFileSync(path.join(root, 'Playlists', 'a.mp3'), 'audio');
+    assert.equal(containInsideStorage(root, 'link/secret.txt'), null);
+    assert.ok(containInsideStorage(root, 'Playlists/a.mp3')?.endsWith(`${path.sep}Playlists${path.sep}a.mp3`));
+    assert.equal(isAllowedPublicFile('notes.json', path.join(root, 'notes.json'), ['audio', 'image']), false);
+    assert.equal(isAllowedPublicFile('Playlists/a.mp3', path.join(root, 'Playlists', 'a.mp3'), ['audio']), true);
+    assert.equal(isAllowedPublicFile('.covers/a.webp', path.join(root, '.covers', 'a.webp'), ['image']), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('highlight html keeps mark and em only', () => {
+  const raw = 'سلام <mark onclick="alert(1)">نوا</mark> <script>bad()</script> &amp; <em>خوب</em>';
+  const safe = sanitizeHighlightHtml(raw);
+  assert.equal(safe.includes('<mark>'), true);
+  assert.equal(safe.includes('</mark>'), true);
+  assert.equal(safe.includes('<em>'), true);
+  assert.equal(safe.includes('onclick'), false);
+  assert.equal(safe.includes('<script>'), false);
+  assert.equal(safe.includes('&amp;'), true);
+  assert.equal(sanitizeHighlightHtml(safe), safe);
+});
+
+test('file manager password compare does not match empties or different lengths', () => {
+  assert.equal(safeEqualString('8888', '8888'), true);
+  assert.equal(safeEqualString('8888', '8889'), false);
+  assert.equal(safeEqualString('', '8888'), false);
+  assert.equal(safeEqualString('8888', ''), false);
 });

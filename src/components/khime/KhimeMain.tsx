@@ -97,6 +97,7 @@ import {
 } from '../../shared/playlistLibraryRefs';
 import { PlaylistCoverThumb } from './components/PlaylistCoverThumb';
 import { catalogPathFromLyricsClientInput } from '../../shared/lyricsPath';
+import { sanitizeHighlightHtml } from '../../shared/highlightHtml';
 import { fetchLyricsForPath, normalizeLyricsJson, lyricsDisplayText, type LyricsPayload } from '../../lib/lyricsApi';
 import { PlayerSeekBar } from './components/player/PlayerSeekBar';
 import { MiniPlayerProgress } from './components/player/MiniPlayerProgress';
@@ -199,7 +200,16 @@ import {
   saveRecentSearchQuery,
   type SearchPlayedTrack,
 } from '../../lib/searchHistory';
-import { checkTrackExists, purgeMissingTrack } from '../../lib/trackPurge';
+import { checkTrackPresence, purgeMissingTrack } from '../../lib/trackPurge';
+import { isBenignPlaybackError } from '../../lib/playbackErrors';
+import { preparePushAlerts } from '../../lib/pushAlerts';
+import {
+  cacheTrackAudio,
+  dropCachedTrack,
+  fetchOfflineTrackIds,
+  offlineObjectUrl,
+  syncOfflineChange,
+} from '../../lib/offlineLibraryClient';
 import { applyCoverImageFallback } from '../../lib/coverFallback';
 import { HomePageSkeleton } from '../ui/Skeleton';
 import { PwaInstallSheet } from '../ui/PwaInstallSheet';
@@ -293,6 +303,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   );
 
   const [user, setUser] = useState<User | null>(() => readCachedUser());
+  const [offlineSaved, setOfflineSaved] = useState<string[]>([]);
+  const [offlineBusyPath, setOfflineBusyPath] = useState<string | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
@@ -575,6 +587,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const preferredGenresRef = useRef<string[]>([]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const offlineFallbackRef = useRef('');
   const missingPurgeRef = useRef(new Set<string>());
   const playTrackRef = useRef<
     (track: Track, _newQueue?: Track[], opts?: { allowInNamayeh?: boolean }) => Promise<void> | void
@@ -634,9 +647,14 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const handleMissingTrack = useCallback(async (trackPath: string) => {
     const path = String(trackPath || '').trim();
     if (!path || missingPurgeRef.current.has(path)) return;
-    if (await checkTrackExists(path)) return;
+    const presence = await checkTrackPresence(path);
+    if (presence !== 'missing') return;
     missingPurgeRef.current.add(path);
-    await purgeMissingTrack(path);
+    const purged = await purgeMissingTrack(path);
+    if (!purged || purged.exists !== false) {
+      missingPurgeRef.current.delete(path);
+      return;
+    }
     setFavorites((prev) => prev.filter((t) => t.path !== path));
     setTracks((prev) => prev.filter((t) => t.path !== path));
     setQueue((prev) => prev.filter((t) => t.path !== path));
@@ -1256,14 +1274,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     void (async () => {
       try {
         const hit = await resolveArtistAccount(a);
-        if (hit?.username?.trim()) {
-          openArtistProfile(hit.username.trim());
-          return;
-        }
+        if (hit?.username?.trim()) openArtistProfile(hit.username.trim());
       } catch {
-        /* fall through */
+        /* no profile — catalog names are not artists */
       }
-      void browseArtist(a, { syncFromUrl: true });
     })();
   }, [openArtistProfile]);
 
@@ -1285,12 +1299,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           } catch { /* ignore */ }
           setIsPlayerExpanded(false);
           openArtistProfile(hit.username.trim());
-          return;
         }
       } catch {
-        /* fall through */
+        /* no profile */
       }
-      void browseArtist(a, { fromMobileExpanded: true });
     })();
   };
 
@@ -1609,7 +1621,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       if (g) browseGenre(g);
     } else if (path.startsWith('/artist/')) {
       const a = pathnameRouteParam(path, '/artist/');
-      if (isNavigableArtistName(a)) browseArtist(a, { syncFromUrl: true });
+      if (isNavigableArtistName(a)) {
+        void resolveArtistAccount(a).then((hit) => {
+          const u = hit?.username?.trim();
+          if (u) openArtistProfileRef.current(u);
+          else navigate('/', { replace: true });
+        });
+      }
     } else if (path.startsWith('/category/')) {
       const c = pathnameRouteParam(path, '/category/');
       if (c) browseCategory(c);
@@ -2256,6 +2274,27 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   }, [checkAuth]);
 
   useEffect(() => {
+    if (!user?.username) {
+      setOfflineSaved([]);
+      return;
+    }
+    let cancelled = false;
+    void fetchOfflineTrackIds()
+      .then((ids) => {
+        if (!cancelled) setOfflineSaved(ids);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.username]);
+
+  useEffect(() => {
+    if (!user?.username) return;
+    preparePushAlerts();
+  }, [user?.username]);
+
+  useEffect(() => {
     const refreshSession = () => {
       if (document.visibilityState !== 'visible') return;
       const now = Date.now();
@@ -2741,35 +2780,66 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   useEffect(() => {
     if (!currentTrack?.path || !audioRef.current) return;
-    const newSrc = trackStreamUrl(currentTrack.path);
     const audio = audioRef.current;
-    const fullSrc = typeof window !== 'undefined' ? window.location.origin + newSrc : newSrc;
-    if (audio.src === fullSrc) return;
+    const path = currentTrack.path;
+    offlineFallbackRef.current = '';
+    let cancelled = false;
+    let revoke: string | null = null;
+    let detach: (() => void) | undefined;
 
-    setIsBuffering(true);
-    const shouldPlay = isPlaying;
-    audio.src = newSrc;
-    audio.load();
-    if (!shouldPlay) return;
+    const startWithSrc = (newSrc: string) => {
+      if (cancelled) return;
+      const fullSrc = newSrc.startsWith('blob:')
+        ? newSrc
+        : (typeof window !== 'undefined' ? window.location.origin + newSrc : newSrc);
+      if (audio.src === fullSrc) return;
 
-    const onReady = () => {
-      audio.removeEventListener('canplay', onReady);
-      void audio.play().catch((e) => {
+      setIsBuffering(true);
+      const shouldPlay = isPlaying;
+      audio.src = newSrc;
+      audio.load();
+      if (!shouldPlay) return;
+
+      const onFail = (e: unknown) => {
+        if (isBenignPlaybackError(e)) {
+          setIsBuffering(false);
+          return;
+        }
         console.error('Playback failed:', e);
         setIsBuffering(false);
-        void handleMissingTrack(currentTrack.path);
-      });
+        void handleMissingTrack(path);
+      };
+      const onReady = () => {
+        audio.removeEventListener('canplay', onReady);
+        void audio.play().catch(onFail);
+      };
+      if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+        void audio.play().catch(onFail);
+      } else {
+        audio.addEventListener('canplay', onReady);
+      }
+      detach = () => audio.removeEventListener('canplay', onReady);
     };
-    if (audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
-      void audio.play().catch((e) => {
-        console.error('Playback failed:', e);
-        setIsBuffering(false);
-        void handleMissingTrack(currentTrack.path);
+
+    const onlineSrc = trackStreamUrl(path);
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      void offlineObjectUrl(path).then((blob) => {
+        if (cancelled) {
+          if (blob) URL.revokeObjectURL(blob);
+          return;
+        }
+        revoke = blob;
+        startWithSrc(blob || onlineSrc);
       });
     } else {
-      audio.addEventListener('canplay', onReady);
+      startWithSrc(onlineSrc);
     }
-    return () => audio.removeEventListener('canplay', onReady);
+
+    return () => {
+      cancelled = true;
+      detach?.();
+      if (revoke) URL.revokeObjectURL(revoke);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- path drives source swap
   }, [currentTrack?.path, handleMissingTrack]);
 
@@ -3940,7 +4010,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   };
 
   const handleAdminPasswordChange = async (username: string) => {
-    const newPassword = prompt(`Enter new password for ${username}:`);
+    const newPassword = window.prompt(`رمز جدید برای ${username}:`)?.trim();
     if (!newPassword) return;
     try {
       const res = await fetch(`/api/admin/users/${username}/password`, {
@@ -3950,9 +4020,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         cache: 'no-store',
         body: JSON.stringify({ newPassword })
       });
-      if (res.ok) alert('Password updated');
+      if (res.ok) toast.success('رمز کاربر به‌روز شد');
+      else toast.error('تغییر رمز ناموفق بود');
     } catch (err) {
       console.error('Admin password change failed:', err);
+      toast.error('خطای شبکه هنگام تغییر رمز');
     }
   };
 
@@ -4086,6 +4158,52 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     },
     [],
   );
+
+  const toggleOfflineSave = async (track: Track) => {
+    if (!user?.username) {
+      toast.message('برای ذخیره آفلاین وارد حساب شوید');
+      return;
+    }
+    const path = String(track.path || '').trim();
+    if (!path || offlineBusyPath) return;
+    const saved = offlineSaved.includes(path);
+    setOfflineBusyPath(path);
+    const now = Date.now();
+    const change = {
+      trackId: path,
+      title: track.title || track.name || '',
+      artist: track.artist || '',
+      album: track.album || '',
+      catalogSize: Number(track.size) || 0,
+      durationSeconds: Number(track.duration) || 0,
+      hasCover: Boolean(track.hasCover),
+      addedAt: now,
+      updatedAt: now,
+      removed: saved,
+    };
+    try {
+      if (!saved) {
+        const cached = await cacheTrackAudio(path);
+        if (!cached) {
+          toast.error('ذخیره فایل روی این دستگاه انجام نشد');
+          return;
+        }
+      }
+      const ok = await syncOfflineChange(change);
+      if (!ok) {
+        if (!saved) await dropCachedTrack(path);
+        toast.error('همگام‌سازی کتابخانه آفلاین ناموفق بود');
+        return;
+      }
+      if (saved) await dropCachedTrack(path);
+      setOfflineSaved((prev) => (saved ? prev.filter((id) => id !== path) : [...prev, path]));
+      toast.success(saved ? 'از کتابخانه آفلاین برداشته شد' : 'برای پخش بدون اینترنت ذخیره شد');
+    } catch {
+      toast.error('ذخیره آفلاین ناموفق بود');
+    } finally {
+      setOfflineBusyPath(null);
+    }
+  };
 
   const playTrack = async (track: Track, _newQueue?: Track[], opts?: { allowInNamayeh?: boolean }) => {
     if (view === 'namayeh' && !opts?.allowInNamayeh) return;
@@ -4448,7 +4566,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     const rest = choice.tracks.slice(1);
     setQueue(rest);
     playTrack(first, rest);
-    toast.message(`Continuing with ${choice.name || 'similar music'}`);
+    toast.message(choice.name ? `ادامه با ${choice.name}` : 'ادامه با موسیقی مشابه');
   };
 
   const nextTrack = () => {
@@ -4599,10 +4717,27 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         onError={(e) => {
           setIsBuffering(false);
           const target = e.target as HTMLAudioElement;
-          console.error("Audio playback error:", target.error?.message || "Unknown error", "Code:", target.error?.code);
+          const code = target.error?.code;
+          console.error("Audio playback error:", target.error?.message || "Unknown error", "Code:", code);
           console.error("Failed source:", target.src);
+          if (code === 1 || code == null) return;
           const path = trackingTrackRef.current?.path;
-          if (path) void handleMissingTrack(path);
+          if (!path) return;
+          if (code === 2 && offlineFallbackRef.current !== path) {
+            offlineFallbackRef.current = path;
+            void offlineObjectUrl(path).then((blob) => {
+              const audio = audioRef.current;
+              if (!blob || !audio) return;
+              audio.src = blob;
+              audio.load();
+              void audio.play().catch(() => {
+                URL.revokeObjectURL(blob);
+              });
+            });
+            return;
+          }
+          if (code === 2) return;
+          void handleMissingTrack(path);
         }}
         preload="auto"
       />
@@ -6092,15 +6227,16 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   {/* SECTION 1 — Exact title match */}
                   {(() => {
                     const q = searchQuery.trim().toLowerCase();
-                    const featured = tracks.find(
-                      (t) => (t.title || t.name || '').toLowerCase() === q,
+                    const resultTracks = searchResults.tracks;
+                    const featured = resultTracks.find(
+                      (t) => (t.title || t.name || '').trim().toLowerCase() === q,
                     );
                     if (!featured) return null;
                     return (
                       <button
                         type="button"
                         dir="rtl"
-                        onClick={() => playTrack(featured, tracks.filter((t) => t.path !== featured.path))}
+                        onClick={() => playTrack(featured, resultTracks.filter((t) => t.path !== featured.path))}
                         className="w-full flex items-center gap-4 p-4 rounded-2xl bg-gradient-to-l from-teal-900/30 to-white/[0.03] border border-teal-500/20 text-right active:scale-[0.99] transition-all"
                       >
                         <div className="w-16 h-16 rounded-2xl bg-[#282828] overflow-hidden shrink-0 shadow-lg">
@@ -6196,7 +6332,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                                   <p className="text-[11px] text-gray-400 truncate">{hit.artist}</p>
                                   <p
                                     className="text-[11px] text-gray-500 mt-0.5 line-clamp-2 leading-relaxed"
-                                    dangerouslySetInnerHTML={{ __html: hit.snippet }}
+                                    dangerouslySetInnerHTML={{ __html: sanitizeHighlightHtml(hit.snippet) }}
                                   />
                                 </div>
                               </button>
@@ -6691,11 +6827,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                               </React.Fragment>
                             ))
                           ) : (
-                            <span>Unknown Artist</span>
+                            <span>هنرمند نامشخص</span>
                           )}
                         </span>
                         <span className="md:hidden text-xs text-gray-400 truncate block w-full">
-                          {trackArtistsList(currentTrack).join(' · ') || 'Unknown Artist'}
+                          {trackArtistsList(currentTrack).join(' · ') || 'هنرمند نامشخص'}
                         </span>
                             </div>
                       <div className="eq-bars text-teal-400 inline-flex items-end gap-[2px] h-5" data-playing={isPlaying ? 'true' : 'false'}>
@@ -6767,7 +6903,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                             <div className="flex-1 min-w-0">
                               <p className="text-xs font-bold truncate">{track.title || track.name}</p>
                               <span className="md:hidden text-[10px] text-gray-400 truncate block w-full">
-                                {trackArtistsList(track).join(' · ') || 'Unknown Artist'}
+                                {trackArtistsList(track).join(' · ') || 'هنرمند نامشخص'}
                               </span>
                               <span className="hidden md:inline-block text-[10px] text-gray-400 truncate text-left max-w-full min-w-0">
                                 {trackArtistsList(track).length ? (
@@ -6786,7 +6922,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                                     </React.Fragment>
                                   ))
                                 ) : (
-                                  <span>Unknown Artist</span>
+                                  <span>هنرمند نامشخص</span>
                                 )}
                               </span>
                             </div>
@@ -6847,7 +6983,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                       </React.Fragment>
                     ))
                   ) : (
-                    <span>Unknown Artist</span>
+                    <span>هنرمند نامشخص</span>
                   )}
                 </span>
               </div>
@@ -6861,6 +6997,16 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   <Heart size={18} fill={favorites.some(f => f.path === currentTrack.path) ? 'currentColor' : 'none'} />
                 </button>
               )}
+              <button
+                type="button"
+                disabled={offlineBusyPath === currentTrack.path}
+                onClick={(e) => { e.stopPropagation(); e.preventDefault(); void toggleOfflineSave(currentTrack); }}
+                className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors hover:bg-white/5 disabled:opacity-50 ${offlineSaved.includes(currentTrack.path) ? 'text-teal-300' : 'text-gray-300 hover:text-white'}`}
+                aria-label={offlineSaved.includes(currentTrack.path) ? 'برداشتن از آفلاین' : 'ذخیره برای آفلاین'}
+                title={offlineSaved.includes(currentTrack.path) ? 'برداشتن از آفلاین' : 'ذخیره برای آفلاین'}
+              >
+                {offlineBusyPath === currentTrack.path ? <Loader2 size={16} className="animate-spin" /> : <CloudDownload size={18} />}
+              </button>
             </>
           ) : (
             <div className="flex items-center gap-4 opacity-50">
@@ -7196,6 +7342,17 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                         ) : <span>یک نوحه انتخاب کنید</span>}
                       </div>
                     </div>
+                    {currentTrack ? (
+                      <button
+                        type="button"
+                        disabled={offlineBusyPath === currentTrack.path}
+                        onClick={() => void toggleOfflineSave(currentTrack)}
+                        className="mt-3 mx-auto flex w-max items-center gap-1.5 text-xs font-bold text-teal-300 disabled:opacity-50"
+                      >
+                        {offlineBusyPath === currentTrack.path ? <Loader2 size={14} className="animate-spin" /> : <CloudDownload size={14} />}
+                        {offlineSaved.includes(currentTrack.path) ? 'ذخیره‌شده برای آفلاین' : 'ذخیره برای آفلاین'}
+                      </button>
+                    ) : null}
                   </div>
                   {currentTrack ? (
                     <button
@@ -7669,7 +7826,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                           <button type="button" className="hover:text-white hover:underline" onClick={() => { goToArtistIfKnown(a); setLyricsTarget(null); }}>{a}</button>
                           {i < arr.length - 1 && <span className="text-gray-600">·</span>}
                         </React.Fragment>
-                      )) : <span>Unknown Artist</span>}
+                      )) : <span>هنرمند نامشخص</span>}
                     </span>
                   </div>
                   <button onClick={() => !lyricsSaving && setLyricsTarget(null)} className="text-gray-400 hover:text-white p-1" aria-label="بستن">

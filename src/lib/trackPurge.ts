@@ -1,9 +1,12 @@
 import { authFetchInit } from './accessToken';
 import { removeSearchPlayedTrack } from './searchHistory';
 
+export type TrackPresence = 'present' | 'missing' | 'unknown';
+
 export type PurgeMissingTrackResult = {
   ok: boolean;
   path: string;
+  exists?: boolean;
   removed?: {
     favorites: number;
     playlists: number;
@@ -33,15 +36,15 @@ export async function purgeMissingTrack(path: string): Promise<PurgeMissingTrack
   }
 }
 
-export async function checkTrackExists(path: string): Promise<boolean> {
+export async function checkTrackPresence(path: string): Promise<TrackPresence> {
   const clean = String(path || '').trim();
-  if (!clean) return false;
+  if (!clean) return 'missing';
   try {
     const res = await fetch(`/api/tracks/exists?path=${encodeURIComponent(clean)}`, authFetchInit());
-    if (!res.ok) return false;
+    if (!res.ok) return 'unknown';
     const data = await res.json();
-    return Boolean((data as { exists?: boolean }).exists);
+    return (data as { exists?: boolean }).exists ? 'present' : 'missing';
   } catch {
-    return false;
+    return 'unknown';
   }
 }

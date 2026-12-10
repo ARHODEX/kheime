@@ -227,25 +227,10 @@ ${JSON.stringify(jsonLd, null, 2)}
   </main>
 
   <div class="cta-container">
-    <button type="button" class="cta-button" onclick="handlePlay()">
+    <a class="cta-button" href="/music/${encodeURIComponent(cleanSlug)}?autoplay=1&source=lyrics">
       ▶ پخش در خیمه
-    </button>
+    </a>
   </div>
-
-  <script>
-    function handlePlay() {
-      const slug = encodeURIComponent("${cleanSlug}");
-      const hasSession = document.cookie
-        .split(';')
-        .some(c => c.trim().startsWith('khime_session='));
-      
-      if (hasSession) {
-        window.location.href = '/music/' + slug + '?autoplay=1&source=lyrics';
-      } else {
-        window.location.href = '/login?redirect=' + encodeURIComponent('/music/' + slug + '?autoplay=1&source=lyrics');
-      }
-    }
-  </script>
 
 </body>
 </html>`;

@@ -15,7 +15,7 @@ import {
   type ArtistVerificationDoc,
 } from '../services/namayehStore';
 import { followerCountFromDoc, loadArtistFollows } from '../services/artistFollows';
-import { invalidateCatalogArtistsCache } from './musicRoutes';
+import { invalidateCatalogArtistsCache } from '../services/catalogArtistsCache';
 
 export type AdminArtistRouteDeps = {
   store: MontiboxDataStore;

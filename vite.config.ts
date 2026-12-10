@@ -21,6 +21,7 @@ export default defineConfig(({ mode }) => {
       VitePWA({
         registerType: 'autoUpdate',
         workbox: {
+          importScripts: ['/push-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/admin/],
@@ -58,6 +59,9 @@ export default defineConfig(({ mode }) => {
               },
             },
           ],
+        },
+        devOptions: {
+          enabled: true,
         },
         manifest: {
           name: 'خیمه',

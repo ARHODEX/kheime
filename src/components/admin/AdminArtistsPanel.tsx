@@ -3,7 +3,6 @@ import { BadgeCheck, Edit3, ImagePlus, Loader2, Phone, Save, Search, UserMinus, 
 import { toast } from 'sonner';
 import { normalizePhone } from '../../shared/phoneNormalize';
 import { UserAvatar } from '../../features/khime/components/UserAvatar';
-import { AdminCatalogArtistAliases } from './AdminCatalogArtistAliases';
 
 type ArtistRow = {
   accountId: string;
@@ -482,8 +481,6 @@ export function AdminArtistsPanel({ adminFetch }: Props) {
           ) : null}
         </div>
       )}
-
-      <AdminCatalogArtistAliases adminFetch={adminFetch} />
 
       {editingArtist ? (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-4" dir="rtl">

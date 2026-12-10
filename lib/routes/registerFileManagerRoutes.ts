@@ -7,7 +7,14 @@ import pdfThumbnail from 'pdf-thumbnail';
 import ffmpeg from 'fluent-ffmpeg';
 import { parseFile } from 'music-metadata';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
-import { resolveInsideStorage } from '../utils/storagePath';
+import {
+    containInsideStorage,
+    resolveStorageChild,
+    resolveStorageDirectory,
+    safeEntryName,
+} from '../utils/storagePath';
+import { hasHiddenStorageSegment, isAllowedPublicFile, type MediaKind } from '../utils/publicMedia';
+import { safeEqualString } from '../utils/secretEqual';
 import { collectAudioPathsUnder } from '../services/trackReferences';
 import { purgeDeletedTracksFromSystem } from '../services/trackCatalogCleanup';
 import { UPLOADED_MUSICS_PLAYLIST_ID, isUploadedMusicsPlaylist } from '../../src/shared/uploadedPlaylist';
@@ -68,7 +75,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
     app.post('/api/file-manager/unlock', express.json(), (req, res) => {
         const pwd = String((req.body as { password?: string })?.password || '').trim();
-        if (!pwd || pwd !== store.appConfig.fmPassword) {
+        if (!pwd || !safeEqualString(pwd, store.appConfig.fmPassword)) {
             return res.status(401).json({ ok: false, error: 'invalid_password' });
         }
         req.session.fileManagerUnlockedAt = Date.now();
@@ -92,11 +99,8 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         }
         void reloadMusicIndexFromCacheIfStale();
         const dir = (req.query.dir as string) || '';
-        const fullPath = path.join(storageDir, dir);
-        const resolvedPath = path.resolve(fullPath);
-        const resolvedStorage = path.resolve(storageDir);
-
-        if (!resolvedPath.startsWith(resolvedStorage)) {
+        const fullPath = resolveStorageDirectory(storageDir, dir);
+        if (!fullPath) {
             return res.status(403).json({ error: 'Access denied', items: [] });
         }
 
@@ -172,7 +176,11 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
             return res.status(401).json({ success: false, message: 'File manager is locked' });
         }
         const dir = (req.query.dir as string) || '';
-        const targetDir = path.join(storageDir, dir);
+        const targetDir = resolveStorageDirectory(storageDir, dir);
+        if (!targetDir) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+            return res.status(400).json({ success: false, message: 'Invalid directory' });
+        }
 
         if (!fs.existsSync(targetDir)) {
             fs.mkdirSync(targetDir, { recursive: true });
@@ -182,9 +190,14 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         if (!file) {
             return res.status(400).json({ success: false, message: 'No file uploaded' });
         }
+        const safeName = safeEntryName(file.originalname);
+        if (!safeName) {
+            if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+            return res.status(400).json({ success: false, message: 'Invalid file name' });
+        }
 
         try {
-            const destPath = path.join(targetDir, file.originalname);
+            const destPath = path.join(targetDir, safeName);
             safeRenameSync(file.path, destPath);
             void logActivity(req, 'upload', { dir, fileName: file.originalname });
             scheduleMusicIndexSoon();
@@ -199,7 +212,10 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
             return res.status(401).json({ success: false, message: 'File manager is locked' });
         }
         const { dir, name } = req.body;
-        const fullPath = path.join(storageDir, dir || '', path.basename(name));
+        const fullPath = resolveStorageChild(storageDir, dir, name);
+        if (!fullPath) {
+            return res.status(400).json({ success: false, message: 'Invalid path' });
+        }
         if (fs.existsSync(fullPath)) {
             return res.json({ success: false, message: 'Already exists' });
         }
@@ -212,10 +228,13 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         const { dir, name, password } = req.body;
         const isAdmin = req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole);
 
-        if (!isAdmin && !isFileManagerUnlocked(req) && password !== store.appConfig.fmPassword) {
+        if (!isAdmin && !isFileManagerUnlocked(req) && !safeEqualString(password, store.appConfig.fmPassword)) {
             return res.status(403).json({ success: false, message: 'Invalid password' });
         }
-        const fullPath = path.join(storageDir, dir || '', path.basename(name));
+        const fullPath = resolveStorageChild(storageDir, dir, name);
+        if (!fullPath) {
+            return res.status(400).json({ success: false, message: 'Invalid path' });
+        }
         if (!fs.existsSync(fullPath)) {
             return res.json({ success: false, message: 'Not found' });
         }
@@ -250,8 +269,11 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
             return res.status(401).json({ success: false, message: 'File manager is locked' });
         }
         const { dir, oldName, newName } = req.body;
-        const oldPath = path.join(storageDir, dir || '', path.basename(oldName));
-        const newPath = path.join(storageDir, dir || '', path.basename(newName));
+        const oldPath = resolveStorageChild(storageDir, dir, oldName);
+        const newPath = resolveStorageChild(storageDir, dir, newName);
+        if (!oldPath || !newPath) {
+            return res.status(400).json({ success: false, message: 'Invalid path' });
+        }
 
         if (!fs.existsSync(oldPath)) {
             return res.json({ success: false, message: 'Not found' });
@@ -269,12 +291,15 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         const { dir, names, target, password } = req.body;
         const isAdmin = req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole);
 
-        if (!isAdmin && !isFileManagerUnlocked(req) && password !== store.appConfig.fmPassword) {
+        if (!isAdmin && !isFileManagerUnlocked(req) && !safeEqualString(password, store.appConfig.fmPassword)) {
             return res.status(403).json({ success: false, message: 'Invalid password' });
         }
 
-        const destDirPath = path.join(storageDir, target || '');
-        if (!fs.existsSync(destDirPath)) {
+        if (!Array.isArray(names)) {
+            return res.status(400).json({ success: false, message: 'Invalid names' });
+        }
+        const destDirPath = resolveStorageDirectory(storageDir, target || '');
+        if (!destDirPath || !fs.existsSync(destDirPath)) {
             return res.status(400).json({ success: false, message: 'Destination not found' });
         }
 
@@ -291,8 +316,10 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         };
 
         const results = names.map((name: string) => {
-            const srcPath = path.join(storageDir, dir || '', path.basename(name));
-            const destPath = path.join(destDirPath, path.basename(name));
+            const srcPath = resolveStorageChild(storageDir, dir, name);
+            const destName = safeEntryName(name);
+            if (!srcPath || !destName) return { name, success: false, message: 'Invalid path' };
+            const destPath = path.join(destDirPath, destName);
             try {
                 copyRecursive(srcPath, destPath);
                 void logActivity(req, 'copy', { from: dir, to: target, name });
@@ -309,18 +336,23 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         const { dir, names, target, password } = req.body;
         const isAdmin = req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole);
 
-        if (!isAdmin && !isFileManagerUnlocked(req) && password !== store.appConfig.fmPassword) {
+        if (!isAdmin && !isFileManagerUnlocked(req) && !safeEqualString(password, store.appConfig.fmPassword)) {
             return res.status(403).json({ success: false, message: 'Invalid password' });
         }
 
-        const destDirPath = path.join(storageDir, target || '');
-        if (!fs.existsSync(destDirPath)) {
+        if (!Array.isArray(names)) {
+            return res.status(400).json({ success: false, message: 'Invalid names' });
+        }
+        const destDirPath = resolveStorageDirectory(storageDir, target || '');
+        if (!destDirPath || !fs.existsSync(destDirPath)) {
             return res.status(400).json({ success: false, message: 'Destination not found' });
         }
 
         const results = names.map((name: string) => {
-            const srcPath = path.join(storageDir, dir || '', path.basename(name));
-            const destPath = path.join(destDirPath, path.basename(name));
+            const srcPath = resolveStorageChild(storageDir, dir, name);
+            const destName = safeEntryName(name);
+            if (!srcPath || !destName) return { name, success: false, message: 'Invalid path' };
+            const destPath = path.join(destDirPath, destName);
             try {
                 fs.renameSync(srcPath, destPath);
                 void logActivity(req, 'move', { from: dir, to: target, name });
@@ -334,9 +366,14 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
     });
 
     app.get('/api/download', (req, res) => {
-        const file = req.query.file as string;
-        const fullPath = path.join(storageDir, file);
-        if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+        if (!isFileManagerUnlocked(req)) {
+            return res.status(401).send('File manager is locked');
+        }
+        if (hasHiddenStorageSegment(req.query.file)) {
+            return res.status(404).send('File not found');
+        }
+        const fullPath = containInsideStorage(storageDir, req.query.file);
+        if (!fullPath || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
             return res.status(404).send('File not found');
         }
         res.download(fullPath);
@@ -407,9 +444,15 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
     };
 
     app.get('/api/stream', (req, res) => {
-        const fullPath = resolveInsideStorage(storageDir, req.query.file);
+        const fullPath = containInsideStorage(storageDir, req.query.file);
         if (!fullPath) {
             return res.status(400).send('Invalid file path');
+        }
+        const allowed: MediaKind[] = isFileManagerUnlocked(req)
+            ? ['audio', 'image', 'video', 'pdf']
+            : ['audio', 'image', 'video'];
+        if (!isAllowedPublicFile(req.query.file, fullPath, allowed)) {
+            return res.status(404).send('File not found');
         }
         if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
             return res.status(404).send('File not found');
@@ -421,8 +464,8 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         const file = req.query.file as string;
         if (!file) return res.status(400).send('Missing file');
 
-        const fullPath = path.join(storageDir, file);
-        if (!fs.existsSync(fullPath)) {
+        const fullPath = containInsideStorage(storageDir, file);
+        if (!fullPath || !isAllowedPublicFile(file, fullPath, ['image', 'audio']) || !fs.existsSync(fullPath)) {
             // A missing cover is normal — the client has image onError fallbacks. Do NOT
             // log: these fire many times per page (every artist without a banner/thumb),
             // and the flood of synchronous stderr writes can stall the event loop and
@@ -495,8 +538,8 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
             const pl = cfg.customDailyPlaylists.find((c: any) => c.id === curatorId);
             if (!pl) return res.status(404).send('Not found');
             if (pl.coverPath) {
-                const coverFull = path.join(storageDir, pl.coverPath);
-                if (fs.existsSync(coverFull)) {
+                const coverFull = containInsideStorage(storageDir, pl.coverPath);
+                if (coverFull && fs.existsSync(coverFull)) {
                     return res.redirect(302, `/api/cover?file=${encodeURIComponent(String(pl.coverPath))}`);
                 }
             }
@@ -579,7 +622,8 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
             // Generate 4-grid cover
             const buffers = await Promise.all(tracks.slice(0, 4).map(async (t: any) => {
-                const trackPath = path.join(storageDir, t.path);
+                const trackPath = containInsideStorage(storageDir, t.path);
+                if (!trackPath) return null;
                 try {
                     const metadata = await parseFile(trackPath);
                     const picture = metadata.common.picture?.[0];
@@ -650,8 +694,10 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
     app.get('/api/thumbnail', async (req, res) => {
         const file = req.query.file as string;
-        const fullPath = path.join(storageDir, file);
-        if (!fs.existsSync(fullPath)) return res.status(404).send();
+        const fullPath = containInsideStorage(storageDir, file);
+        if (!fullPath || !isAllowedPublicFile(file, fullPath, ['image', 'audio', 'video', 'pdf']) || !fs.existsSync(fullPath)) {
+            return res.status(404).send();
+        }
 
         const ext = path.extname(file).toLowerCase();
         const isImage = ['.jpg', '.jpeg', '.png', '.gif', '.webp'].includes(ext);

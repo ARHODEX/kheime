@@ -23,6 +23,7 @@ export default function MusicTab() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [showUploadModal, setShowUploadModal] = useState(false);
@@ -44,12 +45,17 @@ export default function MusicTab() {
 
   const load = async (p = page) => {
     setLoading(true);
+    setLoadError('');
     try {
       const data = await managerApi.getMusic(p, 20);
       setTracks(data.tracks);
       setTotal(data.total);
       setTotalPages(data.totalPages);
       setPage(data.page);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'بارگذاری نواها ناموفق بود';
+      setLoadError(message);
+      toast.error(message);
     } finally { setLoading(false); }
   };
 
@@ -66,12 +72,16 @@ export default function MusicTab() {
   // Live-ish sync: re-fetch when the operator returns to this tab/window, so
   // track/album changes made on the admin side (shared catalog) show up here.
   useEffect(() => {
-    const onFocus = () => { void load(page); loadAlbums(); loadGenres(); };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onFocus);
+    const refresh = () => { void load(page); loadAlbums(); loadGenres(); };
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      refresh();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onFocus);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [page]);
 
@@ -198,6 +208,11 @@ export default function MusicTab() {
 
       {loading ? (
         <div className="text-center text-gray-400 py-12 text-sm">در حال بارگذاری...</div>
+      ) : loadError && tracks.length === 0 ? (
+        <div className="text-center py-10 space-y-3">
+          <p className="text-sm text-red-300">{loadError}</p>
+          <button type="button" onClick={() => void load(page)} className="text-xs font-bold text-teal-300 underline">تلاش دوباره</button>
+        </div>
       ) : tracks.length === 0 ? (
         <div className="text-center text-gray-500 py-10 text-sm">هنوز نوایی در فهرست یافت نشد.</div>
       ) : (

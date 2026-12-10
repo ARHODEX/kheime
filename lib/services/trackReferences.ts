@@ -3,6 +3,7 @@ import path from 'path';
 import type { MontiboxDataStore, UserRow } from '../persistence/montiboxDataStore';
 import type { UserPlaybackSession } from './userPlaybackSession';
 import { removeTrackFromUploadedPlaylist } from '../../src/shared/uploadedPlaylist';
+import { containInsideStorage, resolveStorageChild } from '../utils/storagePath';
 
 const AUDIO_EXTS = new Set(['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.wma', '.opus']);
 
@@ -42,9 +43,8 @@ export function isAudioFileName(name: string): boolean {
 export function trackFileExists(storageDir: string, trackPath: string): boolean {
   const rel = normalizeTrackPath(trackPath);
   if (!rel) return false;
-  const root = path.normalize(storageDir);
-  const full = path.normalize(path.join(root, rel));
-  if (!full.startsWith(root)) return false;
+  const full = containInsideStorage(storageDir, rel);
+  if (!full) return false;
   try {
     return fs.existsSync(full) && fs.statSync(full).isFile();
   } catch {
@@ -260,7 +260,8 @@ export function collectAudioPathsUnder(
   relDir: string,
   name: string,
 ): string[] {
-  const full = path.join(storageDir, relDir || '', path.basename(name));
+  const full = resolveStorageChild(storageDir, relDir, name);
+  if (!full) return [];
   const out: string[] = [];
   const root = path.normalize(storageDir);
 

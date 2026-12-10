@@ -1,5 +1,18 @@
 import type { Express } from 'express';
 import { meili, LYRICS_INDEX, ARTISTS_INDEX } from '../services/meiliClient';
+import { sanitizeHighlightHtml } from '../../src/shared/highlightHtml';
+
+function sanitizeSearchHit(hit: unknown): unknown {
+  if (!hit || typeof hit !== 'object') return hit;
+  const row = hit as Record<string, unknown>;
+  const formatted = row._formatted;
+  if (!formatted || typeof formatted !== 'object') return hit;
+  const next: Record<string, unknown> = { ...(formatted as Record<string, unknown>) };
+  for (const key of ['lyrics', 'title', 'artist']) {
+    if (typeof next[key] === 'string') next[key] = sanitizeHighlightHtml(next[key]);
+  }
+  return { ...row, _formatted: next };
+}
 
 const searchCache = new Map<string, { data: unknown; ts: number }>();
 const SEARCH_TTL = 30_000;
@@ -52,7 +65,7 @@ export function registerUnifiedMeiliSearchRoutes(app: Express) {
       ]);
 
       const result = {
-        tracks: trackResults.hits,
+        tracks: (trackResults.hits || []).map(sanitizeSearchHit),
         artists: artistResults.hits,
         total: (trackResults as { estimatedTotalHits?: number }).estimatedTotalHits ?? 0,
         query: q,
@@ -88,7 +101,11 @@ export function registerUnifiedMeiliSearchRoutes(app: Express) {
         attributesToCrop: ['lyrics'],
         cropLength: 30,
       });
-      const result = { hits: results.hits, total: results.estimatedTotalHits ?? 0, query: q };
+      const result = {
+        hits: (results.hits || []).map(sanitizeSearchHit),
+        total: results.estimatedTotalHits ?? 0,
+        query: q,
+      };
       setCached(cacheKey, result);
       res.json(result);
     } catch (err) {

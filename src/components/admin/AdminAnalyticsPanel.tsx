@@ -178,6 +178,22 @@ type Overview = {
   };
 };
 
+type SignupList = {
+  range: { from: string; to: string; preset?: string };
+  total: number;
+  truncated: boolean;
+  byDay: Array<{ date: string; count: number }>;
+  users: Array<{
+    username: string;
+    displayName: string;
+    createdAt: number;
+    day: string;
+    role: string;
+    signupSource: string;
+    signupLabel: string;
+  }>;
+};
+
 const PRESETS = [
   { id: 'today', label: 'امروز' },
   { id: '7', label: '۷ روز' },
@@ -450,6 +466,9 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [lbScope, setLbScope] = useState<'lifetime' | 'range'>('lifetime');
+  const [signups, setSignups] = useState<SignupList | null>(null);
+  const [signupsError, setSignupsError] = useState('');
+  const [signupDay, setSignupDay] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -473,11 +492,35 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
     }
   }, [adminFetch, preset, device, windowId, useCustom, customFrom, customTo]);
 
+  const loadSignups = useCallback(async () => {
+    setSignupsError('');
+    try {
+      const params = new URLSearchParams();
+      if (useCustom && customFrom && customTo) {
+        params.set('from', customFrom);
+        params.set('to', customTo);
+      } else {
+        params.set('preset', preset);
+      }
+      const res = await adminFetch(`/api/admin/analytics/signups?${params}`);
+      if (!res.ok) throw new Error('load_failed');
+      setSignups(await res.json());
+      setSignupDay('');
+    } catch {
+      setSignupsError('فهرست ثبت‌نام این بازه بارگذاری نشد');
+      setSignups(null);
+    }
+  }, [adminFetch, preset, useCustom, customFrom, customTo]);
+
   useEffect(() => {
     void load();
     const t = window.setInterval(() => void load(), 45_000);
     return () => window.clearInterval(t);
   }, [load]);
+
+  useEffect(() => {
+    void loadSignups();
+  }, [loadSignups]);
 
   const chartData = useMemo(
     () =>
@@ -688,6 +731,75 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             />
             <HeroMetric label="بازدید نمایه" value={faNum(data.period.namayehViews)} tone="slate" />
           </div>
+
+          <Panel
+            title="ثبت‌نام‌ها در این بازه"
+            subtitle={
+              signups
+                ? `${faNum(signups.total)} نفر از ${formatFaDate(signups.range.from)} تا ${formatFaDate(signups.range.to)}`
+                : 'کاربرانی که در بازهٔ انتخاب‌شده حساب ساخته‌اند'
+            }
+          >
+            {signupsError ? (
+              <p className="text-sm text-rose-200">{signupsError}</p>
+            ) : !signups ? (
+              <p className="text-sm text-slate-400">در حال خواندن ثبت‌نام‌ها…</p>
+            ) : signups.total === 0 ? (
+              <p className="text-sm text-slate-400">در این بازه کسی ثبت‌نام نکرده است.</p>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setSignupDay('')}
+                    className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold ${signupDay === '' ? 'bg-[#d4af78]/20 text-[#f0d9a8]' : 'bg-white/5 text-slate-400'}`}
+                  >
+                    همه ({faNum(signups.total)})
+                  </button>
+                  {signups.byDay.map((day) => (
+                    <button
+                      key={day.date}
+                      type="button"
+                      onClick={() => setSignupDay(day.date)}
+                      className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold ${signupDay === day.date ? 'bg-[#d4af78]/20 text-[#f0d9a8]' : 'bg-white/5 text-slate-400'}`}
+                    >
+                      {formatFaDate(day.date)} · {faNum(day.count)}
+                    </button>
+                  ))}
+                </div>
+                {signups.truncated ? (
+                  <p className="text-[11px] text-amber-200/80">هزار ثبت‌نام آخر این بازه نشان داده می‌شود. تعداد کل {faNum(signups.total)} نفر است.</p>
+                ) : null}
+                <div className="max-h-96 overflow-y-auto rounded-xl border border-white/5">
+                  <table className="admin-stack w-full text-right text-sm">
+                    <thead className="sticky top-0 bg-[#141c29] text-[10px] uppercase tracking-wider text-slate-500">
+                      <tr>
+                        <th className="px-4 py-3 font-black">کاربر</th>
+                        <th className="px-4 py-3 font-black">نوع</th>
+                        <th className="px-4 py-3 font-black">زمان ثبت‌نام</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/5">
+                      {signups.users.filter((u) => !signupDay || u.day === signupDay).map((u) => (
+                        <tr key={`${u.username}-${u.createdAt}`}>
+                          <td className="px-4 py-3" data-label="کاربر">
+                            <p className="font-bold text-white">{u.displayName || u.username}</p>
+                            <p className="text-[11px] text-slate-500 font-mono" dir="ltr">{u.username}</p>
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-300" data-label="نوع">
+                            {u.role === 'artist' ? 'آرتیست · ' : ''}{u.signupLabel}
+                          </td>
+                          <td className="px-4 py-3 text-xs text-slate-400" data-label="زمان ثبت‌نام">
+                            {new Date(u.createdAt).toLocaleString('fa-IR')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </Panel>
 
           <div className="grid gap-4 lg:grid-cols-2">
             <Panel

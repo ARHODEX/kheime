@@ -864,7 +864,7 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
 
   app.get('/api/admin/config', adminAuthenticate, (req, res) => {
     res.json({
-      fmPassword: store.appConfig.fmPassword,
+      fmPasswordConfigured: !!String(store.appConfig.fmPassword || '').trim(),
       referralCodes: store.appConfig.referralCodes,
       expiredReferralCodes: store.appConfig.expiredReferralCodes,
       publicTelpatDiscoveryEnabled: store.appConfig.publicTelpatDiscoveryEnabled !== false,

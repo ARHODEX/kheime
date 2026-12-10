@@ -71,6 +71,41 @@
   }
 }
 
+/* Admin tables become stacked cards below the lg breakpoint. */
+@media (max-width: 1023px) {
+  table.admin-stack {
+    display: block;
+  }
+  table.admin-stack thead {
+    display: none;
+  }
+  table.admin-stack tbody,
+  table.admin-stack tr,
+  table.admin-stack td {
+    display: block;
+    width: 100%;
+  }
+  table.admin-stack tr {
+    padding: 0.75rem 0.25rem;
+    border-bottom: 1px solid rgb(255 255 255 / 0.06);
+  }
+  table.admin-stack td {
+    padding: 0.35rem 0.75rem;
+    white-space: normal !important;
+    text-align: right;
+  }
+  table.admin-stack td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 0.15rem;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgb(100 116 139);
+  }
+}
+
 /* Glassmorphism utilities */
 @layer utilities {
   .glass {

@@ -57,38 +57,52 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    let finished = false;
+    const started = Date.now();
+    let interval = 0;
+    let cap = 0;
+
+    const finish = () => {
+      if (!active || finished) return;
+      finished = true;
+      window.clearInterval(interval);
+      window.clearTimeout(cap);
+      const wait = Math.max(0, 400 - (Date.now() - started));
+      window.setTimeout(() => {
+        if (active) setIsLoading(false);
+      }, wait);
+    };
 
     const fetchStatus = async () => {
       try {
         const response = await fetch('/api/system/loading', { cache: 'no-store' });
-        if (!response.ok) return;
+        if (!response.ok) return false;
         const data = await response.json();
-        if (!active) return;
-        setLoadingProgress(Math.max(18, Math.min(100, Number(data.progress || 0))));
+        if (!active) return false;
+        const progress = Math.max(0, Math.min(100, Number(data.progress || 0)));
+        setLoadingProgress(Math.max(18, progress));
         setLoadingStage(String(data.stage || 'در حال بارگذاری برنامه...'));
+        return progress >= 100;
       } catch {
         if (active) setLoadingStage('در حال بارگذاری پوسته برنامه...');
+        return false;
       }
     };
 
-    fetchStatus();
-    let polls = 0;
-    const interval = window.setInterval(() => {
-      polls += 1;
-      if (polls >= 3) {
-        window.clearInterval(interval);
-        return;
-      }
-      void fetchStatus();
-    }, 2500);
-    const timer = window.setTimeout(() => {
-      setIsLoading(false);
-    }, 1800);
+    void fetchStatus().then((ready) => {
+      if (ready) finish();
+    });
+    interval = window.setInterval(() => {
+      void fetchStatus().then((ready) => {
+        if (ready) finish();
+      });
+    }, 400);
+    cap = window.setTimeout(finish, 8000);
 
     return () => {
       active = false;
       window.clearInterval(interval);
-      window.clearTimeout(timer);
+      window.clearTimeout(cap);
     };
   }, []);
 

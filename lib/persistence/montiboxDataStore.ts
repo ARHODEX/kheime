@@ -32,6 +32,13 @@ export type UserRow = {
   preferences?: { genres?: string[]; [key: string]: unknown };
   /** Cached "Picked for You" playlist for the current day (built from genre prefs). */
   pickedForYou?: { date: string; preferredGenres: string[]; playlist: unknown } | null;
+  /** Weights from listening history. Updated as the user plays different tracks. */
+  tasteProfile?: {
+    updatedAt: number;
+    historyCount: number;
+    genres: Record<string, number>;
+    artists: Record<string, number>;
+  } | null;
   profileFiles?: Record<string, Buffer>;
   recentlyPlayed?: unknown[];
   /** Download manifest only. Audio files are not stored on the user row. */
@@ -354,6 +361,7 @@ export class MontiboxDataStore {
       listeningStats: readJson(path.join(userPath, 'listening_stats.json'), { daily: {} }),
       preferences: readJson(path.join(userPath, 'preferences.json'), {}),
       pickedForYou,
+      tasteProfile: readJson(path.join(userPath, 'taste_profile.json'), null),
       profileFiles: {},
       recentlyPlayed: readJson(path.join(userPath, 'recently_played.json'), []),
       offlineLibrary: readJson(path.join(userPath, 'offline_library.json'), []),
@@ -405,6 +413,7 @@ export class MontiboxDataStore {
       if (row.listeningStats !== undefined) updatePayload.listeningStats = row.listeningStats;
       if (row.preferences !== undefined) updatePayload.preferences = row.preferences;
       if (row.pickedForYou !== undefined) updatePayload.pickedForYou = row.pickedForYou;
+      if (row.tasteProfile !== undefined) updatePayload.tasteProfile = row.tasteProfile;
       if (row.profileFiles !== undefined) updatePayload.profileFiles = row.profileFiles;
       if (row.recentlyPlayed !== undefined) updatePayload.recentlyPlayed = row.recentlyPlayed;
       if (row.offlineLibrary !== undefined) updatePayload.offlineLibrary = row.offlineLibrary;
@@ -432,6 +441,10 @@ export class MontiboxDataStore {
     fs.writeFileSync(
       path.join(userPath, 'picked_for_you.json'),
       JSON.stringify(row.pickedForYou ?? null, null, 2),
+    );
+    fs.writeFileSync(
+      path.join(userPath, 'taste_profile.json'),
+      JSON.stringify(row.tasteProfile ?? null, null, 2),
     );
     if (row.profileFiles) {
       for (const [name, buf] of Object.entries(row.profileFiles)) {

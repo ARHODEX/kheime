@@ -28,12 +28,15 @@ export default function AlbumsTab() {
   // Live-ish sync: re-fetch when the operator returns to this tab/window, so
   // album changes made on the admin side (shared catalog) show up here.
   useEffect(() => {
-    const onFocus = () => { void load(); };
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onFocus);
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      void load();
+    };
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onFocus);
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, []);
 

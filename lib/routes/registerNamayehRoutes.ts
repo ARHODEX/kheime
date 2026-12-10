@@ -6,6 +6,7 @@ import type { Express, Request, Response } from 'express';
 import { parseFile } from 'music-metadata';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { paginateArray, parseListQuery } from '../utils/apiPagination';
+import { containInsideStorage } from '../utils/storagePath';
 import {
   loadArtistIndex,
   rebuildArtistIndex,
@@ -61,10 +62,7 @@ export type NamayehRouteDeps = {
 };
 
 function safePath(storageDir: string, rel: string): string | null {
-  const full = path.resolve(path.join(storageDir, rel));
-  const root = path.resolve(storageDir);
-  if (!full.startsWith(root)) return null;
-  return full;
+  return containInsideStorage(storageDir, rel);
 }
 
 function normalizeKey(s: string): string {
