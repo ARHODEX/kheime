@@ -244,7 +244,7 @@ function collectProfileKeys(username: string, profile: Record<string, unknown>):
 
 export async function loadArtistIndex(store: MontiboxDataStore): Promise<ArtistIndexDoc> {
   const raw = await store.loadAppDocument<ArtistIndexDoc | null>(INDEX_ID);
-  if (!raw || raw.version !== 1 || typeof raw.byName !== 'object') return emptyIndex();
+  if (!raw || raw.version !== 1 || !raw.byName || typeof raw.byName !== 'object') return emptyIndex();
   return raw;
 }
 

@@ -156,24 +156,32 @@ export function AdminArtistsPanel({ adminFetch }: Props) {
       const res = await adminFetch('/api/admin/artists/sync-catalog', {
         method: 'POST',
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error((data as { error?: string }).error || 'sync_failed');
-      const created = Number(
-        (data as { createdArtists?: number; createdCount?: number }).createdArtists ??
-          (data as { createdCount?: number }).createdCount ??
-          0,
-      );
-      const linked = Number(
-        (data as { linkedTracks?: number; linkedCount?: number }).linkedTracks ??
-          (data as { linkedCount?: number }).linkedCount ??
-          0,
-      );
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        error?: string;
+        message?: string;
+        createdArtists?: number;
+        createdCount?: number;
+        linkedTracks?: number;
+        linkedCount?: number;
+      };
+      if (!res.ok) {
+        const errMsg =
+          data.message ||
+          (data.error && data.error !== 'sync_failed'
+            ? data.error
+            : 'خطا در همگام‌سازی خودکار آرتیست‌ها از کاتالوگ');
+        throw new Error(errMsg);
+      }
+      const created = Number(data.createdArtists ?? data.createdCount ?? 0);
+      const linked = Number(data.linkedTracks ?? data.linkedCount ?? 0);
       toast.success(
         `همگام‌سازی کامل شد · ${fmtNum(created)} آرتیست جدید ساخته شد و ${fmtNum(linked)} نوا متصل گردید`,
       );
       void load(true);
     } catch (e: unknown) {
-      toast.error(e instanceof Error ? e.message : 'همگام‌سازی ناموفق بود');
+      const msg = e instanceof Error ? e.message : 'همگام‌سازی ناموفق بود';
+      toast.error(msg === 'sync_failed' ? 'خطا در همگام‌سازی خودکار آرتیست‌ها از کاتالوگ' : msg);
     } finally {
       setSyncingCatalog(false);
     }

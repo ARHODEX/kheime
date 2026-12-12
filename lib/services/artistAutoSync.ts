@@ -16,6 +16,7 @@ import {
 } from './artistIndex';
 import { getArtistProfile, isArtistUser, publicStageName } from './namayehStore';
 import { generateUniqueUsernameFromName } from './usernameService';
+import { markUserActive } from '../utils/auth';
 
 export type AutoSyncResult = {
   scannedTracks: number;
@@ -53,12 +54,14 @@ export async function generateUniqueArtistUsername(
   });
 }
 
-function collectTrackArtistNames(track: Record<string, unknown>): string[] {
+function collectTrackArtistNames(track: Record<string, unknown> | null | undefined): string[] {
+  if (!track || typeof track !== 'object') return [];
   const seen = new Set<string>();
   const out: string[] = [];
 
   const pushRaw = (val: unknown) => {
-    const raw = String(val || '').trim();
+    if (val === null || val === undefined) return;
+    const raw = typeof val === 'string' ? val.trim() : String(val).trim();
     if (!raw || isIgnoredArtistName(raw)) return;
     for (const part of splitArtistCredits(raw)) {
       if (!part || isIgnoredArtistName(part)) continue;
@@ -86,8 +89,9 @@ export async function syncArtistsFromCatalogTracks(
   tracks: Array<Record<string, unknown>>,
 ): Promise<AutoSyncResult> {
   return withSyncLock(async () => {
+    const safeTracks = Array.isArray(tracks) ? tracks : [];
     const result: AutoSyncResult = {
-      scannedTracks: tracks.length,
+      scannedTracks: safeTracks.length,
       linkedTracks: 0,
       createdArtists: 0,
       createdList: [],
@@ -95,15 +99,16 @@ export async function syncArtistsFromCatalogTracks(
       aliasesAdded: 0,
     };
 
-    if (!tracks.length) return result;
+    if (!safeTracks.length) return result;
 
-    const existingUsernames = new Set(await store.listUsernames());
+    const existingUsernames = new Set(await store.listUsernames().catch(() => []));
     const exactMap = new Map<string, CachedArtistEntry>();
     const baseMap = new Map<string, CachedArtistEntry>();
     const stemMap = new Map<string, CachedArtistEntry>();
     const entryByUsername = new Map<string, CachedArtistEntry>();
 
     const registerKeys = (entry: CachedArtistEntry, rawName: string) => {
+      if (!rawName || typeof rawName !== 'string') return;
       const { exactKey, baseKey, stemKey } = artistCandidateKeys(rawName);
       if (exactKey && !exactMap.has(exactKey)) exactMap.set(exactKey, entry);
       if (baseKey && !baseMap.has(baseKey)) baseMap.set(baseKey, entry);
@@ -132,16 +137,22 @@ export async function syncArtistsFromCatalogTracks(
       registerKeys(entry, stageName);
       if (profile.displayName) registerKeys(entry, String(profile.displayName));
       for (const alias of rawAliases) registerKeys(entry, alias);
-      exactMap.set(normalizeArtistExactKey(username), entry);
+      const exactUname = normalizeArtistExactKey(username);
+      if (exactUname) exactMap.set(exactUname, entry);
     }
 
     const indexDoc = await loadArtistIndex(store);
+    if (!indexDoc.byName || typeof indexDoc.byName !== 'object') {
+      indexDoc.byName = {};
+    }
     let indexChanged = false;
     const curation = await loadHomeExploreCuration(store);
-    const aliasesDoc = { ...(curation.catalogArtistAliases || {}) };
+    const aliasesDoc = { ...(curation?.catalogArtistAliases || {}) };
     let curationChanged = false;
 
     const ensureIndexMapped = (entry: CachedArtistEntry, name: string) => {
+      if (!name || typeof name !== 'string') return;
+      if (!indexDoc.byName) indexDoc.byName = {};
       const { exactKey, baseKey, stemKey } = artistCandidateKeys(name);
       if (exactKey && indexDoc.byName[exactKey] !== entry.username) {
         indexDoc.byName[exactKey] = entry.username;
@@ -167,7 +178,8 @@ export async function syncArtistsFromCatalogTracks(
       for (const a of entry.aliases) ensureIndexMapped(entry, a);
     }
 
-    for (const track of tracks) {
+    for (const track of safeTracks) {
+      if (!track || typeof track !== 'object') continue;
       const credits = collectTrackArtistNames(track);
       if (credits.length === 0) {
         const up = String(track.uploadedBy || '').trim();
@@ -181,6 +193,7 @@ export async function syncArtistsFromCatalogTracks(
       let primaryUsername: string | null = null;
 
       for (const rawName of credits) {
+        if (!rawName || typeof rawName !== 'string') continue;
         const { exactKey, baseKey, stemKey } = artistCandidateKeys(rawName);
         let matched =
           (exactKey ? exactMap.get(exactKey) : undefined) ||
@@ -195,7 +208,7 @@ export async function syncArtistsFromCatalogTracks(
               (a) => normalizeArtistExactKey(a) === exactKey,
             );
             if (!hasAlias) {
-              matched.aliases.add(rawName);
+              matched.aliases.add(rawName.trim());
               matched.dirty = true;
               result.aliasesAdded += 1;
             }
@@ -212,8 +225,17 @@ export async function syncArtistsFromCatalogTracks(
         }
 
         // No match -> smartly auto-create a clean artist profile
-        const cleanDisplay = stripPersianHonorificsDisplay(rawName) || rawName.trim();
-        const username = await generateUniqueArtistUsername(store, cleanDisplay, existingUsernames);
+        const stripped = stripPersianHonorificsDisplay(rawName);
+        const cleanDisplay = (stripped && stripped.trim()) || rawName.trim() || 'هنرمند';
+        let username: string;
+        try {
+          username = await generateUniqueArtistUsername(store, cleanDisplay, existingUsernames);
+        } catch (genErr) {
+          console.warn('[artistAutoSync] Error generating username, fallback to random:', genErr);
+          username = `artist_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        }
+        existingUsernames.add(username);
+
         const initialAliases =
           normalizeArtistExactKey(rawName) !== normalizeArtistExactKey(cleanDisplay)
             ? [rawName.trim()]
@@ -245,7 +267,13 @@ export async function syncArtistsFromCatalogTracks(
           listeningStats: {},
         };
 
-        await store.saveUserRow(newRow as Parameters<MontiboxDataStore['saveUserRow']>[0]);
+        try {
+          await store.saveUserRow(newRow as Parameters<MontiboxDataStore['saveUserRow']>[0]);
+          markUserActive(username);
+        } catch (saveErr) {
+          console.error(`[artistAutoSync] Failed to save user row for ${username}:`, saveErr);
+          continue;
+        }
 
         const createdEntry: CachedArtistEntry = {
           username,
@@ -257,7 +285,8 @@ export async function syncArtistsFromCatalogTracks(
         entryByUsername.set(username, createdEntry);
         registerKeys(createdEntry, cleanDisplay);
         registerKeys(createdEntry, rawName);
-        exactMap.set(normalizeArtistExactKey(username), createdEntry);
+        const exactUname = normalizeArtistExactKey(username);
+        if (exactUname) exactMap.set(exactUname, createdEntry);
 
         ensureIndexMapped(createdEntry, cleanDisplay);
         ensureIndexMapped(createdEntry, rawName);
@@ -283,21 +312,29 @@ export async function syncArtistsFromCatalogTracks(
 
     for (const entry of entryByUsername.values()) {
       if (!entry.dirty) continue;
-      const profile = (entry.row.profile || {}) as Record<string, unknown>;
-      const ap = getArtistProfile(profile);
-      profile.artistProfile = {
-        ...ap,
-        aliases: [...entry.aliases],
-      };
-      entry.row.profile = profile;
-      await store.saveUserRow(entry.row as Parameters<MontiboxDataStore['saveUserRow']>[0]);
+      try {
+        const profile = (entry.row.profile || {}) as Record<string, unknown>;
+        const ap = getArtistProfile(profile);
+        profile.artistProfile = {
+          ...ap,
+          aliases: [...entry.aliases],
+        };
+        entry.row.profile = profile;
+        await store.saveUserRow(entry.row as Parameters<MontiboxDataStore['saveUserRow']>[0]);
+      } catch (err) {
+        console.error(`[artistAutoSync] Failed to update aliases for ${entry.username}:`, err);
+      }
     }
 
     if (indexChanged) {
-      await saveArtistIndex(store, indexDoc);
+      await saveArtistIndex(store, indexDoc).catch((err) => {
+        console.error('[artistAutoSync] Failed to save artistIndex:', err);
+      });
     }
     if (curationChanged) {
-      await saveHomeExploreCuration(store, { ...curation, catalogArtistAliases: aliasesDoc });
+      await saveHomeExploreCuration(store, { ...curation, catalogArtistAliases: aliasesDoc }).catch((err) => {
+        console.error('[artistAutoSync] Failed to save curation:', err);
+      });
     }
     if (result.createdArtists > 0 || result.aliasesAdded > 0 || indexChanged || curationChanged) {
       invalidateCatalogArtistsCache();

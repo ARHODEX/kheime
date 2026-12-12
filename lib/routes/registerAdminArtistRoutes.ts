@@ -308,12 +308,41 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
   app.post('/api/admin/artists/sync-catalog', adminAuthenticate, async (_req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     try {
-      const tracks = getMusicIndex();
+      const tracks = typeof getMusicIndex === 'function' ? (getMusicIndex() || []) : [];
       const result = await syncArtistsFromCatalogTracks(store, tracks);
+
+      // If tracks were linked or artists were created, ensure cache and music index reflect changes
+      if (result.linkedTracks > 0 || result.createdArtists > 0) {
+        try {
+          const cache = await loadMusicIndexCache();
+          let cacheChanged = false;
+          for (const track of tracks) {
+            if (!track || typeof track !== 'object') continue;
+            const p = String(track.path || '').replace(/\\/g, '/');
+            if (p && cache.tracks && cache.tracks[p]?.track) {
+              if (track.artistUsername && cache.tracks[p].track.artistUsername !== track.artistUsername) {
+                cache.tracks[p].track.artistUsername = String(track.artistUsername);
+                cacheChanged = true;
+              }
+            }
+          }
+          if (cacheChanged) {
+            cache.updatedAt = Date.now();
+            saveMusicIndexCache(cache);
+            setMusicIndex(tracks);
+            rebuildMusicIndexPathMap();
+            scheduleMusicIndexSoon();
+          }
+        } catch (cacheErr) {
+          console.warn('[admin/artists/sync-catalog] Failed to persist music index cache:', cacheErr);
+        }
+      }
+
       res.json({ success: true, ...result });
     } catch (err) {
       console.error('[admin/artists/sync-catalog]', err);
-      res.status(500).json({ error: 'sync_failed' });
+      const message = err instanceof Error ? err.message : 'خطا در همگام‌سازی خودکار کاتالوگ با آرتیست‌ها';
+      res.status(500).json({ error: 'sync_failed', message });
     }
   });
 

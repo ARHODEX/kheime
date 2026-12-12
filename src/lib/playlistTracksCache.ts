@@ -48,19 +48,19 @@ export function invalidatePlaylistTracksCache(prefix?: string): void {
 }
 
 /** Returns cached tracks immediately; dedupes parallel network loads for the same key. */
-export async function fetchPlaylistTracksCached(
+export async function fetchPlaylistTracksCached<T = unknown[]>(
   key: string,
-  loader: () => Promise<unknown[]>,
-): Promise<unknown[]> {
+  loader: () => Promise<T>,
+): Promise<T> {
   const cached = getCachedPlaylistTracks(key);
-  if (cached) return cached;
+  if (cached) return cached as T;
 
   const pending = INFLIGHT.get(key);
-  if (pending) return pending;
+  if (pending) return pending as Promise<T>;
 
   const promise = loader()
     .then((tracks) => {
-      setCachedPlaylistTracks(key, tracks);
+      setCachedPlaylistTracks(key, tracks as unknown[]);
       INFLIGHT.delete(key);
       return tracks;
     })
@@ -69,6 +69,6 @@ export async function fetchPlaylistTracksCached(
       throw err;
     });
 
-  INFLIGHT.set(key, promise);
+  INFLIGHT.set(key, promise as Promise<unknown[]>);
   return promise;
 }

@@ -5187,8 +5187,8 @@ async function startServer() {
         store,
         adminAuthenticate,
         getMusicIndex: () => musicIndex,
-        loadLyricsDoc,
-        saveLyricsDoc: async (doc) => {
+        loadLyricsDoc: loadLyricsDoc as any,
+        saveLyricsDoc: async (doc: any) => {
             await store.saveAppDocument('lyrics', doc);
             invalidateLyricsDocCache();
         },

@@ -32,22 +32,22 @@ export async function generateLyricsPage(trackId: string): Promise<void> {
       return;
     }
 
-    const trackPath = track.path || trackId;
+    const trackPath = String(track.path || trackId || '');
 
     // Load lyrics document
     const doc = await store.loadAppDocument<{ entries: Record<string, any> }>('lyrics');
     const lyricsEntry = doc?.entries?.[trackPath] || doc?.entries?.[trackId];
 
-    if (!lyricsEntry || !lyricsEntry.text || !lyricsEntry.text.trim()) {
+    if (!lyricsEntry || !lyricsEntry.text || !String(lyricsEntry.text).trim()) {
       await store.shutdown();
       return;
     }
 
-    const trackName = track.title || track.name || trackPath.split('/').pop() || 'نامشخص';
-    const artistName = track.artist || 'هنرمند نامشخص';
-    const coverUrl = track.hasCover ? `/api/cover?file=${encodeURIComponent(trackPath)}` : '';
+    const trackName = String(track.title || track.name || trackPath.split('/').pop() || 'نامشخص');
+    const artistName = String(track.artist || 'هنرمند نامشخص');
+    const coverUrl = Boolean(track.hasCover) ? `/api/cover?file=${encodeURIComponent(trackPath)}` : '';
     
-    const tId = track.id || Buffer.from(trackPath).toString('base64url');
+    const tId = String(track.id || Buffer.from(trackPath).toString('base64url'));
     const slug = generateCleanSlug(trackPath, tId);
 
     const html = buildLyricsHtml({
@@ -55,7 +55,7 @@ export async function generateLyricsPage(trackId: string): Promise<void> {
       artistName,
       coverUrl,
       slug,
-      text: lyricsEntry.text
+      text: String(lyricsEntry.text),
     });
 
     await fs.mkdir(publicLyricsDir, { recursive: true });

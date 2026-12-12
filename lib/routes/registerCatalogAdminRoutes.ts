@@ -268,7 +268,7 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     ]);
     const lyricsPathsWithText = new Set<string>();
     for (const [k, v] of Object.entries(lyricsDoc?.entries ?? {})) {
-      if (String(v?.text || '').trim()) lyricsPathsWithText.add(catalogPathFromLyricsClientInput(k));
+      if (String((v as { text?: string } | null | undefined)?.text || '').trim()) lyricsPathsWithText.add(catalogPathFromLyricsClientInput(k));
     }
     tracks = tracks.map((t) => ({
       ...t,

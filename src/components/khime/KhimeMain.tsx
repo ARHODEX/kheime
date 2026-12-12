@@ -2132,7 +2132,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         };
 
         const loadPublicPlaylistTracks = async (folderName: string): Promise<Track[]> =>
-          fetchPlaylistTracksCached(`public-pl:${folderName}`, async () => {
+          fetchPlaylistTracksCached<Track[]>(`public-pl:${folderName}`, async () => {
             const res = await fetch(
               `/api/playlists/tracks?playlist=${encodeURIComponent(folderName)}`,
               { cache: 'no-store' },
@@ -2140,18 +2140,18 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             if (playlistLoadGenRef.current !== gen) return [];
             if (!res.ok) throw new Error(String(res.status));
             const data = await res.json();
-            return data.tracks || [];
+            return (data.tracks || []) as Track[];
           });
 
         const loadPublicAlbumTracks = async (albumName: string): Promise<Track[]> =>
-          fetchPlaylistTracksCached(`public-al:${albumName}`, async () => {
+          fetchPlaylistTracksCached<Track[]>(`public-al:${albumName}`, async () => {
             const res = await fetch(`/api/albums/tracks?album=${encodeURIComponent(albumName)}`, {
               cache: 'no-store',
             });
             if (playlistLoadGenRef.current !== gen) return [];
             if (!res.ok) throw new Error(String(res.status));
             const data = await res.json();
-            return data.tracks || [];
+            return (data.tracks || []) as Track[];
           });
 
         if (cref.startsWith(CURATED_DAILY_PREFIX) || enriched.source === 'curated-daily') {

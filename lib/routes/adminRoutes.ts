@@ -1456,6 +1456,7 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
     store,
     storageDir,
     adminAuthenticate,
+    getMusicIndex,
   });
 
   registerHomeExploreAdminRoutes(app, {
