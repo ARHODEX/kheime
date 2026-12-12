@@ -3,6 +3,7 @@ import { ArrowRight, Camera, Disc3, Loader2, Music2, Pencil, Save, Share2, Video
 import { encodeProfileId } from '../../../../features/khime/utils/artistNavigation';
 import { toast } from 'sonner';
 import {
+  checkUsernameAvailability,
   fetchAlbumTracks,
   fetchArtistAlbums,
   fetchArtistNamayehs,
@@ -19,6 +20,8 @@ import { NamayehFeed, type NamayehLinkedTrack } from '../namayeh/NamayehFeed';
 import { VerifiedBadge } from '../../../VerifiedBadge';
 import { UserAvatar } from '../../../../features/khime/components/UserAvatar';
 import { applyCoverImageFallback, trackCoverSrc } from '../../../../lib/coverFallback';
+import { publicSafeUsername } from '../../../../lib/publicUser';
+import { normalizeUsernameInput, validateCustomUsername } from '../../../../shared/usernameValidation';
 
 type TrackLike = {
   path: string;
@@ -40,6 +43,7 @@ type Props = {
   onOpenNamayehLinkedContext?: (ctx: { itemId: string; scrollIndex: number; track: NamayehLinkedTrack }) => void;
   onOpenArtist?: (username: string) => void;
   onOpenArtistByName?: (name: string) => void;
+  onUsernameRenamed?: (newUsername: string) => void;
 };
 
 export function ArtistProfilePage({
@@ -52,6 +56,7 @@ export function ArtistProfilePage({
   onOpenNamayehLinkedContext,
   onOpenArtist,
   onOpenArtistByName,
+  onUsernameRenamed,
 }: Props) {
   const [data, setData] = useState<ArtistProfileSummary | null>(null);
   const [tracks, setTracks] = useState<TrackLike[]>([]);
@@ -73,7 +78,8 @@ export function ArtistProfilePage({
   const [trackLimit, setTrackLimit] = useState(10);
   const [followBusy, setFollowBusy] = useState(false);
   const [followState, setFollowState] = useState<{ followerCount: number; isFollowing: boolean } | null>(null);
-  const [form, setForm] = useState({ stageName: '', headline: '', bio: '' });
+  const [form, setForm] = useState({ username: '', stageName: '', headline: '', bio: '' });
+  const [usernameStatus, setUsernameStatus] = useState<{ state: 'idle' | 'checking' | 'ok' | 'error'; text?: string }>({ state: 'idle' });
   const bannerInputRef = useRef<HTMLInputElement>(null);
   const albumOverlayRef = useRef<HTMLDivElement>(null);
 
@@ -116,10 +122,12 @@ export function ArtistProfilePage({
         isFollowing: Boolean(p.isFollowing),
       });
       setForm({
+        username: publicSafeUsername(p.username) || '',
         stageName: p.artistProfile.stageName,
         headline: p.artistProfile.headline,
         bio: p.artistProfile.bio,
       });
+      setUsernameStatus({ state: 'idle' });
       const [, , topRes, albumRes] = await Promise.all([
         loadTracks(true),
         loadNamayehs(true),
@@ -145,14 +153,66 @@ export function ArtistProfilePage({
 
   useEffect(() => { setTrackLimit(10); }, [userId]);
 
+  const currentSafeUsername = publicSafeUsername(data?.username) || '';
+
+  useEffect(() => {
+    if (!editing) {
+      setUsernameStatus({ state: 'idle' });
+      return;
+    }
+    const normalized = normalizeUsernameInput(form.username);
+    if (!normalized || normalized === currentSafeUsername) {
+      setUsernameStatus({ state: 'idle' });
+      return;
+    }
+    const v = validateCustomUsername(normalized);
+    if ('message' in v) {
+      setUsernameStatus({ state: 'error', text: v.message });
+      return;
+    }
+    setUsernameStatus({ state: 'checking', text: 'در حال بررسی…' });
+    let cancelled = false;
+    const tid = setTimeout(() => {
+      void checkUsernameAvailability(normalized).then((res) => {
+        if (cancelled) return;
+        if (res.available) {
+          setUsernameStatus({ state: 'ok', text: 'قابل انتخاب است' });
+        } else {
+          setUsernameStatus({ state: 'error', text: res.message || 'این نام کاربری قبلاً انتخاب شده است' });
+        }
+      });
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(tid);
+    };
+  }, [editing, form.username, currentSafeUsername]);
+
   const save = async () => {
+    if (usernameStatus.state === 'error') {
+      toast.error(usernameStatus.text || 'نام کاربری نامعتبر است');
+      return;
+    }
     try {
-      await patchArtistProfile(form);
+      const normalized = normalizeUsernameInput(form.username);
+      const payload: { username?: string; stageName: string; headline: string; bio: string } = {
+        stageName: form.stageName,
+        headline: form.headline,
+        bio: form.bio,
+      };
+      if (normalized && normalized !== currentSafeUsername) {
+        payload.username = normalized;
+      }
+      const res = await patchArtistProfile(payload);
       toast.success('پروفایل ذخیره شد');
       setEditing(false);
-      await reload();
-    } catch {
-      toast.error('ذخیره ناموفق بود');
+      if (res.username && res.username !== userId && res.username !== data?.username) {
+        onUsernameRenamed?.(res.username);
+      } else {
+        await reload();
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'ذخیره ناموفق بود');
     }
   };
 
@@ -207,6 +267,7 @@ export function ArtistProfilePage({
   }
 
   const stage = (data.artistProfile.stageName || data.displayName || 'کاربر').trim();
+  const displayHandle = publicSafeUsername(data.username);
   const showVerified = Boolean(data.verified);
 
   // Anyone can copy a privacy-safe profile link (the opaque token never exposes the
@@ -345,16 +406,54 @@ export function ArtistProfilePage({
             {data.artistProfile.headline ? (
               <p className="text-sm text-slate-400 mt-1 line-clamp-2">{data.artistProfile.headline}</p>
             ) : null}
-            {followState ? (
-              <p className="text-[11px] text-slate-500 mt-1">
-                {followState.followerCount.toLocaleString('fa-IR')} دنبال‌کننده
-              </p>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-3 mt-1 text-[11px] text-slate-500">
+              {displayHandle ? (
+                <span dir="ltr" className="font-mono text-teal-400/80">
+                  @{displayHandle}
+                </span>
+              ) : null}
+              {followState ? (
+                <span>{followState.followerCount.toLocaleString('fa-IR')} دنبال‌کننده</span>
+              ) : null}
+            </div>
           </div>
         </div>
 
         {editing ? (
           <div className="mt-4 space-y-3 bg-[#1e1e1e] rounded-2xl border border-white/10 p-3 sm:p-4 min-w-0">
+            <label className="block text-xs text-slate-500 min-w-0">
+              نام کاربری (انگلیسی)
+              <div className="relative mt-1" dir="ltr">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-500 font-bold select-none">@</span>
+                <input
+                  className="w-full min-w-0 box-border bg-black/40 border border-white/10 rounded-lg pl-7 pr-3 py-2.5 text-sm text-white font-mono text-left"
+                  value={form.username}
+                  maxLength={32}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  onChange={(e) =>
+                    setForm((f) => ({
+                      ...f,
+                      username: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''),
+                    }))
+                  }
+                />
+              </div>
+              {usernameStatus.state !== 'idle' && usernameStatus.text ? (
+                <span
+                  className={`block mt-1 text-[11px] font-bold ${
+                    usernameStatus.state === 'ok'
+                      ? 'text-teal-400'
+                      : usernameStatus.state === 'checking'
+                        ? 'text-slate-400'
+                        : 'text-red-400'
+                  }`}
+                >
+                  {usernameStatus.text}
+                </span>
+              ) : null}
+            </label>
             <label className="block text-xs text-slate-500 min-w-0">
               نام هنری (نمایش عمومی)
               <input

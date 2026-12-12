@@ -108,7 +108,48 @@ export async function resolveRefreshToken(
     await saveIndex(store, index);
     return null;
   }
-  return { username: entry.username };
+  let resolvedUsername = entry.username;
+  if (!(await store.userExists(resolvedUsername))) {
+    const { resolveUsernameAlias } = await import('../services/namayehStore');
+    const aliasTarget = await resolveUsernameAlias(store, resolvedUsername);
+    if (aliasTarget && (await store.userExists(aliasTarget))) {
+      resolvedUsername = aliasTarget;
+    }
+  }
+  return { username: resolvedUsername };
+}
+
+export async function migrateRefreshTokenUsername(
+  store: MontiboxDataStore,
+  oldUsername: string,
+  newUsername: string,
+): Promise<number> {
+  if (!oldUsername || !newUsername || oldUsername === newUsername) return 0;
+  const index = await loadIndex(store);
+  const oldHashes = index.byUser[oldUsername] || [];
+  let changed = 0;
+  for (const hash of oldHashes) {
+    const entry = index.tokens[hash];
+    if (entry) {
+      entry.username = newUsername;
+      changed++;
+    }
+  }
+  for (const [hash, entry] of Object.entries(index.tokens)) {
+    if (entry.username === oldUsername) {
+      entry.username = newUsername;
+      if (!oldHashes.includes(hash)) oldHashes.push(hash);
+      changed++;
+    }
+  }
+  if (oldHashes.length > 0) {
+    const existingNew = new Set(index.byUser[newUsername] || []);
+    for (const h of oldHashes) existingNew.add(h);
+    index.byUser[newUsername] = [...existingNew];
+    delete index.byUser[oldUsername];
+    await saveIndex(store, index);
+  }
+  return changed;
 }
 
 export async function revokeRefreshToken(store: MontiboxDataStore, token: string): Promise<void> {

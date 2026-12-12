@@ -4,6 +4,12 @@
  */
 
 import type { MontiboxDataStore, UserRow } from '../persistence/montiboxDataStore';
+import {
+  generateUniqueUsernameFromName,
+  isPhoneLikeHandle,
+  registerPhoneIndex,
+  slugifyDisplayNameWithFallback,
+} from './usernameService';
 
 export type SignupSource = 'app' | 'pre-registration';
 
@@ -24,12 +30,18 @@ export function buildOtpUserRow(
   displayName: string,
   profileColor: string,
   signupSource: SignupSource,
+  usernameOverride?: string,
 ): UserRow {
   const now = Date.now();
+  const safeUsername =
+    usernameOverride && !isPhoneLikeHandle(usernameOverride)
+      ? usernameOverride
+      : slugifyDisplayNameWithFallback(displayName, 'user');
   return {
-    username: mobile,
+    username: safeUsername,
     profile: {
-      username: mobile,
+      username: safeUsername,
+      publicUsername: safeUsername,
       password: '',
       displayName,
       phone: mobile,
@@ -51,6 +63,24 @@ export function buildOtpUserRow(
     listeningStats: { daily: {} },
     profileFiles: {},
   };
+}
+
+/** Async OTP UserRow builder guaranteeing unique transliterated username and phone index registration. */
+export async function createOtpUserRow(
+  store: MontiboxDataStore,
+  mobile: string,
+  displayName: string,
+  profileColor: string,
+  signupSource: SignupSource,
+  customUsername?: string,
+): Promise<UserRow> {
+  const chosen =
+    customUsername && !isPhoneLikeHandle(customUsername)
+      ? customUsername
+      : await generateUniqueUsernameFromName(store, displayName, { fallbackPrefix: 'user' });
+  const row = buildOtpUserRow(mobile, displayName, profileColor, signupSource, chosen);
+  await registerPhoneIndex(store, mobile, chosen).catch(() => undefined);
+  return row;
 }
 
 /** First app login for a pre-registered user — mark profile complete. */

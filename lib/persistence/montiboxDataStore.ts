@@ -59,7 +59,7 @@ const defaultAppConfig = (): AppConfigState => ({
  * Without MONGO_URI, the same methods use the legacy users/ directory layout.
  */
 export class MontiboxDataStore {
-  readonly mongo: boolean;
+  mongo: boolean;
   readonly usersDir: string;
   readonly activityLogPath: string;
   readonly configPath: string;
@@ -93,30 +93,58 @@ export class MontiboxDataStore {
       this.loadFilesBootstrap();
       return;
     }
-    const uri = process.env.MONGO_URI!;
-    const dbName = process.env.MONGO_DB_NAME || 'montibox';
-    this.client = new MongoClientCtor(uri, { maxPoolSize: 20 });
-    await this.client.connect();
-    this.db = this.client.db(dbName);
-    await this.db.collection('users').createIndex({ username: 1 }, { unique: true }).catch(() => {});
-    await this.db.collection('users').createIndex({ email: 1 }).catch(() => {});
-    await this.db.collection('app_documents').createIndex({ type: 1, ownerId: 1 }).catch(() => {});
-    await this.db.collection('activity_events').createIndex({ userId: 1, timestamp: 1 }).catch(() => {});
-
-    const cfg = await this.db.collection('app_documents').findOne({ _id: 'config' as any });
-    if (cfg && typeof cfg.payload === 'object' && cfg.payload) {
-      this.appConfig = { ...defaultAppConfig(), ...(cfg.payload as AppConfigState) };
-    } else {
-      this.appConfig = defaultAppConfig();
-      await this.persistAppDocument('config', this.appConfig);
+    const uri = process.env.MONGO_URI!.trim();
+    const isPlaceholderUri = /^mongodb(\+srv)?:\/\/USER:PASS@/i.test(uri);
+    if (isPlaceholderUri) {
+      console.warn('[Data] Placeholder MONGO_URI detected — falling back to filesystem store');
+      this.mongo = false;
+      this.loadFilesBootstrap();
+      return;
     }
 
-    const notif = await this.db.collection('app_documents').findOne({ _id: 'notifications' as any });
-    if (notif && Array.isArray(notif.payload)) {
-      this.notifications = notif.payload;
-    } else {
-      this.notifications = [];
-      await this.persistAppDocument('notifications', this.notifications);
+    try {
+      const dbName = process.env.MONGO_DB_NAME || 'montibox';
+      this.client = new MongoClientCtor(uri, {
+        maxPoolSize: 20,
+        serverSelectionTimeoutMS: 3000,
+        connectTimeoutMS: 3000,
+      });
+      await this.client.connect();
+      this.db = this.client.db(dbName);
+      await this.db.collection('users').createIndex({ username: 1 }, { unique: true }).catch(() => {});
+      await this.db.collection('users').createIndex({ id: 1 }).catch(() => {});
+      await this.db.collection('users').createIndex({ 'profile.phone': 1 }).catch(() => {});
+      await this.db.collection('users').createIndex({ email: 1 }).catch(() => {});
+      await this.db.collection('app_documents').createIndex({ type: 1, ownerId: 1 }).catch(() => {});
+      await this.db.collection('activity_events').createIndex({ userId: 1, timestamp: 1 }).catch(() => {});
+
+      const cfg = await this.db.collection('app_documents').findOne({ _id: 'config' as any });
+      if (cfg && typeof cfg.payload === 'object' && cfg.payload) {
+        this.appConfig = { ...defaultAppConfig(), ...(cfg.payload as AppConfigState) };
+      } else {
+        this.appConfig = defaultAppConfig();
+        await this.persistAppDocument('config', this.appConfig);
+      }
+
+      const notif = await this.db.collection('app_documents').findOne({ _id: 'notifications' as any });
+      if (notif && Array.isArray(notif.payload)) {
+        this.notifications = notif.payload;
+      } else {
+        this.notifications = [];
+        await this.persistAppDocument('notifications', this.notifications);
+      }
+    } catch (err) {
+      if (process.env.NODE_ENV === 'production') throw err;
+      console.warn('[Data] MongoDB unreachable in dev — falling back to filesystem store:', (err as Error)?.message || err);
+      try {
+        await this.client?.close();
+      } catch {
+        /* ignore */
+      }
+      this.client = null;
+      this.db = null;
+      this.mongo = false;
+      this.loadFilesBootstrap();
     }
   }
 
@@ -456,6 +484,97 @@ export class MontiboxDataStore {
       path.join(userPath, 'offline_library.json'),
       JSON.stringify(row.offlineLibrary || [], null, 2),
     );
+  }
+
+  /**
+   * Fast phone lookup when running against MongoDB. Returns null in flat-file mode
+   * so the caller can fall back to the phone_index document / directory scan.
+   */
+  async findUsernameByPhoneFast(candidates: string[]): Promise<string | null> {
+    if (!this.mongo || !this.db || !candidates.length) return null;
+    const doc = await this.db.collection('users').findOne(
+      {
+        $or: [
+          { 'profile.phone': { $in: candidates } },
+          { 'profile.artistVerification.contactPhone': { $in: candidates } },
+          { username: { $in: candidates } },
+          { 'profile.username': { $in: candidates } },
+        ],
+      },
+      { projection: { username: 1, _id: 0 } },
+    );
+    return doc && typeof doc.username === 'string' ? doc.username : null;
+  }
+
+  /**
+   * Atomically moves/renames a user record from `oldUsername` to `newUsername`
+   * preserving binary files (profile photos) and all user collections.
+   */
+  async renameUserRecord(oldUsername: string, newUsername: string, updatedRow: UserRow): Promise<void> {
+    const cleanOld = String(oldUsername || '').trim();
+    const cleanNew = String(newUsername || '').trim();
+    if (!cleanOld || !cleanNew) throw new Error('invalid_username');
+    if (/[/\\]/.test(cleanOld) || cleanOld.includes('..') || /[/\\]/.test(cleanNew) || cleanNew.includes('..')) {
+      throw new Error('invalid_username_path');
+    }
+
+    updatedRow.username = cleanNew;
+    if (!updatedRow.id) updatedRow.id = crypto.randomUUID();
+
+    if (this.mongo) {
+      if (!this.db) throw new Error('MongoDB not initialized');
+      if (cleanOld !== cleanNew) {
+        const collision = await this.db.collection('users').countDocuments({ username: cleanNew });
+        if (collision > 0) throw new Error('username_taken');
+      }
+      const updatePayload: Record<string, unknown> = {
+        username: cleanNew,
+        id: updatedRow.id,
+        profile: updatedRow.profile,
+        playlists: updatedRow.playlists,
+        favorites: updatedRow.favorites,
+        favoritePlaylists: updatedRow.favoritePlaylists,
+        listeningHistory: updatedRow.listeningHistory,
+        listeningStats: updatedRow.listeningStats,
+        preferences: mergeUserPreferences(updatedRow),
+        pickedForYou: updatedRow.pickedForYou ?? null,
+        tasteProfile: updatedRow.tasteProfile ?? null,
+        recentlyPlayed: updatedRow.recentlyPlayed || [],
+        offlineLibrary: updatedRow.offlineLibrary || [],
+      };
+      await this.db.collection('users').updateOne(
+        { username: cleanOld },
+        { $set: updatePayload },
+      );
+      return;
+    }
+
+    const baseRoot = path.resolve(this.usersDir);
+    const oldDir = path.resolve(baseRoot, cleanOld);
+    const newDir = path.resolve(baseRoot, cleanNew);
+    if (!oldDir.startsWith(baseRoot + path.sep) || !newDir.startsWith(baseRoot + path.sep)) {
+      throw new Error('invalid_username_path');
+    }
+    if (!fs.existsSync(oldDir)) {
+      throw new Error('user_not_found');
+    }
+    if (oldDir !== newDir) {
+      if (fs.existsSync(newDir)) {
+        throw new Error('username_taken');
+      }
+      try {
+        fs.renameSync(oldDir, newDir);
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code;
+        if (code !== 'EXDEV') throw err;
+        fs.cpSync(oldDir, newDir, { recursive: true });
+        fs.rmSync(oldDir, { recursive: true, force: true });
+      }
+    }
+
+    // Persist updated JSON fields inside the renamed directory without wiping profileFiles on disk
+    const { profileFiles: _pf, ...rowWithoutBin } = updatedRow;
+    await this.saveUserRow(rowWithoutBin);
   }
 
   /** Permanently deletes a user account and all their flat-file data. */

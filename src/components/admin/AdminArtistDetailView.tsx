@@ -1,0 +1,1559 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  BadgeCheck,
+  Disc3,
+  Edit3,
+  Eye,
+  Film,
+  GitMerge,
+  Heart,
+  ImagePlus,
+  Link2,
+  Loader2,
+  Music2,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Smartphone,
+  Trash2,
+  Unlink,
+  Upload,
+  UserCheck,
+  UserMinus,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { toast } from 'sonner';
+import { UserAvatar } from '../../features/khime/components/UserAvatar';
+
+export type ArtistTrackItem = {
+  path: string;
+  name: string;
+  title: string;
+  artist: string;
+  artists: string[];
+  album: string;
+  genres: string[];
+  category: string;
+  duration: number | null;
+  size: number | null;
+  modified: number;
+  hasCover: boolean;
+  hasLyrics: boolean;
+  coverUrl: string | null;
+  playCount: number;
+  uniqueListeners: number;
+  likeCount: number;
+  playsByDevice: { web: number; ios: number; android: number; unknown: number };
+  uploadedBy: string | null;
+};
+
+export type ArtistDetailsPayload = {
+  artist: {
+    accountId: string;
+    displayName: string;
+    stageName: string;
+    headline: string;
+    bio: string;
+    bannerUrl: string | null;
+    profilePic: string | null;
+    role: string;
+    isArtist: boolean;
+    verified: boolean;
+    autoCreated: boolean;
+    contactPhone: string | null;
+    artistVerification: {
+      verifiedAt: number;
+      verifiedBy: string;
+      contactPhone?: string;
+      note?: string;
+    } | null;
+    aliases: string[];
+    createdAt: number | null;
+    manager: {
+      username: string;
+      displayName: string;
+      assignedAt: number;
+    } | null;
+  };
+  range: 7 | 30 | 90;
+  device: string;
+  summary: {
+    totalTracks: number;
+    totalPlays: number;
+    totalLikes: number;
+    totalNamayehs: number;
+    totalNamayehViews: number;
+    totalNamayehLikes: number;
+    totalNamayehSaves: number;
+    uniqueListeners: number;
+    followerCount: number;
+    tracksWithCovers: number;
+    tracksWithLyrics: number;
+    playsByDevice: { web: number; ios: number; android: number; unknown: number };
+  };
+  tracks: ArtistTrackItem[];
+  topTracks: ArtistTrackItem[];
+  playTrend: { date: string; plays: number; tracks: string[] }[];
+  weeklyTrend: { label: string; plays: number }[];
+  peakDay: { date: string; plays: number } | null;
+  albums: { name: string; trackCount: number; totalPlays: number; totalLikes: number; coverUrl: string | null }[];
+  namayehs: {
+    id: string;
+    title: string;
+    linkedTrackPath: string;
+    linkedTrackTitle: string;
+    durationSec: number | null;
+    createdAt: number;
+    videoUrl: string;
+    viewCount: number;
+    likeCount: number;
+    saveCount: number;
+  }[];
+};
+
+type OtherArtistOption = {
+  accountId: string;
+  displayName: string;
+  stageName: string | null;
+  trackCount?: number;
+};
+
+type Props = {
+  accountId: string;
+  adminFetch: (url: string, init?: RequestInit) => Promise<Response>;
+  allArtists: OtherArtistOption[];
+  onBack: () => void;
+  onChanged: () => void;
+};
+
+function fmtNum(n: number): string {
+  return Number(n || 0).toLocaleString('fa-IR');
+}
+
+function fmtDuration(sec: number | null): string {
+  if (!sec || !Number.isFinite(sec)) return '—';
+  const s = Math.round(sec);
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+export function AdminArtistDetailView({
+  accountId,
+  adminFetch,
+  allArtists,
+  onBack,
+  onChanged,
+}: Props) {
+  const [range, setRange] = useState<7 | 30 | 90>(30);
+  const [device, setDevice] = useState<'all' | 'web' | 'android' | 'ios'>('all');
+  const [data, setData] = useState<ArtistDetailsPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [trackQ, setTrackQ] = useState('');
+
+  // Inline audio preview
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playingPath, setPlayingPath] = useState<string | null>(null);
+
+  // Modals
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [profDisplayName, setProfDisplayName] = useState('');
+  const [profStageName, setProfStageName] = useState('');
+  const [profHeadline, setProfHeadline] = useState('');
+  const [profBio, setProfBio] = useState('');
+  const [profAliases, setProfAliases] = useState('');
+  const [profNote, setProfNote] = useState('');
+  const [profSaving, setProfSaving] = useState(false);
+
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadAlbum, setUploadAlbum] = useState('');
+  const [uploadGenres, setUploadGenres] = useState('');
+  const [uploadingTrack, setUploadingTrack] = useState(false);
+
+  const [assignOpen, setAssignOpen] = useState(false);
+  const [assignQ, setAssignQ] = useState('');
+  const [assignResults, setAssignResults] = useState<
+    { path: string; title: string; artist: string; album: string; hasCover: boolean; playCount: number }[]
+  >([]);
+  const [assignSearching, setAssignSearching] = useState(false);
+  const [assigningPath, setAssigningPath] = useState<string | null>(null);
+
+  const [editingTrack, setEditingTrack] = useState<ArtistTrackItem | null>(null);
+  const [tTitle, setTTitle] = useState('');
+  const [tArtist, setTArtist] = useState('');
+  const [tAlbum, setTAlbum] = useState('');
+  const [tCategory, setTCategory] = useState('');
+  const [tGenres, setTGenres] = useState('');
+  const [tSaving, setTSaving] = useState(false);
+
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeTarget, setMergeTarget] = useState('');
+  const [merging, setMerging] = useState(false);
+
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [uploadingCoverPath, setUploadingCoverPath] = useState<string | null>(null);
+
+  const loadDetails = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ range: String(range), device });
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/details?${params}`);
+      if (!res.ok) throw new Error('load_failed');
+      const json = (await res.json()) as ArtistDetailsPayload;
+      setData(json);
+    } catch {
+      toast.error('بارگذاری اطلاعات و آمار آرتیست ناموفق بود');
+    } finally {
+      setLoading(false);
+    }
+  }, [accountId, adminFetch, device, range]);
+
+  useEffect(() => {
+    void loadDetails();
+  }, [loadDetails]);
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+    };
+  }, []);
+
+  const togglePlay = (trackPath: string) => {
+    if (playingPath === trackPath) {
+      audioRef.current?.pause();
+      setPlayingPath(null);
+      return;
+    }
+    if (!audioRef.current) {
+      audioRef.current = new Audio();
+      audioRef.current.addEventListener('ended', () => setPlayingPath(null));
+    }
+    audioRef.current.src = `/api/stream?file=${encodeURIComponent(trackPath)}`;
+    void audioRef.current.play().catch(() => toast.error('پخش پیش‌نمایش ممکن نیست'));
+    setPlayingPath(trackPath);
+  };
+
+  const openProfileEdit = () => {
+    if (!data) return;
+    const a = data.artist;
+    setProfDisplayName(a.displayName || '');
+    setProfStageName(a.stageName || '');
+    setProfHeadline(a.headline || '');
+    setProfBio(a.bio || '');
+    setProfAliases((a.aliases || []).join('، '));
+    setProfNote(a.artistVerification?.note || '');
+    setEditProfileOpen(true);
+  };
+
+  const saveProfile = async () => {
+    if (!data) return;
+    setProfSaving(true);
+    try {
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          displayName: profDisplayName.trim(),
+          stageName: profStageName.trim(),
+          headline: profHeadline.trim(),
+          bio: profBio.trim(),
+          aliases: profAliases
+            .split(/[،,]/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          note: profNote.trim(),
+        }),
+      });
+      if (!res.ok) throw new Error('save_failed');
+      toast.success('پروفایل آرتیست ذخیره شد');
+      setEditProfileOpen(false);
+      await loadDetails();
+      onChanged();
+    } catch {
+      toast.error('ذخیره تغییرات ناموفق بود');
+    } finally {
+      setProfSaving(false);
+    }
+  };
+
+  const uploadPhoto = async (file: File) => {
+    setUploadingPhoto(true);
+    try {
+      const form = new FormData();
+      form.append('photo', file);
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/photo`, {
+        method: 'POST',
+        body: form,
+      });
+      if (!res.ok) throw new Error('upload_failed');
+      toast.success('تصویر پروفایل آرتیست به‌روزرسانی شد');
+      await loadDetails();
+      onChanged();
+    } catch {
+      toast.error('آپلود تصویر ناموفق بود');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const verifyOrRevoke = async () => {
+    if (!data) return;
+    const isVerified = Boolean(data.artist.artistVerification);
+    try {
+      if (isVerified) {
+        if (!confirm(`تأیید رسمی «${data.artist.stageName}» لغو شود؟`)) return;
+        const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/revoke`, {
+          method: 'POST',
+        });
+        if (!res.ok) throw new Error('revoke_failed');
+        toast.success('تأیید رسمی لغو شد');
+      } else {
+        const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            stageName: data.artist.stageName,
+            contactPhone: data.artist.contactPhone || '',
+          }),
+        });
+        if (!res.ok) throw new Error('verify_failed');
+        toast.success(`«${data.artist.stageName}» تأیید رسمی شد`);
+      }
+      await loadDetails();
+      onChanged();
+    } catch {
+      toast.error('عملیات ناموفق بود');
+    }
+  };
+
+  const handleUploadTrack = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uploadFile) {
+      toast.error('فایل صوتی را انتخاب کنید');
+      return;
+    }
+    setUploadingTrack(true);
+    try {
+      const form = new FormData();
+      form.append('file', uploadFile);
+      if (uploadTitle.trim()) form.append('title', uploadTitle.trim());
+      if (uploadAlbum.trim()) form.append('album', uploadAlbum.trim());
+      if (uploadGenres.trim()) form.append('genres', uploadGenres.trim());
+
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/tracks/upload`, {
+        method: 'POST',
+        body: form,
+      });
+      if (!res.ok) throw new Error('upload_failed');
+      toast.success('نوا با موفقیت آپلود و به پروفایل آرتیست متصل شد');
+      setUploadOpen(false);
+      setUploadFile(null);
+      setUploadTitle('');
+      setUploadAlbum('');
+      setUploadGenres('');
+      await loadDetails();
+      onChanged();
+    } catch {
+      toast.error('آپلود نوا ناموفق بود');
+    } finally {
+      setUploadingTrack(false);
+    }
+  };
+
+  const searchCatalogForAssign = useCallback(
+    async (q: string) => {
+      setAssignSearching(true);
+      try {
+        const params = new URLSearchParams({ q, limit: '30' });
+        const res = await adminFetch(
+          `/api/admin/artists/${encodeURIComponent(accountId)}/catalog-search?${params}`,
+        );
+        if (!res.ok) throw new Error('search_failed');
+        const json = await res.json();
+        setAssignResults(json.tracks || []);
+      } catch {
+        toast.error('جستجوی کاتالوگ ناموفق بود');
+      } finally {
+        setAssignSearching(false);
+      }
+    },
+    [accountId, adminFetch],
+  );
+
+  useEffect(() => {
+    if (!assignOpen) return;
+    const t = window.setTimeout(() => void searchCatalogForAssign(assignQ), 250);
+    return () => window.clearTimeout(t);
+  }, [assignOpen, assignQ, searchCatalogForAssign]);
+
+  const assignTrackToArtist = async (trackPath: string) => {
+    setAssigningPath(trackPath);
+    try {
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/tracks/assign`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: trackPath }),
+      });
+      if (!res.ok) throw new Error('assign_failed');
+      toast.success('نوا به این آرتیست اختصاص یافت');
+      await loadDetails();
+      onChanged();
+    } catch {
+      toast.error('اختصاص نوا ناموفق بود');
+    } finally {
+      setAssigningPath(null);
+    }
+  };
+
+  const openEditTrack = (t: ArtistTrackItem) => {
+    setEditingTrack(t);
+    setTTitle(t.title || '');
+    setTArtist(t.artist || '');
+    setTAlbum(t.album || '');
+    setTCategory(t.category || '');
+    setTGenres((t.genres || []).join('، '));
+  };
+
+  const saveEditTrack = async () => {
+    if (!editingTrack) return;
+    setTSaving(true);
+    try {
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/tracks`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: editingTrack.path,
+          title: tTitle.trim(),
+          artist: tArtist.trim(),
+          album: tAlbum.trim(),
+          category: tCategory.trim(),
+          genres: tGenres
+            .split(/[،,]/)
+            .map((g) => g.trim())
+            .filter(Boolean),
+        }),
+      });
+      if (!res.ok) throw new Error('save_failed');
+      toast.success('اطلاعات نوا ذخیره و همگام‌سازی شد');
+      setEditingTrack(null);
+      await loadDetails();
+      onChanged();
+    } catch {
+      toast.error('ذخیره اطلاعات نوا ناموفق بود');
+    } finally {
+      setTSaving(false);
+    }
+  };
+
+  const uploadTrackCover = async (trackPath: string, file: File) => {
+    setUploadingCoverPath(trackPath);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('path', trackPath);
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/tracks/cover`, {
+        method: 'POST',
+        body: form,
+      });
+      if (!res.ok) throw new Error('cover_failed');
+      toast.success('کاور نوا ذخیره شد');
+      await loadDetails();
+      onChanged();
+    } catch {
+      toast.error('آپلود کاور ناموفق بود');
+    } finally {
+      setUploadingCoverPath(null);
+    }
+  };
+
+  const removeOrDetachTrack = async (track: ArtistTrackItem, mode: 'detach' | 'delete') => {
+    const msg =
+      mode === 'delete'
+        ? `فایل «${track.title}» برای همیشه از کاتالوگ و سرور حذف شود؟`
+        : `نوای «${track.title}» از پروفایل این آرتیست جدا شود؟`;
+    if (!confirm(msg)) return;
+    try {
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/tracks`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: track.path, mode }),
+      });
+      if (!res.ok) throw new Error('action_failed');
+      toast.success(mode === 'delete' ? 'نوا حذف شد' : 'نوا از آرتیست جدا شد');
+      await loadDetails();
+      onChanged();
+    } catch {
+      toast.error('عملیات ناموفق بود');
+    }
+  };
+
+  const handleMergeArtist = async () => {
+    if (!mergeTarget || mergeTarget === accountId) return;
+    if (!confirm('تمام نواها، نام‌های مستعار و دنبال‌کننده‌های این آرتیست به آرتیست مقصد منتقل شوند؟')) return;
+    setMerging(true);
+    try {
+      const res = await adminFetch('/api/admin/artists/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceUsername: accountId, targetUsername: mergeTarget }),
+      });
+      if (!res.ok) throw new Error('merge_failed');
+      toast.success('پروفایل‌ها با موفقیت ادغام شدند');
+      setMergeOpen(false);
+      onChanged();
+      onBack();
+    } catch {
+      toast.error('ادغام ناموفق بود');
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  const filteredTracks = useMemo(() => {
+    if (!data) return [];
+    const q = trackQ.trim().toLowerCase();
+    if (!q) return data.tracks;
+    return data.tracks.filter((t) =>
+      [t.title, t.name, t.album, t.artist, t.category, ...(t.genres || [])]
+        .join(' ')
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [data, trackQ]);
+
+  const mergeCandidates = useMemo(
+    () => allArtists.filter((a) => a.accountId !== accountId),
+    [allArtists, accountId],
+  );
+
+  if (loading && !data) {
+    return (
+      <div className="py-24 flex flex-col items-center justify-center gap-3 text-slate-400">
+        <Loader2 className="animate-spin text-teal-400" size={32} />
+        <p className="text-sm">در حال دریافت آمار و نواهای آرتیست...</p>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="py-16 text-center space-y-4">
+        <p className="text-slate-400 text-sm">پروفایل آرتیست یافت نشد.</p>
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 text-white text-sm font-bold"
+        >
+          <ArrowRight size={16} /> بازگشت
+        </button>
+      </div>
+    );
+  }
+
+  const { artist, summary, playTrend, albums, namayehs } = data;
+  const totalDevicePlays =
+    summary.playsByDevice.web +
+    summary.playsByDevice.android +
+    summary.playsByDevice.ios +
+    summary.playsByDevice.unknown;
+
+  return (
+    <div className="space-y-6 animate-in fade-in" dir="rtl">
+      {/* Top Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-sm font-bold text-slate-200 transition-colors"
+        >
+          <ArrowRight size={16} />
+          بازگشت به لیست آرتیست‌ها
+        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-[#0f172a] border border-white/10 p-1">
+            {([7, 30, 90] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setRange(r)}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                  range === r ? 'bg-teal-500 text-black' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {fmtNum(r)} روز
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={device}
+            onChange={(e) => setDevice(e.target.value as typeof device)}
+            className="bg-[#0f172a] border border-white/10 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-200 outline-none"
+          >
+            <option value="all">همه دستگاه‌ها</option>
+            <option value="web">وب</option>
+            <option value="android">اندروید</option>
+            <option value="ios">iOS</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => void loadDetails()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-slate-300"
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+            بروزرسانی
+          </button>
+        </div>
+      </div>
+
+      {/* Artist Profile Hero */}
+      <div className="rounded-2xl bg-[#1e293b] border border-white/10 overflow-hidden shadow-lg">
+        {artist.bannerUrl ? (
+          <div className="h-32 sm:h-40 w-full bg-[#0f172a] overflow-hidden relative">
+            <img
+              src={artist.bannerUrl}
+              alt={artist.stageName}
+              className="w-full h-full object-cover opacity-80"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#1e293b] via-transparent to-transparent" />
+          </div>
+        ) : null}
+
+        <div className="p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="flex items-start sm:items-center gap-4">
+            <div className="relative group shrink-0">
+              <UserAvatar
+                profilePic={artist.profilePic}
+                className="w-20 h-20 ring-2 ring-white/10"
+                roundedClassName="rounded-2xl"
+                iconClassName="w-[46%] h-[46%]"
+              />
+              <label
+                className="absolute -bottom-1.5 -left-1.5 w-8 h-8 rounded-xl bg-teal-500 hover:bg-teal-400 text-black flex items-center justify-center cursor-pointer shadow-md transition-colors"
+                title="تغییر تصویر پروفایل"
+              >
+                {uploadingPhoto ? <Loader2 size={14} className="animate-spin" /> : <ImagePlus size={14} />}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  disabled={uploadingPhoto}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void uploadPhoto(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl sm:text-2xl font-black text-white truncate">
+                  {artist.stageName || artist.displayName}
+                </h1>
+                {artist.artistVerification ? (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-teal-300">
+                    <BadgeCheck size={15} className="text-teal-400" />
+                    تأیید رسمی
+                  </span>
+                ) : (
+                  <span className="text-xs font-bold text-amber-300">پروفایل خودکار کاتالوگ</span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+                <span className="font-mono" dir="ltr">@{artist.accountId}</span>
+                {artist.contactPhone ? (
+                  <>
+                    <span>·</span>
+                    <span className="font-mono text-teal-400" dir="ltr">{artist.contactPhone}</span>
+                  </>
+                ) : null}
+                {artist.manager ? (
+                  <>
+                    <span>·</span>
+                    <span className="text-violet-300">
+                      مدیر برنامه: {artist.manager.displayName} (@{artist.manager.username})
+                    </span>
+                  </>
+                ) : null}
+              </div>
+
+              {artist.aliases.length > 0 ? (
+                <p className="text-xs text-slate-400">
+                  نام‌های شناخته‌شده در نواها:{' '}
+                  <span className="text-slate-200 font-semibold">{artist.aliases.join(' · ')}</span>
+                </p>
+              ) : null}
+
+              {artist.bio ? (
+                <p className="text-xs text-slate-400 line-clamp-2 max-w-2xl">{artist.bio}</p>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={openProfileEdit}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-amber-200 bg-amber-500/10 border border-amber-500/25 hover:bg-amber-500/20"
+            >
+              <Edit3 size={14} /> ویرایش پروفایل
+            </button>
+            <button
+              type="button"
+              onClick={() => void verifyOrRevoke()}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border ${
+                artist.artistVerification
+                  ? 'text-red-300 bg-red-500/10 border-red-500/25 hover:bg-red-500/20'
+                  : 'text-teal-300 bg-teal-500/10 border-teal-500/25 hover:bg-teal-500/20'
+              }`}
+            >
+              {artist.artistVerification ? <UserMinus size={14} /> : <UserCheck size={14} />}
+              {artist.artistVerification ? 'لغو تأیید رسمی' : 'تأیید رسمی'}
+            </button>
+            {mergeCandidates.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMergeTarget(mergeCandidates[0]?.accountId || '');
+                  setMergeOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-slate-200 bg-white/5 border border-white/10 hover:bg-white/10"
+              >
+                <GitMerge size={14} /> ادغام با آرتیست دیگر
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      {/* Real KPI Summary */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+        {[
+          {
+            label: 'دنبال‌کننده‌ها',
+            value: fmtNum(summary.followerCount),
+            sub: 'نفر دنبال‌کننده واقعی',
+            icon: Users,
+            accent: 'text-teal-400',
+          },
+          {
+            label: 'کل پخش‌ها',
+            value: fmtNum(summary.totalPlays),
+            sub: device === 'all' ? 'در تمام دستگاه‌ها' : `فیلتر: ${device}`,
+            icon: Play,
+            accent: 'text-violet-400',
+          },
+          {
+            label: 'شنوندگان یکتا',
+            value: fmtNum(summary.uniqueListeners),
+            sub: 'کاربر منحصربه‌فرد',
+            icon: UserCheck,
+            accent: 'text-sky-400',
+          },
+          {
+            label: 'تعداد نواها',
+            value: fmtNum(summary.totalTracks),
+            sub: `${fmtNum(summary.tracksWithCovers)} کاور · ${fmtNum(summary.tracksWithLyrics)} متن`,
+            icon: Music2,
+            accent: 'text-emerald-400',
+          },
+          {
+            label: 'لایک نواها',
+            value: fmtNum(summary.totalLikes),
+            sub: 'علاقه‌مندی کاربران',
+            icon: Heart,
+            accent: 'text-rose-400',
+          },
+          {
+            label: 'نمایه و بازدید',
+            value: fmtNum(summary.totalNamayehViews),
+            sub: `${fmtNum(summary.totalNamayehs)} نمایه · ${fmtNum(summary.totalNamayehLikes)} لایک`,
+            icon: Film,
+            accent: 'text-amber-400',
+          },
+        ].map((kpi) => {
+          const Icon = kpi.icon;
+          return (
+            <div
+              key={kpi.label}
+              className="rounded-2xl bg-[#1e293b] border border-white/10 p-4 flex flex-col justify-between gap-2"
+            >
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span className="font-semibold">{kpi.label}</span>
+                <Icon size={15} className={kpi.accent} />
+              </div>
+              <div className="text-2xl font-black text-white tabular-nums">{kpi.value}</div>
+              <div className="text-[11px] text-slate-500 truncate">{kpi.sub}</div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Analytics Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="lg:col-span-2 rounded-2xl bg-[#1e293b] border border-white/10 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h2 className="text-sm font-black text-white">روند شنیده شدن ({fmtNum(range)} روز اخیر)</h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {data.peakDay && data.peakDay.plays > 0
+                  ? `اوج پخش: ${data.peakDay.date} با ${fmtNum(data.peakDay.plays)} پخش`
+                  : 'بر اساس ثبت واقعی پخش‌ها'}
+              </p>
+            </div>
+          </div>
+          <div className="h-56 w-full" dir="ltr">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={playTrend} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="artistPlaysGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#14b8a6" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#14b8a6" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" />
+                <XAxis
+                  dataKey="date"
+                  tick={{ fill: '#94a3b8', fontSize: 10 }}
+                  tickFormatter={(v: string) => v.slice(5)}
+                  minTickGap={24}
+                />
+                <YAxis tick={{ fill: '#94a3b8', fontSize: 10 }} allowDecimals={false} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#0f172a',
+                    border: '1px solid rgba(255,255,255,0.12)',
+                    borderRadius: '12px',
+                    color: '#fff',
+                    fontSize: '12px',
+                    direction: 'rtl',
+                  }}
+                  formatter={(value: number) => [`${fmtNum(Number(value))} پخش`, 'تعداد پخش']}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="plays"
+                  stroke="#14b8a6"
+                  strokeWidth={2}
+                  fill="url(#artistPlaysGrad)"
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* Device Breakdown & Quality */}
+        <div className="rounded-2xl bg-[#1e293b] border border-white/10 p-5 space-y-5">
+          <div>
+            <h2 className="text-sm font-black text-white flex items-center gap-2">
+              <Smartphone size={15} className="text-teal-400" />
+              پخش بر اساس دستگاه
+            </h2>
+            <div className="mt-3 space-y-2.5">
+              {[
+                { label: 'وب (Web)', count: summary.playsByDevice.web, color: 'bg-teal-400' },
+                { label: 'اندروید', count: summary.playsByDevice.android, color: 'bg-emerald-400' },
+                { label: 'iOS', count: summary.playsByDevice.ios, color: 'bg-violet-400' },
+                { label: 'سایر / نامشخص', count: summary.playsByDevice.unknown, color: 'bg-slate-400' },
+              ].map((d) => {
+                const pct = totalDevicePlays > 0 ? Math.round((d.count / totalDevicePlays) * 100) : 0;
+                return (
+                  <div key={d.label} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-slate-300">{d.label}</span>
+                      <span className="font-bold text-white tabular-nums">
+                        {fmtNum(d.count)} ({fmtNum(pct)}٪)
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[#0f172a] overflow-hidden">
+                      <div className={`h-full rounded-full ${d.color}`} style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-white/10 space-y-2 text-xs">
+            <h3 className="font-bold text-slate-300">وضعیت تکمیل کاتالوگ</h3>
+            <div className="flex items-center justify-between text-slate-400">
+              <span>نواهای دارای کاور</span>
+              <span className="font-bold text-white tabular-nums">
+                {fmtNum(summary.tracksWithCovers)} از {fmtNum(summary.totalTracks)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-400">
+              <span>نواهای دارای متن (لیریکس)</span>
+              <span className="font-bold text-white tabular-nums">
+                {fmtNum(summary.tracksWithLyrics)} از {fmtNum(summary.totalTracks)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-400">
+              <span>آلبوم‌ها / مجموعه‌ها</span>
+              <span className="font-bold text-white tabular-nums">{fmtNum(albums.length)}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Tracks Management */}
+      <div className="rounded-2xl bg-[#1e293b] border border-white/10 p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-black text-white flex items-center gap-2">
+              <Music2 size={18} className="text-teal-400" />
+              مدیریت نواهای آرتیست ({fmtNum(data.tracks.length)})
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              تمام نواهای آپلود شده توسط آرتیست، مدیر برنامه یا به‌صورت دستی توسط ادمین
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setUploadOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-500 hover:bg-teal-400 text-black text-xs font-black transition-colors"
+            >
+              <Upload size={14} /> آپلود نوای جدید برای آرتیست
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAssignQ('');
+                setAssignOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-violet-200 text-xs font-bold transition-colors"
+            >
+              <Plus size={14} /> افزودن نوا از کاتالوگ
+            </button>
+          </div>
+        </div>
+
+        <div className="relative max-w-md">
+          <Search size={15} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
+          <input
+            value={trackQ}
+            onChange={(e) => setTrackQ(e.target.value)}
+            placeholder="جستجو در نام نوا، آلبوم یا سبک..."
+            className="w-full bg-[#0f172a] border border-white/10 rounded-xl py-2 pr-9 pl-8 text-xs text-white outline-none focus:border-teal-500/50"
+          />
+          {trackQ ? (
+            <button
+              type="button"
+              onClick={() => setTrackQ('')}
+              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+            >
+              <X size={13} />
+            </button>
+          ) : null}
+        </div>
+
+        {filteredTracks.length === 0 ? (
+          <div className="py-12 text-center text-sm text-slate-500 border border-dashed border-white/10 rounded-xl">
+            {data.tracks.length === 0
+              ? 'هنوز هیچ نوایی برای این آرتیست ثبت نشده است. از دکمه‌های بالا نوا آپلود یا از کاتالوگ متصل کنید.'
+              : 'موردی با این جستجو یافت نشد.'}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-right border-collapse">
+              <thead>
+                <tr className="border-b border-white/10 text-[11px] text-slate-400">
+                  <th className="py-2.5 px-3 font-semibold">نوا</th>
+                  <th className="py-2.5 px-3 font-semibold">آلبوم / سبک</th>
+                  <th className="py-2.5 px-3 font-semibold">زمان</th>
+                  <th className="py-2.5 px-3 font-semibold">پخش</th>
+                  <th className="py-2.5 px-3 font-semibold">شنونده یکتا</th>
+                  <th className="py-2.5 px-3 font-semibold">لایک</th>
+                  <th className="py-2.5 px-3 font-semibold">وضعیت</th>
+                  <th className="py-2.5 px-3 font-semibold text-left">عملیات</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5 text-xs">
+                {filteredTracks.map((t) => {
+                  const isPlaying = playingPath === t.path;
+                  return (
+                    <tr key={t.path} className="hover:bg-white/[0.03] transition-colors">
+                      <td className="py-3 px-3">
+                        <div className="flex items-center gap-3 min-w-[210px]">
+                          <div className="relative w-11 h-11 rounded-xl bg-[#0f172a] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                            {t.coverUrl ? (
+                              <img src={t.coverUrl} alt={t.title} className="w-full h-full object-cover" />
+                            ) : (
+                              <Music2 size={18} className="text-slate-600" />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => togglePlay(t.path)}
+                              className="absolute inset-0 bg-black/45 opacity-0 hover:opacity-100 flex items-center justify-center text-white transition-opacity"
+                              title={isPlaying ? 'توقف' : 'پخش پیش‌نمایش'}
+                            >
+                              {isPlaying ? <Pause size={15} /> : <Play size={15} />}
+                            </button>
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-bold text-white truncate max-w-[230px]">{t.title}</p>
+                            <p className="text-[11px] text-slate-400 truncate max-w-[230px]">
+                              {t.artist}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-slate-300">
+                        <div className="truncate max-w-[160px]">{t.album || '—'}</div>
+                        {(t.genres?.length || t.category) ? (
+                          <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
+                            {t.genres?.length ? t.genres.join('، ') : t.category}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="py-3 px-3 text-slate-400 tabular-nums" dir="ltr">
+                        {fmtDuration(t.duration)}
+                      </td>
+                      <td className="py-3 px-3 font-bold text-teal-300 tabular-nums">
+                        {fmtNum(t.playCount)}
+                      </td>
+                      <td className="py-3 px-3 text-slate-300 tabular-nums">
+                        {fmtNum(t.uniqueListeners)}
+                      </td>
+                      <td className="py-3 px-3 text-rose-300 tabular-nums">
+                        {fmtNum(t.likeCount)}
+                      </td>
+                      <td className="py-3 px-3 text-[11px] text-slate-400">
+                        {t.hasCover ? 'کاور دارد' : 'بدون کاور'} · {t.hasLyrics ? 'متن دارد' : 'بدون متن'}
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditTrack(t)}
+                            className="p-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300"
+                            title="ویرایش متادیتا"
+                          >
+                            <Edit3 size={14} />
+                          </button>
+                          <label
+                            className="p-2 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 cursor-pointer"
+                            title="آپلود/تغییر کاور"
+                          >
+                            {uploadingCoverPath === t.path ? (
+                              <Loader2 size={14} className="animate-spin" />
+                            ) : (
+                              <ImagePlus size={14} />
+                            )}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              disabled={uploadingCoverPath === t.path}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) void uploadTrackCover(t.path, f);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => void removeOrDetachTrack(t, 'detach')}
+                            className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300"
+                            title="جدا کردن از این آرتیست"
+                          >
+                            <Unlink size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void removeOrDetachTrack(t, 'delete')}
+                            className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300"
+                            title="حذف کامل نوا"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Albums & Namayehs */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="rounded-2xl bg-[#1e293b] border border-white/10 p-5 space-y-3">
+          <h3 className="text-sm font-black text-white flex items-center gap-2">
+            <Disc3 size={16} className="text-violet-400" />
+            آلبوم‌ها و مجموعه‌ها ({fmtNum(albums.length)})
+          </h3>
+          {albums.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4">آلبومی ثبت نشده است.</p>
+          ) : (
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {albums.map((alb) => (
+                <div
+                  key={alb.name}
+                  className="flex items-center justify-between p-3 rounded-xl bg-[#0f172a] border border-white/5 text-xs"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {alb.coverUrl ? (
+                      <img src={alb.coverUrl} alt={alb.name} className="w-9 h-9 rounded-lg object-cover" />
+                    ) : (
+                      <div className="w-9 h-9 rounded-lg bg-white/5 flex items-center justify-center">
+                        <Disc3 size={16} className="text-slate-500" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="font-bold text-white truncate">{alb.name}</p>
+                      <p className="text-[11px] text-slate-400 tabular-nums">{fmtNum(alb.trackCount)} نوا</p>
+                    </div>
+                  </div>
+                  <div className="text-left text-[11px] text-slate-300 tabular-nums">
+                    <div>{fmtNum(alb.totalPlays)} پخش</div>
+                    <div className="text-rose-300">{fmtNum(alb.totalLikes)} لایک</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-2xl bg-[#1e293b] border border-white/10 p-5 space-y-3">
+          <h3 className="text-sm font-black text-white flex items-center gap-2">
+            <Film size={16} className="text-amber-400" />
+            نمایه‌ها ({fmtNum(namayehs.length)})
+          </h3>
+          {namayehs.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4">نمایه ویدیویی برای این آرتیست ثبت نشده است.</p>
+          ) : (
+            <div className="space-y-2 max-h-64 overflow-y-auto">
+              {namayehs.map((nm) => (
+                <div
+                  key={nm.id}
+                  className="flex items-center justify-between p-3 rounded-xl bg-[#0f172a] border border-white/5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <p className="font-bold text-white truncate">{nm.title || 'بدون عنوان'}</p>
+                    {nm.linkedTrackTitle ? (
+                      <p className="text-[11px] text-slate-400 truncate">متصل به: {nm.linkedTrackTitle}</p>
+                    ) : null}
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px] text-slate-300 tabular-nums shrink-0">
+                    <span className="inline-flex items-center gap-1">
+                      <Eye size={12} className="text-sky-400" /> {fmtNum(nm.viewCount)}
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Heart size={12} className="text-rose-400" /> {fmtNum(nm.likeCount)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Edit Profile Modal */}
+      {editProfileOpen ? (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
+          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold text-teal-400">ویرایش پروفایل آرتیست</p>
+                <p className="text-white font-black">{artist.stageName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditProfileOpen(false)}
+                className="p-2 rounded-full hover:bg-white/10 text-slate-300"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 max-h-[70vh] overflow-y-auto">
+              <label className="block text-xs font-bold text-slate-400">
+                نام نمایشی
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  value={profDisplayName}
+                  onChange={(e) => setProfDisplayName(e.target.value)}
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-400">
+                نام هنری (استیج)
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  value={profStageName}
+                  onChange={(e) => setProfStageName(e.target.value)}
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-400">
+                نام‌های مستعار / القاب (با ویرگول جدا کنید، مثلاً: حاج مهدی رسولی، کربلایی مهدی رسولی)
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  value={profAliases}
+                  onChange={(e) => setProfAliases(e.target.value)}
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-400">
+                تیتر کوتاه (Headline)
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  value={profHeadline}
+                  onChange={(e) => setProfHeadline(e.target.value)}
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-400">
+                بیوگرافی
+                <textarea
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm min-h-[72px]"
+                  value={profBio}
+                  onChange={(e) => setProfBio(e.target.value)}
+                />
+              </label>
+              {artist.artistVerification ? (
+                <label className="block text-xs font-bold text-slate-400">
+                  یادداشت داخلی تأیید
+                  <textarea
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm min-h-[56px]"
+                    value={profNote}
+                    onChange={(e) => setProfNote(e.target.value)}
+                  />
+                </label>
+              ) : null}
+            </div>
+            <div className="p-5 border-t border-white/10 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditProfileOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={profSaving}
+                onClick={() => void saveProfile()}
+                className="px-4 py-2 rounded-xl bg-teal-500 text-black text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                {profSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                ذخیره تغییرات
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Upload Track for Artist Modal */}
+      {uploadOpen ? (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
+          <form
+            onSubmit={handleUploadTrack}
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden"
+          >
+            <div className="p-5 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold text-teal-400">آپلود نوا</p>
+                <p className="text-white font-black">افزودن نوا برای {artist.stageName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUploadOpen(false)}
+                className="p-2 rounded-full hover:bg-white/10 text-slate-300"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <label className="block text-xs font-bold text-slate-400">
+                فایل صوتی (MP3, WAV, M4A, FLAC...)
+                <input
+                  type="file"
+                  accept="audio/*"
+                  required
+                  onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                  className="mt-1.5 w-full text-xs text-slate-300 file:ml-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-teal-500/20 file:text-teal-300 file:font-bold"
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-400">
+                عنوان نوا (اختیاری — در صورت خالی بودن از متادیتا یا نام فایل خوانده می‌شود)
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  value={uploadTitle}
+                  onChange={(e) => setUploadTitle(e.target.value)}
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-400">
+                آلبوم / مراسم (اختیاری)
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  value={uploadAlbum}
+                  onChange={(e) => setUploadAlbum(e.target.value)}
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-400">
+                سبک / دسته‌بندی (اختیاری، با ویرگول جدا کنید)
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  placeholder="مثلاً: شور، زمینه، مناجات"
+                  value={uploadGenres}
+                  onChange={(e) => setUploadGenres(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="p-5 border-t border-white/10 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setUploadOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black"
+              >
+                انصراف
+              </button>
+              <button
+                type="submit"
+                disabled={uploadingTrack || !uploadFile}
+                className="px-4 py-2 rounded-xl bg-teal-500 text-black text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                {uploadingTrack ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                آپلود و ثبت نوا
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+
+      {/* Assign Existing Catalog Track Modal */}
+      {assignOpen ? (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
+          <div className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold text-violet-400">انتساب نوای موجود</p>
+                <p className="text-white font-black">اتصال نواهای کاتالوگ به {artist.stageName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssignOpen(false)}
+                className="p-2 rounded-full hover:bg-white/10 text-slate-300"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="relative">
+                <Search size={15} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
+                <input
+                  value={assignQ}
+                  onChange={(e) => setAssignQ(e.target.value)}
+                  placeholder="جستجوی عنوان نوا، آرتیست فعلی یا مسیر..."
+                  className="w-full bg-black/30 border border-white/10 rounded-xl py-2.5 pr-9 pl-3 text-sm text-white outline-none focus:border-violet-500/50"
+                />
+              </div>
+
+              <div className="max-h-80 overflow-y-auto space-y-2">
+                {assignSearching ? (
+                  <div className="py-10 flex justify-center">
+                    <Loader2 size={22} className="animate-spin text-violet-400" />
+                  </div>
+                ) : assignResults.length === 0 ? (
+                  <p className="text-center text-xs text-slate-500 py-8">موردی یافت نشد.</p>
+                ) : (
+                  assignResults.map((item) => (
+                    <div
+                      key={item.path}
+                      className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#11192a] border border-white/5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-bold text-white truncate">{item.title}</p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {item.artist} · {item.album || 'بدون آلبوم'} · {fmtNum(item.playCount)} پخش
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={assigningPath === item.path}
+                        onClick={() => void assignTrackToArtist(item.path)}
+                        className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold disabled:opacity-50"
+                      >
+                        {assigningPath === item.path ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <Link2 size={13} />
+                        )}
+                        انتساب
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Edit Track Modal */}
+      {editingTrack ? (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
+          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold text-amber-400">ویرایش متادیتای نوا</p>
+                <p className="text-white font-black truncate max-w-sm">{editingTrack.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingTrack(null)}
+                className="p-2 rounded-full hover:bg-white/10 text-slate-300"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <label className="block text-xs font-bold text-slate-400">
+                عنوان نوا
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  value={tTitle}
+                  onChange={(e) => setTTitle(e.target.value)}
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-400">
+                آرتیست / مداح (تغییر نام به‌صورت هوشمند به پروفایل آرتیست جدید متصل می‌شود)
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  value={tArtist}
+                  onChange={(e) => setTArtist(e.target.value)}
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-400">
+                آلبوم
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  value={tAlbum}
+                  onChange={(e) => setTAlbum(e.target.value)}
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-xs font-bold text-slate-400">
+                  دسته‌بندی
+                  <input
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                    value={tCategory}
+                    onChange={(e) => setTCategory(e.target.value)}
+                  />
+                </label>
+                <label className="block text-xs font-bold text-slate-400">
+                  سبک‌ها (با ویرگول)
+                  <input
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                    value={tGenres}
+                    onChange={(e) => setTGenres(e.target.value)}
+                  />
+                </label>
+              </div>
+            </div>
+            <div className="p-5 border-t border-white/10 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingTrack(null)}
+                className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={tSaving}
+                onClick={() => void saveEditTrack()}
+                className="px-4 py-2 rounded-xl bg-teal-500 text-black text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                {tSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                ذخیره
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Merge Artist Modal */}
+      {mergeOpen ? (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
+          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold text-violet-400">ادغام پروفایل</p>
+                <p className="text-white font-black">انتقال «{artist.stageName}» به آرتیست دیگر</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMergeOpen(false)}
+                className="p-2 rounded-full hover:bg-white/10 text-slate-300"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-slate-400">
+                تمام نواها، دنبال‌کننده‌ها، نمایه‌ها و القاب این آرتیست به آرتیست انتخابی منتقل می‌شوند.
+              </p>
+              <label className="block text-xs font-bold text-slate-400">
+                آرتیست مقصد
+                <select
+                  className="mt-1.5 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2.5 text-white text-sm"
+                  value={mergeTarget}
+                  onChange={(e) => setMergeTarget(e.target.value)}
+                >
+                  {mergeCandidates.map((c) => (
+                    <option key={c.accountId} value={c.accountId}>
+                      {c.stageName || c.displayName} (@{c.accountId})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="p-5 border-t border-white/10 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setMergeOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={merging || !mergeTarget}
+                onClick={() => void handleMergeArtist()}
+                className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                {merging ? <Loader2 size={14} className="animate-spin" /> : <GitMerge size={14} />}
+                تأیید ادغام
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

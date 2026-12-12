@@ -1,28 +1,72 @@
+import fs from 'fs';
+import path from 'path';
 import multer from 'multer';
 import sharp from 'sharp';
 import type { Express, Request, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { profilePhotoApiPath, PROFILE_PHOTO_FULL_NAME, PROFILE_PHOTO_THUMB_NAME } from '../services/profilePhotoProcess';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
-import { upsertArtistIndexEntry } from '../services/artistIndex';
+import { rebuildArtistIndex, upsertArtistIndexEntry } from '../services/artistIndex';
+import { syncArtistsForSingleTrack, syncArtistsFromCatalogTracks } from '../services/artistAutoSync';
+import { computeArtistDetailedAnalytics, summarizeAllArtistsStats } from '../services/artistAnalytics';
 import { normalizePhone, profilePhoneCandidates } from '../../src/shared/phoneNormalize';
+import {
+  findUserRowByPhone,
+  renameUserAccount,
+  resolveUserRowByIdentifier,
+  safePublicUsername,
+} from '../services/usernameService';
 import {
   getArtistProfile,
   getArtistVerification,
   isArtistUser,
   isVerifiedArtist,
+  loadNamayehCatalog,
   publicStageName,
+  saveNamayehCatalog,
   type ArtistVerificationDoc,
 } from '../services/namayehStore';
-import { followerCountFromDoc, loadArtistFollows } from '../services/artistFollows';
+import { loadArtistFollows, saveArtistFollows } from '../services/artistFollows';
 import { invalidateCatalogArtistsCache } from '../services/catalogArtistsCache';
+import { parseDeviceFilter } from '../services/campaignAnalytics';
+import { containInsideStorage } from '../utils/storagePath';
+import {
+  applyOverrideToTrack,
+  bumpCatalogVersion,
+  loadMetadataOverrides,
+  removeTrackOverride,
+  setTrackOverride,
+  stripFileFieldsFromTrackOverride,
+  type TrackMetadataOverride,
+} from '../services/musicMetadataOverrides';
+import { canEmbedMetadataInFile, embedTrackMetadataInFile, type EmbedTrackMetadataInput } from '../media/embedTrackMetadata';
+import { syncTrackFieldsInAllUserLibraries } from '../services/syncTrackFieldsInUserLibraries';
+import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
+
+type MusicIndexCacheFile = {
+  version: 1;
+  updatedAt: number;
+  tracks: Record<string, { size: number; modified: number; track: Record<string, unknown> }>;
+};
 
 export type AdminArtistRouteDeps = {
   store: MontiboxDataStore;
   adminAuthenticate: (req: Request, res: Response, next: () => void) => void;
   adminUsername: (req: Request) => string;
-  /** Platform admin account ids � excluded from artist phone lookup. */
+  /** Platform admin account ids — excluded from artist phone lookup. */
   platformAdminUsernames?: () => Promise<string[]>;
+  storageDir: string;
+  usersMusicsDirName: string;
+  allowedAudioExts: string[];
+  sanitizeFileName: (raw: string) => string;
+  getMusicIndex: () => Record<string, unknown>[];
+  setMusicIndex: (tracks: Record<string, unknown>[]) => void;
+  rebuildMusicIndexPathMap: () => void;
+  loadMusicIndexCache: () => Promise<MusicIndexCacheFile>;
+  saveMusicIndexCache: (cache: MusicIndexCacheFile) => void;
+  indexSingleTrackFromFile: (fullPath: string, relativePath: string) => Promise<Record<string, unknown>>;
+  scheduleMusicIndexSoon: () => void;
+  loadLyricsDoc?: () => Promise<{ entries: Record<string, unknown> }>;
 };
 
 async function verifyArtistAccount(
@@ -32,18 +76,21 @@ async function verifyArtistAccount(
   res: Response,
   opts: { contactPhone: string; note: string; stageName: string },
 ) {
-  const username = String(req.params.username || '').trim();
-  if (!username) return res.status(400).json({ error: 'account_required' });
+  const rawUsername = String(req.params.username || '').trim();
+  if (!rawUsername) return res.status(400).json({ error: 'account_required' });
 
-  const row = await store.getUserRow(username);
+  const row = await resolveUserRowByIdentifier(store, rawUsername);
   if (!row) return res.status(404).json({ error: 'user_not_found' });
+  const username = row.username;
 
   const profile = row.profile as Record<string, unknown>;
   const { contactPhone, note, stageName } = opts;
 
   profile.role = 'artist';
   profile.isArtist = true;
+  profile.publicProfileEnabled = true;
   delete (profile as Record<string, unknown>).adminRole;
+  delete (profile as Record<string, unknown>).autoCreated;
   if (contactPhone) profile.phone = contactPhone;
 
   const verification: ArtistVerificationDoc = {
@@ -68,6 +115,7 @@ async function verifyArtistAccount(
 
   res.json({
     success: true,
+    accountId: safePublicUsername(profile, username),
     displayName: profile.displayName,
     stageName: publicStageName(profile, username),
     artistVerification: verification,
@@ -75,43 +123,64 @@ async function verifyArtistAccount(
 }
 
 export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDeps) {
-  const { store, adminAuthenticate, adminUsername, platformAdminUsernames } = deps;
+  const {
+    store,
+    adminAuthenticate,
+    adminUsername,
+    platformAdminUsernames,
+    storageDir,
+    usersMusicsDirName,
+    allowedAudioExts,
+    sanitizeFileName,
+    getMusicIndex,
+    setMusicIndex,
+    rebuildMusicIndexPathMap,
+    loadMusicIndexCache,
+    saveMusicIndexCache,
+    indexSingleTrackFromFile,
+    scheduleMusicIndexSoon,
+    loadLyricsDoc,
+  } = deps;
+
+  const uploadTempDir = path.join(storageDir, '..', 'uploads', 'admin-artist-temp');
+  fs.mkdirSync(uploadTempDir, { recursive: true });
+  const artistMediaUpload = multer({
+    storage: multer.diskStorage({
+      destination: (_req, _file, cb) => cb(null, uploadTempDir),
+      filename: (_req, file, cb) =>
+        cb(null, `${Date.now().toString(36)}-${sanitizeFileName(file.originalname)}`),
+    }),
+    limits: { fileSize: Number(process.env.UPLOAD_MAX_BYTES || 80 * 1024 * 1024) },
+  });
 
   app.get('/api/admin/artists/find', adminAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     const phone = normalizePhone(String(req.query.phone || ''));
     if (phone.length < 10) {
-      return res.status(400).json({ error: 'phone_required', message: '????? ???? ????? ???? ????' });
+      return res.status(400).json({ error: 'phone_required', message: 'شماره تماس معتبر وارد کنید' });
     }
 
     const adminIds = new Set(await (platformAdminUsernames?.() ?? Promise.resolve([])));
-    const names = (await store.listUsernames()).filter(Boolean);
-
-    for (const username of names) {
-      if (adminIds.has(username)) continue;
-      const row = await store.getUserRow(username);
-      if (!row) continue;
-      const profile = row.profile as Record<string, unknown>;
-      const candidates = profilePhoneCandidates(username, profile);
-      if (!candidates.includes(phone)) continue;
-
+    const row = await findUserRowByPhone(store, phone, { excludeUsernames: adminIds });
+    if (row) {
+      const profile = (row.profile || {}) as Record<string, unknown>;
       const displayName = String(profile.displayName || '').trim();
-      if (displayName.toLowerCase() === 'administrator') continue;
-
-      const ap = getArtistProfile(profile);
-      const isArtist = isArtistUser(profile);
-      return res.json({
-        found: true,
-        user: {
-          accountId: username,
-          displayName: displayName || '?????',
-          phone,
-          role: profile.role || 'user',
-          isArtist,
-          stageName: isArtist ? publicStageName(profile, username) : ap.stageName || null,
-          profilePic: profile.profilePic || null,
-        },
-      });
+      if (displayName.toLowerCase() !== 'administrator') {
+        const ap = getArtistProfile(profile);
+        const isArtist = isArtistUser(profile);
+        return res.json({
+          found: true,
+          user: {
+            accountId: safePublicUsername(profile, row.username),
+            displayName: displayName || 'کاربر',
+            phone,
+            role: profile.role || 'user',
+            isArtist,
+            stageName: isArtist ? publicStageName(profile, row.username) : ap.stageName || null,
+            profilePic: profile.profilePic || null,
+          },
+        });
+      }
     }
 
     res.json({ found: false });
@@ -120,26 +189,45 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
   app.get('/api/admin/artists', adminAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     try {
-      const query = parseListQuery(req, { defaultLimit: 40, maxLimit: 100 });
+      const query = parseListQuery(req, { defaultLimit: 40, maxLimit: 500 });
       const filter = String(req.query.filter || 'all');
 
-      const [names, followsDoc] = await Promise.all([
-        store.listUsernames(),
-        loadArtistFollows(store),
-      ]);
-
-      const rows: Record<string, unknown>[] = [];
-      for (const username of names.filter(Boolean)) {
+      const names = (await store.listUsernames()).filter(Boolean);
+      const userRows: Array<{ username: string; profile: Record<string, unknown> }> = [];
+      for (const username of names) {
         const row = await store.getUserRow(username);
         if (!row) continue;
-        const profile = row.profile as Record<string, unknown>;
+        userRows.push({ username, profile: (row.profile || {}) as Record<string, unknown> });
+      }
+
+      const statsMap = await summarizeAllArtistsStats(store, getMusicIndex(), userRows);
+
+      const rows: Record<string, unknown>[] = [];
+      let verifiedCount = 0;
+      let autoCount = 0;
+      let totalArtistsCount = 0;
+
+      for (const { username, profile } of userRows) {
         const isArtist = isArtistUser(profile);
         const verification = getArtistVerification(profile);
-        const displayName = String(profile.displayName || username);
-        const phone = String((profile.phone as string) || verification?.contactPhone || '');
+        const autoCreated = Boolean(profile.autoCreated) || (isArtist && !verification);
+
+        if (isArtist) {
+          totalArtistsCount += 1;
+          if (verification) verifiedCount += 1;
+          else autoCount += 1;
+        }
 
         if (filter === 'verified' && !isArtist) continue;
+        if (filter === 'official' && !(isArtist && verification)) continue;
+        if (filter === 'auto' && !(isArtist && !verification)) continue;
         if (filter === 'pending' && isArtist) continue;
+
+        const displayName = String(profile.displayName || username);
+        const phone = String((profile.phone as string) || verification?.contactPhone || '');
+        const ap = getArtistProfile(profile);
+        const apAny = ap as Record<string, unknown>;
+        const aliases = Array.isArray(apAny.aliases) ? (apAny.aliases as unknown[]).map(String) : [];
 
         if (query.q) {
           const low = query.q.toLowerCase();
@@ -150,22 +238,35 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
             verification?.contactPhone || '',
             verification?.note || '',
             isArtist ? publicStageName(profile, username) : '',
+            ...aliases,
           ]
             .join(' ')
             .toLowerCase();
           if (!hay.includes(low)) continue;
         }
 
+        const quickStats = statsMap.get(username) || {
+          trackCount: 0,
+          totalPlays: 0,
+          followerCount: 0,
+          namayehCount: 0,
+        };
+
         rows.push({
-          accountId: username,
+          accountId: safePublicUsername(profile, username),
           displayName,
           profilePic: profile.profilePic || null,
           role: profile.role || 'user',
           isArtist,
+          autoCreated,
           stageName: isArtist ? publicStageName(profile, username) : null,
           artistVerification: verification,
           contactPhone: verification?.contactPhone || phone || null,
-          followerCount: isArtist ? followerCountFromDoc(followsDoc, username) : 0,
+          followerCount: quickStats.followerCount,
+          trackCount: quickStats.trackCount,
+          totalPlays: quickStats.totalPlays,
+          namayehCount: quickStats.namayehCount,
+          aliases,
         });
       }
 
@@ -173,7 +274,14 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
         const aArtist = a.isArtist ? 1 : 0;
         const bArtist = b.isArtist ? 1 : 0;
         if (aArtist !== bArtist) return bArtist - aArtist;
-        return String(a.displayName || '').localeCompare(String(b.displayName || ''), 'fa');
+        const trackDiff = Number(b.trackCount || 0) - Number(a.trackCount || 0);
+        if (trackDiff !== 0) return trackDiff;
+        const playDiff = Number(b.totalPlays || 0) - Number(a.totalPlays || 0);
+        if (playDiff !== 0) return playDiff;
+        return String(a.stageName || a.displayName || '').localeCompare(
+          String(b.stageName || b.displayName || ''),
+          'fa',
+        );
       });
 
       const page = paginateArray(rows, { ...query, q: '' });
@@ -184,6 +292,11 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
         limit: page.limit,
         offset: page.offset,
         hasMore: page.hasMore,
+        counts: {
+          totalArtists: totalArtistsCount,
+          officialVerified: verifiedCount,
+          autoCreated: autoCount,
+        },
       });
     } catch (err) {
       console.error('[admin/artists]', err);
@@ -191,26 +304,529 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
     }
   });
 
+  /** Smartly scan all catalog tracks, link variants (حاج/کربلایی/...), and create missing artist profiles. */
+  app.post('/api/admin/artists/sync-catalog', adminAuthenticate, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const tracks = getMusicIndex();
+      const result = await syncArtistsFromCatalogTracks(store, tracks);
+      res.json({ success: true, ...result });
+    } catch (err) {
+      console.error('[admin/artists/sync-catalog]', err);
+      res.status(500).json({ error: 'sync_failed' });
+    }
+  });
+
+  /** Full artist details, real analytics, tracks, albums, and namayehs for the owner panel. */
+  app.get('/api/admin/artists/:username/details', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const rawUsername = String(req.params.username || '').trim();
+    if (!rawUsername) return res.status(400).json({ error: 'username_required' });
+    const resolvedRow = await resolveUserRowByIdentifier(store, rawUsername);
+    if (!resolvedRow) return res.status(404).json({ error: 'artist_not_found' });
+    const username = resolvedRow.username;
+    const rawRange = Number(req.query.range) || 30;
+    const range: 7 | 30 | 90 = rawRange === 7 || rawRange === 90 ? rawRange : 30;
+    const device = parseDeviceFilter(req.query.device);
+    try {
+      const details = await computeArtistDetailedAnalytics(store, {
+        artistUsername: username,
+        musicIndex: getMusicIndex(),
+        range,
+        device,
+        loadLyricsDoc,
+      });
+      if (!details) return res.status(404).json({ error: 'artist_not_found' });
+      res.json(details);
+    } catch (err) {
+      console.error('[admin/artists/details]', err);
+      res.status(500).json({ error: 'details_failed' });
+    }
+  });
+
+  /** Search catalog tracks so owner can assign an existing track to an artist. */
+  app.get('/api/admin/artists/:username/catalog-search', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const limit = Math.min(80, Math.max(1, Number(req.query.limit) || 30));
+    const statsDoc = await loadTrackPlayStats(store);
+    let list = getMusicIndex();
+    if (q) {
+      list = list.filter((t) => {
+        const hay = [t.title, t.name, t.artist, t.album, t.path]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    const items = list.slice(0, limit).map((t) => {
+      const p = String(t.path || '').replace(/\\/g, '/');
+      return {
+        path: p,
+        title: String(t.title || t.name || ''),
+        artist: String(t.artist || 'Unknown Artist'),
+        album: String(t.album || ''),
+        hasCover: Boolean(t.hasCover),
+        playCount: statsDoc.tracks[trackStatsKey(p)]?.playCount ?? 0,
+      };
+    });
+    res.json({ tracks: items });
+  });
+
+  /** Assign an existing catalog track to this artist. */
+  app.post('/api/admin/artists/:username/tracks/assign', adminAuthenticate, async (req, res) => {
+    const rawUsername = String(req.params.username || '').trim();
+    const rel = String(req.body?.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!rawUsername || !rel) return res.status(400).json({ error: 'username_and_path_required' });
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
+    if (!row) return res.status(404).json({ error: 'artist_not_found' });
+    const username = row.username;
+    const fullPath = containInsideStorage(storageDir, rel);
+    if (!fullPath || !fs.existsSync(fullPath)) return res.status(404).json({ error: 'track_not_found' });
+
+    const profile = (row.profile || {}) as Record<string, unknown>;
+    const stageName = publicStageName(profile, username);
+
+    try {
+      if (canEmbedMetadataInFile(fullPath)) {
+        try {
+          await embedTrackMetadataInFile(fullPath, { artist: stageName, artists: [stageName] });
+        } catch { /* fallback to override below */ }
+      }
+      await setTrackOverride(store, rel, { artist: stageName, artists: [stageName] });
+
+      const cache = await loadMusicIndexCache();
+      const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
+      let track = await indexSingleTrackFromFile(fullPath, rel);
+      if (oldCreatedDate) track.createdDate = oldCreatedDate;
+      track.artistUsername = username;
+
+      const st = fs.statSync(fullPath);
+      cache.tracks[rel] = { size: st.size, modified: st.mtimeMs, track };
+      cache.updatedAt = Date.now();
+      saveMusicIndexCache(cache);
+
+      const idx = getMusicIndex();
+      const i = idx.findIndex((t) => String(t.path || '').replace(/\\/g, '/') === rel);
+      if (i >= 0) idx[i] = track;
+      else idx.push(track);
+      setMusicIndex(idx);
+      rebuildMusicIndexPathMap();
+
+      await syncTrackFieldsInAllUserLibraries(store, rel, {
+        artist: track.artist,
+        artists: track.artists,
+      });
+      await bumpCatalogVersion(store);
+      scheduleMusicIndexSoon();
+      res.json({ success: true, track });
+    } catch (err) {
+      console.error('[admin/artists/tracks/assign]', err);
+      res.status(500).json({ error: 'assign_failed' });
+    }
+  });
+
+  /** Upload a new audio track directly under this artist from the Admin Artists tab. */
+  app.post(
+    '/api/admin/artists/:username/tracks/upload',
+    adminAuthenticate,
+    artistMediaUpload.single('file'),
+    async (req, res) => {
+      const rawUsername = String(req.params.username || '').trim();
+      const file = req.file;
+      if (!file) return res.status(400).json({ error: 'no_file' });
+
+      const cleanup = () => {
+        try {
+          if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        } catch { /* ignore */ }
+      };
+
+      const row = await resolveUserRowByIdentifier(store, rawUsername);
+      if (!row) {
+        cleanup();
+        return res.status(404).json({ error: 'artist_not_found' });
+      }
+      const username = row.username;
+
+      try {
+        const ext = path.extname(file.originalname).toLowerCase();
+        if (!allowedAudioExts.includes(ext)) {
+          cleanup();
+          return res.status(400).json({ error: 'invalid_format' });
+        }
+
+        const profile = (row.profile || {}) as Record<string, unknown>;
+        const stageName = publicStageName(profile, username);
+        const title = String(req.body?.title || '').trim();
+        const album = String(req.body?.album || '').trim();
+        const category = String(req.body?.category || '').trim();
+        const genresRaw = String(req.body?.genres || '').trim();
+        const genres = genresRaw
+          ? genresRaw.split(/[،,]/).map((g) => g.trim()).filter(Boolean)
+          : category
+            ? [category]
+            : [];
+
+        const destDirRel = album
+          ? `Artists/${username}/${sanitizeFileName(album)}`
+          : `Artists/${username}`;
+        const destDirFull = containInsideStorage(storageDir, destDirRel)
+          || path.join(storageDir, 'Playlists', usersMusicsDirName);
+        fs.mkdirSync(destDirFull, { recursive: true });
+
+        const base = sanitizeFileName(path.basename(file.originalname, ext)) || 'track';
+        const finalName = `${Date.now().toString(36)}_${base}${ext}`;
+        const destPath = path.join(destDirFull, finalName);
+        try {
+          fs.renameSync(file.path, destPath);
+        } catch {
+          fs.copyFileSync(file.path, destPath);
+          fs.unlinkSync(file.path);
+        }
+
+        const relativePath = path.relative(storageDir, destPath).replace(/\\/g, '/');
+
+        if (canEmbedMetadataInFile(destPath)) {
+          try {
+            await embedTrackMetadataInFile(destPath, {
+              ...(title ? { title } : {}),
+              artist: stageName,
+              artists: [stageName],
+              ...(album ? { album } : {}),
+            });
+          } catch { /* fallback to override */ }
+        }
+
+        const overridePatch: TrackMetadataOverride = {
+          artist: stageName,
+          artists: [stageName],
+          ...(title ? { title } : {}),
+          ...(album ? { album } : {}),
+          ...(category ? { category } : {}),
+          ...(genres.length ? { genres } : {}),
+        };
+        await setTrackOverride(store, relativePath, overridePatch);
+
+        let track = await indexSingleTrackFromFile(destPath, relativePath);
+        track = applyOverrideToTrack(track, overridePatch);
+        track.artistUsername = username;
+
+        const cache = await loadMusicIndexCache();
+        const st = fs.statSync(destPath);
+        cache.tracks[relativePath] = { size: st.size, modified: st.mtimeMs, track };
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+
+        const idx = [...getMusicIndex(), track];
+        setMusicIndex(idx);
+        rebuildMusicIndexPathMap();
+        await syncArtistsForSingleTrack(store, track);
+
+        const version = await bumpCatalogVersion(store);
+        scheduleMusicIndexSoon();
+        res.json({ success: true, version, track });
+      } catch (err) {
+        cleanup();
+        console.error('[admin/artists/tracks/upload]', err);
+        res.status(500).json({ error: 'upload_failed' });
+      }
+    },
+  );
+
+  /** Update a track's metadata from an artist's detail panel. */
+  app.patch('/api/admin/artists/:username/tracks', adminAuthenticate, async (req, res) => {
+    const rel = String(req.body?.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!rel) return res.status(400).json({ error: 'path_required' });
+    const fullPath = containInsideStorage(storageDir, rel);
+    if (!fullPath || !fs.existsSync(fullPath)) return res.status(404).json({ error: 'track_not_found' });
+
+    const patch: TrackMetadataOverride = {};
+    if (typeof req.body?.title === 'string') patch.title = req.body.title.trim();
+    if (typeof req.body?.artist === 'string') {
+      const a = req.body.artist.trim();
+      patch.artist = a;
+      patch.artists = a ? [a] : [];
+    }
+    if (typeof req.body?.album === 'string') patch.album = req.body.album.trim();
+    if (typeof req.body?.category === 'string') patch.category = req.body.category.trim();
+    if (Array.isArray(req.body?.genres)) {
+      patch.genres = req.body.genres.map((g: unknown) => String(g || '').trim()).filter(Boolean);
+    } else if (typeof req.body?.genres === 'string') {
+      patch.genres = req.body.genres.split(/[،,]/).map((g: string) => g.trim()).filter(Boolean);
+    }
+
+    try {
+      const filePatch: EmbedTrackMetadataInput = {};
+      if (patch.title !== undefined) filePatch.title = patch.title;
+      if (patch.artist !== undefined) {
+        filePatch.artist = patch.artist;
+        filePatch.artists = patch.artists;
+      }
+      if (patch.album !== undefined) filePatch.album = patch.album;
+
+      if (Object.keys(filePatch).length && canEmbedMetadataInFile(fullPath)) {
+        try {
+          await embedTrackMetadataInFile(fullPath, filePatch);
+          await stripFileFieldsFromTrackOverride(store, rel);
+        } catch { /* fall back to override */ }
+      }
+
+      if (Object.keys(patch).length) {
+        await setTrackOverride(store, rel, patch);
+      }
+
+      const cache = await loadMusicIndexCache();
+      const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
+      let track = await indexSingleTrackFromFile(fullPath, rel);
+      if (oldCreatedDate) track.createdDate = oldCreatedDate;
+      const freshOverrides = await loadMetadataOverrides(store);
+      track = applyOverrideToTrack(track, freshOverrides.byPath[rel]);
+
+      await syncArtistsForSingleTrack(store, track);
+
+      const st = fs.statSync(fullPath);
+      cache.tracks[rel] = { size: st.size, modified: st.mtimeMs, track };
+      cache.updatedAt = Date.now();
+      saveMusicIndexCache(cache);
+
+      const idx = getMusicIndex();
+      const i = idx.findIndex((t) => String(t.path || '').replace(/\\/g, '/') === rel);
+      if (i >= 0) idx[i] = track;
+      else idx.push(track);
+      setMusicIndex(idx);
+      rebuildMusicIndexPathMap();
+
+      await syncTrackFieldsInAllUserLibraries(store, rel, {
+        title: track.title,
+        artist: track.artist,
+        artists: track.artists,
+        album: track.album,
+        duration: track.duration,
+        hasCover: track.hasCover,
+      });
+
+      const version = await bumpCatalogVersion(store);
+      scheduleMusicIndexSoon();
+      res.json({ success: true, version, track });
+    } catch (err) {
+      console.error('[admin/artists/tracks PATCH]', err);
+      res.status(500).json({ error: 'patch_failed' });
+    }
+  });
+
+  /** Upload/replace track cover from the artist detail page. */
+  app.post(
+    '/api/admin/artists/:username/tracks/cover',
+    adminAuthenticate,
+    artistMediaUpload.single('file'),
+    async (req, res) => {
+      const file = req.file;
+      const rel = String(req.body?.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      const cleanup = () => {
+        try {
+          if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        } catch { /* ignore */ }
+      };
+
+      if (!file || !rel) {
+        cleanup();
+        return res.status(400).json({ error: 'file_and_path_required' });
+      }
+      const ext = path.extname(file.originalname).toLowerCase();
+      if (!['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) {
+        cleanup();
+        return res.status(400).json({ error: 'invalid_image' });
+      }
+
+      const audioFull = containInsideStorage(storageDir, rel);
+      if (!audioFull || !fs.existsSync(audioFull)) {
+        cleanup();
+        return res.status(404).json({ error: 'audio_file_not_found' });
+      }
+
+      try {
+        const dirFull = path.dirname(audioFull);
+        const audioBase = path.basename(audioFull, path.extname(audioFull));
+        const sidecarPath = path.join(dirFull, `${audioBase}.cover.webp`);
+        const coverBuf = await sharp(file.path)
+          .resize(500, 500, { fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 85 })
+          .toBuffer();
+        cleanup();
+        fs.writeFileSync(sidecarPath, coverBuf);
+
+        const cache = await loadMusicIndexCache();
+        const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
+        let track = await indexSingleTrackFromFile(audioFull, rel);
+        if (oldCreatedDate) track.createdDate = oldCreatedDate;
+        track.hasCover = true;
+
+        const freshOverrides = await loadMetadataOverrides(store);
+        track = applyOverrideToTrack(track, freshOverrides.byPath[rel]);
+
+        const st = fs.statSync(audioFull);
+        cache.tracks[rel] = { size: st.size, modified: st.mtimeMs, track };
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+
+        const idx = getMusicIndex();
+        const i = idx.findIndex((t) => String(t.path || '').replace(/\\/g, '/') === rel);
+        if (i >= 0) idx[i] = track;
+        else idx.push(track);
+        setMusicIndex(idx);
+        rebuildMusicIndexPathMap();
+
+        await syncTrackFieldsInAllUserLibraries(store, rel, { hasCover: true });
+        const version = await bumpCatalogVersion(store);
+        scheduleMusicIndexSoon();
+        res.json({ success: true, version, track, hasCover: true });
+      } catch (err) {
+        cleanup();
+        console.error('[admin/artists/tracks/cover]', err);
+        res.status(500).json({ error: 'cover_failed' });
+      }
+    },
+  );
+
+  /** Detach a track from this artist or delete the track from catalog completely. */
+  app.delete('/api/admin/artists/:username/tracks', adminAuthenticate, async (req, res) => {
+    const rel = String(req.body?.path || req.query?.path || '')
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '');
+    const mode = String(req.body?.mode || req.query?.mode || 'detach');
+    if (!rel) return res.status(400).json({ error: 'path_required' });
+    const fullPath = containInsideStorage(storageDir, rel);
+    if (!fullPath) return res.status(400).json({ error: 'invalid_path' });
+
+    try {
+      if (mode === 'delete') {
+        if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+        await removeTrackOverride(store, rel);
+        const cache = await loadMusicIndexCache();
+        delete cache.tracks[rel];
+        saveMusicIndexCache(cache);
+        setMusicIndex(getMusicIndex().filter((t) => String(t.path || '').replace(/\\/g, '/') !== rel));
+        rebuildMusicIndexPathMap();
+        const version = await bumpCatalogVersion(store);
+        return res.json({ success: true, mode: 'delete', version });
+      }
+
+      // Detach: mark artist as Unknown Artist so it leaves this artist's profile
+      if (fs.existsSync(fullPath) && canEmbedMetadataInFile(fullPath)) {
+        try {
+          await embedTrackMetadataInFile(fullPath, { artist: 'Unknown Artist', artists: ['Unknown Artist'] });
+        } catch { /* ignore */ }
+      }
+      await setTrackOverride(store, rel, { artist: 'Unknown Artist', artists: ['Unknown Artist'] });
+
+      const cache = await loadMusicIndexCache();
+      if (cache.tracks[rel]?.track) {
+        cache.tracks[rel].track = {
+          ...cache.tracks[rel].track,
+          artist: 'Unknown Artist',
+          artists: ['Unknown Artist'],
+          artistUsername: undefined,
+        };
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+      }
+
+      const idx = getMusicIndex();
+      const i = idx.findIndex((t) => String(t.path || '').replace(/\\/g, '/') === rel);
+      if (i >= 0) {
+        idx[i] = { ...idx[i], artist: 'Unknown Artist', artists: ['Unknown Artist'], artistUsername: undefined };
+        setMusicIndex(idx);
+        rebuildMusicIndexPathMap();
+      }
+      const version = await bumpCatalogVersion(store);
+      res.json({ success: true, mode: 'detach', version });
+    } catch (err) {
+      console.error('[admin/artists/tracks DELETE]', err);
+      res.status(500).json({ error: 'track_action_failed' });
+    }
+  });
+
+  /** Merge two artist profiles (sourceUsername -> targetUsername). */
+  app.post('/api/admin/artists/merge', adminAuthenticate, async (req, res) => {
+    const sourceUsername = String(req.body?.sourceUsername || '').trim();
+    const targetUsername = String(req.body?.targetUsername || '').trim();
+    if (!sourceUsername || !targetUsername || sourceUsername === targetUsername) {
+      return res.status(400).json({ error: 'invalid_merge_targets' });
+    }
+    const [srcRow, tgtRow] = await Promise.all([
+      store.getUserRow(sourceUsername),
+      store.getUserRow(targetUsername),
+    ]);
+    if (!srcRow || !tgtRow) return res.status(404).json({ error: 'artist_not_found' });
+
+    const srcProfile = (srcRow.profile || {}) as Record<string, unknown>;
+    const tgtProfile = (tgtRow.profile || {}) as Record<string, unknown>;
+    const srcStage = publicStageName(srcProfile, sourceUsername);
+    const tgtStage = publicStageName(tgtProfile, targetUsername);
+
+    const tgtAp = getArtistProfile(tgtProfile) as Record<string, unknown>;
+    const srcAp = getArtistProfile(srcProfile) as Record<string, unknown>;
+    const mergedAliases = new Set<string>([
+      ...(Array.isArray(tgtAp.aliases) ? (tgtAp.aliases as unknown[]).map(String) : []),
+      ...(Array.isArray(srcAp.aliases) ? (srcAp.aliases as unknown[]).map(String) : []),
+      srcStage,
+      String(srcProfile.displayName || ''),
+    ].filter((s) => Boolean(s && s.trim() && s !== tgtStage)));
+
+    tgtProfile.artistProfile = { ...tgtAp, aliases: [...mergedAliases] };
+    tgtRow.profile = tgtProfile;
+    await store.saveUserRow(tgtRow);
+
+    // Move follows
+    const follows = await loadArtistFollows(store);
+    const srcFollowers = follows.byArtist[sourceUsername] || [];
+    if (srcFollowers.length) {
+      const mergedFollowers = new Set([...(follows.byArtist[targetUsername] || []), ...srcFollowers]);
+      follows.byArtist[targetUsername] = [...mergedFollowers];
+      delete follows.byArtist[sourceUsername];
+      await saveArtistFollows(store, follows);
+    }
+
+    // Move Namayeh items
+    const namayehDoc = await loadNamayehCatalog(store);
+    let namayehChanged = false;
+    for (const item of namayehDoc.items) {
+      if (item.artistUsername === sourceUsername) {
+        item.artistUsername = targetUsername;
+        item.artistDisplayName = tgtStage;
+        if (tgtRow.id) item.artistId = tgtRow.id;
+        namayehChanged = true;
+      }
+    }
+    if (namayehChanged) await saveNamayehCatalog(store, namayehDoc);
+
+    // Revoke artist flags on source so it doesn't show separately
+    srcProfile.role = 'user';
+    delete srcProfile.isArtist;
+    delete srcProfile.artistVerification;
+    delete srcProfile.autoCreated;
+    srcRow.profile = srcProfile;
+    await store.saveUserRow(srcRow);
+
+    await rebuildArtistIndex(store);
+    await syncArtistsFromCatalogTracks(store, getMusicIndex());
+    invalidateCatalogArtistsCache();
+
+    res.json({ success: true, targetUsername, mergedAliases: [...mergedAliases] });
+  });
+
   app.post('/api/admin/artists/verify', adminAuthenticate, async (req, res) => {
     const phone = normalizePhone(String(req.body?.phone || req.body?.contactPhone || ''));
     if (phone.length < 10) return res.status(400).json({ error: 'phone_required' });
 
     const adminIds = new Set(await (platformAdminUsernames?.() ?? Promise.resolve([])));
-    let targetUsername: string | null = null;
-    const names = (await store.listUsernames()).filter(Boolean);
-    for (const username of names) {
-      if (adminIds.has(username)) continue;
-      const row = await store.getUserRow(username);
-      if (!row) continue;
-      const profile = row.profile as Record<string, unknown>;
-      if (profilePhoneCandidates(username, profile).includes(phone)) {
-        targetUsername = username;
-        break;
-      }
-    }
-    if (!targetUsername) return res.status(404).json({ error: 'user_not_found' });
+    const foundRow = await findUserRowByPhone(store, phone, { excludeUsernames: adminIds });
+    if (!foundRow) return res.status(404).json({ error: 'user_not_found' });
 
-    req.params.username = targetUsername;
+    req.params.username = foundRow.username;
     return verifyArtistAccount(store, adminUsername, req, res, {
       contactPhone: phone,
       note: String(req.body?.note || '').trim().slice(0, 500),
@@ -227,25 +843,52 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
   });
 
   app.patch('/api/admin/artists/:username', adminAuthenticate, async (req, res) => {
-    const username = String(req.params.username || '').trim();
-    if (!username) return res.status(400).json({ error: 'account_required' });
+    const rawUsername = String(req.params.username || '').trim();
+    if (!rawUsername) return res.status(400).json({ error: 'account_required' });
 
-    const row = await store.getUserRow(username);
+    let row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'user_not_found' });
+    let username = row.username;
+
+    if (req.body?.username !== undefined && String(req.body.username).trim() !== '') {
+      const requested = String(req.body.username).trim();
+      if (requested.toLowerCase() !== username.toLowerCase()) {
+        const renamed = await renameUserAccount(store, username, requested, { storageDir });
+        if (!('newUsername' in renamed)) {
+          return res.status(renamed.status).json({ error: renamed.code, message: renamed.message });
+        }
+        row = renamed.row;
+        username = renamed.newUsername;
+      }
+    }
 
     const profile = row.profile as Record<string, unknown>;
     const displayName = req.body?.displayName;
     const stageName = req.body?.stageName;
+    const headline = req.body?.headline;
+    const bio = req.body?.bio;
     const note = req.body?.note;
+    const aliases = req.body?.aliases;
 
     if (displayName != null && String(displayName).trim()) {
       profile.displayName = String(displayName).trim();
     }
 
-    const ap = getArtistProfile(profile);
-    if (stageName != null) {
-      profile.artistProfile = { ...ap, stageName: String(stageName).trim() };
+    const ap = getArtistProfile(profile) as Record<string, unknown>;
+    const nextAp: Record<string, unknown> = { ...ap };
+    if (stageName != null) nextAp.stageName = String(stageName).trim();
+    if (headline != null) nextAp.headline = String(headline).trim().slice(0, 140);
+    if (bio != null) {
+      const b = String(bio).trim().slice(0, 1200);
+      nextAp.bio = b;
+      profile.bio = b;
     }
+    if (Array.isArray(aliases)) {
+      nextAp.aliases = aliases.map((x) => String(x || '').trim()).filter(Boolean);
+    } else if (typeof aliases === 'string') {
+      nextAp.aliases = aliases.split(/[،,]/).map((x) => x.trim()).filter(Boolean);
+    }
+    profile.artistProfile = nextAp;
 
     if (note != null && getArtistVerification(profile)) {
       const verification = { ...getArtistVerification(profile)! };
@@ -256,10 +899,11 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
     row.profile = profile;
     await store.saveUserRow(row);
     await upsertArtistIndexEntry(store, username, profile);
+    invalidateCatalogArtistsCache();
 
     res.json({
       success: true,
-      accountId: username,
+      accountId: safePublicUsername(profile, username),
       displayName: profile.displayName,
       stageName: isArtistUser(profile) ? publicStageName(profile, username) : null,
       isArtist: isArtistUser(profile),
@@ -268,17 +912,20 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
   });
 
   app.post('/api/admin/artists/:username/revoke', adminAuthenticate, async (req, res) => {
-    const { username } = req.params;
-    const row = await store.getUserRow(username);
+    const rawUsername = String(req.params.username || '').trim();
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'user_not_found' });
+    const username = row.username;
 
     const profile = row.profile as Record<string, unknown>;
     profile.role = 'user';
     delete profile.isArtist;
     delete profile.artistVerification;
+    delete profile.autoCreated;
     row.profile = profile;
     await store.saveUserRow(row);
     await upsertArtistIndexEntry(store, username, profile);
+    invalidateCatalogArtistsCache();
 
     res.json({ success: true, displayName: profile.displayName, role: 'user' });
   });
@@ -286,12 +933,13 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
   const photoUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 } });
 
   app.post('/api/admin/artists/:username/photo', adminAuthenticate, photoUpload.single('photo'), async (req, res) => {
-    const username = String(req.params.username || '').trim();
-    if (!username) return res.status(400).json({ error: 'username_required' });
+    const rawUsername = String(req.params.username || '').trim();
+    if (!rawUsername) return res.status(400).json({ error: 'username_required' });
     const file = req.file;
     if (!file?.buffer?.length) return res.status(400).json({ error: 'photo_required' });
-    const row = await store.getUserRow(username);
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'not_found' });
+    const username = row.username;
     try {
       const input = sharp(file.buffer).rotate();
       const [full, thumb] = await Promise.all([
@@ -300,14 +948,14 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
       ]);
       await store.writeProfilePhotoVariants(username, full, thumb);
       const v = Date.now();
+      const photoKey = row.id || username;
       const profile = row.profile as Record<string, unknown>;
-      // Point profilePic at the FULL image (not the thumb) — the app renders it as the large
-      // artist header, so the thumb made verified artists' photos look low-res.
-      profile.profilePic = profilePhotoApiPath(username, PROFILE_PHOTO_FULL_NAME, v);
-      profile.profilePhotoUrl = profilePhotoApiPath(username, PROFILE_PHOTO_FULL_NAME, v);
+      profile.profilePic = profilePhotoApiPath(photoKey, PROFILE_PHOTO_FULL_NAME, v);
+      profile.profilePhotoUrl = profilePhotoApiPath(photoKey, PROFILE_PHOTO_FULL_NAME, v);
       row.profile = profile;
       await store.saveUserRow(row);
       await upsertArtistIndexEntry(store, username, profile);
+      invalidateCatalogArtistsCache();
       res.json({ success: true, profilePic: profile.profilePic });
     } catch (err) {
       console.error('[admin/artist/photo]', err);

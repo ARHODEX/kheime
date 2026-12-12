@@ -23,6 +23,7 @@ import { registerAdminArtistRoutes } from './registerAdminArtistRoutes';
 import { registerAdminNamayehRoutes } from './registerAdminNamayehRoutes';
 import { registerHomeExploreAdminRoutes } from './registerHomeExploreAdminRoutes';
 import { upsertArtistIndexEntry } from '../services/artistIndex';
+import { resolveUserRowByIdentifier, safePublicUsername, renameUserAccount } from '../services/usernameService';
 import {
   loadSuggestionsConfig,
   buildDailySuggestionsPayload,
@@ -436,8 +437,7 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
   });
 
   app.get('/api/admin/users/:username/history', adminAuthenticate, async (req, res) => {
-    const { username } = req.params;
-    const row = await store.getUserRow(username);
+    const row = await resolveUserRowByIdentifier(store, req.params.username);
     if (!row) return res.json({ history: [], stats: { daily: {} } });
     res.json({
       history: Array.isArray(row.listeningHistory) ? row.listeningHistory : [],
@@ -1040,14 +1040,14 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
   });
 
   app.get('/api/admin/users/:username', adminAuthenticate, async (req, res) => {
-    const { username } = req.params;
-    const row = await store.getUserRow(username);
+    const row = await resolveUserRowByIdentifier(store, req.params.username);
     if (!row) return res.status(404).json({ error: 'User not found' });
     const profile = row.profile as Record<string, unknown>;
+    const safeUname = safePublicUsername(profile, row.username);
     res.json({
       user: {
-        username: String(profile.username || username),
-        displayName: String(profile.displayName || username),
+        username: safeUname,
+        displayName: String(profile.displayName || safeUname),
         profilePic: profile.profilePic,
         role: profile.role || 'user',
         createdAt: Number(profile.createdAt) || 0,
@@ -1070,8 +1070,8 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
           const row = await store.getUserRow(username);
           if (!row) return null;
           const profile = row.profile as Record<string, unknown>;
-          const displayName = String(profile.displayName || username);
-          const uname = String(profile.username || username);
+          const uname = safePublicUsername(profile, row.username);
+          const displayName = String(profile.displayName || uname);
           if (query.q) {
             const low = query.q.toLowerCase();
             if (
@@ -1110,10 +1110,9 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
   });
 
   app.post('/api/admin/users/:username/password', ownerAuthenticate, async (req, res) => {
-    const { username } = req.params;
-    const { newPassword } = req.body;
-    const row = await store.getUserRow(username);
+    const row = await resolveUserRowByIdentifier(store, req.params.username);
     if (!row) return res.status(404).json({ error: 'User not found' });
+    const { newPassword } = req.body;
     (row.profile as any).password = await bcrypt.hash(newPassword, 10);
     await store.saveUserRow(row);
     void logActivity(req, 'Change Password', 'User changed their password', store);
@@ -1121,10 +1120,9 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
   });
 
   app.post('/api/admin/users/:username/update', adminAuthenticate, async (req, res) => {
-    const { username } = req.params;
-    const { displayName, role } = req.body;
-    const row = await store.getUserRow(username);
+    const row = await resolveUserRowByIdentifier(store, req.params.username);
     if (!row) return res.status(404).json({ error: 'User not found' });
+    const { displayName, role } = req.body;
 
     const profile = row.profile as Record<string, unknown>;
     if (displayName) profile.displayName = displayName;
@@ -1135,17 +1133,17 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
     }
     row.profile = profile;
     await store.saveUserRow(row);
-    await upsertArtistIndexEntry(store, username, profile);
+    await upsertArtistIndexEntry(store, row.username, profile);
     const { syncNamayehArtistDisplayName } = await import('../services/namayehStore');
     await syncNamayehArtistDisplayName(store, String(row.id || row.username), row.username, String(profile.displayName || row.username));
     res.json({ success: true, role: profile.role || 'user' });
   });
 
   app.delete('/api/admin/users/:username', ownerAuthenticate, async (req, res) => {
-    const { username } = req.params;
+    const resolved = await resolveUserRowByIdentifier(store, req.params.username);
+    if (!resolved) return res.status(404).json({ error: 'User not found' });
+    const username = resolved.username;
     if (username === 'admin') return res.status(403).json({ error: 'Cannot delete super admin' });
-    const row = await store.getUserRow(username);
-    if (!row) return res.status(404).json({ error: 'User not found' });
     await store.deleteUser(username);
     void logActivity(req, 'delete_user', { username }, store);
     io.emit('admin:users:update');
@@ -1281,16 +1279,11 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
 
     const oldUsername = owner.username;
     if (oldUsername !== username) {
-      let row = await store.getUserRow(oldUsername);
+      const row = await store.getUserRow(oldUsername);
       if (row) {
-        await store.deleteUser(oldUsername);
-        row.username = username;
-        row.profile.username = username;
         row.profile.password = await bcrypt.hash(password, 10);
         await store.saveUserRow(row);
-        const { syncNamayehArtistUsername, addUsernameAlias } = await import('../services/namayehStore');
-        await addUsernameAlias(store, oldUsername, username);
-        if (row.id) await syncNamayehArtistUsername(store, row.id, oldUsername, username);
+        await renameUserAccount(store, oldUsername, username, { storageDir });
       }
     }
 
@@ -1435,6 +1428,28 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
     adminAuthenticate,
     adminUsername: (req) => req.session.user?.username || 'admin',
     platformAdminUsernames: async () => (await getAdminUsers(store)).map((a) => a.username),
+    storageDir,
+    usersMusicsDirName: 'Users-Musics',
+    allowedAudioExts: ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.wma'],
+    sanitizeFileName,
+    getMusicIndex,
+    setMusicIndex,
+    rebuildMusicIndexPathMap,
+    loadMusicIndexCache: async () => {
+      const fb = { version: 1 as const, updatedAt: 0, tracks: {} };
+      try {
+        const parsed = await store.loadMusicIndexCache<any>(null);
+        if (!parsed || parsed.version !== 1 || typeof parsed.tracks !== 'object') return fb;
+        return parsed;
+      } catch {
+        return fb;
+      }
+    },
+    saveMusicIndexCache: (cache) => {
+      store.saveMusicIndexCache(cache);
+    },
+    indexSingleTrackFromFile,
+    scheduleMusicIndexSoon,
   });
 
   registerAdminNamayehRoutes(app, {

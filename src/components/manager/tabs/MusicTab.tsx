@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { toast } from 'sonner';
 import { managerApi, uploadWithProgress, type ManagerTrack } from '../lib/managerApi';
 
@@ -174,7 +174,7 @@ export default function MusicTab() {
     } finally { setSaving(false); }
   };
 
-  const handleCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleCoverUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f || !coverTarget) return;
     try {

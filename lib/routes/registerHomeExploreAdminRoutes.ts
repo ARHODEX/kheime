@@ -27,6 +27,7 @@ import {
   isVerifiedArtist,
   publicStageName,
 } from '../services/namayehStore';
+import { resolveUserRowByIdentifier, safePublicUsername } from '../services/usernameService';
 
 export type ExploreFeaturedArtist = {
   name: string;
@@ -119,39 +120,44 @@ export async function buildFeaturedArtistsList(
   const coverFor = (name: string): string | null => coverOverrides[normalizeCatalogArtistKey(name)] ?? null;
 
   // Helper: look up profile photo for any artist name via the index
-  const resolveProfilePic = async (artistName: string): Promise<{ pic: string | null; username: string | null; verified: boolean }> => {
+  const resolveProfilePic = async (artistName: string): Promise<{ pic: string | null; username: string | null; canonical: string | null; verified: boolean }> => {
     const key = normalizeCatalogArtistKey(artistName);
-    const username = artistIndex.byName[key] ?? null;
-    if (!username) return { pic: null, username: null, verified: false };
-    const row = await store.getUserRow(username).catch(() => null);
-    const profile = (row?.profile || {}) as Record<string, unknown>;
+    const rawUsername = artistIndex.byName[key] ?? null;
+    if (!rawUsername) return { pic: null, username: null, canonical: null, verified: false };
+    const row = await resolveUserRowByIdentifier(store, rawUsername).catch(() => null);
+    if (!row) return { pic: null, username: null, canonical: null, verified: false };
+    const profile = (row.profile || {}) as Record<string, unknown>;
     const pic = String(profile.profilePic || '').trim() || null;
-    const verified = isVerifiedArtist(profile, username);
-    return { pic, username, verified };
+    const verified = isVerifiedArtist(profile, row.username);
+    return {
+      pic,
+      username: safePublicUsername(profile, row.username),
+      canonical: row.username,
+      verified,
+    };
   };
 
   for (const ref of curation.featuredArtists) {
     if (ref.kind === 'username') {
       const rawRef = String(ref.username || '').trim();
       if (!rawRef) continue;
-      // The value is usually an account id, but some curation entries stored the display/stage
-      // name here instead. Resolve it to the real account so the correct profile + photo load —
-      // otherwise getUserRow(name) misses and the card points at the wrong (or empty) profile.
-      let username = rawRef;
-      let row = await store.getUserRow(username);
+      // Resolve aliases, phone legacy handles, or stage names to the canonical user record.
+      let row = await resolveUserRowByIdentifier(store, rawRef);
       if (!row) {
-        const resolved = await resolveArtistUsername(store, rawRef);
-        if (resolved) {
-          username = resolved;
-          row = await store.getUserRow(resolved);
+        const artistMatch = await resolveArtistUsername(store, rawRef);
+        if (artistMatch) {
+          row = await resolveUserRowByIdentifier(store, artistMatch);
         }
       }
+      if (!row) continue;
+      const username = row.username;
       if (seen.has(`u:${username}`)) continue;
       seen.add(`u:${username}`);
-      const profile = (row?.profile || {}) as Record<string, unknown>;
+      const profile = (row.profile || {}) as Record<string, unknown>;
       if (!isArtistUser(profile)) continue;
       const verified = isVerifiedArtist(profile, username);
       const stage = publicStageName(profile, username);
+      const safeUname = safePublicUsername(profile, username);
       const pic = String(profile.profilePic || '').trim();
       const count =
         catalogMap[stage]?.count ||
@@ -165,7 +171,7 @@ export async function buildFeaturedArtistsList(
         // Priority (matches the main artists list): account profilePic → admin cover override
         // → default avatar. Never a random track cover.
         image: pic || coverFor(stage) || coverFor(rawRef) || null,
-        username,
+        username: safeUname,
         verified,
       });
       continue;
@@ -248,18 +254,23 @@ export async function fetchCatalogArtistsBrowse(
 
   const profileByUsername = new Map<
     string,
-    { verified: boolean; image: string | null; displayName: string }
+    { canonical: string; safeUsername: string; verified: boolean; image: string | null; displayName: string }
   >();
-  for (const username of new Set(Object.values(index.byName))) {
-    if (!username) continue;
-    const row = await store.getUserRow(username);
+  for (const rawUsername of new Set(Object.values(index.byName))) {
+    if (!rawUsername) continue;
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) continue;
+    const canonical = row.username;
     const profile = row.profile as Record<string, unknown>;
-    profileByUsername.set(username, {
-      verified: isVerifiedArtist(profile, username),
+    const info = {
+      canonical,
+      safeUsername: safePublicUsername(profile, canonical),
+      verified: isVerifiedArtist(profile, canonical),
       image: String(profile.profilePic || '').trim() || null,
-      displayName: publicStageName(profile, username),
-    });
+      displayName: publicStageName(profile, canonical),
+    };
+    profileByUsername.set(rawUsername, info);
+    profileByUsername.set(canonical, info);
   }
 
   if (profileByUsername.size) {
@@ -269,6 +280,7 @@ export async function fetchCatalogArtistsBrowse(
       if (!prof) return a;
       return {
         ...a,
+        username: prof.safeUsername,
         verified: prof.verified,
         image: prof.image || a.image,
         displayName: prof.verified ? prof.displayName : a.displayName,
@@ -293,16 +305,21 @@ export async function fetchCatalogArtistsBrowse(
       if (!row) continue;
       const profile = row.profile as Record<string, unknown>;
       if (!isArtistUser(profile)) continue;
-      const displayName = publicStageName(profile, username);
+      const canonical = row.username;
+      const safeUname = safePublicUsername(profile, canonical);
+      const displayName = publicStageName(profile, canonical);
       const image = String(profile.profilePic || '').trim() || null;
-      const existing = byKey.get(`u:${username}`) || byKey.get(normalizeCatalogArtistKey(displayName));
+      const existing =
+        byKey.get(`u:${safeUname}`) ||
+        byKey.get(`u:${canonical}`) ||
+        byKey.get(normalizeCatalogArtistKey(displayName));
       if (existing) {
         existing.verified = true;
-        existing.username = username;
+        existing.username = safeUname;
         existing.displayName = displayName;
         if (image) existing.image = image;
       } else {
-        artists.push({ name: displayName, displayName, count: 0, image, username, verified: true });
+        artists.push({ name: displayName, displayName, count: 0, image, username: safeUname, verified: true });
       }
     }
   } catch { /* non-critical — fall back to catalog-derived list */ }
@@ -491,14 +508,18 @@ export function registerHomeExploreAdminRoutes(app: Express, deps: Deps) {
     try {
       const index = await loadArtistIndex(store);
       const seen = new Set<string>();
-      for (const username of new Set(Object.values(index.byName))) {
-        if (!username || seen.has(username)) continue;
-        seen.add(username);
-        const row = await store.getUserRow(username);
-        const profile = (row?.profile || {}) as Record<string, unknown>;
+      for (const rawUsername of new Set(Object.values(index.byName))) {
+        if (!rawUsername) continue;
+        const row = await resolveUserRowByIdentifier(store, rawUsername);
+        if (!row) continue;
+        const canonical = row.username;
+        if (seen.has(canonical)) continue;
+        seen.add(canonical);
+        const profile = (row.profile || {}) as Record<string, unknown>;
         if (!isArtistUser(profile)) continue;
-        const stage = publicStageName(profile, username);
-        const low = `${stage} ${username}`.toLowerCase();
+        const stage = publicStageName(profile, canonical);
+        const safeUname = safePublicUsername(profile, canonical);
+        const low = `${stage} ${safeUname}`.toLowerCase();
         if (q && !low.includes(q)) continue;
         const count =
           catalogMap[stage]?.count ||
@@ -508,11 +529,11 @@ export function registerHomeExploreAdminRoutes(app: Express, deps: Deps) {
           0;
         verified.push({
           kind: 'username',
-          username,
+          username: safeUname,
           displayName: stage,
           trackCount: count,
           image: String(profile.profilePic || '').trim() || catalogMap[stage]?.image || null,
-          verified: isVerifiedArtist(profile, username),
+          verified: isVerifiedArtist(profile, canonical),
         });
       }
     } catch {
@@ -589,12 +610,13 @@ export function registerHomeExploreAdminRoutes(app: Express, deps: Deps) {
     const verifiedStageKeys = new Set<string>();
     try {
       const index = await loadArtistIndex(store);
-      for (const username of new Set(Object.values(index.byName))) {
-        if (!username) continue;
-        const row = await store.getUserRow(username);
-        const profile = (row?.profile || {}) as Record<string, unknown>;
-        if (!isVerifiedArtist(profile, username)) continue;
-        verifiedStageKeys.add(normalizeCatalogArtistKey(publicStageName(profile, username)));
+      for (const rawUsername of new Set(Object.values(index.byName))) {
+        if (!rawUsername) continue;
+        const row = await resolveUserRowByIdentifier(store, rawUsername);
+        if (!row) continue;
+        const profile = (row.profile || {}) as Record<string, unknown>;
+        if (!isVerifiedArtist(profile, row.username)) continue;
+        verifiedStageKeys.add(normalizeCatalogArtistKey(publicStageName(profile, row.username)));
       }
     } catch {
       /* ignore */

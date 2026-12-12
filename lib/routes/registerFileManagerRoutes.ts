@@ -579,7 +579,8 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                 playlist = { id: playlistId, name: playlistId, tracks };
             }
         } else {
-            const row = await store.getUserRow(username);
+            const { resolveUserRowByIdentifier } = await import('../services/usernameService');
+            const row = await resolveUserRowByIdentifier(store, username);
             if (row) {
                 const playlists = row.playlists as any[];
                 playlist = playlists.find((p: any) => p.id === playlistId || p.name === playlistId);

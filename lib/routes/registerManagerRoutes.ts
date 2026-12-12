@@ -10,9 +10,19 @@ import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import {
   createManagerAuthenticate,
   getManagedArtist,
+  getManagedManagerUsername,
+  issueManagerToken,
   requireManagerPermission,
+  resolveManagerFromRequest,
+  revokeManagerBearer,
   type ManagerProfile,
 } from '../utils/managerAuth';
+import {
+  resolveUserRowByIdentifier,
+  safePublicUsername,
+} from '../services/usernameService';
+import { trackBelongsToArtist } from '../services/artistAnalytics';
+import { syncArtistsForSingleTrack } from '../services/artistAutoSync';
 import { sendApiError } from '../utils/http';
 import { containInsideStorage } from '../utils/storagePath';
 import {
@@ -86,6 +96,48 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
   const { store, storageDir, getMusicIndex, scheduleMusicIndexSoon, loadLyricsDoc, invalidateLyricsDocCache } = deps;
   const managerAuthenticate = createManagerAuthenticate(store);
 
+  const loadManagedArtistCtx = async (artistUsername: string) => {
+    const row = (await resolveUserRowByIdentifier(store, artistUsername).catch(() => null))
+      ?? (await store.getUserRow(artistUsername).catch(() => null));
+    const canonicalUsername = row?.username || artistUsername;
+    const profile = (row?.profile || {}) as Record<string, unknown>;
+    const legacy = Array.isArray(profile.legacyUsernames)
+      ? (profile.legacyUsernames as unknown[]).map((u) => String(u || '').trim().toLowerCase()).filter(Boolean)
+      : [];
+    const aliases = new Set<string>([
+      canonicalUsername.trim().toLowerCase(),
+      artistUsername.trim().toLowerCase(),
+      ...legacy,
+    ]);
+    const displayName = String(profile.displayName || safePublicUsername(profile, canonicalUsername)).trim();
+    return {
+      row,
+      canonicalUsername,
+      profile,
+      displayName,
+      displayNameLower: displayName.toLowerCase(),
+      aliases,
+      safeHandle: safePublicUsername(profile, canonicalUsername),
+    };
+  };
+
+  const ownsTrackInArtist = (
+    relPath: string,
+    ctx: Awaited<ReturnType<typeof loadManagedArtistCtx>>,
+  ) => {
+    const norm = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const parts = norm.split('/');
+    if (parts.length >= 2 && parts[0].toLowerCase() === 'artists' && ctx.aliases.has(parts[1].trim().toLowerCase())) {
+      return { owned: true, track: getMusicIndex().find((t) => String(t.path || '').replace(/\\/g, '/') === norm) };
+    }
+    const track = getMusicIndex().find((t) => {
+      const p = String(t.path || '').replace(/\\/g, '/');
+      if (p !== norm) return false;
+      return trackBelongsToArtist(t, ctx.canonicalUsername, ctx.profile);
+    });
+    return { owned: !!track, track };
+  };
+
   const tempDir = path.join(storageDir, '..', 'uploads', 'manager-temp');
   fs.mkdirSync(tempDir, { recursive: true });
 
@@ -140,7 +192,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   const loginLimiter = rateLimit({
     windowMs: 60 * 1000,
-    max: 5,
+    max: 20,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: { code: 'rate_limited', message: 'تعداد تلاش بیش از حد مجاز — یک دقیقه صبر کنید.' } },
@@ -172,10 +224,18 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     if (!username || !password) {
       return sendApiError(res, 400, 'bad_request', 'نام کاربری و رمز عبور الزامی است.');
     }
-    const row = await store.getUserRow(String(username).trim().toLowerCase());
+    const cleanInput = String(username).trim().toLowerCase();
+    let row = await resolveUserRowByIdentifier(store, cleanInput);
+    if (!row) {
+      // Fallback: case-insensitive scan if user file was saved with mixed casing
+      const all = await store.listUsernames();
+      const hit = all.find((u) => u.trim().toLowerCase() === cleanInput);
+      if (hit) row = await store.getUserRow(hit);
+    }
     if (!row) return sendApiError(res, 401, 'unauthorized', 'نام کاربری یا رمز عبور اشتباه است.');
 
-    const mp = (row.profile as Record<string, unknown>).managerProfile as ManagerProfile | undefined;
+    const mgrProfile = row.profile as Record<string, unknown>;
+    const mp = mgrProfile.managerProfile as ManagerProfile | undefined;
     if (!mp?.passwordHash || !mp.artistUsername) {
       return sendApiError(res, 401, 'unauthorized', 'نام کاربری یا رمز عبور اشتباه است.');
     }
@@ -185,25 +245,54 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       return sendApiError(res, 401, 'unauthorized', 'نام کاربری یا رمز عبور اشتباه است.');
     }
 
-    req.session.managerUsername = String(username).trim().toLowerCase();
-    req.session.artistUsername = mp.artistUsername;
-    req.session.managerDisplayName = String((row.profile as Record<string, unknown>).displayName || username);
+    const actualManagerUsername = String(row.username || cleanInput);
+    const artistRow = await resolveUserRowByIdentifier(store, mp.artistUsername);
+    const canonicalArtistUsername = artistRow?.username || mp.artistUsername;
+    if (artistRow && mp.artistUsername !== canonicalArtistUsername) {
+      mp.artistUsername = canonicalArtistUsername;
+      mgrProfile.managerProfile = mp;
+      row.profile = mgrProfile;
+      await store.saveUserRow(row).catch(() => undefined);
+    }
+
+    const artistProfile = (artistRow?.profile || {}) as Record<string, unknown>;
+    const displayName = String(mgrProfile.displayName || safePublicUsername(mgrProfile, actualManagerUsername));
+
+    req.session.managerUsername = actualManagerUsername;
+    req.session.artistUsername = canonicalArtistUsername;
+    req.session.managerDisplayName = displayName;
     req.session.managerPermissions = mp.permissions;
 
-    logAction(req.session.managerUsername, mp.artistUsername, 'login');
+    // Wait for FileSessionStore / MongoStore write BEFORE returning response so immediate
+    // navigation to /manager never races with an unpersisted session file!
+    await new Promise<void>((resolve, reject) => {
+      req.session.save((err) => (err ? reject(err) : resolve()));
+    });
+
+    const token = await issueManagerToken(store, {
+      managerUsername: actualManagerUsername,
+      artistUsername: canonicalArtistUsername,
+      displayName,
+      permissions: mp.permissions,
+    });
+
+    logAction(actualManagerUsername, canonicalArtistUsername, 'login');
 
     res.json({
       success: true,
-      artistUsername: mp.artistUsername,
-      displayName: req.session.managerDisplayName,
+      token,
+      managerUsername: safePublicUsername(mgrProfile, actualManagerUsername),
+      artistUsername: safePublicUsername(artistProfile, canonicalArtistUsername),
+      displayName,
       permissions: mp.permissions,
     });
   });
 
-  app.post('/api/manager/auth/logout', (req, res) => {
+  app.post('/api/manager/auth/logout', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const mgr = req.session?.managerUsername;
+    const mgr = getManagedManagerUsername(req);
     const art = req.session?.artistUsername;
+    await revokeManagerBearer(store, req).catch(() => undefined);
     req.session.destroy(() => {
       res.clearCookie('khime_manager_sid');
       if (mgr && art) logAction(mgr, art, 'logout');
@@ -213,21 +302,25 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   app.get('/api/manager/auth/me', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    if (!req.session?.managerUsername) {
+    const resolved = await resolveManagerFromRequest(store, req);
+    if (!resolved) {
       return res.json({ loggedIn: false });
     }
-    const stillManager = await store.getUserRow(req.session.managerUsername).catch(() => null);
+    const stillManager = await resolveUserRowByIdentifier(store, resolved.managerUsername).catch(() => null);
     const profile = stillManager?.profile as Record<string, unknown> | undefined;
     if (!profile?.managerProfile) {
       req.session.destroy(() => undefined);
+      await revokeManagerBearer(store, req).catch(() => undefined);
       return res.json({ loggedIn: false });
     }
+    const artistRow = await resolveUserRowByIdentifier(store, resolved.artistUsername).catch(() => null);
+    const artistProfile = (artistRow?.profile || {}) as Record<string, unknown>;
     res.json({
       loggedIn: true,
-      managerUsername: req.session.managerUsername,
-      artistUsername: req.session.artistUsername,
-      displayName: req.session.managerDisplayName,
-      permissions: req.session.managerPermissions,
+      managerUsername: safePublicUsername(profile, resolved.managerUsername),
+      artistUsername: safePublicUsername(artistProfile, resolved.artistUsername),
+      displayName: resolved.displayName,
+      permissions: resolved.permissions,
     });
   });
 
@@ -237,28 +330,25 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   app.get('/api/manager/profile', managerAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
-    const row = await store.getUserRow(artistUsername);
-    if (!row) return sendApiError(res, 404, 'not_found', 'آرتیست یافت نشد.');
-    const profile = row.profile as Record<string, unknown>;
-    const ap = getArtistProfile(profile);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    if (!ctx.row) return sendApiError(res, 404, 'not_found', 'آرتیست یافت نشد.');
+    const ap = getArtistProfile(ctx.profile);
     res.json({
-      username: artistUsername,
-      displayName: profile.displayName,
+      username: ctx.safeHandle,
+      displayName: ctx.profile.displayName,
       stageName: ap.stageName,
       headline: ap.headline,
       bio: ap.bio,
       bannerUrl: ap.bannerUrl,
-      profilePic: profile.profilePic,
+      profilePic: ctx.profile.profilePic,
     });
   });
 
   app.put('/api/manager/profile', managerAuthenticate, requireManagerPermission('editProfile'), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
-    const row = await store.getUserRow(artistUsername);
-    if (!row) return sendApiError(res, 404, 'not_found', 'آرتیست یافت نشد.');
-    const profile = row.profile as Record<string, unknown>;
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    if (!ctx.row) return sendApiError(res, 404, 'not_found', 'آرتیست یافت نشد.');
+    const profile = ctx.profile;
     const ap = getArtistProfile(profile);
     const { displayName, bio, headline, stageName } = req.body || {};
     if (typeof displayName === 'string') profile.displayName = displayName.slice(0, 60);
@@ -268,10 +358,10 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       ...(typeof headline === 'string' ? { headline: headline.slice(0, 120) } : {}),
       ...(typeof stageName === 'string' ? { stageName: stageName.slice(0, 60) } : {}),
     };
-    row.profile = profile;
-    await store.saveUserRow(row);
-    await upsertArtistIndexEntry(store, artistUsername, profile);
-    logAction(req.session.managerUsername!, artistUsername, 'edit_profile');
+    ctx.row.profile = profile;
+    await store.saveUserRow(ctx.row);
+    await upsertArtistIndexEntry(store, ctx.canonicalUsername, profile);
+    logAction(getManagedManagerUsername(req), ctx.canonicalUsername, 'edit_profile');
     res.json({ success: true });
   });
 
@@ -329,7 +419,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       const indexProfile = (artistRow?.profile as Record<string, unknown>) ?? { username: artistUsername, displayName: artistUsername, isArtist: true, role: 'artist' };
       await upsertArtistIndexEntry(store, artistUsername, { ...indexProfile, profilePic: photoUrl });
       invalidateCatalogArtistsCache();
-      logAction(req.session.managerUsername!, artistUsername, 'upload_profile_photo');
+      logAction(getManagedManagerUsername(req), artistUsername, 'upload_profile_photo');
       res.json({ success: true, profilePic: profilePicUrl });
     } catch (err) {
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
@@ -360,7 +450,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       await store.saveUserRow(row);
       await upsertArtistIndexEntry(store, artistUsername, row.profile as Record<string, unknown>);
       invalidateCatalogArtistsCache();
-      logAction(req.session.managerUsername!, artistUsername, 'upload_banner');
+      logAction(getManagedManagerUsername(req), artistUsername, 'upload_banner');
       res.json({ success: true, bannerUrl: `${bannerUrl}?v=${Date.now()}` });
     } catch (err) {
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
@@ -376,21 +466,15 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
   app.get('/api/manager/music', managerAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const artistUsername = getManagedArtist(req);
-    const prefix = `Artists/${artistUsername}/`.replace(/\\/g, '/');
 
-    // Also match catalog tracks by display name (pre-manager-assignment tracks)
+    // Match manager-uploaded tracks + catalog tracks belonging to this artist (including Persian honorific variants)
     const row = await store.getUserRow(artistUsername);
-    const displayName = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+    const profile = (row?.profile || {}) as Record<string, unknown>;
 
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize) || 20));
 
-    const all = getMusicIndex().filter((t) => {
-      const p = String(t.path || '').replace(/\\/g, '/');
-      if (p.startsWith(prefix)) return true;
-      const artist = String(t.artist || '').trim().toLowerCase();
-      return artist === displayName || artist === artistUsername.toLowerCase();
-    });
+    const all = getMusicIndex().filter((t) => trackBelongsToArtist(t, artistUsername, profile));
     const total = all.length;
     const start = (page - 1) * pageSize;
     const slice = all.slice(start, start + pageSize);
@@ -487,10 +571,17 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
         genres: styleName ? [styleName] : [],
       });
 
+      await syncArtistsForSingleTrack(store, {
+        path: relPath,
+        artist: artistDisplayName,
+        title: title ? String(title) : parsedTitle,
+        artistUsername,
+      });
+
       scheduleMusicIndexSoon();
       void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
       invalidateManagerAnalyticsCache(artistUsername);
-      logAction(req.session.managerUsername!, artistUsername, 'upload_music', { file: finalName });
+      logAction(getManagedManagerUsername(req), artistUsername, 'upload_music', { file: finalName });
 
       res.json({
         success: true,
@@ -510,23 +601,11 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   app.put('/api/manager/music/:encodedPath', managerAuthenticate, requireManagerPermission('uploadMusic'), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
     const relPath = decodeURIComponent(req.params.encodedPath).replace(/\\/g, '/').replace(/^\/+/, '');
-    const prefix = `Artists/${artistUsername}/`;
-    // Allow both manager-uploaded tracks (under Artists/) and pre-existing catalog
-    // tracks that belong to this artist by name — otherwise album/title edits on
-    // catalog tracks silently fail (the client doesn't surface the 403).
-    {
-      const isOwned = relPath.startsWith(prefix);
-      const row = isOwned ? null : await store.getUserRow(artistUsername);
-      const displayNameLower = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
-      const isCatalog = !isOwned && getMusicIndex().some((t) => {
-        if (String(t.path || '').replace(/\\/g, '/') !== relPath) return false;
-        const a = String(t.artist || '').trim().toLowerCase();
-        return a === displayNameLower || a === artistUsername.toLowerCase();
-      });
-      if (!isOwned && !isCatalog) return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
-    }
+    const { owned } = ownsTrackInArtist(relPath, ctx);
+    if (!owned) return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
 
     const { title, album, category, year, created_date } = req.body || {};
     const patch: Record<string, unknown> = {};
@@ -547,26 +626,17 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     await setTrackOverride(store, relPath, patch as Parameters<typeof setTrackOverride>[2]);
     scheduleMusicIndexSoon();
     void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
-    logAction(req.session.managerUsername!, artistUsername, 'edit_track', { relPath });
+    logAction(getManagedManagerUsername(req), artistUsername, 'edit_track', { relPath });
     res.json({ success: true });
   });
 
   app.delete('/api/manager/music/:encodedPath', managerAuthenticate, requireManagerPermission('uploadMusic'), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
     const relPath = decodeURIComponent(req.params.encodedPath).replace(/\\/g, '/').replace(/^\/+/, '');
-    const prefix = `Artists/${artistUsername}/`;
-    {
-      const isOwned = relPath.startsWith(prefix);
-      const row = isOwned ? null : await store.getUserRow(artistUsername);
-      const displayNameLower = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
-      const isCatalog = !isOwned && getMusicIndex().some((t) => {
-        if (String(t.path || '').replace(/\\/g, '/') !== relPath) return false;
-        const a = String(t.artist || '').trim().toLowerCase();
-        return a === displayNameLower || a === artistUsername.toLowerCase();
-      });
-      if (!isOwned && !isCatalog) return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
-    }
+    const { owned } = ownsTrackInArtist(relPath, ctx);
+    if (!owned) return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
 
     const fullPath = safePath(storageDir, relPath);
     if (!fullPath) return sendApiError(res, 400, 'bad_request', 'مسیر نامعتبر.');
@@ -577,7 +647,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     scheduleMusicIndexSoon();
     void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
     invalidateManagerAnalyticsCache(artistUsername);
-    logAction(req.session.managerUsername!, artistUsername, 'delete_track', { relPath });
+    logAction(getManagedManagerUsername(req), artistUsername, 'delete_track', { relPath });
     res.json({ success: true });
   });
 
@@ -585,19 +655,11 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     res.setHeader('Cache-Control', 'no-store');
     const file = req.file;
     if (!file) return sendApiError(res, 400, 'bad_request', 'فایل کاور ارسال نشد.');
-    const artistUsername = getManagedArtist(req);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
     const relPath = decodeURIComponent(req.params.encodedPath).replace(/\\/g, '/').replace(/^\/+/, '');
-    const prefix = `Artists/${artistUsername}/`;
-    // Also allow catalog tracks (not under Artists/ prefix) if they belong to this artist
-    const artistRow = await store.getUserRow(artistUsername);
-    const displayNameLower = String((artistRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
-    const isOwnedTrack = relPath.startsWith(prefix);
-    const isCatalogTrack = !isOwnedTrack && getMusicIndex().some((t) => {
-      if (String(t.path || '').replace(/\\/g, '/') !== relPath) return false;
-      const a = String(t.artist || '').trim().toLowerCase();
-      return a === displayNameLower || a === artistUsername.toLowerCase();
-    });
-    if (!isOwnedTrack && !isCatalogTrack) {
+    const { owned } = ownsTrackInArtist(relPath, ctx);
+    if (!owned) {
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
       return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
     }
@@ -609,7 +671,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       const coverPath = path.join(coversDir, coverKey);
       await sharp(file.path).resize(500, 500, { fit: 'cover' }).webp({ quality: 90 }).toFile(coverPath);
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
-      logAction(req.session.managerUsername!, artistUsername, 'upload_cover', { relPath });
+      logAction(getManagedManagerUsername(req), artistUsername, 'upload_cover', { relPath });
       res.json({ success: true });
     } catch (err) {
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
@@ -620,20 +682,11 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   app.post('/api/manager/music/:encodedPath/lyrics', managerAuthenticate, requireManagerPermission('editLyrics'), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
     const relPath = decodeURIComponent(req.params.encodedPath).replace(/\\/g, '/').replace(/^\/+/, '');
-    const prefix = `Artists/${artistUsername}/`;
-    // Also allow catalog tracks (not under Artists/ prefix) for pre-existing tracks
-    const ownedByManager = relPath.startsWith(prefix);
-    const row = ownedByManager ? null : await store.getUserRow(artistUsername);
-    const displayName = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
-    const trackInIndex = getMusicIndex().find((t) => {
-      const p = String(t.path || '').replace(/\\/g, '/');
-      if (p === relPath) return true;
-      const a = String(t.artist || '').trim().toLowerCase();
-      return p === relPath && (a === displayName || a === artistUsername.toLowerCase());
-    });
-    if (!ownedByManager && !trackInIndex) {
+    const { owned, track: trackInIndex } = ownsTrackInArtist(relPath, ctx);
+    if (!owned) {
       return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
     }
 
@@ -675,7 +728,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     }
 
     invalidateManagerAnalyticsCache(artistUsername);
-    logAction(req.session.managerUsername!, artistUsername, 'edit_lyrics', { relPath });
+    logAction(getManagedManagerUsername(req), artistUsername, 'edit_lyrics', { relPath });
     res.json({ success: true, message: 'لیریکس ذخیره و ایندکس شد' });
   });
 
@@ -724,13 +777,11 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     }
 
     // Albums from music index metadata (pre-existing tracks)
-    const artistUsernameLower = artistUsername.toLowerCase();
     const row = await store.getUserRow(artistUsername);
-    const displayNameLower = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+    const profile = (row?.profile || {}) as Record<string, unknown>;
     const metaAlbumMap = new Map<string, number>();
     for (const t of getMusicIndex()) {
-      const artist = String(t.artist || '').trim().toLowerCase();
-      if (artist !== artistUsernameLower && artist !== displayNameLower) continue;
+      if (!trackBelongsToArtist(t, artistUsername, profile)) continue;
       const album = String(t.album || '').trim();
       if (!album) continue;
       if (fsAlbumMap.has(album)) continue; // already counted in fs albums
@@ -778,7 +829,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       meta[albumName] = { ...meta[albumName], coverUrl, createdAt: meta[albumName]?.createdAt ?? Date.now() };
       await store.saveAppDocument(metaDocId, meta);
 
-      logAction(req.session.managerUsername!, artistUsername, 'upload_album_cover', { albumName });
+      logAction(getManagedManagerUsername(req), artistUsername, 'upload_album_cover', { albumName });
       res.json({ success: true, coverUrl });
     } catch (err) {
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
@@ -817,7 +868,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       await store.saveAppDocument(metaDocId, meta);
       scheduleMusicIndexSoon();
       void bumpCatalogVersion(store);
-      logAction(req.session.managerUsername!, artistUsername, 'create_album', { albumName });
+      logAction(getManagedManagerUsername(req), artistUsername, 'create_album', { albumName });
       res.json({ success: true, name: albumName });
     } catch (err) {
       console.error('[manager/albums create]', err);
@@ -827,7 +878,8 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   app.put('/api/manager/albums/:name', managerAuthenticate, requireManagerPermission('manageAlbums'), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
     const oldName = sanitizeName(decodeURIComponent(req.params.name));
     const { newName } = req.body || {};
     if (!newName || typeof newName !== 'string') return sendApiError(res, 400, 'bad_request', 'نام جدید الزامی است.');
@@ -838,14 +890,8 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
     // Metadata-only album: no filesystem directory — rename album field in all matching tracks.
     if (!fs.existsSync(oldDir)) {
-      const artistLower = artistUsername.trim().toLowerCase();
-      const renRow = await store.getUserRow(artistUsername);
-      const renDisplayLower = String((renRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
       const matching = getMusicIndex().filter((t) => {
-        const ta = String(t.artist || '').trim().toLowerCase();
-        const folder = String(t.path || '').replace(/\\/g, '/').split('/')[0].toLowerCase();
-        const inArtist = ta === artistLower || ta === renDisplayLower || folder === artistLower;
-        return inArtist && String(t.album || '').trim() === oldName;
+        return trackBelongsToArtist(t, artistUsername, ctx.profile) && String(t.album || '').trim() === oldName;
       });
       if (matching.length === 0) return sendApiError(res, 404, 'not_found', 'آلبوم یافت نشد.');
       for (const t of matching) {
@@ -855,7 +901,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       scheduleMusicIndexSoon();
       void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
       invalidateManagerAnalyticsCache(artistUsername);
-      logAction(req.session.managerUsername!, artistUsername, 'rename_album_metadata', { oldName, newName: cleanNew, trackCount: matching.length });
+      logAction(getManagedManagerUsername(req), artistUsername, 'rename_album_metadata', { oldName, newName: cleanNew, trackCount: matching.length });
       return res.json({ success: true });
     }
 
@@ -863,13 +909,14 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     fs.renameSync(oldDir, newDir);
     scheduleMusicIndexSoon();
     void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
-    logAction(req.session.managerUsername!, artistUsername, 'rename_album', { oldName, newName: cleanNew });
+    logAction(getManagedManagerUsername(req), artistUsername, 'rename_album', { oldName, newName: cleanNew });
     res.json({ success: true });
   });
 
   app.delete('/api/manager/albums/:name', managerAuthenticate, requireManagerPermission('manageAlbums'), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
     const rawName = decodeURIComponent(req.params.name);
     const albumName = sanitizeName(rawName);
     try {
@@ -899,15 +946,9 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
       // Clear the album field from every matching metadata track (this is the "metadata of all
       // the songs" the operation must touch). Match by sanitized OR raw album name.
-      const artistLower = artistUsername.trim().toLowerCase();
-      const delRow = await store.getUserRow(artistUsername);
-      const delDisplayLower = String((delRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
       const matching = getMusicIndex().filter((t) => {
-        const ta = String(t.artist || '').trim().toLowerCase();
-        const folder = String(t.path || '').replace(/\\/g, '/').split('/')[0].toLowerCase();
-        const inArtist = ta === artistLower || ta === delDisplayLower || folder === artistLower;
         const alb = String(t.album || '').trim();
-        return inArtist && (alb === albumName || alb === rawName);
+        return trackBelongsToArtist(t, artistUsername, ctx.profile) && (alb === albumName || alb === rawName);
       });
       let clearedCount = 0;
       for (const t of matching) {
@@ -958,7 +999,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       scheduleMusicIndexSoon();
       void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
       invalidateManagerAnalyticsCache(artistUsername);
-      logAction(req.session.managerUsername!, artistUsername, 'delete_album', { albumName, trackCount: clearedCount, removedDir });
+      logAction(getManagedManagerUsername(req), artistUsername, 'delete_album', { albumName, trackCount: clearedCount, removedDir });
       res.json({ success: true, trackCount: clearedCount, removedDir });
     } catch (err) {
       console.error('[manager/albums delete]', err);
@@ -972,13 +1013,11 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   app.get('/api/manager/namayeh', managerAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
-    const row = await store.getUserRow(artistUsername);
-    const displayName = String((row?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
     const catalog = await loadNamayehCatalog(store);
     const items = catalog.items.filter((i) => {
-      if (i.artistUsername === artistUsername) return true;
-      if (String(i.artistDisplayName || '').trim().toLowerCase() === displayName) return true;
+      if (ctx.aliases.has(String(i.artistUsername || '').trim().toLowerCase())) return true;
+      if (String(i.artistDisplayName || '').trim().toLowerCase() === ctx.displayNameLower) return true;
       return false;
     });
     const ids = items.map((i) => i.id);
@@ -988,6 +1027,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     ]);
     const enriched = items.map((i) => ({
       ...i,
+      artistUsername: ctx.safeHandle,
       videoUrl: `/api/namayeh/media/${encodeURIComponent(i.id)}`,
       viewCount: viewCounts[i.id] ?? 0,
       likeCount: likeCounts[i.id] ?? 0,
@@ -999,7 +1039,8 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     res.setHeader('Cache-Control', 'no-store');
     const file = req.file;
     if (!file) return sendApiError(res, 400, 'bad_request', 'فایل ویدیو ارسال نشد.');
-    const artistUsername = getManagedArtist(req);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
 
     try {
       const ext = path.extname(file.originalname).toLowerCase() || '.mp4';
@@ -1015,8 +1056,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       }
 
       const { title = finalName, linkedTrackPath = '' } = req.body || {};
-      const row = await store.getUserRow(artistUsername);
-      const artistDisplayName = String((row?.profile as Record<string, unknown>)?.displayName || artistUsername);
+      const artistDisplayName = ctx.displayName;
       const fileSizeBytes = fs.statSync(finalPath).size;
 
       // Resolve the linked track's title/artist from the index so the feed shows the
@@ -1046,8 +1086,8 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       const catalog = await loadNamayehCatalog(store);
       catalog.items.unshift(newItem);
       await saveNamayehCatalog(store, catalog);
-      logAction(req.session.managerUsername!, artistUsername, 'upload_namayeh', { videoId });
-      res.json({ success: true, id: videoId, item: newItem });
+      logAction(getManagedManagerUsername(req), artistUsername, 'upload_namayeh', { videoId });
+      res.json({ success: true, id: videoId, item: { ...newItem, artistUsername: ctx.safeHandle } });
     } catch (err) {
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
       console.error('[manager/namayeh/upload]', err);
@@ -1057,13 +1097,17 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   app.patch('/api/manager/namayeh/:id', managerAuthenticate, requireManagerPermission('uploadNamayeh'), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
     const { id } = req.params;
     const { title, linkedTrackPath } = req.body || {};
     const catalog = await loadNamayehCatalog(store);
     const item = catalog.items.find((i) => i.id === id);
     if (!item) return sendApiError(res, 404, 'not_found', 'نمایه یافت نشد.');
-    if (item.artistUsername !== artistUsername) return sendApiError(res, 403, 'forbidden', 'دسترسی مجاز نیست.');
+    if (!ctx.aliases.has(String(item.artistUsername || '').trim().toLowerCase())) {
+      return sendApiError(res, 403, 'forbidden', 'دسترسی مجاز نیست.');
+    }
+    item.artistUsername = artistUsername;
     if (typeof title === 'string' && title.trim()) item.title = title.trim().slice(0, 120);
     if (typeof linkedTrackPath === 'string') {
       const norm = linkedTrackPath.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -1074,26 +1118,29 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       item.linkedTrackArtist = String(lt?.artist || item.artistDisplayName || '');
     }
     await saveNamayehCatalog(store, catalog);
-    logAction(req.session.managerUsername!, artistUsername, 'edit_namayeh', { id });
+    logAction(getManagedManagerUsername(req), artistUsername, 'edit_namayeh', { id });
     res.json({ success: true });
   });
 
   app.delete('/api/manager/namayeh/:id', managerAuthenticate, requireManagerPermission('uploadNamayeh'), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
     const { id } = req.params;
     const catalog = await loadNamayehCatalog(store);
     const idx = catalog.items.findIndex((i) => i.id === id);
     if (idx === -1) return sendApiError(res, 404, 'not_found', 'نمایه یافت نشد.');
 
     const item = catalog.items[idx];
-    if (item.artistUsername !== artistUsername) return sendApiError(res, 403, 'forbidden', 'این نمایه متعلق به شما نیست.');
+    if (!ctx.aliases.has(String(item.artistUsername || '').trim().toLowerCase())) {
+      return sendApiError(res, 403, 'forbidden', 'این نمایه متعلق به شما نیست.');
+    }
 
     const fullPath = safePath(storageDir, item.videoRelPath);
     if (fullPath && fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
     catalog.items.splice(idx, 1);
     await saveNamayehCatalog(store, catalog);
-    logAction(req.session.managerUsername!, artistUsername, 'delete_namayeh', { id });
+    logAction(getManagedManagerUsername(req), artistUsername, 'delete_namayeh', { id });
     res.json({ success: true });
   });
 
@@ -1103,34 +1150,13 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   app.get('/api/manager/stats', managerAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
-    const artistLower = artistUsername.trim().toLowerCase();
-    // Match by display name too — usernames are often phone numbers while tracks carry
-    // the display name in their `artist` field. Without this, an artist whose username
-    // differs from their display name shows 0 tracks/plays/albums on the dashboard even
-    // though the Music tab (which matches display name) lists them.
-    const statsRow = await store.getUserRow(artistUsername);
-    const displayLower = String((statsRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername).trim().toLowerCase();
-    const prefix = `Artists/${artistUsername}/`.replace(/\\/g, '/').toLowerCase();
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
     const allIdx = getMusicIndex();
-    const tracks = allIdx.filter((t) => {
-      const trackArtist = String(t.artist || (t as Record<string, unknown>).artistName || '').trim().toLowerCase();
-      if (trackArtist === artistLower || trackArtist === displayLower) return true;
-      const p = String(t.path || '').replace(/\\/g, '/').toLowerCase();
-      if (p.startsWith(prefix)) return true;
-      const folder = p.split('/')[0];
-      if (folder === artistLower) return true;
-      if (Array.isArray(t.artists)) {
-        return (t.artists as unknown[]).some((a) => {
-          const name = String((a as Record<string, unknown>)?.name ?? a ?? '').trim().toLowerCase();
-          return name === artistLower || name === displayLower;
-        });
-      }
-      return false;
-    });
+    const tracks = allIdx.filter((t) => trackBelongsToArtist(t, artistUsername, ctx.profile));
 
     const catalog = await loadNamayehCatalog(store);
-    const namayehs = catalog.items.filter((i) => i.artistUsername === artistUsername);
+    const namayehs = catalog.items.filter((i) => ctx.aliases.has(String(i.artistUsername || '').trim().toLowerCase()));
 
     let totalPlays = 0;
     let topTrack: Record<string, unknown> | null = null;
@@ -1195,41 +1221,11 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       return res.json(cached.data);
     }
 
-    // Same matching as /api/manager/stats — username often differs from displayName on tracks.
-    const artistLower = artistUsername.trim().toLowerCase();
-    const artistRow = await store.getUserRow(artistUsername);
-    const displayLower = String(
-      (artistRow?.profile as Record<string, unknown> | undefined)?.displayName || artistUsername,
-    )
-      .trim()
-      .toLowerCase();
-    const prefix = `Artists/${artistUsername}/`.replace(/\\/g, '/').toLowerCase();
+    const ctx = await loadManagedArtistCtx(artistUsername);
+    const artistRow = ctx.row;
+    const artistProfile = ctx.profile;
     const allTracks = getMusicIndex();
-
-
-    const artistTracks = allTracks.filter((t) => {
-      const trackArtist = String(t.artist || (t as Record<string, unknown>).artistName || '')
-        .trim()
-        .toLowerCase();
-      if (trackArtist === artistLower || trackArtist === displayLower) return true;
-
-      const p = String(t.path || '').replace(/\\/g, '/').toLowerCase();
-      if (p.startsWith(prefix)) return true;
-
-      const folder = p.split('/')[0];
-      if (folder === artistLower) return true;
-
-      if (Array.isArray(t.artists)) {
-        return (t.artists as unknown[]).some((a) => {
-          const name = String((a as Record<string, unknown>)?.name ?? a ?? '')
-            .trim()
-            .toLowerCase();
-          return name === artistLower || name === displayLower;
-        });
-      }
-
-      return false;
-    });
+    const artistTracks = allTracks.filter((t) => trackBelongsToArtist(t, ctx.canonicalUsername, artistProfile));
 
 
     // Include both raw and stats-normalized keys so daily trends match playStats writers.
@@ -1415,7 +1411,10 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
     // Namayeh stats with real view/like/save counts
     const namayehCatalog = await loadNamayehCatalog(store);
-    const artistNamayehs = namayehCatalog.items.filter((item) => item.artistUsername === artistUsername);
+    const artistNamayehs = namayehCatalog.items.filter((item) => {
+      const u = String(item.artistUsername || '').trim().toLowerCase();
+      return ctx.aliases.has(u) || String(item.artistDisplayName || '').trim().toLowerCase() === ctx.displayNameLower;
+    });
     const namayehIds = artistNamayehs.map((i) => i.id);
     let viewMap: Record<string, number> = {};
     let namayehLikeMap: Record<string, number> = {};

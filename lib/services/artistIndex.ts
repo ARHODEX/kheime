@@ -1,20 +1,214 @@
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
-import { isArtistUser, publicStageName } from './namayehStore';
+import { getArtistProfile, isArtistUser, publicStageName } from './namayehStore';
+import { isPhoneLikeHandle } from '../../src/shared/usernameValidation';
 
 export type ArtistIndexDoc = {
   version: 1;
   updatedAt: number;
-  /** normalized display/stage name → username (artist account id) */
+  /** normalized display/stage/alias name -> username (artist account id) */
   byName: Record<string, string>;
 };
 
 const INDEX_ID = 'artist_index';
 
-function normalizeKey(s: string): string {
+const IGNORED_ARTIST_KEYS = new Set([
+  '',
+  'unknown artist',
+  'unknown',
+  'na',
+  'n/a',
+  'various artists',
+  'various',
+  'ناشناس',
+  'نامشخص',
+  'بدون نام',
+  'نامعلوم',
+]);
+
+// Multi-word Persian/Islamic honorifics first (longest-first matching)
+const MULTI_WORD_PREFIXES = [
+  'حجت الاسلام والمسلمین',
+  'حجه الاسلام والمسلمین',
+  'آیت الله العظمی',
+  'حضرت آیت الله',
+  'حجت الاسلام',
+  'حجه الاسلام',
+  'آیت الله',
+  'مداح اهل بیت',
+  'ذاکر اهل بیت',
+  'حاج اقا',
+  'حاج آقا',
+  'جناب آقای',
+  'جناب آقا',
+  'سرکار خانم',
+  'زنده یاد',
+  'کربلایی حاج',
+  'کربلائی حاج',
+  'حاج کربلایی',
+  'حاج کربلائی',
+];
+
+const SINGLE_WORD_PREFIXES = new Set([
+  'حاجی',
+  'حاج',
+  'الحاج',
+  'کربلایی',
+  'کربلائی',
+  'کربلايي',
+  'مداح',
+  'ذاکر',
+  'مشهدی',
+  'مشدی',
+  'الشیخ',
+  'شیخ',
+  'استاد',
+  'دکتر',
+  'آقای',
+  'آقا',
+  'اقای',
+  'اقا',
+  'جناب',
+  'برادر',
+  'خواهر',
+  'بانو',
+  'خانم',
+  'مرحوم',
+  'شادروان',
+  'شهید',
+  'خادم',
+]);
+
+const TRAILING_HONORIFICS = [
+  'مداح اهل بیت',
+  'ذاکر اهل بیت',
+  'حفظه الله',
+  'رحمه الله',
+  'ره',
+];
+
+const LINEAGE_PREFIXES = new Set(['سید', 'سیده', 'سادات', 'میر']);
+
+export function normalizePersianText(s: string): string {
   return String(s || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ');
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '') // Arabic diacritics & tatweel
+    .replace(/[\u064A\u0649\u06D2]/g, 'ی') // Arabic Yeh / Alef Maksura -> Persian Yeh
+    .replace(/\u0643/g, 'ک') // Arabic Kaf -> Persian Kaf
+    .replace(/\u0629/g, 'ه') // Teh Marbuta -> Heh
+    .replace(/[\u0623\u0625\u0671]/g, 'ا') // Alef forms (keep آ intact)
+    .replace(/\u0624/g, 'و')
+    .replace(/[\u200C-\u200F\uFEFF]/g, ' ') // ZWNJ / direction marks -> space
+    .replace(/[«»"'`()[\]{}،,.;:!?@#$%^&*+=~|\\/<>_\-–—]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizeArtistExactKey(s: string): string {
+  return normalizePersianText(s).toLowerCase();
+}
+
+export function isIgnoredArtistName(s: string): boolean {
+  const k = normalizeArtistExactKey(s);
+  return IGNORED_ARTIST_KEYS.has(k);
+}
+
+/**
+ * Strips Persian religious/honorific prefixes (e.g. "حاج", "کربلایی", "کربلائی", "آقا", ...)
+ * while keeping the display casing/Persian script intact when possible.
+ */
+export function stripPersianHonorificsDisplay(raw: string): string {
+  let text = normalizePersianText(raw);
+  if (!text) return '';
+
+  // Normalize "کربلائی" -> "کربلایی" internally for stripping
+  let working = text.replace(/کربلائی/g, 'کربلایی');
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const lower = working.toLowerCase();
+
+    for (const prefix of MULTI_WORD_PREFIXES) {
+      if (lower.startsWith(prefix + ' ')) {
+        const rest = working.slice(prefix.length).trim();
+        if (rest.length > 0) {
+          working = rest;
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) continue;
+
+    const parts = working.split(' ').filter(Boolean);
+    if (parts.length > 1 && SINGLE_WORD_PREFIXES.has(parts[0].toLowerCase())) {
+      working = parts.slice(1).join(' ').trim();
+      changed = true;
+      continue;
+    }
+
+    for (const suffix of TRAILING_HONORIFICS) {
+      if (lower.endsWith(' ' + suffix)) {
+        const rest = working.slice(0, working.length - suffix.length).trim();
+        if (rest.length > 0) {
+          working = rest;
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  return working || text;
+}
+
+/**
+ * Base key after stripping Persian honorifics:
+ * "حاج مهدی رسولی" === "کربلایی مهدی رسولی" === "مهدی رسولی" -> "مهدی رسولی"
+ */
+export function normalizeArtistBaseKey(s: string): string {
+  const stripped = stripPersianHonorificsDisplay(s);
+  return stripped.toLowerCase();
+}
+
+/**
+ * Secondary stem key that also strips "سید/سیده" ONLY when >= 2 name tokens remain
+ * (so "سید مجید بنی فاطمه" <-> "مجید بنی فاطمه", while "سید علی" stays distinct from "علی").
+ */
+export function normalizeArtistStemKey(s: string): string {
+  const base = normalizeArtistBaseKey(s);
+  if (!base) return '';
+  const parts = base.split(' ').filter(Boolean);
+  if (parts.length >= 3 && LINEAGE_PREFIXES.has(parts[0])) {
+    return parts.slice(1).join(' ');
+  }
+  return base;
+}
+
+export function artistCandidateKeys(name: string): {
+  exactKey: string;
+  baseKey: string;
+  stemKey: string;
+} {
+  const exactKey = normalizeArtistExactKey(name);
+  const baseKey = normalizeArtistBaseKey(name);
+  const stemKey = normalizeArtistStemKey(name);
+  return { exactKey, baseKey, stemKey };
+}
+
+export function splitArtistCredits(raw: string): string[] {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return [];
+  // Split on explicit delimiters like "،", ",", "|", "/", "&" (do NOT split on spaces or "و")
+  const parts = trimmed
+    .split(/[،,|/&]+/)
+    .map((s) => s.trim())
+    .filter((s) => s && !isIgnoredArtistName(s));
+  if (parts.length > 0) return parts;
+  return isIgnoredArtistName(trimmed) ? [] : [trimmed];
+}
+
+function normalizeKey(s: string): string {
+  return normalizeArtistExactKey(s);
 }
 
 const emptyIndex = (): ArtistIndexDoc => ({
@@ -22,6 +216,31 @@ const emptyIndex = (): ArtistIndexDoc => ({
   updatedAt: 0,
   byName: {},
 });
+
+function collectProfileKeys(username: string, profile: Record<string, unknown>): string[] {
+  const keys = new Set<string>();
+  const ap = getArtistProfile(profile);
+  const apAny = ap as Record<string, unknown>;
+  const aliases = Array.isArray(apAny.aliases) ? (apAny.aliases as unknown[]).map(String) : [];
+
+  const names = [
+    publicStageName(profile, username),
+    String(profile.displayName || ''),
+    ...aliases,
+  ];
+
+  for (const name of names) {
+    if (!name || isIgnoredArtistName(name)) continue;
+    const { exactKey, baseKey, stemKey } = artistCandidateKeys(name);
+    if (exactKey) keys.add(exactKey);
+    if (baseKey) keys.add(baseKey);
+    if (stemKey && stemKey !== baseKey) keys.add(stemKey);
+  }
+
+  const userKey = normalizeKey(username);
+  if (userKey && !isPhoneLikeHandle(userKey)) keys.add(userKey);
+  return [...keys];
+}
 
 export async function loadArtistIndex(store: MontiboxDataStore): Promise<ArtistIndexDoc> {
   const raw = await store.loadAppDocument<ArtistIndexDoc | null>(INDEX_ID);
@@ -42,12 +261,9 @@ export async function rebuildArtistIndex(store: MontiboxDataStore): Promise<Arti
     if (!row) continue;
     const profile = row.profile as Record<string, unknown>;
     if (!isArtistUser(profile)) continue;
-    const stage = normalizeKey(publicStageName(profile, username));
-    const display = normalizeKey(String(profile.displayName || ''));
-    const userKey = normalizeKey(username);
-    if (stage) doc.byName[stage] = username;
-    if (display) doc.byName[display] = username;
-    if (userKey) doc.byName[userKey] = username;
+    for (const k of collectProfileKeys(username, profile)) {
+      if (!doc.byName[k]) doc.byName[k] = username;
+    }
   }
   await saveArtistIndex(store, doc);
   return doc;
@@ -60,43 +276,44 @@ export async function upsertArtistIndexEntry(
 ): Promise<void> {
   const doc = await loadArtistIndex(store);
   if (!isArtistUser(profile)) {
-    const stage = normalizeKey(publicStageName(profile, username));
-    const display = normalizeKey(String(profile.displayName || ''));
-    const userKey = normalizeKey(username);
     for (const [k, v] of Object.entries(doc.byName)) {
-      if (v === username && (k === stage || k === display || k === userKey)) {
+      if (v === username) {
         delete doc.byName[k];
       }
     }
     await saveArtistIndex(store, doc);
     return;
   }
-  const stage = normalizeKey(publicStageName(profile, username));
-  const display = normalizeKey(String(profile.displayName || ''));
-  const userKey = normalizeKey(username);
-  if (stage) doc.byName[stage] = username;
-  if (display) doc.byName[display] = username;
-  if (userKey) doc.byName[userKey] = username;
+  for (const k of collectProfileKeys(username, profile)) {
+    doc.byName[k] = username;
+  }
   await saveArtistIndex(store, doc);
 }
 
-/** Resolve artist account id (username) from stage/display name — uses index, not full user scan. */
+/** Resolve artist account id (username) from stage/display/variant name — exact, base, then stem. */
 export async function resolveArtistUsername(
   store: MontiboxDataStore,
   name: string,
 ): Promise<string | null> {
-  const key = normalizeKey(name);
-  if (!key) return null;
+  if (!name || isIgnoredArtistName(name)) return null;
+  const { exactKey, baseKey, stemKey } = artistCandidateKeys(name);
+  if (!exactKey && !baseKey) return null;
+
   let doc = await loadArtistIndex(store);
-  if (!doc.byName[key]) {
+  const lookup = (d: ArtistIndexDoc): string | null =>
+    d.byName[exactKey] || d.byName[baseKey] || (stemKey ? d.byName[stemKey] : '') || null;
+
+  let hit = lookup(doc);
+  if (!hit) {
     doc = await rebuildArtistIndex(store);
+    hit = lookup(doc);
   }
-  return doc.byName[key] || null;
+  return hit;
 }
 
 /**
  * Remove entries from the artist index whose names don't appear in any catalog track.
- * This runs after a reindex to prune stale entries. Returns removal count.
+ * Verified/registered artist accounts are kept so profiles remain reachable.
  */
 export async function cleanupEmptyArtistsFromIndex(
   store: MontiboxDataStore,
@@ -106,17 +323,26 @@ export async function cleanupEmptyArtistsFromIndex(
   for (const t of catalogTracks) {
     const names = Array.isArray(t.artists) && t.artists.length ? t.artists : [t.artist];
     for (const n of names) {
-      const k = normalizeKey(String(n || ''));
-      if (k) present.add(k);
+      const raw = String(n || '').trim();
+      if (!raw || isIgnoredArtistName(raw)) continue;
+      const { exactKey, baseKey, stemKey } = artistCandidateKeys(raw);
+      if (exactKey) present.add(exactKey);
+      if (baseKey) present.add(baseKey);
+      if (stemKey) present.add(stemKey);
     }
   }
   const doc = await loadArtistIndex(store);
   let removed = 0;
-  for (const key of Object.keys(doc.byName)) {
-    if (!present.has(key)) {
-      delete doc.byName[key];
-      removed++;
+  for (const [key, username] of Object.entries(doc.byName)) {
+    if (present.has(key)) continue;
+    const row = await store.getUserRow(username).catch(() => null);
+    if (row && isArtistUser(row.profile as Record<string, unknown>)) {
+      const prof = row.profile as Record<string, unknown>;
+      // Keep canonical keys for manually verified artists; prune stale orphan keys
+      if (prof.artistVerification) continue;
     }
+    delete doc.byName[key];
+    removed++;
   }
   if (removed > 0) await saveArtistIndex(store, doc);
   return removed;
@@ -128,11 +354,19 @@ export function searchArtistIndex(
   query: { offset: number; limit: number },
 ): { username: string; stageName: string }[] {
   const low = normalizeKey(q);
+  const baseLow = normalizeArtistBaseKey(q);
   const seen = new Set<string>();
   const matches: { username: string; stageName: string }[] = [];
   for (const [nameKey, username] of Object.entries(doc.byName)) {
     if (seen.has(username)) continue;
-    if (low && !nameKey.includes(low) && !username.toLowerCase().includes(low)) continue;
+    if (
+      low &&
+      !nameKey.includes(low) &&
+      (!baseLow || !nameKey.includes(baseLow)) &&
+      !username.toLowerCase().includes(low)
+    ) {
+      continue;
+    }
     seen.add(username);
     matches.push({ username, stageName: nameKey });
   }

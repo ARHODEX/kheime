@@ -8,19 +8,38 @@ import { VitePWA } from 'vite-plugin-pwa';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   const pkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')) as { version?: string };
-  const configuredHosts = (env.MONTIBOX_ALLOWED_HOSTS || process.env.MONTIBOX_ALLOWED_HOSTS || '')
-    .split(',')
+  const configuredHosts = [
+    ...(env.MONTIBOX_ALLOWED_HOSTS || process.env.MONTIBOX_ALLOWED_HOSTS || '').split(','),
+    ...(env.NG_ALLOWED_HOSTS || process.env.NG_ALLOWED_HOSTS || '').split(','),
+  ]
     .map((host) => host.trim())
     .filter(Boolean);
 
   return {
     base: '/',
     plugins: [
+      ...(process.env.DISABLE_HMR === 'true'
+        ? [
+            {
+              name: 'disable-hmr-client-ws',
+              apply: 'serve' as const,
+              transform(code: string, id: string) {
+                if (id.includes('vite/dist/client/client.mjs')) {
+                  return code.replace(
+                    'const createWebSocketModuleRunnerTransport = (options) => {',
+                    'const createWebSocketModuleRunnerTransport = (_options) => { return { async connect() {}, async disconnect() {}, send() {} };',
+                  );
+                }
+              },
+            },
+          ]
+        : []),
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
         workbox: {
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           importScripts: ['/push-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
           navigateFallback: 'index.html',
@@ -93,6 +112,7 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',
+      ws: process.env.DISABLE_HMR === 'true' ? (false as const) : undefined,
       allowedHosts: [
         ...new Set([
           'montibox.ir',

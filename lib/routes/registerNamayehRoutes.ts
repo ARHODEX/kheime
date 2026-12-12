@@ -14,6 +14,8 @@ import {
   searchArtistIndex,
   upsertArtistIndexEntry,
 } from '../services/artistIndex';
+import { trackBelongsToArtist } from '../services/artistAnalytics';
+import { syncArtistsForSingleTrack } from '../services/artistAutoSync';
 import {
   canUseArtistStudio,
   getArtistProfile,
@@ -22,11 +24,18 @@ import {
   isVerifiedArtist,
   isProfilePublic,
   loadNamayehCatalog,
+  loadUsernameAliases,
   publicStageName,
   resolveUsernameAlias,
   saveNamayehCatalog,
   type NamayehItem,
 } from '../services/namayehStore';
+import {
+  isPhoneLikeHandle,
+  renameUserAccount,
+  resolveUserRowByIdentifier,
+  safePublicUsername,
+} from '../services/usernameService';
 import { setupFfmpeg, isFfmpegAvailable } from '../media/ffmpegSetup';
 import { getNamayehLikeCounts, toggleNamayehLike, userLikedNamayehIds } from '../services/namayehLikes';
 import { bumpCampaignMetric, touchCampaignUser } from '../services/campaignAnalytics';
@@ -106,12 +115,16 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   const requireArtist = async (req: Request, res: Response, next: () => void) => {
-    const username = req.session.user?.username;
-    if (!username) return res.status(401).json({ error: 'login_required' });
-    const row = await store.getUserRow(username);
+    const reqUser = getRequestUser(req);
+    const rawUsername = reqUser?.username || req.session.user?.username;
+    if (!rawUsername) return res.status(401).json({ error: 'login_required' });
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(401).json({ error: 'login_required' });
+    if (req.session.user && req.session.user.username !== row.username) {
+      req.session.user.username = row.username;
+    }
     const profile = row.profile as Record<string, unknown>;
-    const isAdmin = !!(req.session.adminRole || username === 'admin');
+    const isAdmin = !!(req.session.adminRole || row.username === 'admin');
     if (!canUseArtistStudio(profile, isAdmin)) {
       return res.status(403).json({ error: 'artist_required' });
     }
@@ -133,29 +146,19 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     ]);
     const verifiedCache = new Map<string, boolean>();
     const profilePicCache = new Map<string, string | null>();
-    const artistIsVerified = async (artistUsername: string) => {
-      if (verifiedCache.has(artistUsername)) return verifiedCache.get(artistUsername)!;
-      const row = await store.getUserRow(artistUsername);
+    const publicUsernameCache = new Map<string, string>();
+    const resolveArtistMeta = async (artistUsername: string) => {
+      if (publicUsernameCache.has(artistUsername)) return;
+      const row = await resolveUserRowByIdentifier(store, artistUsername);
+      const canonical = row?.username || artistUsername;
       const profile = (row?.profile || {}) as Record<string, unknown>;
-      const v = isVerifiedArtist(profile, artistUsername);
-      verifiedCache.set(artistUsername, v);
-      return v;
-    };
-    const getArtistProfilePic = async (artistUsername: string) => {
-      if (profilePicCache.has(artistUsername)) return profilePicCache.get(artistUsername)!;
-      const row = await store.getUserRow(artistUsername);
-      const profile = (row?.profile || {}) as Record<string, unknown>;
-      const pic = typeof profile.profilePic === 'string' ? profile.profilePic : null;
-      profilePicCache.set(artistUsername, pic);
-      return pic;
+      verifiedCache.set(artistUsername, isVerifiedArtist(profile, canonical));
+      profilePicCache.set(artistUsername, typeof profile.profilePic === 'string' ? profile.profilePic : null);
+      publicUsernameCache.set(artistUsername, safePublicUsername(profile, canonical));
     };
     const out = [];
     for (const item of items) {
-      // Fallback: older items (esp. manager-uploaded) saved an empty linkedTrackTitle,
-      // which made the client show the raw file path. Resolve it from the index here so
-      // both the feed bar and the web player show the track name. Also repair the path
-      // itself when it was stored mojibake (UTF-8 bytes saved as latin1) so the cover
-      // thumbnail resolves too.
+      await resolveArtistMeta(item.artistUsername);
       let linkedTrackTitle = item.linkedTrackTitle;
       let linkedTrackArtist = item.linkedTrackArtist;
       let linkedTrackPath = item.linkedTrackPath;
@@ -183,6 +186,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       }
       out.push({
         ...serializeItem(item),
+        artistUsername: publicUsernameCache.get(item.artistUsername) || safePublicUsername({}, item.artistUsername),
         linkedTrackTitle,
         linkedTrackArtist,
         linkedTrackPath,
@@ -191,8 +195,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
         viewCount: views[item.id] ?? 0,
         likedByMe: !!liked[item.id],
         savedByMe: !!saved[item.id],
-        artistVerified: await artistIsVerified(item.artistUsername),
-        artistProfilePic: await getArtistProfilePic(item.artistUsername),
+        artistVerified: verifiedCache.get(item.artistUsername) ?? false,
+        artistProfilePic: profilePicCache.get(item.artistUsername) ?? null,
       });
     }
     return out;
@@ -564,26 +568,25 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     },
   );
 
-  const collectArtistTracks = (username: string, profile: Record<string, unknown>) => {
-    const stage = publicStageName(profile, username);
-    const stageKey = normalizeKey(stage);
-    const displayKey = normalizeKey(String(profile.displayName || ''));
-
-    const catalogTracks = getMusicIndex().filter((t) => {
-      const artist = normalizeKey(String(t.artist || ''));
-      const uploadedBy = String((t as { uploadedBy?: string }).uploadedBy || '');
-      return artist === stageKey || artist === displayKey || uploadedBy === username;
-    });
-
-    return catalogTracks;
+  const collectArtistTracks = (
+    username: string,
+    profile: Record<string, unknown>,
+    legacyAliases?: ReadonlySet<string>,
+  ) => {
+    return getMusicIndex().filter((t) => trackBelongsToArtist(t, username, profile, legacyAliases));
   };
 
-  const mergeArtistTracks = (
+  const mergeArtistTracks = async (
     username: string,
     profile: Record<string, unknown>,
     row: { playlists?: unknown },
   ) => {
-    const catalogTracks = collectArtistTracks(username, profile);
+    const rawAliases = await loadUsernameAliases(store).catch(() => ({} as Record<string, string>));
+    const legacySet = new Set<string>();
+    for (const [oldName, target] of Object.entries(rawAliases)) {
+      if (target === username && oldName.trim()) legacySet.add(oldName.trim());
+    }
+    const catalogTracks = collectArtistTracks(username, profile, legacySet);
     const userPlaylists = Array.isArray(row.playlists) ? (row.playlists as Record<string, unknown>[]) : [];
     const playlistTracks: Record<string, unknown>[] = [];
     for (const pl of userPlaylists) {
@@ -624,7 +627,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
     let pool: Record<string, unknown>[];
     if (isArtistUser(profile) && row) {
-      pool = mergeArtistTracks(username, profile, row);
+      pool = await mergeArtistTracks(username, profile, row);
     } else if (isAdmin) {
       pool = getMusicIndex().map((t) => ({
         path: t.path,
@@ -659,18 +662,19 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     });
   });
 
-  /** Resolve artist account id (username) from display/stage name via index � not a full DB scan. */
+  /** Resolve artist account id (username) from display/stage name via index — not a full DB scan. */
   app.get('/api/artists/resolve', async (req, res) => {
     const name = String(req.query.name || '').trim();
     if (!name) return res.status(400).json({ error: 'name_required' });
-    const username = await resolveArtistUsername(store, name);
-    if (!username) return res.status(404).json({ error: 'not_found' });
-    const row = await store.getUserRow(username);
+    const resolvedName = await resolveArtistUsername(store, name);
+    if (!resolvedName) return res.status(404).json({ error: 'not_found' });
+    const row = await resolveUserRowByIdentifier(store, resolvedName);
     if (!row) return res.status(404).json({ error: 'not_found' });
+    const username = row.username;
     const profile = row.profile as Record<string, unknown>;
     if (!isArtistUser(profile)) return res.status(404).json({ error: 'not_found' });
     res.json({
-      username,
+      username: safePublicUsername(profile, username),
       stageName: publicStageName(profile, username),
       verified: isVerifiedArtist(profile, username),
     });
@@ -680,14 +684,15 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   app.get('/api/artists/lookup', async (req, res) => {
     const name = String(req.query.name || '').trim();
     if (!name) return res.status(400).json({ error: 'name_required' });
-    const username = await resolveArtistUsername(store, name);
-    if (!username) return res.status(404).json({ error: 'not_found' });
-    const row = await store.getUserRow(username);
+    const resolvedName = await resolveArtistUsername(store, name);
+    if (!resolvedName) return res.status(404).json({ error: 'not_found' });
+    const row = await resolveUserRowByIdentifier(store, resolvedName);
     if (!row) return res.status(404).json({ error: 'not_found' });
+    const username = row.username;
     const profile = row.profile as Record<string, unknown>;
     if (!isArtistUser(profile)) return res.status(404).json({ error: 'not_found' });
     res.json({
-      username,
+      username: safePublicUsername(profile, username),
       stageName: publicStageName(profile, username),
       verified: isVerifiedArtist(profile, username),
     });
@@ -729,19 +734,20 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     }[] = [];
 
     for (const { username } of indexMatches) {
-      if (seen.has(username)) continue;
-      seen.add(username);
-      const row = await store.getUserRow(username);
+      const row = await resolveUserRowByIdentifier(store, username);
       if (!row) continue;
+      const canonical = row.username;
+      if (seen.has(canonical)) continue;
+      seen.add(canonical);
       const profile = row.profile as Record<string, unknown>;
-      const stageName = publicStageName(profile, username);
-      const displayName = String(profile.displayName || stageName || username);
+      const stageName = publicStageName(profile, canonical);
+      const displayName = String(profile.displayName || stageName || safePublicUsername(profile, canonical));
       allResults.push({
-        username,
+        username: safePublicUsername(profile, canonical),
         displayName,
         stageName,
         profilePic: (profile.profilePic as string) || null,
-        verified: isVerifiedArtist(profile, username),
+        verified: isVerifiedArtist(profile, canonical),
         trackCount: trackCountFor(stageName, displayName),
       });
     }
@@ -782,41 +788,31 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   app.get('/api/artists/:username', async (req, res) => {
-    let username = String(req.params.username || '').trim();
-    if (['lookup', 'resolve', 'search'].includes(username)) {
+    const rawUsername = String(req.params.username || '').trim();
+    if (['lookup', 'resolve', 'search'].includes(rawUsername)) {
       return res.status(400).json({ error: 'invalid_username' });
     }
-    let row = await store.getUserRow(username);
+    let row = await resolveUserRowByIdentifier(store, rawUsername);
 
     // The caller may have passed a stage/display name (common from mobile and from track
-    // rows) rather than the account username — which for verified artists is often a phone
-    // number. Resolve it to the real username via the artist index, then retry. This is why
-    // some (especially verified) artist profiles failed to load.
+    // rows) rather than the account username. Resolve it to the real username via the artist index.
     if (!row) {
-      const resolvedUser = await resolveArtistUsername(store, username);
-      if (resolvedUser && resolvedUser !== username) {
-        const resolvedRow = await store.getUserRow(resolvedUser);
-        if (resolvedRow) {
-          username = resolvedUser;
-          row = resolvedRow;
-        }
+      const resolvedUser = await resolveArtistUsername(store, rawUsername);
+      if (resolvedUser) {
+        row = await resolveUserRowByIdentifier(store, resolvedUser);
       }
     }
 
     if (!row) {
-      // Check if this is an old username that was renamed — redirect to current username
-      const redirectTo = await resolveUsernameAlias(store, username);
-      if (redirectTo) return res.redirect(301, `/api/artists/${encodeURIComponent(redirectTo)}`);
-
       // Artist has no Khime account — build a synthetic profile from Namayeh catalog
       const doc = await loadNamayehCatalog(store);
       const artistItems = doc.items.filter(
-        (i) => i.artistId === username || i.artistUsername === username,
+        (i) => i.artistId === rawUsername || i.artistUsername === rawUsername,
       );
       if (!artistItems.length) return res.status(404).json({ error: 'not_found' });
       const first = artistItems[0];
       return res.json({
-        username,
+        username: isPhoneLikeHandle(rawUsername) ? safePublicUsername({}, rawUsername) : rawUsername,
         displayName: first.artistDisplayName,
         profilePic: null,
         profileColor: null,
@@ -836,20 +832,22 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       });
     }
 
+    const username = row.username;
     const profile = row.profile as Record<string, unknown>;
-    const stage = publicStageName(profile, username);
+    const publicHandle = safePublicUsername(profile, username);
+    const stage = publicStageName(profile, publicHandle);
     const ap = getArtistProfile(profile);
-    const allTracks = mergeArtistTracks(username, profile, row);
+    const allTracks = await mergeArtistTracks(username, profile, row);
     const doc = await loadNamayehCatalog(store);
     const namayehCount = doc.items.filter(
-      (i) => i.artistId === username || i.artistUsername === username,
+      (i) => (row.id && i.artistId === row.id) || i.artistUsername === username,
     ).length;
     const viewer = getRequestUser(req)?.username || null;
     const follow = await followState(store, username, viewer);
 
     res.json({
-      username,
-      displayName: String(profile.displayName || username),
+      username: publicHandle,
+      displayName: String(profile.displayName || publicHandle),
       profilePic: profile.profilePic || null,
       role: profile.role || 'user',
       artistProfile: {
@@ -867,23 +865,38 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     });
   });
 
+  const resolveArtistFollowTarget = async (raw: string): Promise<string> => {
+    const clean = String(raw || '').trim();
+    if (!clean) return '';
+    const row = await resolveUserRowByIdentifier(store, clean);
+    if (row) return row.username;
+    const byIdx = await resolveArtistUsername(store, clean);
+    if (byIdx) {
+      const idxRow = await resolveUserRowByIdentifier(store, byIdx);
+      return idxRow?.username || byIdx;
+    }
+    return clean;
+  };
+
   // Follow system (artists only)
   app.get('/api/artists/:username/follow', async (req, res) => {
-    const username = String(req.params.username || '').trim();
-    if (!username) return res.status(400).json({ error: 'username_required' });
+    const rawUsername = String(req.params.username || '').trim();
+    if (!rawUsername) return res.status(400).json({ error: 'username_required' });
+    const username = await resolveArtistFollowTarget(rawUsername);
     const viewer = getRequestUser(req)?.username || null;
     const state = await followState(store, username, viewer);
     res.json(state);
   });
 
   app.post('/api/artists/:username/follow', authenticate, async (req, res) => {
-    const username = String(req.params.username || '').trim();
+    const rawUsername = String(req.params.username || '').trim();
     const viewer = getRequestUser(req)?.username;
     if (!viewer) return res.status(401).json({ error: 'login_required' });
-    if (!username) return res.status(400).json({ error: 'username_required' });
-    if (viewer === username) return res.status(400).json({ error: 'cannot_follow_self' });
-    const row = await store.getUserRow(username);
+    if (!rawUsername) return res.status(400).json({ error: 'username_required' });
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'not_found' });
+    const username = row.username;
+    if (viewer === username) return res.status(400).json({ error: 'cannot_follow_self' });
     try {
       const result = await followArtist(store, username, viewer);
       void bumpCampaignMetric(store, 'follows', 1).catch(() => undefined);
@@ -896,10 +909,11 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   app.delete('/api/artists/:username/follow', authenticate, async (req, res) => {
-    const username = String(req.params.username || '').trim();
+    const rawUsername = String(req.params.username || '').trim();
     const viewer = getRequestUser(req)?.username;
     if (!viewer) return res.status(401).json({ error: 'login_required' });
-    if (!username) return res.status(400).json({ error: 'username_required' });
+    if (!rawUsername) return res.status(400).json({ error: 'username_required' });
+    const username = await resolveArtistFollowTarget(rawUsername);
     try {
       const result = await unfollowArtist(store, username, viewer);
       res.json(result);
@@ -916,15 +930,19 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       const usernames = await listFollowingArtists(store, viewer);
       const artists = await Promise.all(
         usernames.map(async (username) => {
-          const row = await store.getUserRow(username);
-          if (!row) return { username, displayName: username, stageName: username, profilePic: null };
+          const row = await resolveUserRowByIdentifier(store, username);
+          if (!row) {
+            const safe = safePublicUsername({}, username);
+            return { username: safe, displayName: safe, stageName: safe, profilePic: null };
+          }
           const profile = row.profile as Record<string, unknown>;
+          const safe = safePublicUsername(profile, row.username);
           return {
-            username,
-            displayName: String(profile.displayName || username),
-            stageName: publicStageName(profile, username),
+            username: safe,
+            displayName: String(profile.displayName || safe),
+            stageName: publicStageName(profile, row.username),
             profilePic: (profile.profilePic as string) || null,
-            verified: isVerifiedArtist(profile, username),
+            verified: isVerifiedArtist(profile, row.username),
           };
         }),
       );
@@ -936,13 +954,14 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   app.get('/api/users/:username/following', async (req, res) => {
-    const target = String(req.params.username || '').trim();
-    if (!target) return res.status(400).json({ error: 'username_required' });
+    const rawTarget = String(req.params.username || '').trim();
+    if (!rawTarget) return res.status(400).json({ error: 'username_required' });
+    const targetRow = await resolveUserRowByIdentifier(store, rawTarget);
+    if (!targetRow) return res.status(404).json({ error: 'not_found' });
+    const target = targetRow.username;
     const viewer = getRequestUser(req)?.username || null;
     if (viewer !== target) {
-      const row = await store.getUserRow(target);
-      if (!row) return res.status(404).json({ error: 'not_found' });
-      const profile = row.profile as Record<string, unknown>;
+      const profile = targetRow.profile as Record<string, unknown>;
       if (!isProfilePublic(profile, target)) {
         return res.status(403).json({ error: 'profile_private' });
       }
@@ -951,15 +970,19 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       const usernames = await listFollowingArtists(store, target);
       const artists = await Promise.all(
         usernames.map(async (username) => {
-          const row = await store.getUserRow(username);
-          if (!row) return { username, displayName: username, stageName: username, profilePic: null };
+          const row = await resolveUserRowByIdentifier(store, username);
+          if (!row) {
+            const safe = safePublicUsername({}, username);
+            return { username: safe, displayName: safe, stageName: safe, profilePic: null };
+          }
           const profile = row.profile as Record<string, unknown>;
+          const safe = safePublicUsername(profile, row.username);
           return {
-            username,
-            displayName: String(profile.displayName || username),
-            stageName: publicStageName(profile, username),
+            username: safe,
+            displayName: String(profile.displayName || safe),
+            stageName: publicStageName(profile, row.username),
             profilePic: (profile.profilePic as string) || null,
-            verified: isVerifiedArtist(profile, username),
+            verified: isVerifiedArtist(profile, row.username),
           };
         }),
       );
@@ -971,12 +994,13 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   app.get('/api/artists/:username/tracks', async (req, res) => {
-    const username = String(req.params.username || '').trim();
-    const row = await store.getUserRow(username);
+    const rawUsername = String(req.params.username || '').trim();
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'not_found' });
+    const username = row.username;
     const profile = row.profile as Record<string, unknown>;
     const query = parseListQuery(req, { defaultLimit: 50, maxLimit: 100 });
-    const allTracks = mergeArtistTracks(username, profile, row);
+    const allTracks = await mergeArtistTracks(username, profile, row);
     const page = paginateArray(allTracks, query);
     res.json({
       items: page.items,
@@ -989,16 +1013,12 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   app.get('/api/artists/:username/namayehs', async (req, res) => {
-    const username = String(req.params.username || '').trim();
-    const row = await store.getUserRow(username);
+    const rawUsername = String(req.params.username || '').trim();
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) {
-      const redirectTo = await resolveUsernameAlias(store, username);
-      if (redirectTo) {
-        const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
-        return res.redirect(301, `/api/artists/${encodeURIComponent(redirectTo)}/namayehs${qs}`);
-      }
       return res.status(404).json({ error: 'not_found' });
     }
+    const username = row.username;
     const query = parseListQuery(req, { defaultLimit: 12, maxLimit: 50 });
     const doc = await loadNamayehCatalog(store);
     const sorted = doc.items
@@ -1019,12 +1039,13 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
   // ── GET /api/artists/:username/top-tracks ────────────────────────────
   app.get('/api/artists/:username/top-tracks', async (req, res) => {
-    const username = String(req.params.username || '').trim();
+    const rawUsername = String(req.params.username || '').trim();
     const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 5));
-    const row = await store.getUserRow(username);
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'not_found' });
+    const username = row.username;
     const profile = row.profile as Record<string, unknown>;
-    const allTracks = mergeArtistTracks(username, profile, row);
+    const allTracks = await mergeArtistTracks(username, profile, row);
     let playStats: Record<string, number> = {};
     try {
       const { loadTrackPlayStats } = await import('../services/trackPlayStats');
@@ -1043,11 +1064,12 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
   // ── GET /api/artists/:username/albums ────────────────────────────────
   app.get('/api/artists/:username/albums', async (req, res) => {
-    const username = String(req.params.username || '').trim();
-    const row = await store.getUserRow(username);
+    const rawUsername = String(req.params.username || '').trim();
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'not_found' });
+    const username = row.username;
     const profile = row.profile as Record<string, unknown>;
-    const allTracks = mergeArtistTracks(username, profile, row);
+    const allTracks = await mergeArtistTracks(username, profile, row);
     const albumMap = new Map<string, { tracks: typeof allTracks; image: string | null }>();
     for (const t of allTracks) {
       const album = String((t as Record<string, unknown>).album || '').trim();
@@ -1109,9 +1131,19 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   const serveBanner = async (req: import('express').Request, res: import('express').Response) => {
-    const username = String(req.params.username || '').trim();
-    const full = path.join(artistBannerDir, `${username}.webp`);
-    if (!fs.existsSync(full)) return res.status(404).end();
+    const rawUsername = String(req.params.username || '').trim();
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
+    const candidates = [row?.username, rawUsername].filter((x): x is string => Boolean(x));
+    let full: string | null = null;
+    for (const cand of candidates) {
+      const safeName = path.basename(`${cand}.webp`);
+      const p = path.join(artistBannerDir, safeName);
+      if (p.startsWith(artistBannerDir) && fs.existsSync(p)) {
+        full = p;
+        break;
+      }
+    }
+    if (!full) return res.status(404).end();
     // The banner is mutable (re-uploaded to the same path). Revalidate instead of
     // caching for an hour — sendFile sets Last-Modified/ETag, so the browser gets a
     // cheap 304 when unchanged and the fresh image immediately after a re-upload.
@@ -1135,16 +1167,17 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       limits: { fileSize: 8 * 1024 * 1024 },
     }).single('banner'),
     async (req, res) => {
-      const username = req.session.user!.username;
+      const rawUsername = getRequestUser(req)?.username || req.session.user!.username;
+      const row = await resolveUserRowByIdentifier(store, rawUsername);
+      if (!row) return res.status(404).json({ error: 'not_found' });
+      const username = row.username;
       const file = req.file;
       if (!file) return res.status(400).json({ error: 'no_file' });
       try {
-        const dest = path.join(artistBannerDir, `${username}.webp`);
+        const dest = path.join(artistBannerDir, `${path.basename(username)}.webp`);
         await sharp(file.path).resize(1800, 600, { fit: 'cover' }).webp({ quality: 88 }).toFile(dest);
         fs.unlinkSync(file.path);
         const bannerUrl = `/api/artist/banner/${encodeURIComponent(username)}?v=${Date.now()}`;
-        const row = await store.getUserRow(username);
-        if (!row) return res.status(404).json({ error: 'not_found' });
         const profile = row.profile as Record<string, unknown>;
         const prev = getArtistProfile(profile);
         profile.artistProfile = { ...prev, bannerUrl };
@@ -1165,9 +1198,26 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   );
 
   app.patch('/api/artist/profile', authenticate, requireArtist, async (req, res) => {
-    const username = req.session.user!.username;
-    const row = await store.getUserRow(username);
+    const rawUsername = getRequestUser(req)?.username || req.session.user!.username;
+    let row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'not_found' });
+    let username = row.username;
+
+    if (req.body?.username !== undefined && String(req.body.username).trim() !== '') {
+      const requested = String(req.body.username).trim();
+      if (requested.toLowerCase() !== username.toLowerCase()) {
+        const renamed = await renameUserAccount(store, username, requested, { storageDir });
+        if (!('newUsername' in renamed)) {
+          return res.status(renamed.status).json({ error: renamed.code, message: renamed.message });
+        }
+        row = renamed.row;
+        username = renamed.newUsername;
+        if (req.session.user) {
+          req.session.user.username = username;
+        }
+      }
+    }
+
     const profile = row.profile as Record<string, unknown>;
     const prev = getArtistProfile(profile);
     const next = {
@@ -1182,7 +1232,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     row.profile = profile;
     await store.saveUserRow(row);
     await upsertArtistIndexEntry(store, username, profile);
-    res.json({ success: true, artistProfile: next });
+    res.json({ success: true, username: safePublicUsername(profile, username), artistProfile: next });
   });
 
   void rebuildArtistIndex(store).catch((err) => console.warn('[artist-index] rebuild failed', err));
@@ -1200,7 +1250,9 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       limits: { fileSize: MAX_NAMAYEH_BYTES },
     }).single('file'),
     async (req, res) => {
-      const username = req.session.user!.username;
+      const rawUsername = getRequestUser(req)?.username || req.session.user!.username;
+      const row = await resolveUserRowByIdentifier(store, rawUsername);
+      const username = row?.username || rawUsername;
       const file = req.file;
       if (!file) return res.status(400).json({ error: 'no_file' });
 
@@ -1260,6 +1312,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
           uploadedBy: username,
         };
 
+        await syncArtistsForSingleTrack(store, trackEntry);
         const list = getMusicIndex();
         list.push(trackEntry);
         rebuildMusicIndexPathMap();

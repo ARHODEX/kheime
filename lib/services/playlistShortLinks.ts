@@ -87,3 +87,28 @@ export async function resolvePlaylistShortLink(
   const doc = await loadDoc(store);
   return doc.links[code] || null;
 }
+
+/** Updates playlist short-link owners when a user's username changes. */
+export async function migratePlaylistShortLinkOwner(
+  store: MontiboxDataStore,
+  oldOwner: string,
+  newOwner: string,
+): Promise<number> {
+  const cleanOld = sanitize(oldOwner);
+  const cleanNew = sanitize(newOwner);
+  if (!cleanOld || !cleanNew || cleanOld === cleanNew) return 0;
+  const doc = await loadDoc(store);
+  let changed = 0;
+  for (const [code, target] of Object.entries(doc.links)) {
+    if (target.owner === cleanOld) {
+      const oldKey = keyOf(cleanOld, target.id);
+      const newKey = keyOf(cleanNew, target.id);
+      target.owner = cleanNew;
+      if (doc.index[oldKey]) delete doc.index[oldKey];
+      doc.index[newKey] = code;
+      changed++;
+    }
+  }
+  if (changed > 0) await store.saveAppDocument(DOC_ID, doc);
+  return changed;
+}

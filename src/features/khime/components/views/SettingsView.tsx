@@ -4,6 +4,7 @@ import { X, Check, PlusSquare } from 'lucide-react';
 import type { KhimeUser } from '../../types';
 import { UserAvatar } from '../UserAvatar';
 import { ProfileFollowingSection } from '../../../../components/khime/components/profile/ProfileFollowingSection';
+import { publicSafeUsername } from '../../../../lib/publicUser';
 
 type SettingsViewProps = {
   isGenrePickerOpen: boolean;
@@ -194,6 +195,18 @@ export default function SettingsView({
                     type="text" 
                     defaultValue={user.displayName}
                     className="w-full bg-[#3e3e3e] border-none rounded-md px-4 py-3 text-sm focus:ring-2 focus:ring-[#14b8a6] transition-all outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-gray-500 uppercase mb-1 ml-1">نام کاربری (انگلیسی)</label>
+                  <input 
+                    name="username"
+                    type="text" 
+                    dir="ltr"
+                    defaultValue={publicSafeUsername(user.username) || ''}
+                    placeholder="danial_abbasi"
+                    maxLength={32}
+                    className="w-full bg-[#3e3e3e] border-none rounded-md px-4 py-3 text-sm font-mono focus:ring-2 focus:ring-[#14b8a6] transition-all outline-none"
                   />
                 </div>
                 <div>

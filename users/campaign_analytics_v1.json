@@ -1883,7 +1883,105 @@
         ],
         "unknown": []
       }
+    },
+    "2026-12-11": {
+      "registrations": 0,
+      "logins": 0,
+      "dau": 0,
+      "dauKeys": [],
+      "plays": 0,
+      "playUsers": 0,
+      "playUserKeys": [],
+      "listenSeconds": 0,
+      "likesAdded": 0,
+      "playlistsCreated": 0,
+      "namayehViews": 0,
+      "namayehLikes": 0,
+      "namayehSaves": 0,
+      "follows": 0,
+      "pageViews": 7,
+      "playsByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "likesByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "dauKeysByDevice": {
+        "web": [],
+        "ios": [],
+        "android": [],
+        "unknown": []
+      }
+    },
+    "2026-12-12": {
+      "registrations": 0,
+      "logins": 0,
+      "dau": 1,
+      "dauKeys": [
+        "karbr_tst_mought"
+      ],
+      "plays": 0,
+      "playUsers": 0,
+      "playUserKeys": [],
+      "listenSeconds": 0,
+      "likesAdded": 0,
+      "playlistsCreated": 0,
+      "namayehViews": 0,
+      "namayehLikes": 0,
+      "namayehSaves": 0,
+      "follows": 0,
+      "pageViews": 6,
+      "playsByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "likesByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "loginsByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 0
+      },
+      "dauByDevice": {
+        "web": 0,
+        "ios": 0,
+        "android": 0,
+        "unknown": 1
+      },
+      "dauKeysByDevice": {
+        "web": [],
+        "ios": [],
+        "android": [],
+        "unknown": [
+          "karbr_tst_mought"
+        ]
+      }
     }
   },
-  "updatedAt": 1785256245047
+  "updatedAt": 1797079580589
 }

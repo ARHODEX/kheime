@@ -4,6 +4,7 @@
  */
 
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { safePublicUsername } from './usernameService';
 
 function signupSourceLabel(source?: string | null): string {
   if (source === 'pre-registration') return 'پیش ثبت‌نام';
@@ -151,9 +152,10 @@ export async function buildUserListeningLeaderboard(
     totalDurationSec += lifeDur;
 
     const signupSource = String(profile.signupSource || 'app');
+    const publicHandle = safePublicUsername(profile, username);
     scored.push({
-      username: String(profile.username || username),
-      displayName: String(profile.displayName || username),
+      username: publicHandle,
+      displayName: String(profile.displayName || publicHandle),
       profilePic: profile.profilePic ?? null,
       signupSource,
       signupLabel: signupSourceLabel(signupSource),

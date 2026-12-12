@@ -1,13 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowDownRight,
+  ArrowUpRight,
   Clapperboard,
+  Download,
   Headphones,
   Loader2,
   Play,
   Radio,
   RefreshCw,
+  Search,
   Smartphone,
+  TrendingUp,
   Users,
 } from 'lucide-react';
 import {
@@ -28,6 +33,24 @@ import {
 
 type Props = { adminFetch: (url: string, init?: RequestInit) => Promise<Response> };
 type DeviceFilter = 'all' | 'web' | 'ios' | 'android' | 'unknown';
+type Granularity = 'day' | 'week' | 'month';
+type ChartTab = 'plays_dau' | 'listen_logins' | 'engagement';
+
+type SeriesPoint = {
+  date: string;
+  plays: number;
+  dau: number;
+  registrations: number;
+  logins?: number;
+  likesAdded: number;
+  listenSeconds: number;
+  namayehViews: number;
+  namayehLikes?: number;
+  namayehSaves?: number;
+  follows?: number;
+  playlistsCreated?: number;
+  pageViews?: number;
+};
 
 type Overview = {
   range: { from: string; to: string; days: number };
@@ -85,6 +108,7 @@ type Overview = {
   };
   catalog: {
     totalTracks: number;
+    totalTracksWithPlays?: number;
     totalCatalogPlays: number;
     totalNamayehs: number;
     namayehViews: number;
@@ -97,6 +121,7 @@ type Overview = {
     totalFavorites: number;
     totalPlaylists: number;
     newInRange: number;
+    followerEdges?: number;
     listenHoursLifetime: number;
   };
   period: {
@@ -104,24 +129,35 @@ type Overview = {
     logins: number;
     dau: number;
     plays: number;
+    playUsers?: number;
     listenSeconds: number;
     listenHours: number;
     likesAdded: number;
+    playlistsCreated?: number;
     namayehViews: number;
     namayehLikes?: number;
+    namayehSaves?: number;
+    follows?: number;
+    pageViews?: number;
     playsByDevice?: Record<string, number>;
     likesByDevice?: Record<string, number>;
+    loginsByDevice?: Record<string, number>;
   };
-  series: Array<{
-    date: string;
+  previousPeriod?: {
+    from: string;
+    to: string;
     plays: number;
+    listenHours: number;
     dau: number;
     registrations: number;
     likesAdded: number;
-    listenSeconds: number;
     namayehViews: number;
-    namayehLikes?: number;
-  }>;
+    namayehLikes: number;
+    logins: number;
+    follows: number;
+    playlistsCreated: number;
+  };
+  series: SeriesPoint[];
   topTracks: Array<{
     path: string;
     title: string;
@@ -133,6 +169,7 @@ type Overview = {
     id: string;
     title: string;
     artistUsername: string;
+    artistDisplayName?: string;
     views: number;
     likes: number;
     saves: number;
@@ -221,6 +258,12 @@ const DEVICES: { id: DeviceFilter; label: string }[] = [
   { id: 'unknown', label: 'نامشخص' },
 ];
 
+const GRANULARITIES: { id: Granularity; label: string }[] = [
+  { id: 'day', label: 'روزانه' },
+  { id: 'week', label: 'هفتگی' },
+  { id: 'month', label: 'ماهانه' },
+];
+
 const DEVICE_LABEL: Record<string, string> = {
   all: 'همه دستگاه‌ها',
   web: 'وب',
@@ -229,32 +272,35 @@ const DEVICE_LABEL: Record<string, string> = {
   unknown: 'نامشخص',
 };
 
-const DEVICE_COLORS = {
-  web: '#5eead4',
-  ios: '#93c5fd',
-  android: '#fcd34d',
+const DEVICE_COLORS: Record<string, string> = {
+  web: '#2dd4bf',
+  ios: '#60a5fa',
+  android: '#fbbf24',
   unknown: '#94a3b8',
 };
 
 const CHART = {
-  grid: 'rgba(148,163,184,0.12)',
+  grid: 'rgba(148, 163, 184, 0.1)',
   axis: '#64748b',
-  tooltipBg: 'rgba(15,23,42,0.96)',
-  tooltipBorder: 'rgba(212,175,120,0.25)',
+  tooltipBg: 'rgba(15, 23, 42, 0.97)',
+  tooltipBorder: 'rgba(212, 175, 120, 0.28)',
   plays: '#2dd4bf',
   dau: '#d4af78',
+  listen: '#38bdf8',
+  logins: '#a78bfa',
   reg: '#fbbf24',
   like: '#fb7185',
-  namayeh: '#a8a29e',
+  namayehLike: '#c084fc',
+  namayeh: '#94a3b8',
 };
 
-function faNum(n: number | string | undefined | null) {
-  const v = Number(n || 0);
+function faNum(n: number | string | undefined | null): string {
+  const v = Number(n ?? 0);
   if (!Number.isFinite(v)) return '—';
   return v.toLocaleString('fa-IR');
 }
 
-function formatListen(sec: number) {
+function formatListen(sec: number): string {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
   if (s < 60) return `${faNum(s)} ثانیه`;
   if (s < 3600) return `${faNum(Math.floor(s / 60))} دقیقه`;
@@ -263,99 +309,114 @@ function formatListen(sec: number) {
   return m > 0 ? `${faNum(h)} ساعت و ${faNum(m)} دقیقه` : `${faNum(h)} ساعت`;
 }
 
-/** نام نمایشی | شماره/یوزرنیم */
-function userTitle(u: { displayName?: string | null; username: string }) {
+function userTitle(u: { displayName?: string | null; username: string }): string {
   const name = String(u.displayName || '').trim();
   const id = String(u.username || '').trim();
-  if (name && id && name !== id) return `${name} | ${id}`;
-  return name || id || '—';
+  if (name && id && name !== id) return `${name} (@${id})`;
+  return name || (id ? `@${id}` : '—');
 }
 
-function formatFaDate(iso: string) {
+function formatFaDate(iso: string): string {
   try {
+    if (/^\d{4}-\d{2}$/.test(iso)) {
+      return new Date(`${iso}-15T12:00:00`).toLocaleDateString('fa-IR', {
+        year: 'numeric',
+        month: 'short',
+      });
+    }
     return new Date(`${iso}T12:00:00`).toLocaleDateString('fa-IR');
   } catch {
     return iso;
   }
 }
 
-function Segmented({
-  options,
-  value,
-  onChange,
-}: {
-  options: { id: string; label: string }[];
-  value: string;
-  onChange: (id: string) => void;
-}) {
-  return (
-    <div className="inline-flex flex-wrap rounded-lg border border-white/[0.08] bg-black/25 p-0.5">
-      {options.map((o) => {
-        const active = value === o.id;
-        return (
-          <button
-            key={o.id}
-            type="button"
-            onClick={() => onChange(o.id)}
-            className={`rounded-md px-2.5 py-1.5 text-[11px] font-semibold tracking-wide transition ${
-              active
-                ? 'bg-[#d4af78]/15 text-[#f0d9a8] shadow-[inset_0_0_0_1px_rgba(212,175,120,0.35)]'
-                : 'text-slate-500 hover:text-slate-300'
-            }`}
-          >
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
-  );
+function formatShortAxis(iso: string): string {
+  if (/^\d{4}-\d{2}$/.test(iso)) {
+    return formatFaDate(iso);
+  }
+  return iso.slice(5).replace('-', '/');
 }
 
-function Panel({
-  children,
-  className = '',
-  title,
-  subtitle,
-  action,
-}: {
+function calcDeltaPct(current: number, previous: number | undefined): number | null {
+  if (previous === undefined || previous === null) return null;
+  if (previous === 0) return current > 0 ? 100 : 0;
+  return Math.round(((current - previous) / previous) * 100);
+}
+
+function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
+  const escapeCell = (val: string | number) => {
+    const s = String(val ?? '');
+    if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  const lines = [headers.map(escapeCell).join(','), ...rows.map((r) => r.map(escapeCell).join(','))];
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+const Segmented: React.FC<{
+  options: ReadonlyArray<{ id: string; label: string }>;
+  value: string;
+  onChange: (id: string) => void;
+}> = ({ options, value, onChange }) => (
+  <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-white/[0.08] bg-slate-950/60 p-0.5">
+    {options.map((o) => {
+      const active = value === o.id;
+      return (
+        <button
+          key={o.id}
+          type="button"
+          onClick={() => onChange(o.id)}
+          className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+            active
+              ? 'bg-[#d4af78]/15 text-[#f0d9a8] ring-1 ring-inset ring-[#d4af78]/35'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          {o.label}
+        </button>
+      );
+    })}
+  </div>
+);
+
+const Panel: React.FC<{
   children: React.ReactNode;
   className?: string;
   title?: string;
   subtitle?: string;
   action?: React.ReactNode;
-}) {
-  return (
-    <section
-      className={`relative overflow-hidden rounded-2xl border border-white/[0.06] bg-gradient-to-b from-[#1a2332]/90 to-[#141c29]/95 shadow-[0_20px_50px_-28px_rgba(0,0,0,0.7)] ${className}`}
-    >
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-l from-transparent via-[#d4af78]/40 to-transparent" />
-      {(title || action) && (
-        <header className="flex items-start justify-between gap-3 border-b border-white/[0.04] px-5 py-4">
-          <div>
-            {title ? (
-              <h3 className="text-[13px] font-semibold tracking-wide text-slate-100">{title}</h3>
-            ) : null}
-            {subtitle ? <p className="mt-0.5 text-[11px] text-slate-500">{subtitle}</p> : null}
-          </div>
-          {action}
-        </header>
-      )}
-      <div className="p-5">{children}</div>
-    </section>
-  );
-}
+}> = ({ children, className = '', title, subtitle, action }) => (
+  <section
+    className={`rounded-xl border border-white/[0.07] bg-[#131b29] ${className}`}
+  >
+    {(title || action) && (
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3.5">
+        <div className="min-w-0">
+          {title ? <h3 className="text-[13px] font-bold text-slate-100">{title}</h3> : null}
+          {subtitle ? <p className="mt-0.5 text-[11px] text-slate-500">{subtitle}</p> : null}
+        </div>
+        {action ? <div className="flex items-center gap-2 shrink-0">{action}</div> : null}
+      </header>
+    )}
+    <div className="p-5">{children}</div>
+  </section>
+);
 
-function HeroMetric({
-  label,
-  value,
-  hint,
-  tone = 'teal',
-}: {
+const HeroMetric: React.FC<{
   label: string;
   value: string;
   hint?: string;
+  delta?: number | null;
   tone?: 'teal' | 'gold' | 'sky' | 'rose' | 'slate';
-}) {
+}> = ({ label, value, hint, delta, tone = 'teal' }) => {
   const toneCls =
     tone === 'gold'
       ? 'text-[#e8c99a]'
@@ -364,96 +425,103 @@ function HeroMetric({
         : tone === 'rose'
           ? 'text-rose-300'
           : tone === 'slate'
-            ? 'text-slate-200'
+            ? 'text-slate-100'
             : 'text-teal-300';
+
   return (
-    <div className="group relative min-w-0 overflow-hidden rounded-xl border border-white/[0.06] bg-black/20 px-4 py-3.5 transition hover:border-[#d4af78]/20">
-      <div className="pointer-events-none absolute -left-6 -top-8 h-20 w-20 rounded-full bg-[#d4af78]/[0.04] blur-2xl transition group-hover:bg-[#d4af78]/[0.08]" />
-      <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-slate-500">{label}</p>
-      <p className={`mt-2 text-2xl font-semibold tabular-nums tracking-tight ${toneCls}`}>{value}</p>
-      {hint ? <p className="mt-1 text-[10px] text-slate-600">{hint}</p> : null}
+    <div className="min-w-0 rounded-xl border border-white/[0.07] bg-[#131b29] px-4 py-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="truncate text-[11px] font-medium text-slate-400">{label}</p>
+        {delta !== null && delta !== undefined ? (
+          <span
+            title="تغییر نسبت به دوره مشابه قبل"
+            className={`inline-flex shrink-0 items-center gap-0.5 text-[10px] font-semibold tabular-nums ${
+              delta > 0 ? 'text-emerald-400' : delta < 0 ? 'text-rose-400' : 'text-slate-500'
+            }`}
+          >
+            {delta > 0 ? (
+              <ArrowUpRight size={11} />
+            ) : delta < 0 ? (
+              <ArrowDownRight size={11} />
+            ) : null}
+            {delta > 0 ? '+' : ''}
+            {faNum(delta)}٪
+          </span>
+        ) : null}
+      </div>
+      <p className={`mt-2 text-2xl font-bold tabular-nums tracking-tight ${toneCls}`}>{value}</p>
+      {hint ? <p className="mt-1 truncate text-[11px] text-slate-500">{hint}</p> : null}
     </div>
   );
-}
+};
 
-function ChartTooltip({ active, payload, label }: any) {
+function ChartTooltip({ active, payload }: { active?: boolean; payload?: Array<Record<string, unknown>> }) {
   if (!active || !payload?.length) return null;
+  const firstRow = payload[0]?.payload as { label?: string } | undefined;
   return (
     <div
-      className="pointer-events-none rounded-xl border px-3 py-2 shadow-2xl backdrop-blur-md"
+      className="pointer-events-none rounded-lg border px-3 py-2 text-right shadow-xl"
       style={{ background: CHART.tooltipBg, borderColor: CHART.tooltipBorder }}
     >
-      <p className="mb-1.5 text-[10px] font-medium text-slate-400">{label}</p>
-      {payload.map((p: any) => (
-        <div key={String(p.dataKey)} className="flex items-center justify-between gap-6 text-[11px]">
-          <span className="flex items-center gap-1.5 text-slate-400">
-            <span
-              className="inline-block h-1.5 w-1.5 rounded-full"
-              style={{ background: p.color || p.fill || '#94a3b8' }}
-            />
-            {p.name}
-          </span>
-          <span className="font-semibold tabular-nums text-slate-100">{faNum(p.value)}</span>
-        </div>
-      ))}
+      <p className="mb-1.5 border-b border-white/[0.06] pb-1 text-[10px] font-medium text-slate-400">
+        {firstRow?.label || ''}
+      </p>
+      <div className="space-y-1">
+        {payload.map((p) => (
+          <div key={String(p.dataKey)} className="flex items-center justify-between gap-5 text-[11px]">
+            <span className="flex items-center gap-1.5 text-slate-300">
+              <span
+                className="inline-block h-2 w-2 rounded-sm"
+                style={{ background: String(p.color || p.fill || '#94a3b8') }}
+              />
+              {String(p.name || '')}
+            </span>
+            <span className="font-semibold tabular-nums text-white">{faNum(p.value as number)}</span>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
 
-function RankRow({
-  rank,
-  title,
-  subtitle,
-  value,
-  barPct,
-  barColor,
-}: {
+type RankRowProps = {
   rank: number;
   title: string;
   subtitle?: string;
   value: string;
   barPct: number;
   barColor: string;
-}) {
-  return (
-    <div className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/[0.04] text-[10px] font-semibold tabular-nums text-slate-500">
-            {faNum(rank)}
-          </span>
-          <div className="min-w-0">
-            <p className="truncate text-[13px] font-medium text-slate-100">{title}</p>
-            {subtitle ? <p className="truncate text-[10px] text-slate-500">{subtitle}</p> : null}
-          </div>
-        </div>
-        <span className="shrink-0 text-[12px] font-semibold tabular-nums text-slate-200">{value}</span>
-      </div>
-      <div className="h-1 overflow-hidden rounded-full bg-white/[0.04]">
-        <div
-          className="h-full rounded-full transition-all duration-700"
-          style={{
-            width: `${Math.max(4, Math.min(100, barPct))}%`,
-            background: `linear-gradient(90deg, ${barColor}, ${barColor}88)`,
-          }}
-        />
-      </div>
-    </div>
-  );
-}
+};
 
-function LiveDot({ on = true }: { on?: boolean }) {
-  return (
-    <span className="relative inline-flex h-2 w-2">
-      {on ? (
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-40" />
-      ) : null}
-      <span
-        className={`relative inline-flex h-2 w-2 rounded-full ${on ? 'bg-emerald-400' : 'bg-slate-600'}`}
+const RankRow: React.FC<RankRowProps> = ({ rank, title, subtitle, value, barPct, barColor }) => (
+  <div className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
+    <div className="flex items-center justify-between gap-3">
+      <div className="flex min-w-0 items-center gap-3">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/[0.05] text-[10px] font-semibold tabular-nums text-slate-400">
+          {faNum(rank)}
+        </span>
+        <div className="min-w-0">
+          <p className="truncate text-[12px] font-medium text-slate-100">{title}</p>
+          {subtitle ? <p className="truncate text-[10px] text-slate-500">{subtitle}</p> : null}
+        </div>
+      </div>
+      <span className="shrink-0 text-[12px] font-semibold tabular-nums text-slate-200">{value}</span>
+    </div>
+    <div className="h-1 overflow-hidden rounded-full bg-white/[0.05]">
+      <div
+        className="h-full rounded-full transition-all duration-500"
+        style={{
+          width: `${Math.max(3, Math.min(100, barPct))}%`,
+          backgroundColor: barColor,
+        }}
       />
-    </span>
-  );
-}
+    </div>
+  </div>
+);
+
+const SkeletonBlock: React.FC<{ className?: string }> = ({ className = '' }) => (
+  <div className={`animate-pulse rounded-xl border border-white/[0.05] bg-slate-800/40 ${className}`} />
+);
 
 export function AdminAnalyticsPanel({ adminFetch }: Props) {
   const [preset, setPreset] = useState('30');
@@ -462,55 +530,92 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
   const [useCustom, setUseCustom] = useState(false);
+
   const [data, setData] = useState<Overview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  const [granularity, setGranularity] = useState<Granularity>('day');
+  const [granSeries, setGranSeries] = useState<SeriesPoint[] | null>(null);
+  const [granLoading, setGranLoading] = useState(false);
+  const [chartTab, setChartTab] = useState<ChartTab>('plays_dau');
+
   const [lbScope, setLbScope] = useState<'lifetime' | 'range'>('lifetime');
+  const [liveTab, setLiveTab] = useState<'playing' | 'online'>('playing');
+  const [liveSearch, setLiveSearch] = useState('');
+  const [activitySearch, setActivitySearch] = useState('');
+
   const [signups, setSignups] = useState<SignupList | null>(null);
   const [signupsError, setSignupsError] = useState('');
   const [signupDay, setSignupDay] = useState('');
+  const [signupSearch, setSignupSearch] = useState('');
+  const [signupFilter, setSignupFilter] = useState<'all' | 'artist' | 'pre' | 'app'>('all');
+
+  const [trackSearch, setTrackSearch] = useState('');
+  const [namayehSearch, setNamayehSearch] = useState('');
+
+  const buildRangeParams = useCallback(
+    (extra?: Record<string, string>) => {
+      const params = new URLSearchParams(extra || {});
+      if (useCustom && customFrom && customTo) {
+        params.set('from', customFrom);
+        params.set('to', customTo);
+      } else {
+        params.set('preset', preset);
+      }
+      return params;
+    },
+    [preset, useCustom, customFrom, customTo],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const params = new URLSearchParams({ device, window: windowId });
-      if (useCustom && customFrom && customTo) {
-        params.set('from', customFrom);
-        params.set('to', customTo);
-      } else {
-        params.set('preset', preset);
-      }
+      const params = buildRangeParams({ device, window: windowId });
       const res = await adminFetch(`/api/admin/analytics/overview?${params}`);
       if (!res.ok) throw new Error('load_failed');
       setData(await res.json());
     } catch {
-      setError('بارگذاری آمار ناموفق بود');
+      setError('بارگذاری داده‌های آنالیز انجام نشد');
       setData(null);
     } finally {
       setLoading(false);
     }
-  }, [adminFetch, preset, device, windowId, useCustom, customFrom, customTo]);
+  }, [adminFetch, buildRangeParams, device, windowId]);
 
   const loadSignups = useCallback(async () => {
     setSignupsError('');
     try {
-      const params = new URLSearchParams();
-      if (useCustom && customFrom && customTo) {
-        params.set('from', customFrom);
-        params.set('to', customTo);
-      } else {
-        params.set('preset', preset);
-      }
+      const params = buildRangeParams();
       const res = await adminFetch(`/api/admin/analytics/signups?${params}`);
       if (!res.ok) throw new Error('load_failed');
       setSignups(await res.json());
       setSignupDay('');
     } catch {
-      setSignupsError('فهرست ثبت‌نام این بازه بارگذاری نشد');
+      setSignupsError('فهرست ثبت‌نام‌های این بازه بارگذاری نشد');
       setSignups(null);
     }
-  }, [adminFetch, preset, useCustom, customFrom, customTo]);
+  }, [adminFetch, buildRangeParams]);
+
+  const loadSeriesGranularity = useCallback(async () => {
+    if (granularity === 'day') {
+      setGranSeries(null);
+      return;
+    }
+    setGranLoading(true);
+    try {
+      const params = buildRangeParams({ device, granularity });
+      const res = await adminFetch(`/api/admin/analytics/series?${params}`);
+      if (!res.ok) throw new Error('series_failed');
+      const json = (await res.json()) as { points?: SeriesPoint[] };
+      setGranSeries(Array.isArray(json.points) ? json.points : []);
+    } catch {
+      setGranSeries(null);
+    } finally {
+      setGranLoading(false);
+    }
+  }, [adminFetch, buildRangeParams, device, granularity]);
 
   useEffect(() => {
     void load();
@@ -522,38 +627,145 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
     void loadSignups();
   }, [loadSignups]);
 
-  const chartData = useMemo(
-    () =>
-      (data?.series || []).map((d) => ({
-        ...d,
-        label: formatFaDate(d.date),
-        short: d.date.slice(5).replace('-', '/'),
-      })),
-    [data],
-  );
+  useEffect(() => {
+    void loadSeriesGranularity();
+  }, [loadSeriesGranularity]);
+
+  const activeSeries = useMemo(() => {
+    const raw = granularity === 'day' ? data?.series || [] : granSeries || data?.series || [];
+    return raw.map((d) => ({
+      ...d,
+      label: formatFaDate(d.date),
+      short: formatShortAxis(d.date),
+      listenHours: Math.round(((d.listenSeconds || 0) / 3600) * 10) / 10,
+      loginsCount: Number(d.logins || 0),
+    }));
+  }, [data, granSeries, granularity]);
+
+  const insights = useMemo(() => {
+    if (!data) return null;
+    const days = Math.max(1, data.range.days);
+    const avgPlaysPerDay = Math.round((data.period.plays / days) * 10) / 10;
+    const avgSecPerPlay =
+      data.period.plays > 0 ? Math.round(data.period.listenSeconds / data.period.plays) : 0;
+    const likeRatePct =
+      data.period.plays > 0
+        ? Math.round((data.period.likesAdded / data.period.plays) * 1000) / 10
+        : 0;
+    let peakPoint: SeriesPoint | null = null;
+    for (const pt of data.series || []) {
+      if (!peakPoint || pt.plays > peakPoint.plays) peakPoint = pt;
+    }
+    return { avgPlaysPerDay, avgSecPerPlay, likeRatePct, peakPoint };
+  }, [data]);
 
   const devicePie = useMemo(() => {
     const p = data?.period.playsByDevice || {};
+    const likes = data?.period.likesByDevice || {};
+    const logins = data?.period.loginsByDevice || {};
     return [
-      { name: 'وب', key: 'web', value: Number(p.web || 0), color: DEVICE_COLORS.web },
-      { name: 'iOS', key: 'ios', value: Number(p.ios || 0), color: DEVICE_COLORS.ios },
-      { name: 'اندروید', key: 'android', value: Number(p.android || 0), color: DEVICE_COLORS.android },
-      { name: 'نامشخص', key: 'unknown', value: Number(p.unknown || 0), color: DEVICE_COLORS.unknown },
-    ].filter((x) => x.value > 0);
+      {
+        name: 'وب',
+        key: 'web',
+        value: Number(p.web || 0),
+        likes: Number(likes.web || 0),
+        logins: Number(logins.web || 0),
+        color: DEVICE_COLORS.web,
+      },
+      {
+        name: 'iOS',
+        key: 'ios',
+        value: Number(p.ios || 0),
+        likes: Number(likes.ios || 0),
+        logins: Number(logins.ios || 0),
+        color: DEVICE_COLORS.ios,
+      },
+      {
+        name: 'اندروید',
+        key: 'android',
+        value: Number(p.android || 0),
+        likes: Number(likes.android || 0),
+        logins: Number(logins.android || 0),
+        color: DEVICE_COLORS.android,
+      },
+      {
+        name: 'نامشخص',
+        key: 'unknown',
+        value: Number(p.unknown || 0),
+        likes: Number(likes.unknown || 0),
+        logins: Number(logins.unknown || 0),
+        color: DEVICE_COLORS.unknown,
+      },
+    ];
   }, [data]);
 
-  const engagementBars = useMemo(
-    () =>
-      chartData.map((d) => ({
-        short: d.short,
-        label: d.label,
-        'لایک موزیک': d.likesAdded,
-        'لایک نمایه': d.namayehLikes || 0,
-        بازدید_نمایه: d.namayehViews,
-        ثبت‌نام: d.registrations,
-      })),
-    [chartData],
-  );
+  const devicePieNonZero = useMemo(() => devicePie.filter((d) => d.value > 0), [devicePie]);
+
+  const filteredLiveUsers = useMemo(() => {
+    if (!data) return [];
+    const base = liveTab === 'playing' ? data.live.playingUsers : data.live.activeUsers;
+    const q = liveSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (u) =>
+        (u.displayName || '').toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        (u.trackTitle || '').toLowerCase().includes(q),
+    );
+  }, [data, liveTab, liveSearch]);
+
+  const filteredActivityUsers = useMemo(() => {
+    if (!data) return [];
+    const q = activitySearch.trim().toLowerCase();
+    const list = data.activityWindow.users;
+    if (!q) return list;
+    return list.filter(
+      (u) =>
+        (u.displayName || '').toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        (u.lastTrackTitle || '').toLowerCase().includes(q),
+    );
+  }, [data, activitySearch]);
+
+  const filteredSignups = useMemo(() => {
+    if (!signups) return [];
+    const q = signupSearch.trim().toLowerCase();
+    return signups.users.filter((u) => {
+      if (signupDay && u.day !== signupDay) return false;
+      if (signupFilter === 'artist' && u.role !== 'artist') return false;
+      if (signupFilter === 'pre' && u.signupSource !== 'pre-registration') return false;
+      if (signupFilter === 'app' && u.signupSource === 'pre-registration') return false;
+      if (q) {
+        return (
+          u.displayName.toLowerCase().includes(q) ||
+          u.username.toLowerCase().includes(q) ||
+          u.signupLabel.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [signups, signupDay, signupFilter, signupSearch]);
+
+  const filteredTopTracks = useMemo(() => {
+    if (!data) return [];
+    const q = trackSearch.trim().toLowerCase();
+    if (!q) return data.topTracks;
+    return data.topTracks.filter(
+      (t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q),
+    );
+  }, [data, trackSearch]);
+
+  const filteredTopNamayehs = useMemo(() => {
+    if (!data) return [];
+    const q = namayehSearch.trim().toLowerCase();
+    if (!q) return data.topNamayehs;
+    return data.topNamayehs.filter(
+      (n) =>
+        n.title.toLowerCase().includes(q) ||
+        n.artistUsername.toLowerCase().includes(q) ||
+        (n.artistDisplayName || '').toLowerCase().includes(q),
+    );
+  }, [data, namayehSearch]);
 
   const topTrackMax = Math.max(1, ...(data?.topTracks || []).map((t) => t.playCount));
   const listenBoard =
@@ -579,57 +791,123 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
     ? new Date(data.generatedAt).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })
     : '—';
 
+  const exportSeriesCsv = () => {
+    if (!activeSeries.length || !data) return;
+    downloadCsv(
+      `khime-series-${data.range.from}-to-${data.range.to}-${granularity}.csv`,
+      ['تاریخ', 'پخش', 'کاربران فعال', 'ساعت شنیدن', 'ثبت‌نام', 'ورود', 'لایک موزیک', 'لایک نمایه', 'بازدید نمایه'],
+      activeSeries.map((pt) => [
+        pt.date,
+        pt.plays,
+        pt.dau,
+        pt.listenHours,
+        pt.registrations,
+        pt.loginsCount,
+        pt.likesAdded,
+        pt.namayehLikes || 0,
+        pt.namayehViews,
+      ]),
+    );
+  };
+
+  const exportSignupsCsv = () => {
+    if (!filteredSignups.length || !signups) return;
+    downloadCsv(
+      `khime-signups-${signups.range.from}-to-${signups.range.to}.csv`,
+      ['نام نمایشی', 'شناسه کاربری', 'نقش', 'منبع', 'تاریخ ثبت‌نام'],
+      filteredSignups.map((u) => [
+        u.displayName,
+        u.username,
+        u.role === 'artist' ? 'آرتیست' : 'کاربر',
+        u.signupLabel,
+        new Date(u.createdAt).toLocaleString('fa-IR'),
+      ]),
+    );
+  };
+
+  const exportTopTracksCsv = () => {
+    if (!filteredTopTracks.length || !data) return;
+    downloadCsv(
+      `khime-top-tracks-${data.range.from}-to-${data.range.to}.csv`,
+      ['رتبه', 'عنوان', 'آرتیست', 'پخش کل', 'وب', 'iOS', 'اندروید'],
+      filteredTopTracks.map((t, i) => [
+        i + 1,
+        t.title,
+        t.artist || '—',
+        t.playCount,
+        t.playsByDevice?.web || 0,
+        t.playsByDevice?.ios || 0,
+        t.playsByDevice?.android || 0,
+      ]),
+    );
+  };
+
+  const prev = data?.previousPeriod;
+
   return (
-    <div className="relative space-y-5" dir="rtl">
-      <div className="pointer-events-none absolute -inset-x-4 -top-6 h-48 bg-[radial-gradient(ellipse_at_top,_rgba(212,175,120,0.08),_transparent_60%)]" />
-
-      <div className="relative overflow-hidden rounded-2xl border border-white/[0.07] bg-gradient-to-bl from-[#1c2638] via-[#151d2b] to-[#101722] px-5 py-5 sm:px-6">
-        <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(135deg,rgba(212,175,120,0.05)_0%,transparent_40%,rgba(45,212,191,0.04)_100%)]" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-l from-transparent via-[#d4af78]/30 to-transparent" />
-
-        <div className="relative flex flex-wrap items-start justify-between gap-4">
+    <div className="space-y-5" dir="rtl">
+      {/* Control Header */}
+      <div className="rounded-xl border border-white/[0.07] bg-[#131b29] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="mb-2 flex items-center gap-2">
-              <span className="rounded border border-[#d4af78]/25 bg-[#d4af78]/10 px-2 py-0.5 text-[10px] font-semibold tracking-[0.16em] text-[#e8c99a]">
-                INTEL
-              </span>
-              <LiveDot on={!!data && data.live.activeNow > 0} />
-              <span className="text-[11px] text-slate-500">به‌روزرسانی {generatedLabel}</span>
+            <div className="flex items-center gap-2.5">
+              <span
+                className={`inline-block h-2 w-2 rounded-full ${
+                  data && data.live.activeNow > 0 ? 'bg-emerald-400' : 'bg-slate-600'
+                }`}
+              />
+              <h2 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
+                داشبورد آنالیز عملکرد
+              </h2>
             </div>
-            <h2 className="text-[26px] font-semibold tracking-tight text-white sm:text-[28px]">
-              آنالیز عملکرد
-            </h2>
-            <p className="mt-1.5 max-w-xl text-[13px] leading-relaxed text-slate-400">
-              نمای رسمی کمپین — پخش، دستگاه، حضور زنده و رتبه‌بندی شنوندگان برای تصمیم‌گیری دقیق.
+            <p className="mt-1 text-[12px] text-slate-400">
+              گزارش زنده پخش، رفتار شنوندگان، تفکیک پلتفرم و عملکرد کاتالوگ
             </p>
             {data ? (
-              <p className="mt-3 text-[11px] tabular-nums text-slate-500">
-                بازه {formatFaDate(data.range.from)} تا {formatFaDate(data.range.to)}
-                <span className="mx-2 text-slate-700">·</span>
-                {faNum(data.range.days)} روز
-                <span className="mx-2 text-slate-700">·</span>
-                {DEVICE_LABEL[device] || device}
+              <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] tabular-nums text-slate-500">
+                <span>
+                  بازه {formatFaDate(data.range.from)} تا {formatFaDate(data.range.to)}
+                </span>
+                <span className="text-slate-700">|</span>
+                <span>{faNum(data.range.days)} روز</span>
+                <span className="text-slate-700">|</span>
+                <span>{DEVICE_LABEL[device] || device}</span>
+                <span className="text-slate-700">|</span>
+                <span>به‌روزرسانی {generatedLabel}</span>
               </p>
             ) : null}
           </div>
 
-          <button
-            type="button"
-            onClick={() => void load()}
-            className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2 text-[12px] font-semibold text-slate-300 transition hover:border-[#d4af78]/30 hover:bg-[#d4af78]/10 hover:text-[#f0d9a8]"
-          >
-            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-            بازخوانی
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={exportSeriesCsv}
+              disabled={!activeSeries.length}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] font-semibold text-slate-300 transition-colors hover:border-white/20 hover:text-white disabled:opacity-40"
+            >
+              <Download size={13} />
+              خروجی CSV روند
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void load();
+                void loadSignups();
+                void loadSeriesGranularity();
+              }}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[#d4af78]/30 bg-[#d4af78]/10 px-3.5 py-2 text-[11px] font-semibold text-[#f0d9a8] transition-colors hover:bg-[#d4af78]/20"
+            >
+              <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+              بازخوانی
+            </button>
+          </div>
         </div>
 
-        <div className="relative mt-5 flex flex-col gap-3 border-t border-white/[0.05] pt-4">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <span className="w-16 shrink-0 text-[10px] font-medium uppercase tracking-[0.12em] text-slate-600">
-              بازه
-            </span>
+        <div className="mt-4 flex flex-col gap-2.5 border-t border-white/[0.06] pt-4">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <span className="w-16 shrink-0 text-[11px] font-medium text-slate-500">بازه زمانی</span>
             <Segmented
-              options={PRESETS.map((p) => ({ id: p.id, label: p.label }))}
+              options={PRESETS}
               value={useCustom ? '__custom' : preset}
               onChange={(id) => {
                 setUseCustom(false);
@@ -639,10 +917,10 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             <button
               type="button"
               onClick={() => setUseCustom(true)}
-              className={`rounded-md px-2.5 py-1.5 text-[11px] font-semibold ${
+              className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                 useCustom
-                  ? 'bg-[#d4af78]/15 text-[#f0d9a8] shadow-[inset_0_0_0_1px_rgba(212,175,120,0.35)]'
-                  : 'text-slate-500 hover:text-slate-300'
+                  ? 'bg-[#d4af78]/15 text-[#f0d9a8] ring-1 ring-inset ring-[#d4af78]/35'
+                  : 'border border-white/[0.08] text-slate-400 hover:text-slate-200'
               }`}
             >
               سفارشی
@@ -653,19 +931,22 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                   type="date"
                   value={customFrom}
                   onChange={(e) => setCustomFrom(e.target.value)}
-                  className="rounded-md border border-white/10 bg-black/40 px-2 py-1.5 text-slate-200 outline-none focus:border-[#d4af78]/40"
+                  className="rounded-md border border-white/10 bg-slate-950/70 px-2.5 py-1 text-slate-200 outline-none focus:border-[#d4af78]/40"
                 />
-                <span className="text-slate-600">تا</span>
+                <span className="text-slate-500">تا</span>
                 <input
                   type="date"
                   value={customTo}
                   onChange={(e) => setCustomTo(e.target.value)}
-                  className="rounded-md border border-white/10 bg-black/40 px-2 py-1.5 text-slate-200 outline-none focus:border-[#d4af78]/40"
+                  className="rounded-md border border-white/10 bg-slate-950/70 px-2.5 py-1 text-slate-200 outline-none focus:border-[#d4af78]/40"
                 />
                 <button
                   type="button"
-                  onClick={() => void load()}
-                  className="rounded-md bg-[#d4af78]/90 px-3 py-1.5 font-semibold text-[#1a1408] hover:bg-[#e0c08a]"
+                  onClick={() => {
+                    void load();
+                    void loadSignups();
+                  }}
+                  className="whitespace-nowrap shrink-0 rounded-md bg-[#d4af78] px-3 py-1 font-semibold text-slate-950 hover:bg-[#e3c492]"
                 >
                   اعمال
                 </button>
@@ -673,221 +954,545 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <span className="flex w-16 shrink-0 items-center gap-1 text-[10px] font-medium uppercase tracking-[0.12em] text-slate-600">
-              <Smartphone size={10} /> دستگاه
-            </span>
-            <Segmented
-              options={DEVICES}
-              value={device}
-              onChange={(id) => setDevice(id as DeviceFilter)}
-            />
-          </div>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2.5">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <span className="flex w-16 shrink-0 items-center gap-1 text-[11px] font-medium text-slate-500">
+                <Smartphone size={12} /> دستگاه
+              </span>
+              <Segmented
+                options={DEVICES}
+                value={device}
+                onChange={(id) => setDevice(id as DeviceFilter)}
+              />
+            </div>
 
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <span className="w-16 shrink-0 text-[10px] font-medium uppercase tracking-[0.12em] text-slate-600">
-              فعالیت
-            </span>
-            <Segmented
-              options={WINDOWS.map((w) => ({ id: w.id, label: w.label }))}
-              value={windowId}
-              onChange={setWindowId}
-            />
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <span className="shrink-0 text-[11px] font-medium text-slate-500">پنجره فعالیت</span>
+              <Segmented options={WINDOWS} value={windowId} onChange={setWindowId} />
+            </div>
           </div>
         </div>
       </div>
 
       {loading && !data ? (
-        <div className="flex items-center justify-center gap-3 py-24 text-slate-400">
-          <Loader2 className="animate-spin text-[#d4af78]" size={18} />
-          <span className="text-sm">در حال آماده‌سازی گزارش…</span>
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+            {[0, 1, 2, 3, 4, 5].map((n) => (
+              <SkeletonBlock key={n} className="h-24" />
+            ))}
+          </div>
+          <SkeletonBlock className="h-16" />
+          <SkeletonBlock className="h-80" />
+          <div className="grid gap-4 lg:grid-cols-2">
+            <SkeletonBlock className="h-72" />
+            <SkeletonBlock className="h-72" />
+          </div>
         </div>
       ) : error && !data ? (
-        <div className="rounded-2xl border border-rose-500/25 bg-rose-500/10 px-5 py-6 text-sm text-rose-200">
-          {error}
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-rose-500/25 bg-rose-500/10 px-5 py-4 text-sm text-rose-200">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="whitespace-nowrap shrink-0 rounded-lg border border-rose-400/30 px-3 py-1.5 text-xs font-semibold hover:bg-rose-500/20"
+          >
+            تلاش مجدد
+          </button>
         </div>
       ) : data ? (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-7">
-            <HeroMetric label="پخش‌ها" value={faNum(data.period.plays)} hint="در بازهٔ انتخابی" tone="teal" />
+          {/* Primary KPI Row */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+            <HeroMetric
+              label="پخش‌ها در بازه"
+              value={faNum(data.period.plays)}
+              hint={`${faNum(data.period.playUsers || 0)} شنونده ثبت‌شده`}
+              delta={calcDeltaPct(data.period.plays, prev?.plays)}
+              tone="teal"
+            />
             <HeroMetric
               label="ساعت شنیدن"
               value={faNum(data.period.listenHours)}
-              hint="مجموع مدت گوش دادن"
+              hint={formatListen(data.period.listenSeconds)}
+              delta={calcDeltaPct(data.period.listenHours, prev?.listenHours)}
               tone="sky"
             />
-            <HeroMetric label="کاربران فعال ≈" value={faNum(data.period.dau)} hint="DAU تقریبی" tone="gold" />
             <HeroMetric
-              label="ثبت‌نام"
-              value={faNum(data.period.registrations || data.users.newInRange)}
+              label="کاربران فعال"
+              value={faNum(data.period.dau)}
+              hint={`${faNum(data.period.logins)} ورود ثبت‌شده`}
+              delta={calcDeltaPct(data.period.dau, prev?.dau)}
               tone="gold"
             />
-            <HeroMetric label="لایک موزیک" value={faNum(data.period.likesAdded)} hint="علاقه‌مندی ترک" tone="rose" />
             <HeroMetric
-              label="لایک نمایه"
-              value={faNum(data.period.namayehLikes || 0)}
-              hint="لایک ریلز"
+              label="ثبت‌نام جدید"
+              value={faNum(data.period.registrations || data.users.newInRange)}
+              hint={`از کل ${faNum(data.users.totalUsers)} کاربر`}
+              delta={calcDeltaPct(
+                data.period.registrations || data.users.newInRange,
+                prev?.registrations,
+              )}
+              tone="gold"
+            />
+            <HeroMetric
+              label="لایک موزیک و نمایه"
+              value={faNum(data.period.likesAdded + (data.period.namayehLikes || 0))}
+              hint={`موزیک ${faNum(data.period.likesAdded)} · نمایه ${faNum(data.period.namayehLikes || 0)}`}
+              delta={calcDeltaPct(
+                data.period.likesAdded + (data.period.namayehLikes || 0),
+                prev ? prev.likesAdded + prev.namayehLikes : undefined,
+              )}
               tone="rose"
             />
-            <HeroMetric label="بازدید نمایه" value={faNum(data.period.namayehViews)} tone="slate" />
+            <HeroMetric
+              label="نمایه و دنبال‌کردن"
+              value={faNum(data.period.namayehViews)}
+              hint={`فالو ${faNum(data.period.follows || 0)} · پلی‌لیست ${faNum(data.period.playlistsCreated || 0)}`}
+              delta={calcDeltaPct(data.period.namayehViews, prev?.namayehViews)}
+              tone="slate"
+            />
           </div>
 
+          {/* Derived Period Insights Bar */}
+          {insights ? (
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-white/[0.07] bg-[#131b29] p-4 sm:grid-cols-4">
+              <div className="border-white/[0.06] sm:border-l sm:pl-3">
+                <p className="text-[11px] text-slate-500">اوج پخش روزانه</p>
+                <p className="mt-1 text-sm font-bold tabular-nums text-white">
+                  {insights.peakPoint && insights.peakPoint.plays > 0
+                    ? `${faNum(insights.peakPoint.plays)} پخش`
+                    : '—'}
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  {insights.peakPoint && insights.peakPoint.plays > 0
+                    ? formatFaDate(insights.peakPoint.date)
+                    : 'بدون پخش در بازه'}
+                </p>
+              </div>
+              <div className="border-white/[0.06] sm:border-l sm:pl-3">
+                <p className="text-[11px] text-slate-500">میانگین پخش روزانه</p>
+                <p className="mt-1 text-sm font-bold tabular-nums text-teal-300">
+                  {faNum(insights.avgPlaysPerDay)} پخش / روز
+                </p>
+                <p className="text-[10px] text-slate-500">در {faNum(data.range.days)} روز</p>
+              </div>
+              <div className="border-white/[0.06] sm:border-l sm:pl-3">
+                <p className="text-[11px] text-slate-500">متوسط زمان هر پخش</p>
+                <p className="mt-1 text-sm font-bold tabular-nums text-sky-300">
+                  {insights.avgSecPerPlay > 0 ? formatListen(insights.avgSecPerPlay) : '—'}
+                </p>
+                <p className="text-[10px] text-slate-500">نسبت مدت شنیدن به پخش</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-slate-500">نرخ لایک به پخش</p>
+                <p className="mt-1 text-sm font-bold tabular-nums text-rose-300">
+                  {faNum(insights.likeRatePct)}٪
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  {faNum(data.period.pageViews || 0)} بازدید صفحه
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Main Time-Series Chart with Granularity & Metric Mode Switcher */}
           <Panel
-            title="ثبت‌نام‌ها در این بازه"
-            subtitle={
-              signups
-                ? `${faNum(signups.total)} نفر از ${formatFaDate(signups.range.from)} تا ${formatFaDate(signups.range.to)}`
-                : 'کاربرانی که در بازهٔ انتخاب‌شده حساب ساخته‌اند'
+            title="تحلیل روند زمانی"
+            subtitle="تغییرات بازه با قابلیت تغییر مقیاس (روزانه / هفتگی / ماهانه)"
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                <Segmented
+                  options={[
+                    { id: 'plays_dau', label: 'پخش و فعال' },
+                    { id: 'listen_logins', label: 'شنیدن و ورود' },
+                    { id: 'engagement', label: 'ثبت‌نام و تعامل' },
+                  ]}
+                  value={chartTab}
+                  onChange={(id) => setChartTab(id as ChartTab)}
+                />
+                <Segmented
+                  options={GRANULARITIES}
+                  value={granularity}
+                  onChange={(id) => setGranularity(id as Granularity)}
+                />
+              </div>
             }
           >
-            {signupsError ? (
-              <p className="text-sm text-rose-200">{signupsError}</p>
-            ) : !signups ? (
-              <p className="text-sm text-slate-400">در حال خواندن ثبت‌نام‌ها…</p>
-            ) : signups.total === 0 ? (
-              <p className="text-sm text-slate-400">در این بازه کسی ثبت‌نام نکرده است.</p>
+            {granLoading ? (
+              <div className="flex h-[300px] items-center justify-center gap-2 text-xs text-slate-400">
+                <Loader2 size={15} className="animate-spin text-[#d4af78]" />
+                در حال محاسبه سری زمانی…
+              </div>
+            ) : activeSeries.length === 0 ? (
+              <div className="flex h-[260px] items-center justify-center text-xs text-slate-500">
+                داده‌ای در این بازه ثبت نشده است
+              </div>
             ) : (
-              <div className="space-y-4">
-                <div className="flex gap-2 overflow-x-auto pb-1">
-                  <button
-                    type="button"
-                    onClick={() => setSignupDay('')}
-                    className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold ${signupDay === '' ? 'bg-[#d4af78]/20 text-[#f0d9a8]' : 'bg-white/5 text-slate-400'}`}
-                  >
-                    همه ({faNum(signups.total)})
-                  </button>
-                  {signups.byDay.map((day) => (
-                    <button
-                      key={day.date}
-                      type="button"
-                      onClick={() => setSignupDay(day.date)}
-                      className={`shrink-0 rounded-full px-3 py-1.5 text-[11px] font-bold ${signupDay === day.date ? 'bg-[#d4af78]/20 text-[#f0d9a8]' : 'bg-white/5 text-slate-400'}`}
-                    >
-                      {formatFaDate(day.date)} · {faNum(day.count)}
-                    </button>
-                  ))}
-                </div>
-                {signups.truncated ? (
-                  <p className="text-[11px] text-amber-200/80">هزار ثبت‌نام آخر این بازه نشان داده می‌شود. تعداد کل {faNum(signups.total)} نفر است.</p>
-                ) : null}
-                <div className="max-h-96 overflow-y-auto rounded-xl border border-white/5">
-                  <table className="admin-stack w-full text-right text-sm">
-                    <thead className="sticky top-0 bg-[#141c29] text-[10px] uppercase tracking-wider text-slate-500">
-                      <tr>
-                        <th className="px-4 py-3 font-black">کاربر</th>
-                        <th className="px-4 py-3 font-black">نوع</th>
-                        <th className="px-4 py-3 font-black">زمان ثبت‌نام</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/5">
-                      {signups.users.filter((u) => !signupDay || u.day === signupDay).map((u) => (
-                        <tr key={`${u.username}-${u.createdAt}`}>
-                          <td className="px-4 py-3" data-label="کاربر">
-                            <p className="font-bold text-white">{u.displayName || u.username}</p>
-                            <p className="text-[11px] text-slate-500 font-mono" dir="ltr">{u.username}</p>
-                          </td>
-                          <td className="px-4 py-3 text-xs text-slate-300" data-label="نوع">
-                            {u.role === 'artist' ? 'آرتیست · ' : ''}{u.signupLabel}
-                          </td>
-                          <td className="px-4 py-3 text-xs text-slate-400" data-label="زمان ثبت‌نام">
-                            {new Date(u.createdAt).toLocaleString('fa-IR')}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+              <div className="h-[310px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  {chartTab === 'engagement' ? (
+                    <BarChart data={activeSeries} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                      <CartesianGrid stroke={CHART.grid} vertical={false} />
+                      <XAxis
+                        dataKey="short"
+                        tick={{ fill: CHART.axis, fontSize: 10 }}
+                        axisLine={false}
+                        tickLine={false}
+                        minTickGap={24}
+                      />
+                      <YAxis
+                        tick={{ fill: CHART.axis, fontSize: 10 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={36}
+                      />
+                      <Tooltip
+                        content={<ChartTooltip />}
+                        cursor={{ fill: 'rgba(212, 175, 120, 0.06)' }}
+                      />
+                      <Legend
+                        wrapperStyle={{ fontSize: 11, color: '#94a3b8', paddingTop: 10 }}
+                        iconType="square"
+                        iconSize={8}
+                      />
+                      <Bar
+                        dataKey="registrations"
+                        name="ثبت‌نام"
+                        fill={CHART.reg}
+                        radius={[3, 3, 0, 0]}
+                        maxBarSize={14}
+                      />
+                      <Bar
+                        dataKey="likesAdded"
+                        name="لایک موزیک"
+                        fill={CHART.like}
+                        radius={[3, 3, 0, 0]}
+                        maxBarSize={14}
+                      />
+                      <Bar
+                        dataKey="namayehLikes"
+                        name="لایک نمایه"
+                        fill={CHART.namayehLike}
+                        radius={[3, 3, 0, 0]}
+                        maxBarSize={14}
+                      />
+                      <Bar
+                        dataKey="namayehViews"
+                        name="بازدید نمایه"
+                        fill={CHART.namayeh}
+                        radius={[3, 3, 0, 0]}
+                        maxBarSize={14}
+                      />
+                    </BarChart>
+                  ) : chartTab === 'listen_logins' ? (
+                    <AreaChart data={activeSeries} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="axListen" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={CHART.listen} stopOpacity={0.32} />
+                          <stop offset="100%" stopColor={CHART.listen} stopOpacity={0} />
+                        </linearGradient>
+                        <linearGradient id="axLogins" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={CHART.logins} stopOpacity={0.25} />
+                          <stop offset="100%" stopColor={CHART.logins} stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid stroke={CHART.grid} vertical={false} />
+                      <XAxis
+                        dataKey="short"
+                        tick={{ fill: CHART.axis, fontSize: 10 }}
+                        axisLine={false}
+                        tickLine={false}
+                        minTickGap={24}
+                      />
+                      <YAxis
+                        tick={{ fill: CHART.axis, fontSize: 10 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={38}
+                      />
+                      <Tooltip
+                        content={<ChartTooltip />}
+                        cursor={{ stroke: 'rgba(148,163,184,0.3)', strokeDasharray: '4 4' }}
+                      />
+                      <Legend
+                        wrapperStyle={{ fontSize: 11, color: '#94a3b8', paddingTop: 10 }}
+                        iconType="plainline"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="listenHours"
+                        name="ساعت شنیدن"
+                        stroke={CHART.listen}
+                        strokeWidth={2.2}
+                        fill="url(#axListen)"
+                        dot={false}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="loginsCount"
+                        name="ورود کاربران"
+                        stroke={CHART.logins}
+                        strokeWidth={2}
+                        fill="url(#axLogins)"
+                        dot={false}
+                      />
+                    </AreaChart>
+                  ) : (
+                    <AreaChart data={activeSeries} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="axPlays" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={CHART.plays} stopOpacity={0.32} />
+                          <stop offset="100%" stopColor={CHART.plays} stopOpacity={0} />
+                        </linearGradient>
+                        <linearGradient id="axDau" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={CHART.dau} stopOpacity={0.25} />
+                          <stop offset="100%" stopColor={CHART.dau} stopOpacity={0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid stroke={CHART.grid} vertical={false} />
+                      <XAxis
+                        dataKey="short"
+                        tick={{ fill: CHART.axis, fontSize: 10 }}
+                        axisLine={false}
+                        tickLine={false}
+                        minTickGap={24}
+                      />
+                      <YAxis
+                        tick={{ fill: CHART.axis, fontSize: 10 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={38}
+                      />
+                      <Tooltip
+                        content={<ChartTooltip />}
+                        cursor={{ stroke: 'rgba(212,175,120,0.35)', strokeDasharray: '4 4' }}
+                      />
+                      <Legend
+                        wrapperStyle={{ fontSize: 11, color: '#94a3b8', paddingTop: 10 }}
+                        iconType="plainline"
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="plays"
+                        name="تعداد پخش"
+                        stroke={CHART.plays}
+                        strokeWidth={2.2}
+                        fill="url(#axPlays)"
+                        dot={false}
+                        activeDot={{ r: 4, strokeWidth: 0, fill: CHART.plays }}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="dau"
+                        name="کاربران فعال"
+                        stroke={CHART.dau}
+                        strokeWidth={2}
+                        fill="url(#axDau)"
+                        dot={false}
+                        activeDot={{ r: 4, strokeWidth: 0, fill: CHART.dau }}
+                      />
+                    </AreaChart>
+                  )}
+                </ResponsiveContainer>
               </div>
             )}
           </Panel>
 
+          {/* Device Breakdown + Lifetime Catalog Snapshot */}
+          <div className="grid gap-4 lg:grid-cols-5">
+            <Panel className="lg:col-span-2" title="تفکیک پلتفرم و دستگاه" subtitle="پخش، لایک و ورود در بازه">
+              {devicePieNonZero.length === 0 ? (
+                <p className="py-14 text-center text-xs text-slate-500">داده‌ای برای تفکیک دستگاه ثبت نشده</p>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex flex-col items-center gap-3 sm:flex-row">
+                    <div className="h-44 w-full sm:w-44 shrink-0">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={devicePieNonZero}
+                            dataKey="value"
+                            nameKey="name"
+                            innerRadius={44}
+                            outerRadius={68}
+                            paddingAngle={2}
+                            stroke="#131b29"
+                            strokeWidth={2}
+                          >
+                            {devicePieNonZero.map((d) => (
+                              <Cell key={d.key} fill={d.color} />
+                            ))}
+                          </Pie>
+                          <Tooltip content={<ChartTooltip />} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div className="w-full flex-1 space-y-2">
+                      {devicePie.map((d) => {
+                        const total = devicePie.reduce((s, x) => s + x.value, 0) || 1;
+                        const pct = Math.round((d.value / total) * 100);
+                        return (
+                          <div
+                            key={d.key}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.04] bg-black/20 px-3 py-1.5 text-[11px]"
+                          >
+                            <span className="flex items-center gap-2 font-medium text-slate-200">
+                              <span
+                                className="h-2 w-2 rounded-sm"
+                                style={{ backgroundColor: d.color }}
+                              />
+                              {d.name}
+                            </span>
+                            <div className="flex items-center gap-3 tabular-nums text-slate-400">
+                              <span className="font-semibold text-slate-100">{faNum(d.value)}</span>
+                              <span className="w-8 text-left text-[10px] text-slate-500">
+                                {faNum(pct)}٪
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </Panel>
+
+            <Panel className="lg:col-span-3" title="شاخص‌های کل پلتفرم و کاتالوگ" subtitle="آمار تجمعی از زمان راه‌اندازی">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {[
+                  { label: 'کل کاربران', val: faNum(data.users.totalUsers), tone: 'text-[#e8c99a]' },
+                  { label: 'آرتیست‌ها', val: faNum(data.users.totalArtists), tone: 'text-white' },
+                  { label: 'تعداد ترک‌ها', val: faNum(data.catalog.totalTracks), tone: 'text-white' },
+                  { label: 'پخش کاتالوگ', val: faNum(data.catalog.totalCatalogPlays), tone: 'text-teal-300' },
+                  { label: 'ساعت شنیدن کل', val: faNum(data.users.listenHoursLifetime), tone: 'text-sky-300' },
+                  { label: 'کل نمایه‌ها', val: faNum(data.catalog.totalNamayehs), tone: 'text-white' },
+                  { label: 'پلی‌لیست‌ها', val: faNum(data.users.totalPlaylists), tone: 'text-slate-200' },
+                  { label: 'اتصال‌های فالو', val: faNum(data.users.followerEdges ?? 0), tone: 'text-slate-200' },
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    className="rounded-lg border border-white/[0.05] bg-black/20 px-3.5 py-3"
+                  >
+                    <p className="text-[11px] text-slate-500">{item.label}</p>
+                    <p className={`mt-1.5 text-lg font-bold tabular-nums ${item.tone}`}>{item.val}</p>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-4 grid grid-cols-3 gap-3 border-t border-white/[0.06] pt-3.5 text-[11px]">
+                <div>
+                  <span className="text-slate-500">بازدید کل نمایه: </span>
+                  <span className="font-semibold tabular-nums text-slate-200">
+                    {faNum(data.catalog.namayehViews)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500">لایک کل نمایه: </span>
+                  <span className="font-semibold tabular-nums text-rose-300">
+                    {faNum(data.catalog.namayehLikes)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500">ذخیره نمایه: </span>
+                  <span className="font-semibold tabular-nums text-sky-300">
+                    {faNum(data.catalog.namayehSaves)}
+                  </span>
+                </div>
+              </div>
+            </Panel>
+          </div>
+
+          {/* Live Presence & Window Activity */}
           <div className="grid gap-4 lg:grid-cols-2">
             <Panel
-              title="حضور زنده"
-              subtitle={`پنجرهٔ ${faNum(data.live.activeWindowMinutes)} دقیقه`}
+              title="حضور زنده کاربران"
+              subtitle={`آخرین پالس در ${faNum(data.live.activeWindowMinutes)} دقیقه گذشته`}
               action={
-                <div className="flex items-center gap-2 text-[11px] text-emerald-300/90">
-                  <LiveDot />
-                  زنده
-                </div>
+                <Segmented
+                  options={[
+                    { id: 'playing', label: `در حال پخش (${faNum(data.live.playingNow)})` },
+                    { id: 'online', label: `همه آنلاین (${faNum(data.live.activeNow)})` },
+                  ]}
+                  value={liveTab}
+                  onChange={(id) => setLiveTab(id as 'playing' | 'online')}
+                />
               }
             >
-              <div className="mb-4 grid grid-cols-2 gap-3">
-                <div className="rounded-xl border border-emerald-500/15 bg-emerald-500/[0.07] px-4 py-3">
-                  <div className="flex items-center gap-2 text-[10px] text-emerald-200/70">
-                    <Radio size={12} /> آنلاین
+              <div className="mb-3 grid grid-cols-2 gap-3">
+                <div className="flex items-center justify-between rounded-lg border border-emerald-500/20 bg-emerald-500/[0.06] px-3.5 py-2.5">
+                  <div className="flex items-center gap-2 text-xs text-emerald-300">
+                    <Radio size={14} /> آنلاین
                   </div>
-                  <p className="mt-1 text-3xl font-semibold tabular-nums text-emerald-200">
+                  <span className="text-xl font-bold tabular-nums text-emerald-200">
                     {faNum(data.live.activeNow)}
-                  </p>
+                  </span>
                 </div>
-                <div className="rounded-xl border border-teal-500/15 bg-teal-500/[0.07] px-4 py-3">
-                  <div className="flex items-center gap-2 text-[10px] text-teal-200/70">
-                    <Headphones size={12} /> در حال پخش
+                <div className="flex items-center justify-between rounded-lg border border-teal-500/20 bg-teal-500/[0.06] px-3.5 py-2.5">
+                  <div className="flex items-center gap-2 text-xs text-teal-300">
+                    <Headphones size={14} /> در حال پخش
                   </div>
-                  <p className="mt-1 text-3xl font-semibold tabular-nums text-teal-200">
+                  <span className="text-xl font-bold tabular-nums text-teal-200">
                     {faNum(data.live.playingNow)}
-                  </p>
+                  </span>
                 </div>
               </div>
-              <div className="mb-3 flex flex-wrap gap-3 text-[10px] text-slate-500">
-                <span>وب {faNum(data.live.byDevice?.web)}</span>
-                <span>iOS {faNum(data.live.byDevice?.ios)}</span>
-                <span>اندروید {faNum(data.live.byDevice?.android)}</span>
+
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="relative flex-1 min-w-[160px]">
+                  <Search size={13} className="pointer-events-none absolute right-2.5 top-2.5 text-slate-500" />
+                  <input
+                    type="text"
+                    value={liveSearch}
+                    onChange={(e) => setLiveSearch(e.target.value)}
+                    placeholder="جستجو در کاربران آنلاین یا نام ترک…"
+                    className="w-full rounded-lg border border-white/10 bg-slate-950/60 py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[#d4af78]/40"
+                  />
+                </div>
+                <div className="flex gap-2.5 text-[10px] tabular-nums text-slate-500">
+                  <span>وب {faNum(data.live.byDevice?.web)}</span>
+                  <span>iOS {faNum(data.live.byDevice?.ios)}</span>
+                  <span>اندروید {faNum(data.live.byDevice?.android)}</span>
+                </div>
               </div>
-              <div className="max-h-52 space-y-2 overflow-y-auto pe-1">
-                {data.live.playingUsers.length > 0 ? (
-                  data.live.playingUsers.map((u) => (
-                    <div
-                      key={`play-${u.username}`}
-                      className="flex items-center gap-3 rounded-lg border border-white/[0.04] bg-black/20 px-3 py-2"
-                    >
-                      <Play size={12} className="shrink-0 text-teal-400" />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-[12px] font-medium text-slate-100">{userTitle(u)}</p>
-                        <p className="truncate text-[10px] text-slate-500">
-                          در حال پخش: {u.trackTitle || '—'}
-                          {u.trackArtist ? ` · ${u.trackArtist}` : ''}
-                        </p>
-                      </div>
-                      <span className="shrink-0 text-[10px] text-slate-600">
-                        {DEVICE_LABEL[u.device] || u.device}
-                      </span>
-                    </div>
-                  ))
-                ) : data.live.activeUsers.length > 0 ? (
-                  data.live.activeUsers.map((u) => (
-                    <div
-                      key={`online-${u.username}`}
-                      className="flex items-center gap-3 rounded-lg border border-white/[0.04] bg-black/20 px-3 py-2"
-                    >
-                      <LiveDot on />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-[12px] font-medium text-slate-100">{userTitle(u)}</p>
-                        <p className="truncate text-[10px] text-slate-500">
-                          آنلاین
-                          {u.trackTitle ? ` · آخرین ترک: ${u.trackTitle}` : ''}
-                          {u.trackArtist ? ` · ${u.trackArtist}` : ''}
-                        </p>
-                      </div>
-                      <span className="shrink-0 text-[10px] text-slate-600">
-                        {DEVICE_LABEL[u.device] || u.device}
-                      </span>
-                    </div>
-                  ))
+
+              <div className="max-h-60 space-y-1.5 overflow-y-auto pe-1">
+                {filteredLiveUsers.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500">
+                    {liveTab === 'playing' ? 'در حال حاضر پخشی ثبت نشده' : 'کاربری آنلاین نیست'}
+                  </p>
                 ) : (
-                  <p className="py-6 text-center text-[12px] text-slate-600">کسی الان آنلاین نیست</p>
+                  filteredLiveUsers.map((u) => (
+                    <div
+                      key={`${liveTab}-${u.username}`}
+                      className="flex items-center gap-3 rounded-lg border border-white/[0.04] bg-black/20 px-3 py-2"
+                    >
+                      {liveTab === 'playing' ? (
+                        <Play size={12} className="shrink-0 text-teal-400" />
+                      ) : (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium text-slate-100">{userTitle(u)}</p>
+                        <p className="truncate text-[10px] text-slate-500">
+                          {u.trackTitle ? `${u.trackTitle}${u.trackArtist ? ` · ${u.trackArtist}` : ''}` : 'بدون پخش فعال'}
+                        </p>
+                      </div>
+                      <span className="shrink-0 text-[10px] text-slate-500">
+                        {DEVICE_LABEL[u.device] || u.device}
+                      </span>
+                    </div>
+                  ))
                 )}
               </div>
             </Panel>
 
             <Panel
-              title="کاربران فعال در پنجره"
-              subtitle="جمع همهٔ لاگ‌های analytics در بازهٔ فیلتر — با KPI «پخش» یکی نیست"
+              title="فعالیت کاربران در پنجره انتخابی"
+              subtitle={`${faNum(data.activityWindow.uniqueUsers)} کاربر یکتا · ${faNum(data.activityWindow.eventCount)} رویداد ثبت‌شده`}
               action={
-                <div className="flex items-center gap-1.5 text-[11px] text-sky-300/80">
-                  <Users size={12} />
-                  {faNum(data.activityWindow.uniqueUsers)} نفر · {faNum(data.activityWindow.eventCount)} لاگ
+                <div className="flex items-center gap-1.5 text-[11px] text-sky-300 tabular-nums">
+                  <Users size={13} />
+                  {faNum(data.activityWindow.uniqueUsers)} نفر
                 </div>
               }
             >
@@ -903,64 +1508,74 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                   other: 0,
                 };
                 const other = (k.namayeh || 0) + (k.follow || 0) + (k.other || 0);
-                const cells: Array<{ label: string; value: number; tip: string }> = [
-                  { label: 'شروع پخش', value: k.play, tip: 'فراخوانی /api/music/play' },
-                  { label: 'لایک', value: k.like, tip: 'لایک موزیک در لاگ' },
-                  { label: 'پالس زنده', value: k.heartbeat, tip: 'هر ~۲ دقیقه از اپ باز' },
-                  { label: 'مدت شنیدن', value: k.listen, tip: 'گزارش listen بعد از پخش' },
-                  { label: 'ورود', value: k.login, tip: 'لاگ ورود' },
-                  { label: 'سایر', value: other, tip: 'نمایه، فالو، …' },
+                const cells = [
+                  { label: 'شروع پخش', value: k.play },
+                  { label: 'لایک', value: k.like },
+                  { label: 'زمان شنیدن', value: k.listen },
+                  { label: 'ورود', value: k.login },
+                  { label: 'پالس زنده', value: k.heartbeat },
+                  { label: 'سایر', value: other },
                 ];
                 return (
                   <div className="mb-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
                     {cells.map((c) => (
                       <div
                         key={c.label}
-                        title={c.tip}
-                        className="rounded-lg border border-white/[0.05] bg-black/25 px-2 py-2 text-center"
+                        className="rounded-lg border border-white/[0.05] bg-black/20 px-2 py-2 text-center"
                       >
-                        <p className="text-[13px] font-semibold tabular-nums text-slate-100">{faNum(c.value)}</p>
-                        <p className="mt-0.5 text-[9px] leading-tight text-slate-500">{c.label}</p>
+                        <p className="text-[13px] font-bold tabular-nums text-slate-100">
+                          {faNum(c.value)}
+                        </p>
+                        <p className="mt-0.5 text-[10px] text-slate-500">{c.label}</p>
                       </div>
                     ))}
                   </div>
                 );
               })()}
-              <p className="mb-3 text-[10px] leading-relaxed text-slate-500">
-                معمولاً بیشترِ عدد «لاگ» از پالس زنده است. برای شمارش واقعی پخش از کارت KPI «پخش‌ها» یا ردیف
-                «شروع پخش» بالا استفاده کنید.
-              </p>
-              <div className="mb-3 flex flex-wrap gap-3 text-[10px] text-slate-500">
-                <span>وب {faNum(data.activityWindow.byDevice?.web)}</span>
-                <span>iOS {faNum(data.activityWindow.byDevice?.ios)}</span>
-                <span>اندروید {faNum(data.activityWindow.byDevice?.android)}</span>
+
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="relative flex-1 min-w-[160px]">
+                  <Search size={13} className="pointer-events-none absolute right-2.5 top-2.5 text-slate-500" />
+                  <input
+                    type="text"
+                    value={activitySearch}
+                    onChange={(e) => setActivitySearch(e.target.value)}
+                    placeholder="فیلتر کاربر یا آخرین ترک…"
+                    className="w-full rounded-lg border border-white/10 bg-slate-950/60 py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[#d4af78]/40"
+                  />
+                </div>
+                <div className="flex gap-2.5 text-[10px] tabular-nums text-slate-500">
+                  <span>وب {faNum(data.activityWindow.byDevice?.web)}</span>
+                  <span>iOS {faNum(data.activityWindow.byDevice?.ios)}</span>
+                  <span>اندروید {faNum(data.activityWindow.byDevice?.android)}</span>
+                </div>
               </div>
-              <div className="max-h-[17.5rem] space-y-1.5 overflow-y-auto pe-1">
-                {data.activityWindow.users.length === 0 ? (
-                  <p className="py-6 text-center text-[12px] text-slate-600">فعالتی در این پنجره نیست</p>
+
+              <div className="max-h-60 space-y-1 overflow-y-auto pe-1">
+                {filteredActivityUsers.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-500">موردی در این پنجره یافت نشد</p>
                 ) : (
-                  data.activityWindow.users.slice(0, 40).map((u) => (
+                  filteredActivityUsers.slice(0, 60).map((u) => (
                     <div
                       key={u.username}
-                      className="flex items-center justify-between gap-3 rounded-lg px-2 py-1.5 hover:bg-white/[0.03]"
+                      className="flex items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 hover:bg-white/[0.03]"
                     >
                       <div className="min-w-0">
-                        <p className="truncate text-[12px] font-medium text-slate-100">{userTitle(u)}</p>
-                        <p className="truncate text-[10px] text-slate-600">
+                        <p className="truncate text-xs font-medium text-slate-100">{userTitle(u)}</p>
+                        <p className="truncate text-[10px] text-slate-500">
                           {DEVICE_LABEL[u.device] || u.device}
                           {u.lastTrackTitle ? ` · ${u.lastTrackTitle}` : ''}
                         </p>
                       </div>
-                      <div className="shrink-0 text-left">
-                        <p className="text-[11px] font-semibold tabular-nums text-teal-300/90">
-                          {faNum(u.plays)} شروع پخش
+                      <div className="shrink-0 text-left tabular-nums">
+                        <p className="text-[11px] font-semibold text-teal-300">
+                          {faNum(u.plays)} پخش
                         </p>
-                        {(u.likes > 0 || (u.heartbeats || 0) > 0 || (u.listens || 0) > 0) && (
-                          <p className="text-[9px] text-slate-600">
+                        {(u.likes > 0 || (u.listens || 0) > 0) && (
+                          <p className="text-[10px] text-slate-500">
                             {[
                               u.likes > 0 ? `${faNum(u.likes)} لایک` : '',
                               (u.listens || 0) > 0 ? `${faNum(u.listens)} شنیدن` : '',
-                              (u.heartbeats || 0) > 0 ? `${faNum(u.heartbeats)} پالس` : '',
                             ]
                               .filter(Boolean)
                               .join(' · ')}
@@ -974,219 +1589,145 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             </Panel>
           </div>
 
+          {/* Signups Explorer */}
           <Panel
-            title="روند پخش و کاربران فعال"
-            subtitle="سری زمانی روزانه در بازهٔ انتخاب‌شده"
+            title="ثبت‌نام‌ها در بازه انتخابی"
+            subtitle={
+              signups
+                ? `${faNum(signups.total)} ثبت‌نام از ${formatFaDate(signups.range.from)} تا ${formatFaDate(signups.range.to)}`
+                : 'فهرست حساب‌های ایجادشده در بازه'
+            }
             action={
-              <div className="hidden items-center gap-4 text-[10px] sm:flex">
-                <span className="flex items-center gap-1.5 text-teal-300/80">
-                  <span className="h-1.5 w-3 rounded-full bg-teal-400" /> پخش
-                </span>
-                <span className="flex items-center gap-1.5 text-[#e8c99a]/80">
-                  <span className="h-1.5 w-3 rounded-full bg-[#d4af78]" /> فعال
-                </span>
-              </div>
+              signups && signups.total > 0 ? (
+                <button
+                  type="button"
+                  onClick={exportSignupsCsv}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-[11px] font-semibold text-slate-300 transition-colors hover:border-white/20 hover:text-white"
+                >
+                  <Download size={12} />
+                  خروجی CSV
+                </button>
+              ) : undefined
             }
           >
-            <div className="h-[300px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="axPlays" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={CHART.plays} stopOpacity={0.35} />
-                      <stop offset="100%" stopColor={CHART.plays} stopOpacity={0} />
-                    </linearGradient>
-                    <linearGradient id="axDau" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={CHART.dau} stopOpacity={0.28} />
-                      <stop offset="100%" stopColor={CHART.dau} stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke={CHART.grid} vertical={false} />
-                  <XAxis
-                    dataKey="short"
-                    tick={{ fill: CHART.axis, fontSize: 10 }}
-                    axisLine={false}
-                    tickLine={false}
-                    minTickGap={28}
+            {signupsError ? (
+              <p className="text-sm text-rose-200">{signupsError}</p>
+            ) : !signups ? (
+              <p className="text-xs text-slate-400">در حال بارگذاری ثبت‌نام‌ها…</p>
+            ) : signups.total === 0 ? (
+              <p className="text-xs text-slate-500">در این بازه ثبت‌نامی انجام نشده است.</p>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="relative flex-1 min-w-[200px] max-w-sm">
+                    <Search size={13} className="pointer-events-none absolute right-2.5 top-2.5 text-slate-500" />
+                    <input
+                      type="text"
+                      value={signupSearch}
+                      onChange={(e) => setSignupSearch(e.target.value)}
+                      placeholder="جستجو نام یا شناسه کاربری…"
+                      className="w-full rounded-lg border border-white/10 bg-slate-950/60 py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[#d4af78]/40"
+                    />
+                  </div>
+                  <Segmented
+                    options={[
+                      { id: 'all', label: 'همه' },
+                      { id: 'app', label: 'کاربر عادی' },
+                      { id: 'artist', label: 'آرتیست' },
+                      { id: 'pre', label: 'پیش‌ثبت‌نام' },
+                    ]}
+                    value={signupFilter}
+                    onChange={(id) => setSignupFilter(id as 'all' | 'artist' | 'pre' | 'app')}
                   />
-                  <YAxis
-                    tick={{ fill: CHART.axis, fontSize: 10 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={36}
-                  />
-                  <Tooltip
-                    content={<ChartTooltip />}
-                    cursor={{
-                      stroke: 'rgba(212,175,120,0.35)',
-                      strokeWidth: 1,
-                      strokeDasharray: '4 4',
-                    }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="plays"
-                    name="پخش"
-                    stroke={CHART.plays}
-                    strokeWidth={2.2}
-                    fill="url(#axPlays)"
-                    dot={false}
-                    activeDot={{ r: 4, strokeWidth: 0, fill: CHART.plays }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="dau"
-                    name="فعال"
-                    stroke={CHART.dau}
-                    strokeWidth={2}
-                    fill="url(#axDau)"
-                    dot={false}
-                    activeDot={{ r: 4, strokeWidth: 0, fill: CHART.dau }}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
+                </div>
+
+                {signups.byDay.length > 1 ? (
+                  <div className="flex gap-1.5 overflow-x-auto pb-1">
+                    <button
+                      type="button"
+                      onClick={() => setSignupDay('')}
+                      className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        signupDay === ''
+                          ? 'bg-[#d4af78]/15 text-[#f0d9a8] ring-1 ring-inset ring-[#d4af78]/35'
+                          : 'border border-white/[0.07] text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      همه روزها ({faNum(signups.total)})
+                    </button>
+                    {signups.byDay.map((day) => (
+                      <button
+                        key={day.date}
+                        type="button"
+                        onClick={() => setSignupDay(day.date)}
+                        className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors ${
+                          signupDay === day.date
+                            ? 'bg-[#d4af78]/15 text-[#f0d9a8] ring-1 ring-inset ring-[#d4af78]/35'
+                            : 'border border-white/[0.07] text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {formatFaDate(day.date)} ({faNum(day.count)})
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                {signups.truncated ? (
+                  <p className="text-[11px] text-amber-200/80">
+                    هزار ثبت‌نام آخر نمایش داده می‌شود (مجموع {faNum(signups.total)} نفر).
+                  </p>
+                ) : null}
+
+                <div className="max-h-80 overflow-y-auto overflow-x-auto rounded-lg border border-white/[0.06]">
+                  <table className="w-full text-right text-xs">
+                    <thead className="sticky top-0 bg-[#101724] text-[11px] text-slate-400 border-b border-white/[0.06]">
+                      <tr>
+                        <th className="whitespace-nowrap px-4 py-2.5 font-semibold">کاربر</th>
+                        <th className="whitespace-nowrap px-4 py-2.5 font-semibold">نوع حساب</th>
+                        <th className="whitespace-nowrap px-4 py-2.5 font-semibold">زمان ثبت‌نام</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-white/[0.05]">
+                      {filteredSignups.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="px-4 py-8 text-center text-slate-500">
+                            موردی مطابق فیلتر یافت نشد
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredSignups.map((u) => (
+                          <tr key={`${u.username}-${u.createdAt}`} className="hover:bg-white/[0.02]">
+                            <td className="px-4 py-2.5">
+                              <p className="font-semibold text-slate-100">{u.displayName || u.username}</p>
+                              <p className="text-[11px] font-mono text-slate-500" dir="ltr">
+                                @{u.username}
+                              </p>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 text-slate-300">
+                              {u.role === 'artist' ? 'آرتیست · ' : ''}
+                              {u.signupLabel}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-2.5 tabular-nums text-slate-400">
+                              {new Date(u.createdAt).toLocaleString('fa-IR')}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </Panel>
 
-          <div className="grid gap-4 lg:grid-cols-5">
-            <Panel className="lg:col-span-2" title="ترکیب دستگاه" subtitle="سهم پخش در بازه">
-              {devicePie.length === 0 ? (
-                <p className="py-16 text-center text-[12px] text-slate-600">داده‌ای برای دستگاه نیست</p>
-              ) : (
-                <div className="flex flex-col items-center gap-2 sm:flex-row">
-                  <div className="h-52 w-full sm:w-1/2">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={devicePie}
-                          dataKey="value"
-                          nameKey="name"
-                          innerRadius={52}
-                          outerRadius={78}
-                          paddingAngle={3}
-                          stroke="rgba(15,23,42,0.8)"
-                          strokeWidth={2}
-                        >
-                          {devicePie.map((d) => (
-                            <Cell key={d.key} fill={d.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip content={<ChartTooltip />} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  </div>
-                  <div className="w-full space-y-2.5 sm:w-1/2">
-                    {devicePie.map((d) => {
-                      const total = devicePie.reduce((s, x) => s + x.value, 0) || 1;
-                      const pct = Math.round((d.value / total) * 100);
-                      return (
-                        <div key={d.key} className="flex items-center justify-between gap-2 text-[12px]">
-                          <span className="flex items-center gap-2 text-slate-300">
-                            <span className="h-2 w-2 rounded-full" style={{ background: d.color }} />
-                            {d.name}
-                          </span>
-                          <span className="tabular-nums text-slate-400">
-                            {faNum(d.value)}
-                            <span className="mx-1 text-slate-700">·</span>
-                            {faNum(pct)}٪
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </Panel>
-
-            <Panel
-              className="lg:col-span-3"
-              title="ثبت‌نام، لایک موزیک / نمایه، بازدید"
-              subtitle="مقایسهٔ روزانه — لایک موزیک و لایک نمایه جدا هستند"
-            >
-              <div className="h-56 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={engagementBars} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
-                    <CartesianGrid stroke={CHART.grid} vertical={false} />
-                    <XAxis
-                      dataKey="short"
-                      tick={{ fill: CHART.axis, fontSize: 10 }}
-                      axisLine={false}
-                      tickLine={false}
-                      minTickGap={24}
-                    />
-                    <YAxis
-                      tick={{ fill: CHART.axis, fontSize: 10 }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={32}
-                    />
-                    <Tooltip
-                      content={<ChartTooltip />}
-                      cursor={{ fill: 'rgba(212, 175, 120, 0.08)', radius: 6 }}
-                      shared
-                    />
-                    <Legend
-                      wrapperStyle={{ fontSize: 11, color: '#94a3b8', paddingTop: 8 }}
-                      iconType="circle"
-                      iconSize={8}
-                    />
-                    <Bar
-                      dataKey="ثبت‌نام"
-                      fill={CHART.reg}
-                      radius={[3, 3, 0, 0]}
-                      maxBarSize={12}
-                      activeBar={{ fill: '#fcd34d', stroke: 'rgba(252,211,77,0.5)', strokeWidth: 1 }}
-                    />
-                    <Bar
-                      dataKey="لایک موزیک"
-                      fill={CHART.like}
-                      radius={[3, 3, 0, 0]}
-                      maxBarSize={12}
-                      activeBar={{ fill: '#fda4af', stroke: 'rgba(253,164,175,0.45)', strokeWidth: 1 }}
-                    />
-                    <Bar
-                      dataKey="لایک نمایه"
-                      fill="#c084fc"
-                      radius={[3, 3, 0, 0]}
-                      maxBarSize={12}
-                      activeBar={{ fill: '#d8b4fe', stroke: 'rgba(216,180,254,0.45)', strokeWidth: 1 }}
-                    />
-                    <Bar
-                      dataKey="بازدید_نمایه"
-                      name="بازدید نمایه"
-                      fill={CHART.namayeh}
-                      radius={[3, 3, 0, 0]}
-                      maxBarSize={12}
-                      activeBar={{ fill: '#cbd5e1', stroke: 'rgba(203,213,225,0.4)', strokeWidth: 1 }}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </Panel>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-            <HeroMetric label="کاربران" value={faNum(data.users.totalUsers)} tone="gold" />
-            <HeroMetric label="آرتیست" value={faNum(data.users.totalArtists)} tone="slate" />
-            <HeroMetric label="ترک‌ها" value={faNum(data.catalog.totalTracks)} tone="slate" />
-            <HeroMetric label="پخش کاتالوگ" value={faNum(data.catalog.totalCatalogPlays)} tone="teal" />
-            <HeroMetric label="ساعت شنیدن کل" value={faNum(data.users.listenHoursLifetime)} tone="sky" />
-            <HeroMetric
-              label="نمایه"
-              value={faNum(data.catalog.totalNamayehs)}
-              hint={`${faNum(data.catalog.namayehViews)} بازدید`}
-              tone="slate"
-            />
-          </div>
-
+          {/* Listeners Leaderboard */}
           <Panel
-            title="رتبه‌بندی شنوندگان"
-            subtitle="بر اساس تاریخچهٔ پخش و زمان گوش دادن واقعی"
+            title="رتبه‌بندی برترین شنوندگان"
+            subtitle="بر اساس سابقه واقعی پخش و مدت زمان گوش دادن"
             action={
               <Segmented
                 options={[
-                  { id: 'lifetime', label: 'کل عمر' },
-                  { id: 'range', label: 'این بازه' },
+                  { id: 'lifetime', label: 'کل دوره' },
+                  { id: 'range', label: 'فقط این بازه' },
                 ]}
                 value={lbScope}
                 onChange={(id) => setLbScope(id as 'lifetime' | 'range')}
@@ -1195,14 +1736,14 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
           >
             <div className="grid gap-8 lg:grid-cols-2">
               <div>
-                <div className="mb-3 flex items-center gap-2 text-[12px] font-medium text-slate-300">
-                  <Activity size={13} className="text-[#d4af78]" />
-                  بیشترین زمان گوش دادن
+                <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-slate-200">
+                  <Activity size={14} className="text-[#d4af78]" />
+                  بیشترین زمان شنیدن
                 </div>
                 {listenBoard.length === 0 ? (
-                  <p className="py-10 text-center text-[12px] text-slate-600">داده‌ای نیست</p>
+                  <p className="py-10 text-center text-xs text-slate-500">داده‌ای ثبت نشده است</p>
                 ) : (
-                  listenBoard.slice(0, 8).map((u, i) => {
+                  listenBoard.slice(0, 10).map((u, i) => {
                     const sec =
                       lbScope === 'lifetime' ? u.totalDurationSec : Number(u.rangeDurationSec || 0);
                     return (
@@ -1219,15 +1760,16 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                   })
                 )}
               </div>
+
               <div>
-                <div className="mb-3 flex items-center gap-2 text-[12px] font-medium text-slate-300">
-                  <Headphones size={13} className="text-teal-400" />
-                  فعال‌ترین کاربران (پخش)
+                <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-slate-200">
+                  <TrendingUp size={14} className="text-teal-400" />
+                  بیشترین تعداد پخش
                 </div>
                 {playBoard.length === 0 ? (
-                  <p className="py-10 text-center text-[12px] text-slate-600">داده‌ای نیست</p>
+                  <p className="py-10 text-center text-xs text-slate-500">داده‌ای ثبت نشده است</p>
                 ) : (
-                  playBoard.slice(0, 8).map((u, i) => {
+                  playBoard.slice(0, 10).map((u, i) => {
                     const plays = lbScope === 'lifetime' ? u.totalPlays : Number(u.rangePlays || 0);
                     return (
                       <RankRow
@@ -1235,7 +1777,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                         rank={i + 1}
                         title={u.displayName}
                         subtitle={`@${u.username}`}
-                        value={faNum(plays)}
+                        value={`${faNum(plays)} پخش`}
                         barPct={(plays / playMax) * 100}
                         barColor="#2dd4bf"
                       />
@@ -1246,23 +1788,49 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             </div>
           </Panel>
 
+          {/* Top Tracks & Top Namayehs */}
           <div className="grid gap-4 lg:grid-cols-2">
-            <Panel title="برترین نوحه‌ها" subtitle="همراه با تفکیک دستگاه">
+            <Panel
+              title="برترین نوحه‌ها و نواها"
+              subtitle="پخش کل کاتالوگ با تفکیک دستگاه"
+              action={
+                data.topTracks.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={exportTopTracksCsv}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:border-white/20 hover:text-white"
+                  >
+                    <Download size={12} />
+                    CSV
+                  </button>
+                ) : undefined
+              }
+            >
+              <div className="relative mb-3">
+                <Search size={13} className="pointer-events-none absolute right-2.5 top-2.5 text-slate-500" />
+                <input
+                  type="text"
+                  value={trackSearch}
+                  onChange={(e) => setTrackSearch(e.target.value)}
+                  placeholder="جستجو عنوان نوا یا نام مداح…"
+                  className="w-full rounded-lg border border-white/10 bg-slate-950/60 py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[#d4af78]/40"
+                />
+              </div>
               <div className="max-h-[26rem] space-y-1 overflow-y-auto pe-1">
-                {data.topTracks.length === 0 ? (
-                  <p className="py-10 text-center text-[12px] text-slate-600">ترکی در کاتالوگ نیست</p>
+                {filteredTopTracks.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-slate-500">نوایی یافت نشد</p>
                 ) : (
-                  data.topTracks.slice(0, 12).map((t, i) => (
-                    <div key={t.path} className="border-b border-white/[0.04] py-3 last:border-0">
+                  filteredTopTracks.slice(0, 20).map((t, i) => (
+                    <div key={t.path} className="border-b border-white/[0.05] py-2.5 last:border-0">
                       <RankRow
                         rank={i + 1}
                         title={t.title}
                         subtitle={t.artist || '—'}
-                        value={faNum(t.playCount)}
+                        value={`${faNum(t.playCount)} پخش`}
                         barPct={(t.playCount / topTrackMax) * 100}
                         barColor="#2dd4bf"
                       />
-                      <div className="mt-1 flex flex-wrap gap-3 pr-9 text-[10px] text-slate-600">
+                      <div className="mt-1.5 flex flex-wrap gap-3 pr-9 text-[10px] tabular-nums">
                         <span style={{ color: DEVICE_COLORS.web }}>وب {faNum(t.playsByDevice?.web)}</span>
                         <span style={{ color: DEVICE_COLORS.ios }}>iOS {faNum(t.playsByDevice?.ios)}</span>
                         <span style={{ color: DEVICE_COLORS.android }}>
@@ -1275,18 +1843,31 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
               </div>
             </Panel>
 
-            <Panel title="برترین نمایه‌ها" subtitle="بازدید و لایک">
+            <Panel title="برترین نمایه‌ها" subtitle="رتبه‌بندی بر اساس بازدید و تعامل">
+              <div className="relative mb-3">
+                <Search size={13} className="pointer-events-none absolute right-2.5 top-2.5 text-slate-500" />
+                <input
+                  type="text"
+                  value={namayehSearch}
+                  onChange={(e) => setNamayehSearch(e.target.value)}
+                  placeholder="جستجو عنوان نمایه یا آرتیست…"
+                  className="w-full rounded-lg border border-white/10 bg-slate-950/60 py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[#d4af78]/40"
+                />
+              </div>
               <div className="max-h-[26rem] space-y-1 overflow-y-auto pe-1">
-                {data.topNamayehs.length === 0 ? (
-                  <p className="py-10 text-center text-[12px] text-slate-600">نمایه‌ای نیست</p>
+                {filteredTopNamayehs.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-slate-500">نمایه‌ای یافت نشد</p>
                 ) : (
-                  data.topNamayehs.slice(0, 12).map((n, i) => {
+                  filteredTopNamayehs.slice(0, 20).map((n, i) => {
                     const maxV = Math.max(1, ...data.topNamayehs.map((x) => x.views));
                     return (
-                      <div key={n.id} className="border-b border-white/[0.04] py-3 last:border-0">
-                        <div className="mb-1 flex items-center gap-2 text-[10px] text-slate-600">
-                          <Clapperboard size={11} />
-                          @{n.artistUsername}
+                      <div key={n.id} className="border-b border-white/[0.05] py-2.5 last:border-0">
+                        <div className="mb-1 flex items-center gap-1.5 text-[10px] text-slate-400">
+                          <Clapperboard size={11} className="text-slate-500" />
+                          <span>{n.artistDisplayName || n.artistUsername}</span>
+                          <span className="font-mono text-slate-600" dir="ltr">
+                            @{n.artistUsername}
+                          </span>
                         </div>
                         <RankRow
                           rank={i + 1}
@@ -1304,61 +1885,13 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             </Panel>
           </div>
 
-          <Panel
-            title="راهنمای برچسب‌ها"
-            subtitle="معنی متریک‌ها تا با هم قاطی نشوند"
-          >
-            <dl className="grid gap-3 text-[11px] sm:grid-cols-2 lg:grid-cols-4">
-              {[
-                {
-                  t: 'پخش‌ها (KPI)',
-                  d: 'تعداد ثبت شروع پخش موزیک در بازهٔ کمپین.',
-                },
-                {
-                  t: 'لاگ / رویداد',
-                  d: 'جمع همهٔ انواع لاگ (پخش + لایک + پالس + …). عدد بزرگ معمولاً یعنی پالس زیاد.',
-                },
-                {
-                  t: 'پالس زنده / آنلاین',
-                  d: 'اپ هر چند دقیقه می‌گوید باز است؛ برای حضور لحظه‌ای، نه شمارش پخش.',
-                },
-                {
-                  t: 'در حال پخش',
-                  d: 'پالس با پرچم isPlaying — فقط وقتی پلیر واقعاً پخش می‌کند.',
-                },
-                {
-                  t: 'لایک موزیک / نمایه',
-                  d: 'جدا هستند؛ یکی favorites ترک، یکی لایک ریلز.',
-                },
-                {
-                  t: 'ساعت شنیدن',
-                  d: 'جمع مدت‌هایی که کلاینت بعد از پخش گزارش می‌کند.',
-                },
-                {
-                  t: 'کاربران فعال (پنجره)',
-                  d: 'افراد یکتایی با حداقل یک لاگ در بازهٔ فیلتر فعالیت.',
-                },
-                {
-                  t: 'DAU تقریبی',
-                  d: 'کاربران فعال روزانهٔ تجمیعی در بازهٔ کمپین — جدا از لیست پنجره.',
-                },
-              ].map((x) => (
-                <div key={x.t} className="rounded-lg border border-white/[0.04] bg-black/20 px-3 py-2.5">
-                  <dt className="font-medium text-slate-200">{x.t}</dt>
-                  <dd className="mt-1 leading-relaxed text-slate-500">{x.d}</dd>
-                </div>
-              ))}
-            </dl>
-          </Panel>
-
+          {/* Technical Notes */}
           {data.notes?.length ? (
-            <div className="rounded-xl border border-white/[0.04] bg-black/20 px-4 py-3">
-              <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.14em] text-slate-600">
-                یادداشت‌های فنی
-              </p>
+            <div className="rounded-xl border border-white/[0.06] bg-[#101724] px-5 py-3.5">
+              <p className="mb-1.5 text-[11px] font-semibold text-slate-400">توضیحات فنی اندازه‌گیری</p>
               <ul className="space-y-1 text-[11px] leading-relaxed text-slate-500">
                 {data.notes.map((n) => (
-                  <li key={n}>— {n}</li>
+                  <li key={n}>• {n}</li>
                 ))}
               </ul>
             </div>

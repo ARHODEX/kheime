@@ -136,6 +136,41 @@ function apiErrorMessage(d: unknown, fallback: string): string {
   return fallback;
 }
 
+const MANAGER_TOKEN_STORAGE_KEY = 'khime_mgr_token';
+
+function readStoredManagerToken(): string | null {
+  try {
+    const val = sessionStorage.getItem(MANAGER_TOKEN_STORAGE_KEY);
+    return val && val.startsWith('khm_mgr_') ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredManagerToken(token: string | null): void {
+  try {
+    if (token) {
+      sessionStorage.setItem(MANAGER_TOKEN_STORAGE_KEY, token);
+    } else {
+      sessionStorage.removeItem(MANAGER_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    /* ignore storage disabled in strict sandbox */
+  }
+}
+
+let inMemoryManagerToken: string | null = readStoredManagerToken();
+
+function setManagerToken(token: string | null): void {
+  inMemoryManagerToken = token;
+  writeStoredManagerToken(token);
+}
+
+function authHeaders(): Record<string, string> {
+  const token = inMemoryManagerToken || readStoredManagerToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 async function mfetch(url: string, init?: RequestInit): Promise<Response> {
   return fetch(url, {
     ...init,
@@ -143,6 +178,7 @@ async function mfetch(url: string, init?: RequestInit): Promise<Response> {
     headers: {
       'Content-Type': 'application/json',
       'X-Khime-Client': 'web',
+      ...authHeaders(),
       ...(init?.headers || {}),
     },
   });
@@ -152,6 +188,9 @@ async function mfetchForm(url: string, body: FormData, method = 'POST'): Promise
   return fetch(url, {
     method,
     credentials: 'include',
+    headers: {
+      ...authHeaders(),
+    },
     body,
   });
 }
@@ -166,6 +205,10 @@ export function uploadWithProgress<T = unknown>(
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
     xhr.withCredentials = true;
+    const token = inMemoryManagerToken || readStoredManagerToken();
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
     xhr.responseType = 'json';
     xhr.upload.addEventListener('progress', (e) => {
       if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
@@ -191,9 +234,10 @@ export const managerApi = {
   // AUTH
   async me(): Promise<ManagerSession> {
     const r = await mfetch('/api/manager/auth/me');
-    const d = await r.json().catch(() => ({}));
+    const d = (await r.json().catch(() => ({}))) as ManagerSession;
     if (!r.ok) throw new Error(apiErrorMessage(d, 'خطا در بررسی نشست مدیر برنامه'));
-    return d as ManagerSession;
+    if (!d.loggedIn) setManagerToken(null);
+    return d;
   },
 
   async login(username: string, password: string): Promise<{ success: boolean; error?: string; artistUsername?: string; displayName?: string; permissions?: ManagerPermissions }> {
@@ -201,13 +245,20 @@ export const managerApi = {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     });
-    const data = await r.json();
-    if (!r.ok) return { success: false, error: data?.error?.message || 'خطا در ورود' };
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) return { success: false, error: apiErrorMessage(data, 'نام کاربری یا رمز عبور اشتباه است') };
+    if (typeof (data as { token?: unknown }).token === 'string') {
+      setManagerToken((data as { token: string }).token);
+    }
     return { success: true, ...data };
   },
 
   async logout(): Promise<void> {
-    await mfetch('/api/manager/auth/logout', { method: 'POST' });
+    try {
+      await mfetch('/api/manager/auth/logout', { method: 'POST' });
+    } finally {
+      setManagerToken(null);
+    }
   },
 
   // PROFILE
@@ -272,8 +323,8 @@ export const managerApi = {
     // Send the style/genre too — the backend stores it as the track's genres.
     if (meta.category) fd.append('category', meta.category);
     const r = await mfetchForm('/api/manager/music/upload', fd);
-    const data = await r.json();
-    if (!r.ok) return { success: false, error: data?.error?.message || 'خطا در آپلود' };
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) return { success: false, error: apiErrorMessage(data, 'خطا در آپلود') };
     return { success: true, ...data };
   },
 
@@ -377,8 +428,8 @@ export const managerApi = {
     if (meta.title) fd.append('title', meta.title);
     if (meta.linkedTrackPath) fd.append('linkedTrackPath', meta.linkedTrackPath);
     const r = await mfetchForm('/api/manager/namayeh/upload', fd);
-    const data = await r.json();
-    if (!r.ok) return { success: false, error: data?.error?.message || 'خطا در آپلود' };
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) return { success: false, error: apiErrorMessage(data, 'خطا در آپلود') };
     return { success: true, ...data };
   },
 

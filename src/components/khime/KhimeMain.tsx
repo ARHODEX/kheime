@@ -3769,6 +3769,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       }
     }
     setProfileUploadProgress(0);
+    const prevUsername = user?.username;
     try {
       const data = await uploadUserProfileForm(formData, setProfileUploadProgress);
       setUser((prev: any) => {
@@ -3776,6 +3777,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         writeCachedUser(next as User);
         return next;
       });
+      const updatedUsername = typeof data.user?.username === 'string' ? data.user.username : null;
+      if (updatedUsername && prevUsername && updatedUsername !== prevUsername && view === 'artist_profile' && artistProfileId === prevUsername) {
+        setArtistProfileId(updatedUsername);
+        navigate(`/creator/${encodeProfileId(updatedUsername)}`, { replace: true });
+      }
       setIsProfileModalOpen(false);
       toast.success('پروفایل ذخیره شد');
       form.reset();
@@ -5699,6 +5705,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               onOpenNamayehLinkedContext={openNamayehLinkedContext}
               onOpenArtist={(u) => openArtistProfile(u)}
               onOpenArtistByName={(name) => goToArtistIfKnown(name, null)}
+              onUsernameRenamed={(newUname) => {
+                setUser((prev: any) => {
+                  const next = prev ? { ...prev, username: newUname } : prev;
+                  if (next) writeCachedUser(next as User);
+                  return next;
+                });
+                setArtistProfileId(newUname);
+                navigate(`/creator/${encodeProfileId(newUname)}`, { replace: true });
+              }}
             />
             </div>
           ) : view === 'trust' ? (

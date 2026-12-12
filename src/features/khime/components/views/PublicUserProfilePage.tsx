@@ -4,6 +4,7 @@ import { fetchUserByUsername } from '../../../../lib/namayehApi';
 import { UserAvatar } from '../UserAvatar';
 import type { Playlist } from '../../types';
 import { UserPlaylistsView } from './UserPlaylistsView';
+import { publicSafeUsername } from '../../../../lib/publicUser';
 
 type PublicUser = {
   username: string;
@@ -72,7 +73,8 @@ export function PublicUserProfilePage({
     );
   }
 
-  const title = profile.displayName || profile.username;
+  const safeHandle = publicSafeUsername(profile.username);
+  const title = profile.displayName || safeHandle || 'کاربر';
 
   return (
     <div className="w-full pb-32 animate-in fade-in" dir="rtl">

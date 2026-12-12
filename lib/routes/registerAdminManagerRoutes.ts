@@ -4,6 +4,13 @@ import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { sendApiError } from '../utils/http';
 import { loadArtistIndex, upsertArtistIndexEntry } from '../services/artistIndex';
 import { invalidateCachedManagerValid, type ManagerPermissions, type ManagerProfile } from '../utils/managerAuth';
+import {
+  generateUniqueUsernameFromName,
+  isUsernameAvailable,
+  resolveUserRowByIdentifier,
+  safePublicUsername,
+} from '../services/usernameService';
+import { isPhoneLikeHandle } from '../../src/shared/usernameValidation';
 
 const BCRYPT_ROUNDS = 12;
 const USERNAME_RE = /^[a-z0-9_.-]{3,32}$/;
@@ -30,10 +37,12 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
       if (!row) continue;
       const mp = (row.profile as Record<string, unknown>).managerProfile as ManagerProfile | undefined;
       if (!mp?.artistUsername) continue;
+      const resolvedArtist = await resolveUserRowByIdentifier(store, mp.artistUsername);
+      const artistCanonical = resolvedArtist?.username || mp.artistUsername;
       managers.push({
         username,
         displayName: (row.profile as Record<string, unknown>).displayName || username,
-        artistUsername: mp.artistUsername,
+        artistUsername: safePublicUsername((resolvedArtist?.profile as Record<string, unknown>) || {}, artistCanonical),
         assignedBy: mp.assignedBy,
         assignedAt: mp.assignedAt,
         permissions: mp.permissions,
@@ -53,14 +62,16 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
     const mp = (row.profile as Record<string, unknown>).managerProfile as ManagerProfile | undefined;
     if (!mp) return sendApiError(res, 404, 'not_found', 'این کاربر مدیر برنامه نیست.');
 
-    const artistRow = await store.getUserRow(mp.artistUsername);
+    const resolvedArtist = await resolveUserRowByIdentifier(store, mp.artistUsername);
+    const artistRow = resolvedArtist ?? await store.getUserRow(mp.artistUsername);
     const artistProfile = artistRow?.profile as Record<string, unknown> | undefined;
+    const artistCanonical = artistRow?.username || mp.artistUsername;
 
     res.json({
       username,
       displayName: (row.profile as Record<string, unknown>).displayName || username,
-      artistUsername: mp.artistUsername,
-      artistDisplayName: artistProfile?.displayName || mp.artistUsername,
+      artistUsername: safePublicUsername(artistProfile || {}, artistCanonical),
+      artistDisplayName: artistProfile?.displayName || safePublicUsername(artistProfile || {}, artistCanonical),
       assignedBy: mp.assignedBy,
       assignedAt: mp.assignedAt,
       permissions: mp.permissions,
@@ -86,27 +97,32 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
     }
 
     const cleanUsername = String(username).trim().toLowerCase();
-    if (!USERNAME_RE.test(cleanUsername)) {
-      return sendApiError(res, 400, 'bad_request', 'نام کاربری باید ۳–۳۲ کاراکتر لاتین (a-z, 0-9, _, ., -) باشد.');
+    if (!USERNAME_RE.test(cleanUsername) || isPhoneLikeHandle(cleanUsername)) {
+      return sendApiError(res, 400, 'bad_request', 'نام کاربری باید ۳–۳۲ کاراکتر لاتین (a-z, 0-9, _, ., -) و غیر از شماره تلفن باشد.');
     }
     if (String(password).length < 8) {
       return sendApiError(res, 400, 'bad_request', 'رمز عبور باید حداقل ۸ کاراکتر باشد.');
     }
 
-    // Check username not taken
-    const existing = await store.getUserRow(cleanUsername);
-    if (existing) return sendApiError(res, 409, 'conflict', 'این نام کاربری قبلاً ثبت شده است.');
+    // Check username not taken (including aliases)
+    const avail = await isUsernameAvailable(store, cleanUsername);
+    if (!avail) return sendApiError(res, 409, 'conflict', 'این نام کاربری قبلاً ثبت شده است.');
 
-    // Check artist exists: registered user OR catalog name in music index OR artist index entry
+    // Check artist exists: registered user (via identifier/alias) OR catalog name in music index OR artist index entry
     const cleanArtist = String(artistUsername).trim();
-    const artistRow = await store.getUserRow(cleanArtist);
+    let artistRow = await resolveUserRowByIdentifier(store, cleanArtist);
     if (!artistRow) {
       const inMusicIndex = getMusicIndex().some(
         (t) => String(t.artist || '').trim() === cleanArtist,
       );
       if (!inMusicIndex) {
         const idx = await loadArtistIndex(store);
+        const mappedUname = idx.byName[cleanArtist.toLowerCase()];
+        if (mappedUname) {
+          artistRow = await resolveUserRowByIdentifier(store, mappedUname);
+        }
         const inArtistIndex =
+          !!artistRow ||
           Object.values(idx.byName).includes(cleanArtist) ||
           Object.keys(idx.byName).some((k) => k === cleanArtist.toLowerCase());
         if (!inArtistIndex) {
@@ -115,13 +131,17 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
       }
     }
 
+    const canonicalArtistUsername = artistRow
+      ? artistRow.username
+      : await generateUniqueUsernameFromName(store, cleanArtist, { fallbackPrefix: 'artist' });
+
     // Check no other manager already assigned to this artist
     const allUsernames = await store.listUsernames();
     for (const u of allUsernames) {
       const r = await store.getUserRow(u);
       if (!r) continue;
       const mp = (r.profile as Record<string, unknown>).managerProfile as ManagerProfile | undefined;
-      if (mp?.artistUsername === String(artistUsername).trim()) {
+      if (mp?.artistUsername === canonicalArtistUsername || mp?.artistUsername === cleanArtist) {
         return sendApiError(res, 409, 'conflict', `آرتیست "${artistUsername}" قبلاً به مدیر دیگری (${u}) اختصاص داده شده است.`);
       }
     }
@@ -144,7 +164,7 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
     const adminUsername = (req.session?.user?.username as string | undefined) || 'admin';
 
     const managerProfile: ManagerProfile = {
-      artistUsername: String(artistUsername).trim(),
+      artistUsername: canonicalArtistUsername,
       assignedBy: adminUsername,
       assignedAt: Date.now(),
       passwordHash,
@@ -176,7 +196,7 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
       verifiedBy: adminUsername,
       note: 'auto-verified via manager assignment',
     };
-    const existingArtistRow = artistRow ?? await store.getUserRow(cleanArtist);
+    const existingArtistRow = artistRow ?? await store.getUserRow(canonicalArtistUsername);
     if (existingArtistRow) {
       const artistProfile = existingArtistRow.profile as Record<string, unknown>;
       artistProfile.role = 'artist';
@@ -184,11 +204,11 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
       artistProfile.artistVerification = artistVerification;
       existingArtistRow.profile = artistProfile;
       await store.saveUserRow(existingArtistRow);
-      await upsertArtistIndexEntry(store, cleanArtist, artistProfile);
+      await upsertArtistIndexEntry(store, existingArtistRow.username, artistProfile);
     } else {
       // Artist is catalog-only — create a minimal UserRow so the manager panel can manage their profile.
       const stubProfile: Record<string, unknown> = {
-        username: cleanArtist,
+        username: canonicalArtistUsername,
         displayName: cleanArtist,
         role: 'artist',
         isArtist: true,
@@ -196,7 +216,7 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
         createdAt: Date.now(),
       };
       await store.saveUserRow({
-        username: cleanArtist,
+        username: canonicalArtistUsername,
         profile: stubProfile,
         playlists: [],
         favorites: [],
@@ -204,7 +224,7 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
         listeningHistory: [],
         listeningStats: {},
       });
-      await upsertArtistIndexEntry(store, cleanArtist, stubProfile);
+      await upsertArtistIndexEntry(store, canonicalArtistUsername, stubProfile);
     }
     scheduleMusicIndexSoon();
 
@@ -212,7 +232,7 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
       type: 'admin_action',
       action: 'create_manager',
       managerUsername: cleanUsername,
-      artistUsername: String(artistUsername).trim(),
+      artistUsername: canonicalArtistUsername,
       adminUsername,
       timestamp: Date.now(),
     });
@@ -220,7 +240,7 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
     res.status(201).json({
       success: true,
       username: cleanUsername,
-      artistUsername: String(artistUsername).trim(),
+      artistUsername: canonicalArtistUsername,
     });
   });
 
@@ -229,9 +249,10 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
   // ──────────────────────────────────────────────────────────
   app.put('/api/admin/managers/:username', adminAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const username = String(req.params.username || '').trim().toLowerCase();
-    const row = await store.getUserRow(username);
+    const rawParam = String(req.params.username || '').trim().toLowerCase();
+    const row = (await resolveUserRowByIdentifier(store, rawParam)) ?? (await store.getUserRow(rawParam));
     if (!row) return sendApiError(res, 404, 'not_found', 'کاربر یافت نشد.');
+    const username = row.username || rawParam;
     const profile = row.profile as Record<string, unknown>;
     const mp = profile.managerProfile as ManagerProfile | undefined;
     if (!mp) return sendApiError(res, 404, 'not_found', 'این کاربر مدیر برنامه نیست.');
@@ -254,14 +275,14 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
     const adminUsername = (req.session?.user?.username as string | undefined) || 'admin';
 
     // Username rename — the username is the document key, so we save under the new key
-    // first (no data loss) and only then delete the old row. The manager must re-login.
+    // first (no data loss) and only then delete the old row.
     const cleanNew = String(newUsername || '').trim().toLowerCase();
     if (cleanNew && cleanNew !== username) {
-      if (!USERNAME_RE.test(cleanNew)) {
-        return sendApiError(res, 400, 'bad_request', 'نام کاربری باید ۳–۳۲ کاراکتر لاتین (a-z, 0-9, _, ., -) باشد.');
+      if (!USERNAME_RE.test(cleanNew) || isPhoneLikeHandle(cleanNew)) {
+        return sendApiError(res, 400, 'bad_request', 'نام کاربری باید ۳–۳۲ کاراکتر لاتین (a-z, 0-9, _, ., -) و غیر از شماره تلفن باشد.');
       }
-      const taken = await store.getUserRow(cleanNew);
-      if (taken) return sendApiError(res, 409, 'conflict', 'این نام کاربری قبلاً ثبت شده است.');
+      const avail = await isUsernameAvailable(store, cleanNew);
+      if (!avail) return sendApiError(res, 409, 'conflict', 'این نام کاربری قبلاً ثبت شده است.');
 
       profile.username = cleanNew;
       await store.saveUserRow({ ...row, username: cleanNew, profile });

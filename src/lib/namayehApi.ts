@@ -287,7 +287,35 @@ export async function fetchUserByUsername(username: string) {
   };
 }
 
+export type UsernameAvailabilityResult = {
+  available: boolean;
+  normalized: string;
+  reason?: string;
+  message?: string;
+};
+
+export async function checkUsernameAvailability(username: string): Promise<UsernameAvailabilityResult> {
+  const params = new URLSearchParams({ username });
+  const res = await fetch(`/api/user/username/check?${params}`, authCred());
+  const data = (await res.json().catch(() => ({}))) as Partial<UsernameAvailabilityResult> & { error?: string };
+  if (!res.ok) {
+    return {
+      available: false,
+      normalized: username.trim().toLowerCase(),
+      reason: data.error || 'check_failed',
+      message: data.message || 'بررسی نام کاربری ناموفق بود.',
+    };
+  }
+  return {
+    available: Boolean(data.available),
+    normalized: String(data.normalized || username.trim().toLowerCase()),
+    reason: data.reason,
+    message: data.message,
+  };
+}
+
 export async function patchArtistProfile(body: {
+  username?: string;
   stageName?: string;
   headline?: string;
   bio?: string;
@@ -299,8 +327,11 @@ export async function patchArtistProfile(body: {
     ...authCred(),
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error('profile_update_failed');
-  return res.json();
+  const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string; username?: string };
+  if (!res.ok) {
+    throw new Error(data.message || data.error || 'profile_update_failed');
+  }
+  return data;
 }
 
 export async function uploadNamayeh(form: FormData) {

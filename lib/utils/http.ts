@@ -6,6 +6,7 @@ export const API_VERSION = '1';
 export type ApiErrorCode =
   | 'unauthorized'
   | 'forbidden'
+  | 'account_suspended'
   | 'not_found'
   | 'bad_request'
   | 'conflict'

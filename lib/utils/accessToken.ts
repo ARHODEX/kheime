@@ -112,13 +112,56 @@ export async function resolveAccessToken(
     return null;
   }
 
-  const row = await store.getUserRow(entry.username);
+  let row = await store.getUserRow(entry.username);
+  let canonicalUsername = entry.username;
+  if (!row) {
+    const { resolveUsernameAlias } = await import('../services/namayehStore');
+    const aliasTarget = await resolveUsernameAlias(store, entry.username);
+    if (aliasTarget) {
+      row = await store.getUserRow(aliasTarget);
+      if (row) canonicalUsername = row.username;
+    }
+  }
   if (!row) return null;
   const profile = row.profile as Record<string, unknown>;
   return {
-    username: entry.username,
-    displayName: String(profile.displayName || entry.username),
+    username: canonicalUsername,
+    displayName: String(profile.displayName || canonicalUsername),
   };
+}
+
+export async function migrateAccessTokenUsername(
+  store: MontiboxDataStore,
+  oldUsername: string,
+  newUsername: string,
+): Promise<number> {
+  if (!oldUsername || !newUsername || oldUsername === newUsername) return 0;
+  const index = await loadIndex(store);
+  const oldHashes = index.byUser[oldUsername] || [];
+  let changed = 0;
+  for (const hash of oldHashes) {
+    const entry = index.tokens[hash];
+    if (entry) {
+      entry.username = newUsername;
+      changed++;
+    }
+  }
+  // Also catch any dangling tokens not in byUser[oldUsername]
+  for (const [hash, entry] of Object.entries(index.tokens)) {
+    if (entry.username === oldUsername) {
+      entry.username = newUsername;
+      if (!oldHashes.includes(hash)) oldHashes.push(hash);
+      changed++;
+    }
+  }
+  if (oldHashes.length > 0) {
+    const existingNew = new Set(index.byUser[newUsername] || []);
+    for (const h of oldHashes) existingNew.add(h);
+    index.byUser[newUsername] = [...existingNew];
+    delete index.byUser[oldUsername];
+    await saveIndex(store, index);
+  }
+  return changed;
 }
 
 export async function revokeAccessToken(store: MontiboxDataStore, token: string): Promise<void> {

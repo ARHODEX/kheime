@@ -13,6 +13,16 @@ import { issueRefreshToken, revokeRefreshToken, resolveRefreshToken } from '../u
 import { getPendingOtp, setPendingOtp, clearPendingOtp, markMobileVerified } from '../utils/otpStore';
 import { isValidIranMobile, normalizePhone } from '../../src/shared/phoneNormalize';
 import { canUseArtistStudio } from '../services/namayehStore';
+import {
+  ensureNonPhoneUsername,
+  findUserRowByPhone,
+  isUsernameAvailable,
+  registerPhoneIndex,
+  resolveUserRowByIdentifier,
+  safePublicUsername,
+  validateCustomUsername,
+  waitForPhoneUsernameMigration,
+} from '../services/usernameService';
 
 export type AdminUser = {
   username: string;
@@ -77,13 +87,11 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
         return res.status(400).json({ code: 'missing_fields', error: 'All fields are required.' });
       }
 
-      if (!/^[a-zA-Z0-9_\u0600-\u06FF\s-]+$/.test(username)) {
-        return res.status(400).json({ code: 'invalid_username', error: 'Username must be alphanumeric.' });
+      const validation = validateCustomUsername(username);
+      if ('code' in validation) {
+        return res.status(400).json({ code: validation.code, error: validation.message });
       }
-
-      if (username.length < 3 || username.length > 30) {
-        return res.status(400).json({ code: 'invalid_username_length', error: 'Username must be 3-30 characters.' });
-      }
+      const cleanUsername = validation.username;
 
       if (password.length < 6) {
         return res.status(400).json({ code: 'weak_password', error: 'Password must be at least 6 characters.' });
@@ -101,15 +109,21 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
         return res.status(400).json({ code: 'invalid_mobile', error: 'Please enter a valid Iranian mobile number.' });
       }
 
-      const exists = await store.userExists(username);
-      if (exists) {
+      const avail = await isUsernameAvailable(store, cleanUsername);
+      if (!avail.available) {
         return res.status(400).json({ code: 'user_exists', error: 'This username is already taken.' });
+      }
+
+      const existingPhoneRow = await findUserRowByPhone(store, normPhone);
+      if (existingPhoneRow) {
+        return res.status(409).json({ code: 'phone_exists', error: 'An account with this mobile number already exists.' });
       }
 
       const passwordHash = await bcrypt.hash(password, 10);
       const color = profileColors[Math.floor(Math.random() * profileColors.length)];
       const profile = {
-        username,
+        username: cleanUsername,
+        publicUsername: cleanUsername,
         displayName,
         phone: normPhone,
         password: passwordHash,
@@ -118,16 +132,17 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
         profilePic: null,
       };
 
-      const userRow = store.emptyUser(username);
+      const userRow = store.emptyUser(cleanUsername);
       userRow.profile = profile;
       await store.saveUserRow(userRow);
+      await registerPhoneIndex(store, normPhone, cleanUsername).catch(() => undefined);
 
-      req.session.user = { username, displayName };
-      void logActivity(req, 'Register', { username, phone: normPhone }, store);
+      req.session.user = { username: cleanUsername, displayName };
+      void logActivity(req, 'Register', { username: cleanUsername }, store);
       void bumpPlatformMetric(store, 'registrations', 1).catch(() => undefined);
 
-      const issued = await issueAccessToken(store, username);
-      const refresh = await issueRefreshToken(store, username);
+      const issued = await issueAccessToken(store, cleanUsername);
+      const refresh = await issueRefreshToken(store, cleanUsername);
       res.json({
         success: true,
         user: req.session.user,
@@ -137,6 +152,7 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
         refreshToken: refresh.token,
         refreshExpiresAt: refresh.expiresAt,
       });
+      return;
     } catch (err: any) {
       console.error('[auth/register]', err);
       res.status(500).json({
@@ -158,7 +174,7 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
         return res.status(400).json({ code: 'password_required', error: 'Password is required.' });
       }
 
-      const row = await store.getUserRow(username);
+      const row = await resolveUserRowByIdentifier(store, username);
       if (!row) {
         return res.status(401).json({ code: 'user_not_found', error: 'No account exists with that username.' });
       }
@@ -169,11 +185,11 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
         return res.status(401).json({ code: 'invalid_password', error: 'Wrong password for this account.' });
       }
 
-      req.session.user = { username, displayName: profile.displayName };
-      void logActivity(req, 'Login', { username }, store);
+      req.session.user = { username: row.username, displayName: profile.displayName };
+      void logActivity(req, 'Login', { username: row.username }, store);
       void bumpPlatformMetric(store, 'logins', 1).catch(() => undefined);
-      const issued = await issueAccessToken(store, username);
-      const refresh = await issueRefreshToken(store, username);
+      const issued = await issueAccessToken(store, row.username);
+      const refresh = await issueRefreshToken(store, row.username);
       res.json({
         success: true,
         user: req.session.user,
@@ -290,15 +306,19 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
         adminRole: null,
       });
     }
-    const row = await store.getUserRow(sessionUser.username);
+    let row = await resolveUserRowByIdentifier(store, sessionUser.username);
     if (!row) {
       return sendApiError(res, 401, 'unauthorized', 'نشست نامعتبر — دوباره وارد شوید');
     }
+    row = await ensureNonPhoneUsername(store, row);
+    if (req.session.user && req.session.user.username !== row.username) {
+      req.session.user.username = row.username;
+    }
     const profile = sanitizePublicProfile(row.profile as Record<string, unknown>);
-    let isAdmin = !!(req.session.adminRole || sessionUser.username === 'admin');
+    let isAdmin = !!(req.session.adminRole || row.username === 'admin');
     if (!isAdmin) {
       const admins = await getAdminUsers(store);
-      isAdmin = admins.some((a) => a.username === sessionUser.username);
+      isAdmin = admins.some((a) => a.username === row.username);
     }
     res.json({
       authenticated: true,
@@ -313,7 +333,7 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
       },
       ...(req.query.issueToken === '1' && getRequestAuthMethod(req) === 'session_cookie'
         ? await (async () => {
-            const issued = await issueAccessToken(store, sessionUser.username);
+            const issued = await issueAccessToken(store, row.username);
             return { accessToken: issued.token, tokenType: 'Bearer', expiresAt: issued.expiresAt };
           })()
         : {}),
@@ -333,17 +353,9 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
       if (action === 'register') {
         // Handled in register form
       } else {
-        // Try finding user by phone
-        const usernames = await store.listUsernames();
-        let foundUser = false;
-        for (const u of usernames) {
-          const row = await store.getUserRow(u);
-          if (row && (row.profile as any).phone === normPhone) {
-            foundUser = true;
-            break;
-          }
-        }
-        if (!foundUser) {
+        await waitForPhoneUsernameMigration();
+        const found = await findUserRowByPhone(store, normPhone);
+        if (!found) {
           return res.status(400).json({ error: 'user_not_found', message: 'هیچ حسابی با این شماره تلفن وجود ندارد.' });
         }
       }
@@ -377,28 +389,23 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
       await markMobileVerified(normPhone);
 
       if (action === 'login') {
-        const usernames = await store.listUsernames();
-        let username = '';
-        let displayName = '';
-        for (const u of usernames) {
-          const row = await store.getUserRow(u);
-          if (row && (row.profile as any).phone === normPhone) {
-            username = u;
-            displayName = String((row.profile as any).displayName || u);
-            break;
-          }
-        }
-
-        if (username) {
-          req.session.user = { username, displayName };
-          void logActivity(req, 'OTP Login', { username }, store);
+        await waitForPhoneUsernameMigration();
+        let row = await findUserRowByPhone(store, normPhone);
+        if (row) {
+          row = await ensureNonPhoneUsername(store, row);
+          const profile = (row.profile || {}) as Record<string, unknown>;
+          const canonicalUsername = row.username;
+          const publicHandle = safePublicUsername(profile, canonicalUsername);
+          const displayName = String(profile.displayName || publicHandle);
+          req.session.user = { username: canonicalUsername, displayName };
+          void logActivity(req, 'OTP Login', { username: canonicalUsername }, store);
           void bumpPlatformMetric(store, 'logins', 1).catch(() => undefined);
-          const issued = await issueAccessToken(store, username);
-          const refresh = await issueRefreshToken(store, username);
+          const issued = await issueAccessToken(store, canonicalUsername);
+          const refresh = await issueRefreshToken(store, canonicalUsername);
           return res.json({
             success: true,
             authenticated: true,
-            user: req.session.user,
+            user: { username: publicHandle, displayName },
             accessToken: issued.token,
             tokenType: 'Bearer',
             expiresAt: issued.expiresAt,

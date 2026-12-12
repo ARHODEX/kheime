@@ -1,9 +1,9 @@
 import {
   require_jsx_runtime
-} from "./chunk-BMSVSISV.js";
+} from "./chunk-JZQFK7LN.js";
 import {
   require_react
-} from "./chunk-PC7AKF3Z.js";
+} from "./chunk-QVQFRRVA.js";
 import {
   __export,
   __require,
@@ -108,9 +108,7 @@ var MotionGlobalConfig = {};
 var isNumericalString = (v) => /^-?(?:\d+(?:\.\d+)?|\.\d+)$/u.test(v);
 
 // node_modules/motion-utils/dist/es/is-object.mjs
-function isObject(value) {
-  return typeof value === "object" && value !== null;
-}
+var isObject = (value) => typeof value === "object" && value !== null;
 
 // node_modules/motion-utils/dist/es/is-zero-value-string.mjs
 var isZeroValueString = (v) => /^0[^.\s]+$/u.test(v);
@@ -129,13 +127,12 @@ function memo(callback) {
 var noop = (any) => any;
 
 // node_modules/motion-utils/dist/es/pipe.mjs
-var combineFunctions = (a, b) => (v) => b(a(v));
-var pipe = (...transformers) => transformers.reduce(combineFunctions);
+var pipe = (...transformers) => transformers.reduce((a, b) => (v) => b(a(v)));
 
 // node_modules/motion-utils/dist/es/progress.mjs
 var progress = (from, to, value) => {
-  const toFromDifference = to - from;
-  return toFromDifference === 0 ? 1 : (value - from) / toFromDifference;
+  const range = to - from;
+  return range ? (value - from) / range : 1;
 };
 
 // node_modules/motion-utils/dist/es/subscription-manager.mjs
@@ -173,9 +170,7 @@ var secondsToMilliseconds = (seconds) => seconds * 1e3;
 var millisecondsToSeconds = (milliseconds) => milliseconds / 1e3;
 
 // node_modules/motion-utils/dist/es/velocity-per-second.mjs
-function velocityPerSecond(velocity, frameDuration) {
-  return frameDuration ? velocity * (1e3 / frameDuration) : 0;
-}
+var velocityPerSecond = (velocity, frameDuration) => frameDuration ? velocity * (1e3 / frameDuration) : 0;
 
 // node_modules/motion-utils/dist/es/warn-once.mjs
 var warned = /* @__PURE__ */ new Set();
@@ -317,14 +312,8 @@ var stepsOrder = [
   // Compute
 ];
 
-// node_modules/motion-dom/dist/es/stats/buffer.mjs
-var statsBuffer = {
-  value: null,
-  addProjectionMetrics: null
-};
-
 // node_modules/motion-dom/dist/es/frameloop/render-step.mjs
-function createRenderStep(runNextFrame, stepName) {
+function createRenderStep(runNextFrame) {
   let thisFrame = /* @__PURE__ */ new Set();
   let nextFrame = /* @__PURE__ */ new Set();
   let isProcessing = false;
@@ -335,13 +324,11 @@ function createRenderStep(runNextFrame, stepName) {
     timestamp: 0,
     isProcessing: false
   };
-  let numCalls = 0;
   function triggerCallback(callback) {
     if (toKeepAlive.has(callback)) {
       step.schedule(callback);
       runNextFrame();
     }
-    numCalls++;
     callback(latestFrameData);
   }
   const step = {
@@ -377,10 +364,6 @@ function createRenderStep(runNextFrame, stepName) {
       thisFrame = nextFrame;
       nextFrame = prevFrame;
       thisFrame.forEach(triggerCallback);
-      if (stepName && statsBuffer.value) {
-        statsBuffer.value.frameloop[stepName].push(numCalls);
-      }
-      numCalls = 0;
       thisFrame.clear();
       isProcessing = false;
       if (flushNextFrame) {
@@ -404,7 +387,7 @@ function createRenderBatcher(scheduleNextBatch, allowKeepAlive) {
   };
   const flagRunNextFrame = () => runNextFrame = true;
   const steps2 = stepsOrder.reduce((acc, key) => {
-    acc[key] = createRenderStep(flagRunNextFrame, allowKeepAlive ? key : void 0);
+    acc[key] = createRenderStep(flagRunNextFrame);
     return acc;
   }, {});
   const { setup, read, resolveKeyframes, preUpdate, update, preRender, render, postRender } = steps2;
@@ -474,13 +457,6 @@ var time = {
     now = newTime;
     queueMicrotask(clearTime);
   }
-};
-
-// node_modules/motion-dom/dist/es/stats/animation-count.mjs
-var activeAnimations = {
-  layout: 0,
-  mainThread: 0,
-  waapi: 0
 };
 
 // node_modules/motion-dom/dist/es/animation/utils/is-css-variable.mjs
@@ -1429,7 +1405,6 @@ var JSAnimation = class extends WithPromise {
       this.teardown();
       this.options.onStop?.();
     };
-    activeAnimations.mainThread++;
     this.options = options;
     this.initAnimation();
     this.play();
@@ -1661,7 +1636,6 @@ var JSAnimation = class extends WithPromise {
     this.state = "idle";
     this.stopDriver();
     this.startTime = this.holdTime = null;
-    activeAnimations.mainThread--;
   }
   stopDriver() {
     if (!this.driver)
@@ -1794,7 +1768,7 @@ var transformPropOrder = [
   "skewX",
   "skewY"
 ];
-var transformProps = (() => new Set(transformPropOrder))();
+var transformProps = (() => /* @__PURE__ */ new Set([...transformPropOrder, "pathRotation"]))();
 
 // node_modules/motion-dom/dist/es/animation/keyframes/utils/unit-conversion.mjs
 var isNumOrPxType = (v) => v === number || v === px;
@@ -2030,9 +2004,6 @@ function startWaapiAnimation(element, valueName, keyframes2, { delay: delay2 = 0
   const easing = mapEasingToNativeEasing(ease2, duration);
   if (Array.isArray(easing))
     keyframeOptions.easing = easing;
-  if (statsBuffer.value) {
-    activeAnimations.waapi++;
-  }
   const options = {
     delay: delay2,
     duration,
@@ -2043,13 +2014,7 @@ function startWaapiAnimation(element, valueName, keyframes2, { delay: delay2 = 0
   };
   if (pseudoElement)
     options.pseudoElement = pseudoElement;
-  const animation = element.animate(keyframeOptions, options);
-  if (statsBuffer.value) {
-    animation.finished.finally(() => {
-      activeAnimations.waapi--;
-    });
-  }
-  return animation;
+  return element.animate(keyframeOptions, options);
 }
 
 // node_modules/motion-dom/dist/es/animation/generators/utils/is-generator.mjs
@@ -2328,10 +2293,8 @@ var acceleratedValues = /* @__PURE__ */ new Set([
   "opacity",
   "clipPath",
   "filter",
-  "transform"
-  // TODO: Can be accelerated but currently disabled until https://issues.chromium.org/issues/41491098 is resolved
-  // or until we implement support for linear() easing.
-  // "background-color"
+  "transform",
+  "backgroundColor"
 ]);
 
 // node_modules/motion-dom/dist/es/animation/waapi/utils/is-browser-color.mjs
@@ -2362,7 +2325,7 @@ var supportsWaapi = memo(() => Object.hasOwnProperty.call(Element.prototype, "an
 function supportsBrowserAnimation(options) {
   const { motionValue: motionValue2, name, repeatDelay, repeatType, damping, type, keyframes: keyframes2 } = options;
   const subject = motionValue2?.owner?.current;
-  if (!(subject instanceof HTMLElement)) {
+  if (!(subject instanceof HTMLElement) && !(subject instanceof SVGElement)) {
     return false;
   }
   const { onUpdate, transformTemplate } = motionValue2.owner.getProps();
@@ -2638,201 +2601,6 @@ function calcChildStagger(children, child, delayChildren, staggerChildren = 0, s
   const delayIsFunction = typeof delayChildren === "function";
   return delayIsFunction ? delayChildren(index, numChildren) : staggerDirection === 1 ? index * staggerChildren : maxStaggerDuration - index * staggerChildren;
 }
-
-// node_modules/motion-dom/dist/es/animation/utils/css-variables-conversion.mjs
-var splitCSSVariableRegex = (
-  // eslint-disable-next-line redos-detector/no-unsafe-regex -- false positive, as it can match a lot of words
-  /^var\(--(?:([\w-]+)|([\w-]+), ?([a-zA-Z\d ()%#.,-]+))\)/u
-);
-function parseCSSVariable(current2) {
-  const match = splitCSSVariableRegex.exec(current2);
-  if (!match)
-    return [,];
-  const [, token1, token2, fallback] = match;
-  return [`--${token1 ?? token2}`, fallback];
-}
-var maxDepth = 4;
-function getVariableValue(current2, element, depth = 1) {
-  invariant(depth <= maxDepth, `Max CSS variable fallback depth detected in property "${current2}". This may indicate a circular fallback dependency.`, "max-css-var-depth");
-  const [token, fallback] = parseCSSVariable(current2);
-  if (!token)
-    return;
-  const resolved = window.getComputedStyle(element).getPropertyValue(token);
-  if (resolved) {
-    const trimmed = resolved.trim();
-    return isNumericalString(trimmed) ? parseFloat(trimmed) : trimmed;
-  }
-  return isCSSVariableToken(fallback) ? getVariableValue(fallback, element, depth + 1) : fallback;
-}
-
-// node_modules/motion-dom/dist/es/animation/utils/default-transitions.mjs
-var underDampedSpring = {
-  type: "spring",
-  stiffness: 500,
-  damping: 25,
-  restSpeed: 10
-};
-var criticallyDampedSpring = (target) => ({
-  type: "spring",
-  stiffness: 550,
-  damping: target === 0 ? 2 * Math.sqrt(550) : 30,
-  restSpeed: 10
-});
-var keyframesTransition = {
-  type: "keyframes",
-  duration: 0.8
-};
-var ease = {
-  type: "keyframes",
-  ease: [0.25, 0.1, 0.35, 1],
-  duration: 0.3
-};
-var getDefaultTransition = (valueKey, { keyframes: keyframes2 }) => {
-  if (keyframes2.length > 2) {
-    return keyframesTransition;
-  } else if (transformProps.has(valueKey)) {
-    return valueKey.startsWith("scale") ? criticallyDampedSpring(keyframes2[1]) : underDampedSpring;
-  }
-  return ease;
-};
-
-// node_modules/motion-dom/dist/es/animation/utils/resolve-transition.mjs
-function resolveTransition(transition, parentTransition) {
-  if (transition?.inherit && parentTransition) {
-    const { inherit: _, ...rest } = transition;
-    return { ...parentTransition, ...rest };
-  }
-  return transition;
-}
-
-// node_modules/motion-dom/dist/es/animation/utils/get-value-transition.mjs
-function getValueTransition(transition, key) {
-  const valueTransition = transition?.[key] ?? transition?.["default"] ?? transition;
-  if (valueTransition !== transition) {
-    return resolveTransition(valueTransition, transition);
-  }
-  return valueTransition;
-}
-
-// node_modules/motion-dom/dist/es/animation/utils/is-transition-defined.mjs
-var orchestrationKeys = /* @__PURE__ */ new Set([
-  "when",
-  "delay",
-  "delayChildren",
-  "staggerChildren",
-  "staggerDirection",
-  "repeat",
-  "repeatType",
-  "repeatDelay",
-  "from",
-  "elapsed"
-]);
-function isTransitionDefined(transition) {
-  for (const key in transition) {
-    if (!orchestrationKeys.has(key))
-      return true;
-  }
-  return false;
-}
-
-// node_modules/motion-dom/dist/es/animation/interfaces/motion-value.mjs
-var animateMotionValue = (name, value, target, transition = {}, element, isHandoff) => (onComplete) => {
-  const valueTransition = getValueTransition(transition, name) || {};
-  const delay2 = valueTransition.delay || transition.delay || 0;
-  let { elapsed = 0 } = transition;
-  elapsed = elapsed - secondsToMilliseconds(delay2);
-  const options = {
-    keyframes: Array.isArray(target) ? target : [null, target],
-    ease: "easeOut",
-    velocity: value.getVelocity(),
-    ...valueTransition,
-    delay: -elapsed,
-    onUpdate: (v) => {
-      value.set(v);
-      valueTransition.onUpdate && valueTransition.onUpdate(v);
-    },
-    onComplete: () => {
-      onComplete();
-      valueTransition.onComplete && valueTransition.onComplete();
-    },
-    name,
-    motionValue: value,
-    element: isHandoff ? void 0 : element
-  };
-  if (!isTransitionDefined(valueTransition)) {
-    Object.assign(options, getDefaultTransition(name, options));
-  }
-  options.duration && (options.duration = secondsToMilliseconds(options.duration));
-  options.repeatDelay && (options.repeatDelay = secondsToMilliseconds(options.repeatDelay));
-  if (options.from !== void 0) {
-    options.keyframes[0] = options.from;
-  }
-  let shouldSkip = false;
-  if (options.type === false || options.duration === 0 && !options.repeatDelay) {
-    makeAnimationInstant(options);
-    if (options.delay === 0) {
-      shouldSkip = true;
-    }
-  }
-  if (MotionGlobalConfig.instantAnimations || MotionGlobalConfig.skipAnimations || element?.shouldSkipAnimations) {
-    shouldSkip = true;
-    makeAnimationInstant(options);
-    options.delay = 0;
-  }
-  options.allowFlatten = !valueTransition.type && !valueTransition.ease;
-  if (shouldSkip && !isHandoff && value.get() !== void 0) {
-    const finalKeyframe = getFinalKeyframe(options.keyframes, valueTransition);
-    if (finalKeyframe !== void 0) {
-      frame.update(() => {
-        options.onUpdate(finalKeyframe);
-        options.onComplete();
-      });
-      return;
-    }
-  }
-  return valueTransition.isSync ? new JSAnimation(options) : new AsyncMotionValueAnimation(options);
-};
-
-// node_modules/motion-dom/dist/es/render/utils/resolve-variants.mjs
-function getValueState(visualElement) {
-  const state = [{}, {}];
-  visualElement?.values.forEach((value, key) => {
-    state[0][key] = value.get();
-    state[1][key] = value.getVelocity();
-  });
-  return state;
-}
-function resolveVariantFromProps(props, definition, custom, visualElement) {
-  if (typeof definition === "function") {
-    const [current2, velocity] = getValueState(visualElement);
-    definition = definition(custom !== void 0 ? custom : props.custom, current2, velocity);
-  }
-  if (typeof definition === "string") {
-    definition = props.variants && props.variants[definition];
-  }
-  if (typeof definition === "function") {
-    const [current2, velocity] = getValueState(visualElement);
-    definition = definition(custom !== void 0 ? custom : props.custom, current2, velocity);
-  }
-  return definition;
-}
-
-// node_modules/motion-dom/dist/es/render/utils/resolve-dynamic-variants.mjs
-function resolveVariant(visualElement, definition, custom) {
-  const props = visualElement.getProps();
-  return resolveVariantFromProps(props, definition, custom !== void 0 ? custom : props.custom, visualElement);
-}
-
-// node_modules/motion-dom/dist/es/render/utils/keys-position.mjs
-var positionalKeys = /* @__PURE__ */ new Set([
-  "width",
-  "height",
-  "top",
-  "left",
-  "right",
-  "bottom",
-  ...transformPropOrder
-]);
 
 // node_modules/motion-dom/dist/es/value/index.mjs
 var MAX_VELOCITY_DELTA = 30;
@@ -3119,6 +2887,334 @@ function motionValue(init, options) {
   return new MotionValue(init, options);
 }
 
+// node_modules/motion-dom/dist/es/animation/utils/resolve-transition.mjs
+function resolveTransition(transition, parentTransition) {
+  if (transition?.inherit && parentTransition) {
+    const { inherit: _, ...rest } = transition;
+    return { ...parentTransition, ...rest };
+  }
+  return transition;
+}
+
+// node_modules/motion-dom/dist/es/animation/utils/get-value-transition.mjs
+function getValueTransition(transition, key) {
+  const valueTransition = transition?.[key] ?? transition?.["default"] ?? transition;
+  if (valueTransition !== transition) {
+    return resolveTransition(valueTransition, transition);
+  }
+  return valueTransition;
+}
+
+// node_modules/motion-dom/dist/es/animation/utils/default-transitions.mjs
+var underDampedSpring = {
+  type: "spring",
+  stiffness: 500,
+  damping: 25,
+  restSpeed: 10
+};
+var criticallyDampedSpring = (target) => ({
+  type: "spring",
+  stiffness: 550,
+  damping: target === 0 ? 2 * Math.sqrt(550) : 30,
+  restSpeed: 10
+});
+var keyframesTransition = {
+  type: "keyframes",
+  duration: 0.8
+};
+var ease = {
+  type: "keyframes",
+  ease: [0.25, 0.1, 0.35, 1],
+  duration: 0.3
+};
+var getDefaultTransition = (valueKey, { keyframes: keyframes2 }) => {
+  if (keyframes2.length > 2) {
+    return keyframesTransition;
+  } else if (transformProps.has(valueKey)) {
+    return valueKey.startsWith("scale") ? criticallyDampedSpring(keyframes2[1]) : underDampedSpring;
+  }
+  return ease;
+};
+
+// node_modules/motion-dom/dist/es/animation/utils/is-transition-defined.mjs
+var orchestrationKeys = /* @__PURE__ */ new Set([
+  "when",
+  "delay",
+  "delayChildren",
+  "staggerChildren",
+  "staggerDirection",
+  "repeat",
+  "repeatType",
+  "repeatDelay",
+  "from",
+  "elapsed"
+]);
+function isTransitionDefined(transition) {
+  for (const key in transition) {
+    if (!orchestrationKeys.has(key))
+      return true;
+  }
+  return false;
+}
+
+// node_modules/motion-dom/dist/es/animation/interfaces/motion-value.mjs
+var animateMotionValue = (name, value, target, transition = {}, element, isHandoff) => (onComplete) => {
+  const valueTransition = getValueTransition(transition, name) || {};
+  const delay2 = valueTransition.delay || transition.delay || 0;
+  let { elapsed = 0 } = transition;
+  elapsed = elapsed - secondsToMilliseconds(delay2);
+  const options = {
+    keyframes: Array.isArray(target) ? target : [null, target],
+    ease: "easeOut",
+    velocity: value.getVelocity(),
+    ...valueTransition,
+    delay: -elapsed,
+    onUpdate: (v) => {
+      value.set(v);
+      valueTransition.onUpdate && valueTransition.onUpdate(v);
+    },
+    onComplete: () => {
+      onComplete();
+      valueTransition.onComplete && valueTransition.onComplete();
+    },
+    name,
+    motionValue: value,
+    element: isHandoff ? void 0 : element
+  };
+  if (!isTransitionDefined(valueTransition)) {
+    Object.assign(options, getDefaultTransition(name, options));
+  }
+  options.duration && (options.duration = secondsToMilliseconds(options.duration));
+  options.repeatDelay && (options.repeatDelay = secondsToMilliseconds(options.repeatDelay));
+  if (options.from !== void 0) {
+    options.keyframes[0] = options.from;
+  }
+  let shouldSkip = false;
+  if (options.type === false || options.duration === 0 && !options.repeatDelay) {
+    makeAnimationInstant(options);
+    if (options.delay === 0) {
+      shouldSkip = true;
+    }
+  }
+  if (MotionGlobalConfig.instantAnimations || MotionGlobalConfig.skipAnimations || element?.shouldSkipAnimations || valueTransition.skipAnimations) {
+    shouldSkip = true;
+    makeAnimationInstant(options);
+    options.delay = 0;
+  }
+  options.allowFlatten = !valueTransition.type && !valueTransition.ease;
+  if (shouldSkip && !isHandoff && value.get() !== void 0) {
+    const finalKeyframe = getFinalKeyframe(options.keyframes, valueTransition);
+    if (finalKeyframe !== void 0) {
+      frame.update(() => {
+        options.onUpdate(finalKeyframe);
+        options.onComplete();
+      });
+      return;
+    }
+  }
+  return valueTransition.isSync ? new JSAnimation(options) : new AsyncMotionValueAnimation(options);
+};
+
+// node_modules/motion-dom/dist/es/animation/utils/arc.mjs
+var MIN_LAYOUT_DISTANCE = 20;
+function bezierPoint(t, origin, control, target) {
+  const inv = 1 - t;
+  return inv * inv * origin + 2 * inv * t * control + t * t * target;
+}
+function bezierTangentAngle(t, originX, controlX, targetX, originY, controlY, targetY) {
+  const dx = 2 * (1 - t) * (controlX - originX) + 2 * t * (targetX - controlX);
+  const dy = 2 * (1 - t) * (controlY - originY) + 2 * t * (targetY - controlY);
+  return Math.atan2(dy, dx) * (180 / Math.PI);
+}
+function computeArcControlPoint(fromX, fromY, toX, toY, strength, peak) {
+  const deltaX = toX - fromX;
+  const deltaY = toY - fromY;
+  const distance2 = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
+  if (distance2 > 0) {
+    const normalPerpX = -deltaY / distance2;
+    const normalPerpY = deltaX / distance2;
+    const desiredHeight = strength * distance2;
+    return {
+      x: fromX + deltaX * peak + normalPerpX * desiredHeight,
+      y: fromY + deltaY * peak + normalPerpY * desiredHeight
+    };
+  }
+  return { x: fromX, y: fromY };
+}
+function createArcPath({ strength = 0.5, peak = 0.5, direction, rotate: rotate2 = false } = {}) {
+  const rotationScale = rotate2 === true ? 1 : typeof rotate2 === "number" ? rotate2 : 0;
+  let prevBulgeSign;
+  const createInterpolator = (from, to) => {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    let signed;
+    if (direction === "cw") {
+      signed = -strength;
+    } else if (direction === "ccw") {
+      signed = strength;
+    } else {
+      const dom = Math.abs(dx) >= Math.abs(dy) ? dx : dy;
+      signed = dom < 0 ? -strength : strength;
+    }
+    let control = computeArcControlPoint(from.x, from.y, to.x, to.y, signed, peak);
+    if (direction === void 0) {
+      const isVertical = Math.abs(dx) < Math.abs(dy);
+      const midX = from.x + dx * peak;
+      const midY = from.y + dy * peak;
+      const bulgeSign = isVertical ? Math.sign(control.x - midX) : Math.sign(control.y - midY);
+      if (prevBulgeSign !== void 0 && bulgeSign !== 0 && bulgeSign !== prevBulgeSign) {
+        signed = -signed;
+        control = computeArcControlPoint(from.x, from.y, to.x, to.y, signed, peak);
+      } else if (bulgeSign !== 0) {
+        prevBulgeSign = bulgeSign;
+      }
+    }
+    const tangent0 = rotationScale ? bezierTangentAngle(0, from.x, control.x, to.x, from.y, control.y, to.y) : 0;
+    const tangent1 = rotationScale ? bezierTangentAngle(1, from.x, control.x, to.x, from.y, control.y, to.y) : 0;
+    const tangentDelta = rotationScale ? wrap(-180, 180, tangent1 - tangent0) : 0;
+    return (t) => {
+      const out = {
+        x: bezierPoint(t, from.x, control.x, to.x),
+        y: bezierPoint(t, from.y, control.y, to.y)
+      };
+      if (rotationScale) {
+        const raw = bezierTangentAngle(t, from.x, control.x, to.x, from.y, control.y, to.y);
+        const baseline = tangent0 + tangentDelta * t;
+        out.rotate = wrap(-180, 180, raw - baseline) * rotationScale;
+      }
+      return out;
+    };
+  };
+  return createInterpolator;
+}
+function arc(options = {}) {
+  const sample = createArcPath(options);
+  const path = {
+    interpolateProjection(delta) {
+      const tx = delta.x.translate;
+      const ty = delta.y.translate;
+      if (Math.sqrt(tx * tx + ty * ty) < MIN_LAYOUT_DISTANCE) {
+        return void 0;
+      }
+      return sample({ x: tx, y: ty }, { x: 0, y: 0 });
+    },
+    animateVisualElement(visualElement, target, transition, delay2, animations2) {
+      if (!("x" in target || "y" in target))
+        return;
+      const xValue = visualElement.getValue("x", visualElement.latestValues["x"] ?? 0);
+      const yValue = visualElement.getValue("y", visualElement.latestValues["y"] ?? 0);
+      const xRaw = target.x;
+      const yRaw = target.y;
+      const xFrom = (Array.isArray(xRaw) && xRaw[0] != null ? xRaw[0] : xValue?.get()) ?? 0;
+      const yFrom = (Array.isArray(yRaw) && yRaw[0] != null ? yRaw[0] : yValue?.get()) ?? 0;
+      const xTo = Array.isArray(xRaw) ? xRaw[xRaw.length - 1] : xRaw ?? xFrom;
+      const yTo = Array.isArray(yRaw) ? yRaw[yRaw.length - 1] : yRaw ?? yFrom;
+      const interpolate2 = sample({ x: xFrom, y: yFrom }, { x: xTo, y: yTo });
+      const pathRotationValue = interpolate2(0).rotate !== void 0 ? visualElement.getValue("pathRotation", 0) : void 0;
+      const pathTransition = {
+        delay: delay2,
+        ...getValueTransition(transition || {}, "x")
+      };
+      delete pathTransition.path;
+      const progress2 = motionValue(0);
+      progress2.start(animateMotionValue("", progress2, [0, 1e3], {
+        ...pathTransition,
+        isSync: true,
+        velocity: 0,
+        onUpdate: (latest) => {
+          const point2 = interpolate2(latest / 1e3);
+          xValue?.set(point2.x);
+          yValue?.set(point2.y);
+          if (pathRotationValue && point2.rotate !== void 0) {
+            pathRotationValue.set(point2.rotate);
+          }
+        },
+        onComplete: () => {
+          xValue?.set(xTo);
+          yValue?.set(yTo);
+          pathRotationValue?.set(0);
+        },
+        // Interrupt/cancel must clear our additive contribution
+        // so it can't linger on top of the user's `rotate`.
+        onStop: () => pathRotationValue?.set(0),
+        onCancel: () => pathRotationValue?.set(0)
+      }));
+      if (progress2.animation)
+        animations2.push(progress2.animation);
+      delete target.x;
+      delete target.y;
+    }
+  };
+  return path;
+}
+
+// node_modules/motion-dom/dist/es/animation/utils/css-variables-conversion.mjs
+var splitCSSVariableRegex = (
+  // eslint-disable-next-line redos-detector/no-unsafe-regex -- false positive, as it can match a lot of words
+  /^var\(--(?:([\w-]+)|([\w-]+), ?([a-zA-Z\d ()%#.,-]+))\)/u
+);
+function parseCSSVariable(current2) {
+  const match = splitCSSVariableRegex.exec(current2);
+  if (!match)
+    return [,];
+  const [, token1, token2, fallback] = match;
+  return [`--${token1 ?? token2}`, fallback];
+}
+var maxDepth = 4;
+function getVariableValue(current2, element, depth = 1) {
+  invariant(depth <= maxDepth, `Max CSS variable fallback depth detected in property "${current2}". This may indicate a circular fallback dependency.`, "max-css-var-depth");
+  const [token, fallback] = parseCSSVariable(current2);
+  if (!token)
+    return;
+  const resolved = window.getComputedStyle(element).getPropertyValue(token);
+  if (resolved) {
+    const trimmed = resolved.trim();
+    return isNumericalString(trimmed) ? parseFloat(trimmed) : trimmed;
+  }
+  return isCSSVariableToken(fallback) ? getVariableValue(fallback, element, depth + 1) : fallback;
+}
+
+// node_modules/motion-dom/dist/es/render/utils/resolve-variants.mjs
+function getValueState(visualElement) {
+  const state = [{}, {}];
+  visualElement?.values.forEach((value, key) => {
+    state[0][key] = value.get();
+    state[1][key] = value.getVelocity();
+  });
+  return state;
+}
+function resolveVariantFromProps(props, definition, custom, visualElement) {
+  if (typeof definition === "function") {
+    const [current2, velocity] = getValueState(visualElement);
+    definition = definition(custom !== void 0 ? custom : props.custom, current2, velocity);
+  }
+  if (typeof definition === "string") {
+    definition = props.variants && props.variants[definition];
+  }
+  if (typeof definition === "function") {
+    const [current2, velocity] = getValueState(visualElement);
+    definition = definition(custom !== void 0 ? custom : props.custom, current2, velocity);
+  }
+  return definition;
+}
+
+// node_modules/motion-dom/dist/es/render/utils/resolve-dynamic-variants.mjs
+function resolveVariant(visualElement, definition, custom) {
+  const props = visualElement.getProps();
+  return resolveVariantFromProps(props, definition, custom !== void 0 ? custom : props.custom, visualElement);
+}
+
+// node_modules/motion-dom/dist/es/render/utils/keys-position.mjs
+var positionalKeys = /* @__PURE__ */ new Set([
+  "width",
+  "height",
+  "top",
+  "left",
+  "right",
+  "bottom",
+  ...transformPropOrder
+]);
+
 // node_modules/motion-dom/dist/es/render/utils/is-keyframes-target.mjs
 var isKeyframesTarget = (v) => {
   return Array.isArray(v);
@@ -3190,10 +3286,15 @@ function animateTarget(visualElement, targetAndTransition, { delay: delay2 = 0, 
   const defaultTransition = visualElement.getDefaultTransition();
   transition = transition ? resolveTransition(transition, defaultTransition) : defaultTransition;
   const reduceMotion = transition?.reduceMotion;
+  const skipAnimations = transition?.skipAnimations;
   if (transitionOverride)
     transition = transitionOverride;
   const animations2 = [];
   const animationTypeState = type && visualElement.animationState && visualElement.animationState.getState()[type];
+  const path = transition?.path;
+  if (path) {
+    path.animateVisualElement(visualElement, target, transition, delay2, animations2);
+  }
   for (const key in target) {
     const value = visualElement.getValue(key, visualElement.latestValues[key] ?? null);
     const valueTarget = target[key];
@@ -3204,6 +3305,8 @@ function animateTarget(visualElement, targetAndTransition, { delay: delay2 = 0, 
       delay: delay2,
       ...getValueTransition(transition || {}, key)
     };
+    if (skipAnimations)
+      valueTransition.skipAnimations = true;
     const currentValue = value.get();
     if (currentValue !== void 0 && !value.isAnimating() && !Array.isArray(valueTarget) && valueTarget === currentValue && !valueTransition.velocity) {
       frame.update(() => value.set(valueTarget));
@@ -3358,6 +3461,12 @@ var int = {
 // node_modules/motion-dom/dist/es/value/types/maps/transform.mjs
 var transformValueTypes = {
   rotate: degrees,
+  /**
+   * Internal channel for `transition.path` orientToPath. Composed onto
+   * `rotate` at the transform-build sites so the user's `rotate` is
+   * never read or overwritten. Not part of `transformPropOrder`.
+   */
+  pathRotation: degrees,
   rotateX: degrees,
   rotateY: degrees,
   rotateZ: degrees,
@@ -3596,6 +3705,14 @@ var DOMKeyframesResolver = class extends KeyframeResolver {
   }
 };
 
+// node_modules/motion-dom/dist/es/utils/border-radius.mjs
+var cornerRadiusProps = [
+  "borderTopLeftRadius",
+  "borderTopRightRadius",
+  "borderBottomRightRadius",
+  "borderBottomLeftRadius"
+];
+
 // node_modules/motion-dom/dist/es/animation/waapi/utils/px-values.mjs
 var pxValues = /* @__PURE__ */ new Set([
   // Border props
@@ -3605,10 +3722,7 @@ var pxValues = /* @__PURE__ */ new Set([
   "borderBottomWidth",
   "borderLeftWidth",
   "borderRadius",
-  "borderTopLeftRadius",
-  "borderTopRightRadius",
-  "borderBottomRightRadius",
-  "borderBottomLeftRadius",
+  ...cornerRadiusProps,
   // Positioning props
   "width",
   "maxWidth",
@@ -3839,6 +3953,11 @@ function buildTransform(state) {
       const transformName = translateAlias[key] || key;
       transform2 += `${transformName}(${value}) `;
     }
+  }
+  const pathRotation = state.latest.pathRotation;
+  if (pathRotation) {
+    transformIsDefault = false;
+    transform2 += `rotate(${typeof pathRotation === "number" ? `${pathRotation}deg` : pathRotation}) `;
   }
   return transformIsDefault ? "none" : transform2.trim();
 }
@@ -4111,9 +4230,10 @@ function press(targetOrSelector, onPressStart, options = {}) {
       claimedPointerDownEvents.add(startEvent);
     }
     const onPressEnd = onPressStart(target, startEvent);
+    const endEventOptions = { ...eventOptions, capture: true };
     const onPointerEnd = (endEvent, success) => {
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("pointerup", onPointerUp, endEventOptions);
+      window.removeEventListener("pointercancel", onPointerCancel, endEventOptions);
       if (isPressing.has(target)) {
         isPressing.delete(target);
       }
@@ -4130,8 +4250,8 @@ function press(targetOrSelector, onPressStart, options = {}) {
     const onPointerCancel = (cancelEvent) => {
       onPointerEnd(cancelEvent, false);
     };
-    window.addEventListener("pointerup", onPointerUp, eventOptions);
-    window.addEventListener("pointercancel", onPointerCancel, eventOptions);
+    window.addEventListener("pointerup", onPointerUp, endEventOptions);
+    window.addEventListener("pointercancel", onPointerCancel, endEventOptions);
   };
   targets.forEach((target) => {
     const pointerDownTarget = options.useGlobalTarget ? window : target;
@@ -4266,114 +4386,36 @@ function observeTimeline(update, timeline) {
   return () => cancelFrame(onFrame);
 }
 
+// node_modules/motion-dom/dist/es/stats/buffer.mjs
+var statsBuffer = {
+  value: null,
+  addProjectionMetrics: null
+};
+
 // node_modules/motion-dom/dist/es/stats/index.mjs
-function record() {
-  const { value } = statsBuffer;
-  if (value === null) {
-    cancelFrame(record);
-    return;
-  }
-  value.frameloop.rate.push(frameData.delta);
-  value.animations.mainThread.push(activeAnimations.mainThread);
-  value.animations.waapi.push(activeAnimations.waapi);
-  value.animations.layout.push(activeAnimations.layout);
-}
-function mean(values) {
-  return values.reduce((acc, value) => acc + value, 0) / values.length;
-}
-function summarise(values, calcAverage = mean) {
-  if (values.length === 0) {
-    return {
-      min: 0,
-      max: 0,
-      avg: 0
-    };
-  }
-  return {
-    min: Math.min(...values),
-    max: Math.max(...values),
-    avg: calcAverage(values)
-  };
-}
-var msToFps = (ms) => Math.round(1e3 / ms);
 function clearStatsBuffer() {
   statsBuffer.value = null;
   statsBuffer.addProjectionMetrics = null;
-}
-function reportStats() {
-  const { value } = statsBuffer;
-  if (!value) {
-    throw new Error("Stats are not being measured");
-  }
-  clearStatsBuffer();
-  cancelFrame(record);
-  const summary = {
-    frameloop: {
-      setup: summarise(value.frameloop.setup),
-      rate: summarise(value.frameloop.rate),
-      read: summarise(value.frameloop.read),
-      resolveKeyframes: summarise(value.frameloop.resolveKeyframes),
-      preUpdate: summarise(value.frameloop.preUpdate),
-      update: summarise(value.frameloop.update),
-      preRender: summarise(value.frameloop.preRender),
-      render: summarise(value.frameloop.render),
-      postRender: summarise(value.frameloop.postRender)
-    },
-    animations: {
-      mainThread: summarise(value.animations.mainThread),
-      waapi: summarise(value.animations.waapi),
-      layout: summarise(value.animations.layout)
-    },
-    layoutProjection: {
-      nodes: summarise(value.layoutProjection.nodes),
-      calculatedTargetDeltas: summarise(value.layoutProjection.calculatedTargetDeltas),
-      calculatedProjections: summarise(value.layoutProjection.calculatedProjections)
-    }
-  };
-  const { rate } = summary.frameloop;
-  rate.min = msToFps(rate.min);
-  rate.max = msToFps(rate.max);
-  rate.avg = msToFps(rate.avg);
-  [rate.min, rate.max] = [rate.max, rate.min];
-  return summary;
 }
 function recordStats() {
   if (statsBuffer.value) {
     clearStatsBuffer();
     throw new Error("Stats are already being measured");
   }
-  const newStatsBuffer = statsBuffer;
-  newStatsBuffer.value = {
-    frameloop: {
-      setup: [],
-      rate: [],
-      read: [],
-      resolveKeyframes: [],
-      preUpdate: [],
-      update: [],
-      preRender: [],
-      render: [],
-      postRender: []
-    },
-    animations: {
-      mainThread: [],
-      waapi: [],
-      layout: []
-    },
+  const buffer = statsBuffer;
+  buffer.value = {
     layoutProjection: {
       nodes: [],
       calculatedTargetDeltas: [],
       calculatedProjections: []
     }
   };
-  newStatsBuffer.addProjectionMetrics = (metrics2) => {
-    const { layoutProjection } = newStatsBuffer.value;
+  buffer.addProjectionMetrics = (metrics2) => {
+    const { layoutProjection } = buffer.value;
     layoutProjection.nodes.push(metrics2.nodes);
     layoutProjection.calculatedTargetDeltas.push(metrics2.calculatedTargetDeltas);
     layoutProjection.calculatedProjections.push(metrics2.calculatedProjections);
   };
-  frame.postRender(record, true);
-  return reportStats;
 }
 
 // node_modules/motion-dom/dist/es/utils/is-svg-svg-element.mjs
@@ -4535,15 +4577,83 @@ function attachSpring(value, source, options) {
 var valueTypes = [...dimensionValueTypes, color, complex];
 var findValueType = (v) => valueTypes.find(testValueType(v));
 
+// node_modules/motion-dom/dist/es/view/utils/assign-names.mjs
+var nameCount = 0;
+var generatedName = () => `motion-view-${nameCount++}`;
+var isGeneratedName = (name) => name.startsWith("motion-view-");
+function tagClass(element, className, classed) {
+  if (!className)
+    return;
+  element.style?.setProperty("view-transition-class", className);
+  classed.push(element);
+}
+function applyGroup(element, name, group, grouped, clipChildren) {
+  if (!group)
+    return;
+  element.style?.setProperty("view-transition-group", group);
+  grouped.push(element);
+  if (group !== "none" && clipChildren) {
+    const style2 = getComputedStyle(element);
+    if (style2.overflowX !== "visible" || style2.overflowY !== "visible") {
+      clipChildren.add(name);
+    }
+  }
+}
+function assignViewTransitionNames(definition, registry, assigned, forcedNames, className, classed = [], group, grouped = [], clipChildren) {
+  const elements = resolveElements(definition);
+  if (forcedNames) {
+    return elements.map((element, i) => {
+      const existing = registry.get(element);
+      if (existing)
+        return existing;
+      const name = forcedNames[i] ?? generatedName();
+      element.style?.setProperty("view-transition-name", name);
+      assigned.push(element);
+      registry.set(element, name);
+      tagClass(element, className, classed);
+      applyGroup(element, name, group, grouped, clipChildren);
+      return name;
+    });
+  }
+  const currentNames = elements.map((element) => registry.has(element) ? void 0 : getComputedStyle(element).getPropertyValue("view-transition-name"));
+  return elements.map((element, i) => {
+    const existing = registry.get(element);
+    if (existing)
+      return existing;
+    const current2 = currentNames[i];
+    let name;
+    if (current2 && current2 !== "none" && current2 !== "auto" && current2 !== "match-element" && !isGeneratedName(current2)) {
+      name = current2;
+    } else {
+      name = generatedName();
+      element.style?.setProperty("view-transition-name", name);
+      assigned.push(element);
+    }
+    registry.set(element, name);
+    tagClass(element, className, classed);
+    applyGroup(element, name, group, grouped, clipChildren);
+    return name;
+  });
+}
+function releaseViewTransitionNames(assigned, classed = [], grouped = []) {
+  for (const element of assigned) {
+    element.style?.removeProperty("view-transition-name");
+  }
+  for (const element of classed) {
+    element.style?.removeProperty("view-transition-class");
+  }
+  for (const element of grouped) {
+    element.style?.removeProperty("view-transition-group");
+  }
+}
+
 // node_modules/motion-dom/dist/es/view/utils/choose-layer-type.mjs
 function chooseLayerType(valueName) {
   if (valueName === "layout")
     return "group";
   if (valueName === "enter" || valueName === "new")
     return "new";
-  if (valueName === "exit" || valueName === "old")
-    return "old";
-  return "group";
+  return "old";
 }
 
 // node_modules/motion-dom/dist/es/view/utils/css.mjs
@@ -4582,21 +4692,21 @@ var css = {
 
 // node_modules/motion-dom/dist/es/view/utils/get-layer-info.mjs
 function getViewAnimationLayerInfo(pseudoElement) {
-  const match = pseudoElement.match(/::view-transition-(old|new|group|image-pair)\((.*?)\)/);
+  const match = pseudoElement.match(
+    // `group-children` (nested transitions) before `group` so it wins.
+    /::view-transition-(old|new|group-children|group|image-pair)\((.*?)\)/
+  );
   if (!match)
     return null;
   return { layer: match[2], type: match[1] };
 }
 
 // node_modules/motion-dom/dist/es/view/utils/get-view-animations.mjs
-function filterViewAnimations(animation) {
-  const { effect } = animation;
-  if (!effect)
-    return false;
-  return effect.target === document.documentElement && effect.pseudoElement?.startsWith("::view-transition");
-}
 function getViewAnimations() {
-  return document.getAnimations().filter(filterViewAnimations);
+  return document.getAnimations().filter((animation) => {
+    const { effect } = animation;
+    return !!effect && effect.target === document.documentElement && effect.pseudoElement?.startsWith("::view-transition");
+  });
 }
 
 // node_modules/motion-dom/dist/es/view/utils/has-target.mjs
@@ -4606,61 +4716,222 @@ function hasTarget(target, targets) {
 
 // node_modules/motion-dom/dist/es/view/start.mjs
 var definitionNames = ["layout", "enter", "exit", "new", "old"];
+var isSquareRadius = (radius) => radius.split(" ").every((value) => parseFloat(value) === 0);
+var typeBuckets = {
+  group: ["layout"],
+  new: ["new", "enter"],
+  old: ["old", "exit"]
+};
+var ORIGIN_DEFAULTS = {
+  new: { opacity: 0, scale: 0.85 },
+  old: { opacity: 1, scale: 1 }
+};
+var ASPECT_TOLERANCE = 0.2;
 function startViewAnimation(builder) {
-  const { update, targets, options: defaultOptions } = builder;
+  const { update, targets, resolveDefs, cropOverride, pairs, classNames, flatGroups, options: defaultOptions } = builder;
   if (!document.startViewTransition) {
-    return new Promise(async (resolve) => {
+    return (async () => {
       await update();
-      resolve(new GroupAnimation([]));
-    });
+      return new GroupAnimation([]);
+    })();
   }
-  if (!hasTarget("root", targets)) {
-    css.set(":root", {
-      "view-transition-name": "none"
+  const nameRegistry = /* @__PURE__ */ new Map();
+  const assigned = [];
+  const classed = [];
+  const grouped = [];
+  const clipChildren = /* @__PURE__ */ new Set();
+  const layerTargets = /* @__PURE__ */ new Map();
+  const croppedNames = /* @__PURE__ */ new Set();
+  const cropForName = /* @__PURE__ */ new Map();
+  const layerStagger = /* @__PURE__ */ new Map();
+  const pairNames = /* @__PURE__ */ new Map();
+  const pairFrom = /* @__PURE__ */ new Map();
+  const resolveLayers = (phase) => {
+    targets.forEach((target, definition) => {
+      const className = classNames.get(definition);
+      const group = definition === "root" || !resolveDefs.has(definition) ? void 0 : flatGroups.has(definition) ? "none" : "contain";
+      let names;
+      if (definition === "root" || !resolveDefs.has(definition)) {
+        names = [definition];
+      } else if (pairs.has(definition)) {
+        if (phase === "old") {
+          pairFrom.set(definition, resolveElements(definition));
+          names = assignViewTransitionNames(definition, nameRegistry, assigned, void 0, className, classed, group, grouped, clipChildren);
+          pairNames.set(definition, names);
+        } else {
+          for (const el of pairFrom.get(definition) ?? []) {
+            el.style?.removeProperty("view-transition-name");
+            nameRegistry.delete(el);
+          }
+          names = assignViewTransitionNames(pairs.get(definition), nameRegistry, assigned, pairNames.get(definition), className, classed, group, grouped, clipChildren);
+        }
+      } else {
+        names = assignViewTransitionNames(definition, nameRegistry, assigned, void 0, className, classed, group, grouped, clipChildren);
+      }
+      const override = cropOverride.get(definition);
+      names.forEach((name, index) => {
+        const existing = layerTargets.get(name);
+        layerTargets.set(name, existing && existing !== target ? { ...existing, ...target } : target);
+        if (override !== void 0)
+          cropForName.set(name, override);
+        const stagger2 = layerStagger.get(name) ?? {};
+        stagger2[phase] = [index, names.length];
+        layerStagger.set(name, stagger2);
+      });
     });
-  }
-  css.set("::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*)", { "animation-timing-function": "linear !important" });
-  css.commit();
-  const transition = document.startViewTransition(async () => {
-    await update();
+  };
+  const staggerPosition = (name, type) => {
+    const stagger2 = layerStagger.get(name);
+    const position = type === "old" ? stagger2?.old : type === "new" ? stagger2?.new : (
+      // group / group-children / image-pair persist across both.
+      stagger2?.new ?? stagger2?.old
+    );
+    return position ?? [-1, 1];
+  };
+  const resolveLayerTransition = (target, type, transitionName, index, total) => {
+    const transition2 = mergeTransition(getValueTransition(defaultOptions, transitionName), getValueTransition(layerOptions(target, type) ?? {}, transitionName));
+    if (typeof transition2.delay === "function") {
+      transition2.delay = transition2.delay(index, total);
+    }
+    return transition2;
+  };
+  const resolveGroupTiming = (name) => {
+    const [index, total] = staggerPosition(name, "group");
+    const transition2 = resolveLayerTransition(layerTargets.get(name), "group", "layout", index === -1 ? 0 : index, total);
+    transition2.duration && (transition2.duration = secondsToMilliseconds(transition2.duration));
+    const { delay: delay2 = 0, duration, ease: ease2 } = applyGeneratorOptions(transition2);
+    return { delay: secondsToMilliseconds(delay2), duration, ease: ease2 };
+  };
+  const cropMeasurements = /* @__PURE__ */ new Map();
+  const measureLayers = (phase) => nameRegistry.forEach((name, element) => {
+    const el = element;
+    const rect = el.getBoundingClientRect?.();
+    if (rect && rect.height) {
+      const style2 = getComputedStyle(el);
+      const radii = {};
+      for (const corner of cornerRadiusProps) {
+        radii[corner] = style2[corner];
+      }
+      const entry = cropMeasurements.get(name) ?? {};
+      entry[phase] = { width: rect.width, height: rect.height, radii };
+      cropMeasurements.set(name, entry);
+    }
   });
-  transition.finished.finally(() => {
+  const finalizeCrop = () => {
+    croppedNames.clear();
+    for (const name of layerStagger.keys()) {
+      if (name === "root")
+        continue;
+      if (cropForName.get(name) ?? aspectChanged(name)) {
+        croppedNames.add(name);
+      }
+    }
+  };
+  const aspectChanged = (name) => {
+    const box = cropMeasurements.get(name);
+    if (!box?.old || !box?.new || !box.old.height || !box.new.height) {
+      return false;
+    }
+    return Math.abs(box.old.width / box.old.height - box.new.width / box.new.height) > ASPECT_TOLERANCE;
+  };
+  const commitViewCSS = () => {
+    if (!hasTarget("root", targets)) {
+      css.set(":root", { "view-transition-name": "none" });
+    }
+    css.set("::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*)", { "animation-timing-function": "linear !important" });
+    croppedNames.forEach((name) => {
+      css.set(`::view-transition-group(${name})`, { overflow: "clip" });
+      css.set(`::view-transition-old(${name}), ::view-transition-new(${name})`, { width: "100%", height: "100%", "object-fit": "cover" });
+    });
+    clipChildren.forEach((name) => {
+      css.set(`::view-transition-group-children(${name})`, {
+        overflow: "clip"
+      });
+    });
+    css.commit();
+  };
+  const cleanup = () => {
+    releaseViewTransitionNames(assigned, classed, grouped);
     css.remove();
-  });
-  return new Promise((resolve) => {
+  };
+  const callback = async () => {
+    await update();
+    resolveLayers("new");
+    measureLayers("new");
+    finalizeCrop();
+    commitViewCSS();
+  };
+  let transition;
+  try {
+    resolveLayers("old");
+    measureLayers("old");
+    commitViewCSS();
+    transition = document.startViewTransition(callback);
+  } catch (error) {
+    cleanup();
+    return Promise.reject(error);
+  }
+  transition.finished.finally(cleanup);
+  return new Promise((resolve, reject) => {
     transition.ready.then(() => {
       const generatedViewAnimations = getViewAnimations();
       const animations2 = [];
-      targets.forEach((definition, target) => {
+      const explicitlyAnimated = /* @__PURE__ */ new Set();
+      const opacityAnimated = /* @__PURE__ */ new Set();
+      layerTargets.forEach((target, name) => {
+        const stagger2 = layerStagger.get(name);
+        const enterApplies = !!stagger2?.new && !stagger2?.old;
+        const exitApplies = !!stagger2?.old && !stagger2?.new;
         for (const key of definitionNames) {
-          if (!definition[key])
+          if (!target[key])
             continue;
-          const { keyframes: keyframes2, options } = definition[key];
+          if (key === "enter" && !enterApplies)
+            continue;
+          if (key === "exit" && !exitApplies)
+            continue;
+          const type = chooseLayerType(key);
+          const [index, total] = staggerPosition(name, type);
+          if (index === -1)
+            continue;
+          const { keyframes: keyframes2, options } = target[key];
           for (let [valueName, valueKeyframes] of Object.entries(keyframes2)) {
-            if (!valueKeyframes)
+            if (valueKeyframes == null)
               continue;
-            const valueOptions = {
-              ...getValueTransition(defaultOptions, valueName),
-              ...getValueTransition(options, valueName)
-            };
-            const type = chooseLayerType(key);
-            if (valueName === "opacity" && !Array.isArray(valueKeyframes)) {
-              const initialValue = type === "new" ? 0 : 1;
-              valueKeyframes = [initialValue, valueKeyframes];
+            if (valueName === "x" || valueName === "y") {
+              warnOnce(false, `animateView() animates view-transition layers with CSS properties; the "${valueName}" shorthand has no effect - use transform, e.g. { transform: "translateX(40px)" }.`);
+              continue;
+            }
+            if (key === "new" && enterApplies && target.enter?.keyframes[valueName] != null) {
+              continue;
+            }
+            if (key === "old" && exitApplies && target.exit?.keyframes[valueName] != null) {
+              continue;
+            }
+            const valueOptions = mergeTransition(getValueTransition(defaultOptions, valueName), getValueTransition(options, valueName));
+            if (!Array.isArray(valueKeyframes)) {
+              const exitValue = key === "enter" ? target.exit?.keyframes[valueName] : void 0;
+              const allowDefault = valueName === "opacity" || (type === "new" ? enterApplies : exitApplies);
+              const from = exitValue != null ? Array.isArray(exitValue) ? exitValue[exitValue.length - 1] : exitValue : allowDefault ? ORIGIN_DEFAULTS[type]?.[valueName] : void 0;
+              if (from !== void 0) {
+                valueKeyframes = [from, valueKeyframes];
+              }
             }
             if (typeof valueOptions.delay === "function") {
-              valueOptions.delay = valueOptions.delay(0, 1);
+              valueOptions.delay = valueOptions.delay(index, total);
             }
             valueOptions.duration && (valueOptions.duration = secondsToMilliseconds(valueOptions.duration));
             valueOptions.delay && (valueOptions.delay = secondsToMilliseconds(valueOptions.delay));
-            const animation = new NativeAnimation({
+            animations2.push(new NativeAnimation({
               ...valueOptions,
               element: document.documentElement,
               name: valueName,
-              pseudoElement: `::view-transition-${type}(${target})`,
+              pseudoElement: `::view-transition-${type}(${name})`,
               keyframes: valueKeyframes
-            });
-            animations2.push(animation);
+            }));
+            explicitlyAnimated.add(`${name}:${type}`);
+            if (valueName === "opacity") {
+              opacityAnimated.add(`${name}:${type}`);
+            }
           }
         }
       });
@@ -4676,33 +4947,98 @@ function startViewAnimation(builder) {
         const name = getViewAnimationLayerInfo(pseudoElement);
         if (!name)
           continue;
-        const targetDefinition = targets.get(name.layer);
-        if (!targetDefinition) {
-          const transitionName = name.type === "group" ? "layout" : "";
-          let animationTransition = {
-            ...getValueTransition(defaultOptions, transitionName)
+        const targetDefinition = layerTargets.get(name.layer);
+        if (explicitlyAnimated.has(`${name.layer}:${name.type}`)) {
+          const isCrossfade = opacityAnimated.has(`${name.layer}:new`) && opacityAnimated.has(`${name.layer}:old`);
+          if (isCrossfade && effect.getKeyframes().some((keyframe) => keyframe.mixBlendMode)) {
+            animations2.push(new NativeAnimationWrapper(animation));
+          } else {
+            animation.cancel();
+          }
+          continue;
+        }
+        const opposite = name.type === "old" ? "new" : name.type === "new" ? "old" : void 0;
+        if (opposite && explicitlyAnimated.has(`${name.layer}:${opposite}`) && !opacityAnimated.has(`${name.layer}:${opposite}`)) {
+          animation.cancel();
+          continue;
+        }
+        const stagger2 = layerStagger.get(name.layer);
+        const isMorphCrossfade = (name.type === "old" || name.type === "new") && !!stagger2?.old && !!stagger2?.new;
+        let timing;
+        if (name.type.startsWith("group")) {
+          const { delay: delay2, duration, ease: ease2 } = resolveGroupTiming(name.layer);
+          timing = {
+            delay: delay2,
+            duration,
+            easing: mapEasingToNativeEasing(ease2, duration)
           };
+        } else {
+          const timingType = isMorphCrossfade ? "group" : name.type;
+          const [index, total] = staggerPosition(name.layer, timingType);
+          const transitionName = timingType === "group" ? "layout" : "";
+          let animationTransition = resolveLayerTransition(targetDefinition, timingType, transitionName, index === -1 ? 0 : index, total);
+          const visualDuration = animationTransition.visualDuration;
           animationTransition.duration && (animationTransition.duration = secondsToMilliseconds(animationTransition.duration));
           animationTransition = applyGeneratorOptions(animationTransition);
-          const easing = mapEasingToNativeEasing(animationTransition.ease, animationTransition.duration);
-          effect.updateTiming({
+          timing = {
             delay: secondsToMilliseconds(animationTransition.delay ?? 0),
-            duration: animationTransition.duration,
-            easing
-          });
-          animations2.push(new NativeAnimationWrapper(animation));
-        } else if (hasOpacity(targetDefinition, "enter") && hasOpacity(targetDefinition, "exit") && effect.getKeyframes().some((keyframe) => keyframe.mixBlendMode)) {
-          animations2.push(new NativeAnimationWrapper(animation));
-        } else {
-          animation.cancel();
+            duration: isMorphCrossfade && visualDuration !== void 0 ? secondsToMilliseconds(visualDuration) : animationTransition.duration,
+            easing: isMorphCrossfade ? "linear" : mapEasingToNativeEasing(animationTransition.ease, animationTransition.duration)
+          };
         }
+        effect.updateTiming(timing);
+        animations2.push(new NativeAnimationWrapper(animation));
       }
+      cropMeasurements.forEach((entry, name) => {
+        if (!croppedNames.has(name))
+          return;
+        const { delay: delay2, duration, ease: ease2 } = resolveGroupTiming(name);
+        for (const corner of cornerRadiusProps) {
+          const from = entry.old?.radii[corner] || entry.new?.radii[corner] || "0px";
+          const to = entry.new?.radii[corner] || entry.old?.radii[corner] || "0px";
+          if (isSquareRadius(from) && isSquareRadius(to))
+            continue;
+          animations2.push(new NativeAnimation({
+            element: document.documentElement,
+            name: corner,
+            pseudoElement: `::view-transition-group(${name})`,
+            keyframes: [from, to],
+            delay: delay2,
+            duration,
+            ease: ease2
+          }));
+        }
+      });
       resolve(new GroupAnimation(animations2));
-    });
+    }).catch(() => (
+      /**
+       * `ready` rejects when the transition is skipped - no visual
+       * change, or superseded by an interrupting transition. The DOM
+       * update still applied, so settle with no animations rather than
+       * surfacing it as an error to an awaiting caller. A genuine
+       * failure in `update()` rejects `updateCallbackDone` (already
+       * settled by now), so propagate that instead.
+       */
+      transition.updateCallbackDone.then(() => resolve(new GroupAnimation([])), reject)
+    ));
   });
 }
-function hasOpacity(target, key) {
-  return target?.[key]?.keyframes.opacity;
+function layerOptions(target, type) {
+  for (const bucket of typeBuckets[type] ?? []) {
+    const options = target?.[bucket]?.options;
+    if (options)
+      return options;
+  }
+}
+function mergeTransition(base, override) {
+  const merged = { ...base, ...override };
+  if (override.duration !== void 0) {
+    if (override.visualDuration === void 0)
+      delete merged.visualDuration;
+    if (override.type === void 0)
+      delete merged.type;
+  }
+  return merged;
 }
 
 // node_modules/motion-dom/dist/es/view/queue.mjs
@@ -4719,8 +5055,8 @@ function start(builder) {
   current = builder;
   startViewAnimation(builder).then((animation) => {
     builder.notifyReady(animation);
-    animation.finished.finally(next);
-  });
+    return animation.finished;
+  }).catch((error) => builder.notifyReject(error)).finally(next);
 }
 function processQueue() {
   for (let i = builders.length - 1; i >= 0; i--) {
@@ -4750,31 +5086,96 @@ var ViewTransitionBuilder = class {
   constructor(update, options = {}) {
     this.currentSubject = "root";
     this.targets = /* @__PURE__ */ new Map();
+    this.resolveDefs = /* @__PURE__ */ new Set();
+    this.cropOverride = /* @__PURE__ */ new Map();
+    this.pairs = /* @__PURE__ */ new Map();
+    this.classNames = /* @__PURE__ */ new Map();
+    this.flatGroups = /* @__PURE__ */ new Set();
     this.notifyReady = noop;
-    this.readyPromise = new Promise((resolve) => {
+    this.notifyReject = noop;
+    this.readyPromise = new Promise((resolve, reject) => {
       this.notifyReady = resolve;
+      this.notifyReject = reject;
     });
     this.update = update;
     this.options = {
       interrupt: "wait",
       ...options
     };
+    this.readyPromise.catch(noop);
     addToQueue(this);
   }
-  get(subject) {
+  /**
+   * Target elements resolved from a selector or Element, each assigned a
+   * `view-transition-name` automatically.
+   *
+   * Passing a second target pairs them: the first is resolved in the old
+   * snapshot and the second in the new, sharing one name so two *different*
+   * elements morph into each other (e.g. `.add(card, ".modal")`). Symmetric -
+   * pass them the other way round to morph back.
+   */
+  add(subject, newSubject) {
     this.currentSubject = subject;
+    this.resolveDefs.add(subject);
+    if (newSubject !== void 0)
+      this.pairs.set(subject, newSubject);
+    if (!this.targets.has(subject))
+      this.targets.set(subject, {});
     return this;
   }
-  layout(keyframes2, options) {
-    this.updateTarget("layout", keyframes2, options);
+  /**
+   * Control this subject's crop (clip + `object-fit: cover` + animated
+   * corners). By default a subject auto-crops only when it actually morphs -
+   * present in both snapshots (a survivor, or an `.add(a, b)` pair). A
+   * fade-only enter/exit has no second box to crop against, so it's left to
+   * the browser default; in particular the `overflow: clip` a crop adds would
+   * otherwise clip a mis-sized enter/exit layer to nothing.
+   *
+   * `.crop(false)` forces the crop off (e.g. a text morph, where
+   * `object-fit: cover` clips glyphs as the box grows); `.crop(true)` forces
+   * it on for a non-morph the default wouldn't otherwise crop.
+   */
+  crop(enabled = true) {
+    this.cropOverride.set(this.currentSubject, enabled);
     return this;
   }
-  new(keyframes2, options) {
-    this.updateTarget("new", keyframes2, options);
+  /**
+   * By default a subject's layer nests under its nearest DOM-ancestor layer
+   * (`view-transition-group: contain`), so the ancestor's clip/transform/opacity
+   * apply to it through the transition - mirroring how the DOM actually paints,
+   * and letting a wrapper crop its child for the whole morph rather than only
+   * once the live DOM takes back over. (Needs a browser that supports nested
+   * view-transition groups; elsewhere it degrades to the flat default.)
+   *
+   * Call `.group(false)` to opt out: the layer stays flat and top-level, so it
+   * animates independently and escapes an ancestor's clip - e.g. an element
+   * that should lift out of a card and fly across, which nesting would clip.
+   */
+  group(enabled = true) {
+    enabled ? this.flatGroups.delete(this.currentSubject) : this.flatGroups.add(this.currentSubject);
     return this;
   }
-  old(keyframes2, options) {
-    this.updateTarget("old", keyframes2, options);
+  /**
+   * Tag this subject's generated layers with a `view-transition-class`, so
+   * they can be targeted from CSS - `::view-transition-group(.name)`,
+   * `::view-transition-old/new(.name)`, `::view-transition-image-pair(.name)`
+   * - without the opaque generated `view-transition-name`. Because `.add()`
+   * can match many elements, a shared class targets them all at once (and,
+   * for a pair, both ends). The escape hatch for z-index / custom keyframes
+   * on a morph layer.
+   */
+  class(name) {
+    this.classNames.set(this.currentSubject, name);
+    return this;
+  }
+  /**
+   * Set the transition for this subject's morph. The morph is enabled
+   * automatically by `.add()`; this just customises its timing (duration,
+   * easing, a `delay`/`stagger`, …). On the implicit `root` subject it also
+   * opts the page into the transition (the root crossfade).
+   */
+  layout(options = {}) {
+    this.updateTarget("layout", {}, options);
     return this;
   }
   enter(keyframes2, options) {
@@ -4785,9 +5186,21 @@ var ViewTransitionBuilder = class {
     this.updateTarget("exit", keyframes2, options);
     return this;
   }
-  crossfade(options) {
-    this.updateTarget("enter", { opacity: 1 }, options);
-    this.updateTarget("exit", { opacity: 0 }, options);
+  /**
+   * Animate the new view directly, whether the element is appearing or
+   * persisting (unlike `.enter()`, which only fires for a pure newcomer).
+   * Pair with `.old()` for a crossfade or slide-through.
+   */
+  new(keyframes2, options) {
+    this.updateTarget("new", keyframes2, options);
+    return this;
+  }
+  /**
+   * Animate the old view directly, whether the element is leaving or
+   * persisting (unlike `.exit()`, which only fires for a pure leaver).
+   */
+  old(keyframes2, options) {
+    this.updateTarget("old", keyframes2, options);
     return this;
   }
   updateTarget(target, keyframes2, options = {}) {
@@ -4802,8 +5215,8 @@ var ViewTransitionBuilder = class {
     return this.readyPromise.then(resolve, reject);
   }
 };
-function animateView(update, defaultOptions = {}) {
-  return new ViewTransitionBuilder(update, defaultOptions);
+function animateView(update, options = {}) {
+  return new ViewTransitionBuilder(update, options);
 }
 
 // node_modules/motion-dom/dist/es/projection/geometry/models.mjs
@@ -5095,8 +5508,6 @@ var VisualElement = class {
       removeOnChange();
       if (removeSyncCheck)
         removeSyncCheck();
-      if (value.owner)
-        value.stop();
     });
   }
   sortNodePosition(other) {
@@ -5515,6 +5926,11 @@ function buildTransform2(latestValues, transform2, transformTemplate) {
       }
     }
   }
+  const pathRotation = latestValues.pathRotation;
+  if (pathRotation) {
+    transformIsDefault = false;
+    transformString += `rotate(${getValueAsType(pathRotation, numberValueTypes.pathRotation)}) `;
+  }
   transformString = transformString.trim();
   if (transformTemplate) {
     transformString = transformTemplate(transform2, transformIsDefault ? "" : transformString);
@@ -5622,12 +6038,7 @@ var correctBoxShadow = {
 var scaleCorrectors = {
   borderRadius: {
     ...correctBorderRadius,
-    applyTo: [
-      "borderTopLeftRadius",
-      "borderTopRightRadius",
-      "borderBottomLeftRadius",
-      "borderBottomRightRadius"
-    ]
+    applyTo: [...cornerRadiusProps]
   },
   borderTopLeftRadius: correctBorderRadius,
   borderTopRightRadius: correctBorderRadius,
@@ -5673,6 +6084,10 @@ var HTMLVisualElement = class extends DOMVisualElement {
     super(...arguments);
     this.type = "html";
     this.renderInstance = renderHTML;
+  }
+  mount(instance) {
+    invariant(Boolean(instance.style), "motion.create() components must forward their ref to a HTML or SVG element", "custom-component-ref");
+    super.mount(instance);
   }
   readValueFromInstance(instance, key) {
     if (transformProps.has(key)) {
@@ -6018,7 +6433,7 @@ function createAnimationState(visualElement) {
           continue;
         let valueHasChanged = false;
         if (isKeyframesTarget(next2) && isKeyframesTarget(prev)) {
-          valueHasChanged = !shallowCompare(next2, prev);
+          valueHasChanged = !shallowCompare(next2, prev) || variantDidChange;
         } else {
           valueHasChanged = next2 !== prev;
         }
@@ -6278,11 +6693,13 @@ function buildProjectionTransform(delta, treeScale, latestTransform) {
     transform2 += `scale(${1 / treeScale.x}, ${1 / treeScale.y}) `;
   }
   if (latestTransform) {
-    const { transformPerspective, rotate: rotate2, rotateX, rotateY, skewX, skewY } = latestTransform;
+    const { transformPerspective, rotate: rotate2, pathRotation, rotateX, rotateY, skewX, skewY } = latestTransform;
     if (transformPerspective)
       transform2 = `perspective(${transformPerspective}px) ${transform2}`;
     if (rotate2)
       transform2 += `rotate(${rotate2}deg) `;
+    if (pathRotation)
+      transform2 += `rotate(${pathRotation}deg) `;
     if (rotateX)
       transform2 += `rotateX(${rotateX}deg) `;
     if (rotateY)
@@ -6301,13 +6718,7 @@ function buildProjectionTransform(delta, treeScale, latestTransform) {
 }
 
 // node_modules/motion-dom/dist/es/projection/animation/mix-values.mjs
-var borderLabels = [
-  "borderTopLeftRadius",
-  "borderTopRightRadius",
-  "borderBottomLeftRadius",
-  "borderBottomRightRadius"
-];
-var numBorders = borderLabels.length;
+var numBorders = cornerRadiusProps.length;
 var asNumber2 = (value) => typeof value === "string" ? parseFloat(value) : value;
 var isPx = (value) => typeof value === "number" || px.test(value);
 function mixValues(target, follow, lead, progress2, shouldCrossfadeOpacity, isOnlyMember) {
@@ -6318,7 +6729,7 @@ function mixValues(target, follow, lead, progress2, shouldCrossfadeOpacity, isOn
     target.opacity = mixNumber(follow.opacity ?? 1, lead.opacity ?? 1, progress2);
   }
   for (let i = 0; i < numBorders; i++) {
-    const borderLabel = borderLabels[i];
+    const borderLabel = cornerRadiusProps[i];
     let followRadius = getRadius(follow, borderLabel);
     let leadRadius = getRadius(lead, borderLabel);
     if (followRadius === void 0 && leadRadius === void 0)
@@ -6364,7 +6775,7 @@ function animateSingleValue(value, keyframes2, options) {
 // node_modules/motion-dom/dist/es/events/add-dom-event.mjs
 function addDomEvent(target, eventName, handler, options = { passive: true }) {
   target.addEventListener(eventName, handler, options);
-  return () => target.removeEventListener(eventName, handler);
+  return () => target.removeEventListener(eventName, handler, options);
 }
 
 // node_modules/motion-dom/dist/es/projection/utils/compare-by-depth.mjs
@@ -6688,7 +7099,7 @@ function createProjectionNode({ attachResizeListener, defaultParent, measureScro
               animationOptions.type = false;
             }
             this.startAnimation(animationOptions);
-            this.setAnimationOrigin(delta, hasOnlyRelativeTargetChanged);
+            this.setAnimationOrigin(delta, hasOnlyRelativeTargetChanged, animationOptions.path);
           } else {
             if (!hasLayoutChanged) {
               finishAnimation(this);
@@ -7166,7 +7577,7 @@ function createProjectionNode({ attachResizeListener, defaultParent, measureScro
       this.projectionDelta = createDelta();
       this.projectionDeltaWithTransform = createDelta();
     }
-    setAnimationOrigin(delta, hasOnlyRelativeTargetChanged = false) {
+    setAnimationOrigin(delta, hasOnlyRelativeTargetChanged = false, pathFn) {
       const snapshot = this.snapshot;
       const snapshotLatestValues = snapshot ? snapshot.latestValues : {};
       const mixedValues = { ...this.latestValues };
@@ -7184,10 +7595,23 @@ function createProjectionNode({ attachResizeListener, defaultParent, measureScro
       const shouldCrossfadeOpacity = Boolean(isSharedLayoutAnimation && !isOnlyMember && this.options.crossfade === true && !this.path.some(hasOpacityCrossfade));
       this.animationProgress = 0;
       let prevRelativeTarget;
+      const interpolate2 = pathFn?.interpolateProjection(delta);
       this.mixTargetDelta = (latest) => {
         const progress2 = latest / 1e3;
-        mixAxisDelta(targetDelta.x, delta.x, progress2);
-        mixAxisDelta(targetDelta.y, delta.y, progress2);
+        const point2 = interpolate2?.(progress2);
+        if (point2) {
+          targetDelta.x.translate = point2.x;
+          targetDelta.x.scale = mixNumber(delta.x.scale, 1, progress2);
+          targetDelta.x.origin = delta.x.origin;
+          targetDelta.x.originPoint = delta.x.originPoint;
+          targetDelta.y.translate = point2.y;
+          targetDelta.y.scale = mixNumber(delta.y.scale, 1, progress2);
+          targetDelta.y.origin = delta.y.origin;
+          targetDelta.y.originPoint = delta.y.originPoint;
+        } else {
+          mixAxisDeltaLinear(targetDelta.x, delta.x, progress2);
+          mixAxisDeltaLinear(targetDelta.y, delta.y, progress2);
+        }
         this.setTargetDelta(targetDelta);
         if (this.relativeTarget && this.relativeTargetOrigin && this.layout && this.relativeParent && this.relativeParent.layout) {
           calcRelativePosition(relativeLayout, this.layout.layoutBox, this.relativeParent.layout.layoutBox, this.options.layoutAnchor || void 0);
@@ -7202,6 +7626,11 @@ function createProjectionNode({ attachResizeListener, defaultParent, measureScro
         if (isSharedLayoutAnimation) {
           this.animationValues = mixedValues;
           mixValues(mixedValues, snapshotLatestValues, this.latestValues, progress2, shouldCrossfadeOpacity, isOnlyMember);
+        }
+        if (point2 && point2.rotate !== void 0) {
+          if (!this.animationValues)
+            this.animationValues = mixedValues;
+          this.animationValues.pathRotation = point2.rotate;
         }
         this.root.scheduleUpdateProjection();
         this.scheduleRender();
@@ -7219,7 +7648,6 @@ function createProjectionNode({ attachResizeListener, defaultParent, measureScro
       }
       this.pendingAnimation = frame.update(() => {
         globalProjectionState.hasAnimatedSinceResize = true;
-        activeAnimations.layout++;
         this.motionValue || (this.motionValue = motionValue(0));
         this.motionValue.jump(0, false);
         this.currentAnimation = animateSingleValue(this.motionValue, [0, 1e3], {
@@ -7230,11 +7658,7 @@ function createProjectionNode({ attachResizeListener, defaultParent, measureScro
             this.mixTargetDelta(latest);
             options.onUpdate && options.onUpdate(latest);
           },
-          onStop: () => {
-            activeAnimations.layout--;
-          },
           onComplete: () => {
-            activeAnimations.layout--;
             options.onComplete && options.onComplete();
             this.completeAnimation();
           }
@@ -7565,7 +7989,7 @@ function resetSkewAndRotation(node) {
 function removeLeadSnapshots(stack) {
   stack.removeLeadSnapshot();
 }
-function mixAxisDelta(output, delta, p) {
+function mixAxisDeltaLinear(output, delta, p) {
   output.translate = mixNumber(delta.translate, 0, p);
   output.scale = mixNumber(delta.scale, 1, p);
   output.origin = delta.origin;
@@ -7662,40 +8086,174 @@ var HTMLProjectionNode = createProjectionNode({
 });
 
 // node_modules/motion-dom/dist/es/layout/LayoutAnimationBuilder.mjs
-var layoutSelector = "[data-layout], [data-layout-id]";
-var noop2 = () => {
-};
-function snapshotFromTarget(projection) {
-  const target = projection.targetWithTransforms || projection.target;
-  if (!target)
-    return void 0;
-  const measuredBox = createBox();
-  const layoutBox = createBox();
-  copyBoxInto(measuredBox, target);
-  copyBoxInto(layoutBox, target);
+var layoutSelector = "[data-layout],[data-layout-id]";
+var layoutNodes = /* @__PURE__ */ new WeakMap();
+var pendingBuilders;
+function collectLayoutElements(scope) {
+  const elements = [];
+  if (scope instanceof HTMLElement && scope.matches(layoutSelector)) {
+    elements.push(scope);
+  }
+  scope.querySelectorAll(layoutSelector).forEach((element) => {
+    if (element instanceof HTMLElement)
+      elements.push(element);
+  });
+  return elements;
+}
+function flushPendingFrame() {
+  if (frameData.isProcessing)
+    return;
+  const now2 = time.now();
+  frameData.delta = clamp(0, 1e3 / 60, now2 - frameData.timestamp);
+  frameData.timestamp = now2;
+  frameData.isProcessing = true;
+  frameSteps.update.process(frameData);
+  frameSteps.preRender.process(frameData);
+  frameSteps.render.process(frameData);
+  frameData.isProcessing = false;
+}
+function getProjectionParent(element) {
+  let ancestor = element.parentElement;
+  while (ancestor) {
+    const node = layoutNodes.get(ancestor);
+    if (node && node.instance)
+      return node;
+    ancestor = ancestor.parentElement;
+  }
+  return void 0;
+}
+function createVisualElement() {
+  return new HTMLVisualElement({
+    props: {},
+    presenceContext: null,
+    visualState: {
+      latestValues: {},
+      renderState: {
+        transform: {},
+        transformOrigin: {},
+        style: {},
+        vars: {}
+      }
+    }
+  }, { allowProjection: true });
+}
+function readNodeOptions(element, transition) {
+  const layoutAttr = element.getAttribute("data-layout");
+  const layoutId = element.getAttribute("data-layout-id") ?? void 0;
   return {
-    animationId: projection.root?.animationId ?? 0,
-    measuredBox,
-    layoutBox,
-    latestValues: projection.animationValues || projection.latestValues || {},
-    source: projection.id
+    layoutId,
+    layout: layoutAttr !== null ? true : void 0,
+    animationType: !layoutAttr || layoutAttr === "true" ? "both" : layoutAttr,
+    transition
   };
+}
+function prepareNode(element, transition) {
+  let node = layoutNodes.get(element);
+  if (!node) {
+    let visualElement = visualElementStore.get(element);
+    if (!visualElement)
+      visualElement = createVisualElement();
+    if (element.style.transform && !hasTransform(visualElement.latestValues)) {
+      element.style.transform = "";
+    }
+    node = new HTMLProjectionNode(visualElement.latestValues, getProjectionParent(element));
+    visualElement.projection = node;
+    node.setOptions({
+      ...readNodeOptions(element, transition),
+      visualElement
+    });
+    node.mount(element);
+    layoutNodes.set(element, node);
+  } else {
+    node.setOptions(readNodeOptions(element, transition));
+  }
+  node.isPresent = true;
+  if (node.options.onExitComplete) {
+    node.setOptions({ onExitComplete: void 0 });
+  }
+  return node;
+}
+function sortDocumentOrder(elements) {
+  return [...elements].sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+}
+function dropNode(element, node) {
+  node.setOptions({ onExitComplete: void 0 });
+  const stack = node.getStack();
+  if (!stack || node.isLead())
+    node.currentAnimation?.stop();
+  node.unmount();
+  layoutNodes.delete(element);
+}
+function flushPendingBuilders() {
+  const builders2 = pendingBuilders;
+  pendingBuilders = void 0;
+  flushPendingFrame();
+  const targets = /* @__PURE__ */ new Map();
+  for (const builder of builders2) {
+    for (const element of builder.collectTargets()) {
+      const owners = targets.get(element);
+      owners ? owners.push(builder) : targets.set(element, [builder]);
+    }
+  }
+  const union = /* @__PURE__ */ new Map();
+  for (const element of sortDocumentOrder(targets.keys())) {
+    const owners = targets.get(element);
+    const node = prepareNode(element, owners[owners.length - 1].transitionFor(element));
+    for (const owner of owners)
+      owner.adopt(element, node);
+    union.set(element, node);
+  }
+  union.forEach((node) => {
+    node.isLayoutDirty = false;
+    node.willUpdate();
+  });
+  const updatePromises = [];
+  for (const builder of builders2) {
+    const result = builder.runUpdate();
+    if (result)
+      updatePromises.push(result);
+  }
+  const commit = () => {
+    const newMemberIds = /* @__PURE__ */ new Set();
+    for (const builder of builders2) {
+      builder.reconcileAdditions(newMemberIds);
+    }
+    for (const builder of builders2) {
+      builder.reconcileRemovals(newMemberIds);
+    }
+    let root;
+    union.forEach((node) => root || (root = node.root));
+    for (const builder of builders2)
+      root || (root = builder.getRoot());
+    root?.didUpdate();
+    microtask.render(() => {
+      for (const builder of builders2)
+        builder.finalize();
+    });
+  };
+  updatePromises.length ? Promise.all(updatePromises).then(commit) : commit();
 }
 var LayoutAnimationBuilder = class {
   constructor(scope, updateDom, defaultOptions) {
-    this.sharedTransitions = /* @__PURE__ */ new Map();
-    this.notifyReady = noop2;
-    this.rejectReady = noop2;
     this.scope = scope;
     this.updateDom = updateDom;
     this.defaultOptions = defaultOptions;
+    this.sharedTransitions = /* @__PURE__ */ new Map();
+    this.notifyReady = () => {
+    };
+    this.rejectReady = () => {
+    };
+    this.tracked = /* @__PURE__ */ new Map();
+    this.restorePoints = /* @__PURE__ */ new Map();
     this.readyPromise = new Promise((resolve, reject) => {
       this.notifyReady = resolve;
       this.rejectReady = reject;
     });
-    frame.postRender(() => {
-      this.start().then(this.notifyReady).catch(this.rejectReady);
-    });
+    if (!pendingBuilders) {
+      pendingBuilders = [];
+      queueMicrotask(flushPendingBuilders);
+    }
+    pendingBuilders.push(this);
   }
   shared(id4, transition) {
     this.sharedTransitions.set(id4, transition);
@@ -7704,93 +8262,87 @@ var LayoutAnimationBuilder = class {
   then(resolve, reject) {
     return this.readyPromise.then(resolve, reject);
   }
-  async start() {
-    const beforeElements = collectLayoutElements(this.scope);
-    const beforeRecords = this.buildRecords(beforeElements);
-    beforeRecords.forEach(({ projection }) => {
-      const hasCurrentAnimation = Boolean(projection.currentAnimation);
-      const isSharedLayout = Boolean(projection.options.layoutId);
-      if (hasCurrentAnimation && isSharedLayout) {
-        const snapshot = snapshotFromTarget(projection);
-        if (snapshot) {
-          projection.snapshot = snapshot;
-        } else if (projection.snapshot) {
-          projection.snapshot = void 0;
-        }
-      } else if (projection.snapshot && (projection.currentAnimation || projection.isProjecting())) {
-        projection.snapshot = void 0;
-      }
-      projection.isPresent = true;
-      projection.willUpdate();
-    });
-    await this.updateDom();
-    const afterElements = collectLayoutElements(this.scope);
-    const afterRecords = this.buildRecords(afterElements);
-    this.handleExitingElements(beforeRecords, afterRecords);
-    afterRecords.forEach(({ projection }) => {
-      const instance = projection.instance;
-      const resumeFromInstance = projection.resumeFrom?.instance;
-      if (!instance || !resumeFromInstance)
-        return;
-      if (!("style" in instance))
-        return;
-      const currentTransform = instance.style.transform;
-      const resumeFromTransform = resumeFromInstance.style.transform;
-      if (currentTransform && resumeFromTransform && currentTransform === resumeFromTransform) {
-        instance.style.transform = "";
-        instance.style.transformOrigin = "";
-      }
-    });
-    afterRecords.forEach(({ projection }) => {
-      projection.isPresent = true;
-    });
-    const root = getProjectionRoot(afterRecords, beforeRecords);
-    root?.didUpdate();
-    await new Promise((resolve) => {
-      frame.postRender(() => resolve());
-    });
-    const animations2 = collectAnimations(afterRecords);
-    const animation = new GroupAnimation(animations2);
-    return animation;
+  transitionFor(element) {
+    const layoutId = element.getAttribute("data-layout-id");
+    return layoutId && this.sharedTransitions.get(layoutId) || this.defaultOptions;
   }
-  buildRecords(elements) {
-    const records = [];
-    const recordMap = /* @__PURE__ */ new Map();
-    for (const element of elements) {
-      const parentRecord = findParentRecord(element, recordMap, this.scope);
-      const { layout: layout2, layoutId } = readLayoutAttributes(element);
-      const override = layoutId ? this.sharedTransitions.get(layoutId) : void 0;
-      const transition = override || this.defaultOptions;
-      const record2 = getOrCreateRecord(element, parentRecord?.projection, {
-        layout: layout2,
-        layoutId,
-        animationType: typeof layout2 === "string" ? layout2 : "both",
-        transition
-      });
-      recordMap.set(element, record2);
-      records.push(record2);
+  adopt(element, node) {
+    this.tracked.set(element, node);
+    this.restorePoints.set(element, {
+      parent: element.parentElement,
+      next: element.nextSibling
+    });
+  }
+  collectTargets() {
+    return collectLayoutElements(this.scope);
+  }
+  runUpdate() {
+    try {
+      const result = this.updateDom();
+      if (result && typeof result.then === "function") {
+        return result.then(void 0, (error) => {
+          this.updateError = error;
+        });
+      }
+    } catch (error) {
+      this.updateError = error;
     }
-    return records;
+    return void 0;
   }
-  handleExitingElements(beforeRecords, afterRecords) {
-    const afterElementsSet = new Set(afterRecords.map((record2) => record2.element));
-    beforeRecords.forEach((record2) => {
-      if (afterElementsSet.has(record2.element))
+  reconcileAdditions(newMemberIds) {
+    for (const element of collectLayoutElements(this.scope)) {
+      if (this.tracked.has(element))
+        continue;
+      const node = prepareNode(element, this.transitionFor(element));
+      this.adopt(element, node);
+      node.options.layoutId && newMemberIds.add(node.options.layoutId);
+    }
+  }
+  reconcileRemovals(newMemberIds) {
+    this.tracked.forEach((node, element) => {
+      if (element.isConnected)
         return;
-      if (record2.projection.options.layoutId) {
-        record2.projection.isPresent = false;
-        record2.projection.relegate();
+      const restore = this.restorePoints.get(element);
+      this.restorePoints.delete(element);
+      const { layoutId } = node.options;
+      const stack = node.getStack();
+      const hasSurvivor = stack && stack.members.some((member) => member !== node && member.instance?.isConnected);
+      if (layoutId && node.isLead() && hasSurvivor && !newMemberIds.has(layoutId)) {
+        if (restore && restore.parent.isConnected) {
+          restore.parent.insertBefore(element, restore.next && restore.next.parentNode === restore.parent ? restore.next : null);
+          node.isPresent = false;
+          node.setOptions({
+            onExitComplete: () => {
+              element.remove();
+              dropNode(element, node);
+            }
+          });
+          if (node.relegate())
+            return;
+          element.remove();
+        }
       }
-      record2.visualElement.unmount();
-      visualElementStore.delete(record2.element);
+      dropNode(element, node);
+      this.tracked.delete(element);
     });
-    const beforeElementsSet = new Set(beforeRecords.map((record2) => record2.element));
-    afterRecords.forEach(({ element, projection }) => {
-      if (beforeElementsSet.has(element) && projection.resumeFrom && !projection.resumeFrom.instance && !projection.isLead()) {
-        projection.resumeFrom = void 0;
-        projection.snapshot = void 0;
+  }
+  getRoot() {
+    let root;
+    this.tracked.forEach((node) => root || (root = node.root));
+    return root;
+  }
+  finalize() {
+    if (this.updateError) {
+      this.rejectReady(this.updateError);
+      return;
+    }
+    const animations2 = /* @__PURE__ */ new Set();
+    this.tracked.forEach((node) => {
+      if (node.instance && node.currentAnimation) {
+        animations2.add(node.currentAnimation);
       }
     });
+    this.notifyReady(new GroupAnimation([...animations2]));
   }
 };
 function parseAnimateLayoutArgs(scopeOrUpdateDom, updateDomOrOptions, options) {
@@ -7801,100 +8353,12 @@ function parseAnimateLayoutArgs(scopeOrUpdateDom, updateDomOrOptions, options) {
       defaultOptions: updateDomOrOptions
     };
   }
-  const elements = resolveElements(scopeOrUpdateDom);
-  const scope = elements[0] || document;
+  const scope = scopeOrUpdateDom instanceof Document ? scopeOrUpdateDom : resolveElements(scopeOrUpdateDom)[0] ?? document;
   return {
     scope,
     updateDom: updateDomOrOptions,
     defaultOptions: options
   };
-}
-function collectLayoutElements(scope) {
-  const elements = Array.from(scope.querySelectorAll(layoutSelector));
-  if (scope instanceof Element && scope.matches(layoutSelector)) {
-    if (!elements.includes(scope)) {
-      elements.unshift(scope);
-    }
-  }
-  return elements;
-}
-function readLayoutAttributes(element) {
-  const layoutId = element.getAttribute("data-layout-id") || void 0;
-  const rawLayout = element.getAttribute("data-layout");
-  let layout2;
-  if (rawLayout === "" || rawLayout === "true") {
-    layout2 = true;
-  } else if (rawLayout) {
-    layout2 = rawLayout;
-  }
-  return {
-    layout: layout2,
-    layoutId
-  };
-}
-function createVisualState() {
-  return {
-    latestValues: {},
-    renderState: {
-      transform: {},
-      transformOrigin: {},
-      style: {},
-      vars: {}
-    }
-  };
-}
-function getOrCreateRecord(element, parentProjection, projectionOptions) {
-  const existing = visualElementStore.get(element);
-  const visualElement = existing ?? new HTMLVisualElement({
-    props: {},
-    presenceContext: null,
-    visualState: createVisualState()
-  }, { allowProjection: true });
-  if (!existing || !visualElement.projection) {
-    visualElement.projection = new HTMLProjectionNode(visualElement.latestValues, parentProjection);
-  }
-  visualElement.projection.setOptions({
-    ...projectionOptions,
-    visualElement
-  });
-  if (!visualElement.current) {
-    visualElement.mount(element);
-  } else if (!visualElement.projection.instance) {
-    visualElement.projection.mount(element);
-  }
-  if (!existing) {
-    visualElementStore.set(element, visualElement);
-  }
-  return {
-    element,
-    visualElement,
-    projection: visualElement.projection
-  };
-}
-function findParentRecord(element, recordMap, scope) {
-  let parent = element.parentElement;
-  while (parent) {
-    const record2 = recordMap.get(parent);
-    if (record2)
-      return record2;
-    if (parent === scope)
-      break;
-    parent = parent.parentElement;
-  }
-  return void 0;
-}
-function getProjectionRoot(afterRecords, beforeRecords) {
-  const record2 = afterRecords[0] || beforeRecords[0];
-  return record2?.projection.root;
-}
-function collectAnimations(afterRecords) {
-  const animations2 = /* @__PURE__ */ new Set();
-  afterRecords.forEach((record2) => {
-    const animation = record2.projection.currentAnimation;
-    if (animation)
-      animations2.add(animation);
-  });
-  return Array.from(animations2);
 }
 
 // node_modules/motion-dom/dist/es/frameloop/index-legacy.mjs
@@ -7969,6 +8433,7 @@ var PopChildMeasure = class extends React2.Component {
       size.left = element.offsetLeft;
       size.right = parentWidth - size.width - size.left;
       size.bottom = parentHeight - size.height - size.top;
+      size.direction = computedStyle.direction;
     }
     return null;
   }
@@ -7990,16 +8455,18 @@ function PopChild({ children, isPresent: isPresent2, anchorX, anchorY, root, pop
     top: 0,
     left: 0,
     right: 0,
-    bottom: 0
+    bottom: 0,
+    direction: "ltr"
   });
   const { nonce } = (0, import_react6.useContext)(MotionConfigContext);
-  const childRef = children.props?.ref ?? children?.ref;
+  const childRef = pop !== false ? children.props?.ref ?? children?.ref : void 0;
   const composedRef = useComposedRefs(ref, childRef);
   (0, import_react6.useInsertionEffect)(() => {
-    const { width, height, top, left, right, bottom } = size.current;
+    const { width, height, top, left, right, bottom, direction } = size.current;
     if (isPresent2 || pop === false || !ref.current || !width || !height)
       return;
-    const x = anchorX === "left" ? `left: ${left}` : `right: ${right}`;
+    const isRTL = direction === "rtl";
+    const x = anchorX === "left" ? isRTL ? `right: ${right}` : `left: ${left}` : isRTL ? `left: ${left}` : `right: ${right}`;
     const y = anchorY === "bottom" ? `bottom: ${bottom}` : `top: ${top}`;
     ref.current.dataset.motionPopId = id4;
     const style2 = document.createElement("style");
@@ -8032,6 +8499,12 @@ function PopChild({ children, isPresent: isPresent2, anchorX, anchorY, root, pop
 var PresenceChild = ({ children, initial, isPresent: isPresent2, onExitComplete, custom, presenceAffectsLayout, mode, anchorX, anchorY, root }) => {
   const presenceChildren = useConstant(newChildrenMap);
   const id4 = (0, import_react7.useId)();
+  const isPresentRef = (0, import_react7.useRef)(isPresent2);
+  const onExitCompleteRef = (0, import_react7.useRef)(onExitComplete);
+  useIsomorphicLayoutEffect(() => {
+    isPresentRef.current = isPresent2;
+    onExitCompleteRef.current = onExitComplete;
+  });
   let isReusedContext = true;
   let context = (0, import_react7.useMemo)(() => {
     isReusedContext = false;
@@ -8050,7 +8523,10 @@ var PresenceChild = ({ children, initial, isPresent: isPresent2, onExitComplete,
       },
       register: (childId) => {
         presenceChildren.set(childId, false);
-        return () => presenceChildren.delete(childId);
+        return () => {
+          presenceChildren.delete(childId);
+          !isPresentRef.current && !presenceChildren.size && onExitCompleteRef.current?.();
+        };
       }
     };
   }, [isPresent2, presenceChildren, onExitComplete]);
@@ -8672,6 +9148,9 @@ function useMotionRef(visualState, visualElement, externalRef) {
     if (instance) {
       visualState.onMount?.(instance);
     }
+    if (visualElement) {
+      instance ? visualElement.mount(instance) : visualElement.unmount();
+    }
     const ref = externalRefContainer.current;
     if (typeof ref === "function") {
       if (instance) {
@@ -8687,9 +9166,6 @@ function useMotionRef(visualState, visualElement, externalRef) {
       }
     } else if (ref) {
       ref.current = instance;
-    }
-    if (visualElement) {
-      instance ? visualElement.mount(instance) : visualElement.unmount();
     }
   }, [visualElement]);
 }
@@ -8707,7 +9183,7 @@ function isRefObject(ref) {
 }
 
 // node_modules/framer-motion/dist/es/motion/utils/use-visual-element.mjs
-function useVisualElement(Component3, visualState, props, createVisualElement, ProjectionNodeConstructor, isSVG) {
+function useVisualElement(Component3, visualState, props, createVisualElement2, ProjectionNodeConstructor, isSVG) {
   const { visualElement: parent } = (0, import_react26.useContext)(MotionContext);
   const lazyContext = (0, import_react26.useContext)(LazyContext);
   const presenceContext = (0, import_react26.useContext)(PresenceContext);
@@ -8716,9 +9192,9 @@ function useVisualElement(Component3, visualState, props, createVisualElement, P
   const skipAnimations = motionConfig.skipAnimations;
   const visualElementRef = (0, import_react26.useRef)(null);
   const hasMountedOnce = (0, import_react26.useRef)(false);
-  createVisualElement = createVisualElement || lazyContext.renderer;
-  if (!visualElementRef.current && createVisualElement) {
-    visualElementRef.current = createVisualElement(Component3, {
+  createVisualElement2 = createVisualElement2 || lazyContext.renderer;
+  if (!visualElementRef.current && createVisualElement2) {
+    visualElementRef.current = createVisualElement2(Component3, {
       visualState,
       parent,
       props,
@@ -8803,7 +9279,7 @@ function getClosestProjectingNode(visualElement) {
 }
 
 // node_modules/framer-motion/dist/es/motion/index.mjs
-function createMotionComponent(Component3, { forwardMotionProps = false, type } = {}, preloadedFeatures, createVisualElement) {
+function createMotionComponent(Component3, { forwardMotionProps = false, type } = {}, preloadedFeatures, createVisualElement2) {
   preloadedFeatures && loadFeatures(preloadedFeatures);
   const isSVG = type ? type === "svg" : isSVGComponent(Component3);
   const useVisualState2 = isSVG ? useSVGVisualState : useHTMLVisualState;
@@ -8821,7 +9297,7 @@ function createMotionComponent(Component3, { forwardMotionProps = false, type } 
       useStrictMode(configAndProps, preloadedFeatures);
       const layoutProjection = getProjectionFunctionality(configAndProps);
       MeasureLayout2 = layoutProjection.MeasureLayout;
-      context.visualElement = useVisualElement(Component3, visualState, configAndProps, createVisualElement, layoutProjection.ProjectionNode, isSVG);
+      context.visualElement = useVisualElement(Component3, visualState, configAndProps, createVisualElement2, layoutProjection.ProjectionNode, isSVG);
     }
     return (0, import_jsx_runtime7.jsxs)(MotionContext.Provider, { value: context, children: [MeasureLayout2 && context.visualElement ? (0, import_jsx_runtime7.jsx)(MeasureLayout2, { visualElement: context.visualElement, ...configAndProps }) : null, useRender(Component3, props, useMotionRef(visualState, context.visualElement, externalRef), visualState, isStatic, forwardMotionProps, isSVG)] });
   }
@@ -8854,13 +9330,13 @@ function getProjectionFunctionality(props) {
 }
 
 // node_modules/framer-motion/dist/es/render/components/create-proxy.mjs
-function createMotionProxy(preloadedFeatures, createVisualElement) {
+function createMotionProxy(preloadedFeatures, createVisualElement2) {
   if (typeof Proxy === "undefined") {
     return createMotionComponent;
   }
   const componentCache = /* @__PURE__ */ new Map();
   const factory = (Component3, options) => {
-    return createMotionComponent(Component3, options, preloadedFeatures, createVisualElement);
+    return createMotionComponent(Component3, options, preloadedFeatures, createVisualElement2);
   };
   const deprecatedFactoryFunction = (Component3, options) => {
     if (true) {
@@ -8878,7 +9354,7 @@ function createMotionProxy(preloadedFeatures, createVisualElement) {
       if (key === "create")
         return factory;
       if (!componentCache.has(key)) {
-        componentCache.set(key, createMotionComponent(key, void 0, preloadedFeatures, createVisualElement));
+        componentCache.set(key, createMotionComponent(key, void 0, preloadedFeatures, createVisualElement2));
       }
       return componentCache.get(key);
     }
@@ -8952,7 +9428,7 @@ var ExitAnimationFeature = class extends Feature {
     if (isPresent2 && prevIsPresent === false) {
       if (this.isExitComplete) {
         const { initial, custom } = this.node.getProps();
-        if (typeof initial === "string") {
+        if (typeof initial === "string" || typeof initial === "object" && initial !== null && !Array.isArray(initial)) {
           const resolved = resolveVariant(this.node, initial, custom);
           if (resolved) {
             const { transition, transitionEnd, ...target } = resolved;
@@ -9102,7 +9578,8 @@ var PanSession = class {
     this.history = [{ ...point2, timestamp }];
     const { onSessionStart } = handlers;
     onSessionStart && onSessionStart(event, getPanInfo(initialInfo, this.history));
-    this.removeListeners = pipe(addPointerEvent(this.contextWindow, "pointermove", this.handlePointerMove), addPointerEvent(this.contextWindow, "pointerup", this.handlePointerUp), addPointerEvent(this.contextWindow, "pointercancel", this.handlePointerUp));
+    const eventOptions = { passive: true, capture: true };
+    this.removeListeners = pipe(addPointerEvent(this.contextWindow, "pointermove", this.handlePointerMove, eventOptions), addPointerEvent(this.contextWindow, "pointerup", this.handlePointerUp, eventOptions), addPointerEvent(this.contextWindow, "pointercancel", this.handlePointerUp, eventOptions));
     if (element) {
       this.startScrollTracking(element);
     }
@@ -9515,6 +9992,10 @@ var VisualElementDragControls = class {
     const { projection } = this.visualElement;
     if (!projection || !projection.layout)
       return false;
+    if (projection.root) {
+      projection.root.scroll = void 0;
+      projection.root.updateScroll();
+    }
     const constraintsBox = measurePageBox(constraintsElement, projection.root, this.visualElement.getTransformPagePoint());
     let measuredConstraints = calcViewportConstraints(projection.layout.layoutBox, constraintsBox);
     if (onMeasureDragConstraints) {
@@ -9571,7 +10052,7 @@ var VisualElementDragControls = class {
     const dragKey = `_drag${axis.toUpperCase()}`;
     const props = this.visualElement.getProps();
     const externalMotionValue = props[dragKey];
-    return externalMotionValue ? externalMotionValue : this.visualElement.getValue(axis, (props.initial ? props.initial[axis] : void 0) || 0);
+    return externalMotionValue ? externalMotionValue : this.visualElement.getValue(axis, this.visualElement.latestValues[axis] ?? 0);
   }
   snapToCursor(point2) {
     eachAxis((axis) => {
@@ -10375,7 +10856,7 @@ function measure(container, target = container, info) {
   info.x.containerLength = container.clientWidth;
   info.y.containerLength = container.clientHeight;
   if (true) {
-    if (container && target && target !== container) {
+    if (container && target && target !== container && container !== document.documentElement && container !== document.scrollingElement && container !== document.body) {
       warnOnce(getComputedStyle(container).position !== "static", "Please ensure that the container has a non-static position, like 'relative', 'fixed', or 'absolute' to ensure scroll offset is calculated correctly.");
     }
   }
@@ -10615,12 +11096,17 @@ function attachToAnimation(animation, options) {
   });
 }
 
+// node_modules/framer-motion/dist/es/render/dom/scroll/utils/is-element-tracking.mjs
+function isElementTracking(options) {
+  return options && (options.target || options.offset);
+}
+
 // node_modules/framer-motion/dist/es/render/dom/scroll/attach-function.mjs
 function isOnScrollWithInfo(onScroll) {
   return onScroll.length === 2;
 }
 function attachToFunction(onScroll, options) {
-  if (isOnScrollWithInfo(onScroll)) {
+  if (isOnScrollWithInfo(onScroll) || isElementTracking(options)) {
     return scrollInfo((info) => {
       onScroll(info[options.axis].progress, info);
     }, options);
@@ -10651,12 +11137,28 @@ var isRefPending = (ref) => {
 };
 function makeAccelerateConfig(axis, options, container, target) {
   return {
-    factory: (animation) => scroll(animation, {
-      ...options,
-      axis,
-      container: container?.current || void 0,
-      target: target?.current || void 0
-    }),
+    // Refs attach child-first; defer so target.current is populated
+    // before scroll() reads it.
+    factory: (animation) => {
+      let cleanup;
+      const start2 = () => {
+        if (isRefPending(container) || isRefPending(target)) {
+          microtask.read(start2);
+          return;
+        }
+        cleanup = scroll(animation, {
+          ...options,
+          axis,
+          container: container?.current || void 0,
+          target: target?.current || void 0
+        });
+      };
+      microtask.read(start2);
+      return () => {
+        cancelMicrotask(start2);
+        cleanup?.();
+      };
+    },
     times: [0, 1],
     keyframes: [0, 1],
     ease: (v) => v,
@@ -10701,13 +11203,22 @@ function useScroll({ container, target, ...options } = {}) {
     }
   }, [start2]);
   (0, import_react32.useEffect)(() => {
-    if (needsStart.current) {
-      invariant(!isRefPending(container), "Container ref is defined but not hydrated", "use-scroll-ref");
-      invariant(!isRefPending(target), "Target ref is defined but not hydrated", "use-scroll-ref");
-      return start2();
-    } else {
+    if (!needsStart.current)
       return;
-    }
+    let cleanup;
+    const tryStart = () => {
+      const containerPending = isRefPending(container);
+      const targetPending = isRefPending(target);
+      invariant(!containerPending, "Container ref is defined but not hydrated", "use-scroll-ref");
+      invariant(!targetPending, "Target ref is defined but not hydrated", "use-scroll-ref");
+      if (!containerPending && !targetPending)
+        cleanup = start2();
+    };
+    microtask.read(tryStart);
+    return () => {
+      cancelMicrotask(tryStart);
+      cleanup?.();
+    };
   }, [start2]);
   return values;
 }
@@ -11025,8 +11536,8 @@ function resolveSubjects(subject, keyframes2, scope, selectorCache) {
 }
 
 // node_modules/framer-motion/dist/es/animation/sequence/utils/calc-repeat-duration.mjs
-function calculateRepeatDuration(duration, repeat, _repeatDelay) {
-  return duration * (repeat + 1);
+function calculateRepeatDuration(duration, repeat, repeatDelay) {
+  return duration * (repeat + 1) + repeatDelay * repeat;
 }
 
 // node_modules/framer-motion/dist/es/animation/sequence/utils/calc-time.mjs
@@ -11066,9 +11577,10 @@ function addKeyframes(sequence, keyframes2, easing, offset, startTime, endTime) 
 }
 
 // node_modules/framer-motion/dist/es/animation/sequence/utils/normalize-times.mjs
-function normalizeTimes(times, repeat) {
+function normalizeTimes(times, repeat, repeatDelayUnits = 0) {
+  const totalUnits = repeat + 1 + repeat * repeatDelayUnits;
   for (let i = 0; i < times.length; i++) {
-    times[i] = times[i] / (repeat + 1);
+    times[i] = times[i] / totalUnits;
   }
 }
 
@@ -11144,20 +11656,41 @@ function createAnimationsFromSequence(sequence, { defaultTransition = {}, ...seq
       remainder > 0 && fillOffset(times, remainder);
       valueKeyframesAsList.length === 1 && valueKeyframesAsList.unshift(null);
       if (repeat) {
-        invariant(repeat < MAX_REPEAT, "Repeat count too high, must be less than 20", "repeat-count-high");
-        duration = calculateRepeatDuration(duration, repeat);
+        warning(repeat < MAX_REPEAT, `Sequence segments can't repeat ${repeat} times — ignoring repeat option. Use a value below ${MAX_REPEAT} or apply repeat at the sequence level instead.`);
+      }
+      if (repeat && repeat < MAX_REPEAT) {
+        const repeatDelayUnits = duration > 0 ? repeatDelay / duration : 0;
+        duration = calculateRepeatDuration(duration, repeat, repeatDelay);
         const originalKeyframes = [...valueKeyframesAsList];
         const originalTimes = [...times];
         ease2 = Array.isArray(ease2) ? [...ease2] : [ease2];
         const originalEase = [...ease2];
-        for (let repeatIndex = 0; repeatIndex < repeat; repeatIndex++) {
-          valueKeyframesAsList.push(...originalKeyframes);
-          for (let keyframeIndex = 0; keyframeIndex < originalKeyframes.length; keyframeIndex++) {
-            times.push(originalTimes[keyframeIndex] + (repeatIndex + 1));
-            ease2.push(keyframeIndex === 0 ? "linear" : getEasingForSegment(originalEase, keyframeIndex - 1));
+        const isFlipping = repeatType === "reverse" || repeatType === "mirror";
+        let flippedKeyframes = originalKeyframes;
+        let flippedEases = originalEase;
+        if (isFlipping) {
+          flippedKeyframes = [...originalKeyframes].reverse();
+          if (repeatType === "reverse") {
+            flippedEases = [...originalEase].reverse().map((e) => typeof e === "function" ? reverseEasing(e) : e);
           }
         }
-        normalizeTimes(times, repeat);
+        for (let repeatIndex = 0; repeatIndex < repeat; repeatIndex++) {
+          const isFlipped = isFlipping && repeatIndex % 2 === 0;
+          const iterKeyframes = isFlipped ? flippedKeyframes : originalKeyframes;
+          const iterEase = isFlipped ? flippedEases : originalEase;
+          const iterStartOffset = (repeatIndex + 1) * (1 + repeatDelayUnits);
+          if (repeatDelayUnits > 0) {
+            valueKeyframesAsList.push(valueKeyframesAsList[valueKeyframesAsList.length - 1]);
+            times.push(iterStartOffset);
+            ease2.push("linear");
+          }
+          valueKeyframesAsList.push(...iterKeyframes);
+          for (let keyframeIndex = 0; keyframeIndex < iterKeyframes.length; keyframeIndex++) {
+            times.push(originalTimes[keyframeIndex] + iterStartOffset);
+            ease2.push(keyframeIndex === 0 ? "linear" : getEasingForSegment(iterEase, keyframeIndex - 1));
+          }
+        }
+        normalizeTimes(times, repeat, repeatDelayUnits);
       }
       const targetTime = startTime + duration;
       addKeyframes(valueSequence, valueKeyframesAsList, ease2, times, startTime, targetTime);
@@ -11299,9 +11832,9 @@ function animateSubject(subject, keyframes2, options, scope) {
     invariant(Boolean(numSubjects), "No valid elements provided.", "no-valid-elements");
     for (let i = 0; i < numSubjects; i++) {
       const thisSubject = subjects[i];
-      const createVisualElement = thisSubject instanceof Element ? createDOMVisualElement : createObjectVisualElement;
+      const createVisualElement2 = thisSubject instanceof Element ? createDOMVisualElement : createObjectVisualElement;
       if (!visualElementStore.has(thisSubject)) {
-        createVisualElement(thisSubject);
+        createVisualElement2(thisSubject);
       }
       const visualElement = visualElementStore.get(thisSubject);
       const transition = { ...options };
@@ -11344,22 +11877,27 @@ function isSequence(value) {
   return Array.isArray(value) && value.some(Array.isArray);
 }
 function createScopedAnimate(options = {}) {
-  const { scope, reduceMotion } = options;
+  const { scope, reduceMotion, skipAnimations } = options;
   function scopedAnimate(subjectOrSequence, optionsOrKeyframes, options2) {
     let animations2 = [];
     let animationOnComplete;
+    const inherited = {};
+    if (reduceMotion !== void 0)
+      inherited.reduceMotion = reduceMotion;
+    if (skipAnimations !== void 0)
+      inherited.skipAnimations = skipAnimations;
     if (isSequence(subjectOrSequence)) {
       const { onComplete, ...sequenceOptions } = optionsOrKeyframes || {};
       if (typeof onComplete === "function") {
         animationOnComplete = onComplete;
       }
-      animations2 = animateSequence(subjectOrSequence, reduceMotion !== void 0 ? { reduceMotion, ...sequenceOptions } : sequenceOptions, scope);
+      animations2 = animateSequence(subjectOrSequence, { ...inherited, ...sequenceOptions }, scope);
     } else {
       const { onComplete, ...rest } = options2 || {};
       if (typeof onComplete === "function") {
         animationOnComplete = onComplete;
       }
-      animations2 = animateSubject(subjectOrSequence, optionsOrKeyframes, reduceMotion !== void 0 ? { reduceMotion, ...rest } : rest, scope);
+      animations2 = animateSubject(subjectOrSequence, optionsOrKeyframes, { ...inherited, ...rest }, scope);
     }
     const animation = new GroupAnimationWithThen(animations2);
     if (animationOnComplete) {
@@ -11385,7 +11923,8 @@ function useAnimate() {
     animations: []
   }));
   const reduceMotion = useReducedMotionConfig() ?? void 0;
-  const animate2 = (0, import_react38.useMemo)(() => createScopedAnimate({ scope, reduceMotion }), [scope, reduceMotion]);
+  const { skipAnimations } = (0, import_react38.useContext)(MotionConfigContext);
+  const animate2 = (0, import_react38.useMemo)(() => createScopedAnimate({ scope, reduceMotion, skipAnimations }), [scope, reduceMotion, skipAnimations]);
   useUnmountEffect(() => {
     scope.animations.forEach((animation) => animation.stop());
     scope.animations.length = 0;
@@ -12263,6 +12802,10 @@ function ReorderItemComponent({ children, style: style2 = {}, value, as = "li", 
   }, ref: externalRef, ignoreStrict: true, children });
 }
 var ReorderItem = (0, import_react50.forwardRef)(ReorderItemComponent);
+
+// node_modules/motion/dist/es/react.mjs
+var motion2 = motion;
+var m2 = m;
 export {
   AnimatePresence,
   AnimateSharedLayout,
@@ -12305,7 +12848,6 @@ export {
   VisualElement,
   WillChangeMotionValue,
   acceleratedValues,
-  activeAnimations,
   addAttrValue,
   addDomEvent,
   addPointerEvent,
@@ -12335,6 +12877,7 @@ export {
   applyPointDelta,
   applyPxDefaults,
   applyTreeDeltas,
+  arc,
   aspectRatio,
   attachFollow,
   attachSpring,
@@ -12494,7 +13037,7 @@ export {
   isWillChangeMotionValue,
   isZeroValueString,
   keyframes,
-  m,
+  m2 as m,
   makeAnimationInstant,
   makeUseVisualState,
   mapEasingToNativeEasing,
@@ -12516,7 +13059,7 @@ export {
   mixObject,
   mixValues,
   mixVisibility,
-  motion,
+  motion2 as motion,
   motionValue,
   moveItem,
   nodeGroup,

@@ -1660,7 +1660,7 @@ export default function AdminMusicCatalog() {
                           <InlinePlaylistCell
                             trackPath={track.path}
                             adminPlaylists={adminPlaylists}
-                            saving={Array.from(playlistSaving).some((k) => k.startsWith(`${track.path}:pl:`))}
+                            saving={Array.from(playlistSaving).some((k) => String(k).startsWith(`${track.path}:pl:`))}
                             onToggle={(plId, action) => void handlePlaylistToggle(track.path, plId, action)}
                           />
                         </td>

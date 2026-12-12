@@ -1,6 +1,6 @@
 import {
   require_react
-} from "./chunk-PC7AKF3Z.js";
+} from "./chunk-QVQFRRVA.js";
 import {
   __toESM
 } from "./chunk-2TUXWMP5.js";
@@ -36,7 +36,7 @@ function useStore(api, selector = identity) {
   const slice = import_react.default.useSyncExternalStore(
     api.subscribe,
     import_react.default.useCallback(() => selector(api.getState()), [api, selector]),
-    import_react.default.useCallback(() => selector(api.getInitialState()), [api, selector])
+    () => selector(api.getInitialState())
   );
   import_react.default.useDebugValue(slice);
   return slice;

@@ -37,6 +37,7 @@ import {
 import { syncManyTracksInAllUserLibraries, syncTrackFieldsInAllUserLibraries } from '../services/syncTrackFieldsInUserLibraries';
 import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
 import { catalogPathFromLyricsClientInput } from '../../src/shared/lyricsPath';
+import { syncArtistsForSingleTrack, syncArtistsFromCatalogTracks } from '../services/artistAutoSync';
 
 type MusicIndexCacheFile = {
   version: 1;
@@ -385,6 +386,7 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
         duration: trackWithOverrides.duration,
         hasCover: trackWithOverrides.hasCover,
       };
+      await syncArtistsForSingleTrack(store, trackWithOverrides);
       const lib = await syncTrackFieldsInAllUserLibraries(store, rel, syncFields);
 
       const version = await notifyCatalogUpdated(store);
@@ -427,13 +429,16 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
       saveMusicIndexCache(cache);
 
       const idx = getMusicIndex();
+      const publishedTracks: Record<string, unknown>[] = [];
       for (const rel of tracksByPath.keys()) {
         const track = cache.tracks[rel]?.track;
         if (!track) continue;
+        publishedTracks.push(track);
         const i = idx.findIndex((t) => String(t.path) === rel);
         if (i >= 0) idx[i] = track;
         else idx.push(track);
       }
+      await syncArtistsFromCatalogTracks(store, publishedTracks);
       setMusicIndex(idx);
       rebuildMusicIndexPathMap();
 
@@ -528,6 +533,8 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
           await setTrackOverride(store, relativePath, metaPatch);
           track = applyOverrideToTrack(track, metaPatch);
         }
+
+        await syncArtistsForSingleTrack(store, track);
 
         const cache = await loadMusicIndexCache();
         const st = fs.statSync(destPath);
@@ -978,6 +985,13 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
         setMusicIndex(idx);
         rebuildMusicIndexPathMap();
       }
+    }
+
+    if (patch.artist) {
+      const updatedBatch = getMusicIndex().filter((t) =>
+        paths.includes(String(t.path || '').replace(/\\/g, '/').replace(/^\/+/, '')),
+      );
+      await syncArtistsFromCatalogTracks(store, updatedBatch);
     }
 
     const version = await notifyCatalogUpdated(store);

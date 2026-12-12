@@ -2,6 +2,12 @@
   "version": 1,
   "items": [
     {
+      "at": 1797010341699,
+      "kind": "uncaughtException",
+      "message": "listen EADDRINUSE: address already in use 0.0.0.0:8080",
+      "stack": "Error: listen EADDRINUSE: address already in use 0.0.0.0:8080\n    at Server.setupListenHandle [as _listen2] (node:net:1941:16)\n    at listenInCluster (node:net:1998:12)\n    at node:net:2207:7\n    at process.processTicksAndRejections (node:internal/process/task_queues:89:21)"
+    },
+    {
       "at": 1785284647210,
       "kind": "eventLoopLag",
       "message": "Event loop blocked ~648.6s — all requests in this window fail with no error. Likely heavy sync work (music re-index, all-user library sweep, or a large Mongo doc serialize)."

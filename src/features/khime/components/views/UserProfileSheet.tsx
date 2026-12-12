@@ -12,6 +12,9 @@ import {
   validateBannerFile,
   validateProfilePhotoFile,
 } from '../../../../lib/profileUpload';
+import { publicSafeUsername } from '../../../../lib/publicUser';
+import { checkUsernameAvailability } from '../../../../lib/namayehApi';
+import { normalizeUsernameInput, validateCustomUsername } from '../../../../shared/usernameValidation';
 
 type FileStatus = { ok: boolean; text: string } | null;
 
@@ -43,6 +46,48 @@ export function UserProfileSheet({
   const [photoStatus, setPhotoStatus] = useState<FileStatus>(null);
   const [bannerPreview, setBannerPreview] = useState<string | null>(null);
   const [bannerStatus, setBannerStatus] = useState<FileStatus>(null);
+
+  const initialSafeUsername = publicSafeUsername(user.username) || '';
+  const [usernameInput, setUsernameInput] = useState(initialSafeUsername);
+  const [usernameCheck, setUsernameCheck] = useState<{
+    state: 'idle' | 'checking' | 'ok' | 'error';
+    text?: string;
+  }>({ state: 'idle' });
+
+  useEffect(() => {
+    const nextSafe = publicSafeUsername(user.username) || '';
+    setUsernameInput(nextSafe);
+    setUsernameCheck({ state: 'idle' });
+  }, [user.username]);
+
+  useEffect(() => {
+    const normalized = normalizeUsernameInput(usernameInput);
+    if (!normalized || normalized === initialSafeUsername) {
+      setUsernameCheck({ state: 'idle' });
+      return;
+    }
+    const localCheck = validateCustomUsername(normalized);
+    if ('message' in localCheck) {
+      setUsernameCheck({ state: 'error', text: localCheck.message });
+      return;
+    }
+    setUsernameCheck({ state: 'checking', text: 'در حال بررسی در دسترس بودن…' });
+    let cancelled = false;
+    const tid = setTimeout(() => {
+      void checkUsernameAvailability(normalized).then((res) => {
+        if (cancelled) return;
+        if (res.available) {
+          setUsernameCheck({ state: 'ok', text: 'این نام کاربری قابل انتخاب است' });
+        } else {
+          setUsernameCheck({ state: 'error', text: res.message || 'این نام کاربری قبلاً انتخاب شده است' });
+        }
+      });
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(tid);
+    };
+  }, [usernameInput, initialSafeUsername]);
 
   const largePhotoSrc =
     photoPreview || user.profilePhotoUrl || user.profilePic || null;
@@ -252,6 +297,53 @@ export function UserProfileSheet({
           </div>
 
           <div>
+            <label className="block text-xs font-bold text-gray-500 mb-1.5 text-right">
+              نام کاربری (انگلیسی)
+            </label>
+            <div className="relative" dir="ltr">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-gray-500 select-none">
+                @
+              </span>
+              <input
+                name="username"
+                type="text"
+                value={usernameInput}
+                onChange={(e) => setUsernameInput(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
+                placeholder="danial_abbasi"
+                maxLength={32}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                className="w-full bg-[#1e1e1e] border border-white/10 rounded-xl pl-8 pr-4 py-3 text-sm text-white text-left font-mono focus:ring-2 focus:ring-teal-500/50 outline-none"
+              />
+            </div>
+            {usernameCheck.state !== 'idle' && usernameCheck.text ? (
+              <p
+                className={`mt-1.5 text-[11px] font-bold flex items-center gap-1.5 justify-end ${
+                  usernameCheck.state === 'ok'
+                    ? 'text-teal-300'
+                    : usernameCheck.state === 'checking'
+                      ? 'text-gray-400'
+                      : 'text-red-400'
+                }`}
+              >
+                {usernameCheck.state === 'checking' ? (
+                  <Loader2 size={12} className="animate-spin" />
+                ) : usernameCheck.state === 'ok' ? (
+                  <CheckCircle2 size={13} />
+                ) : (
+                  <XCircle size={13} />
+                )}
+                {usernameCheck.text}
+              </p>
+            ) : (
+              <p className="mt-1.5 text-[10px] text-gray-500 text-right">
+                این شناسه عمومی جایگزین شماره موبایل در آدرس پروفایل شماست (حروف کوچک انگلیسی، عدد و _).
+              </p>
+            )}
+          </div>
+
+          <div>
             <label className="block text-xs font-bold text-gray-500 mb-1.5 text-right">بیو</label>
             <textarea
               name="bio"
@@ -281,7 +373,12 @@ export function UserProfileSheet({
 
           <button
             type="submit"
-            disabled={uploading || (photoStatus != null && !photoStatus.ok)}
+            disabled={
+              uploading ||
+              (photoStatus != null && !photoStatus.ok) ||
+              usernameCheck.state === 'error' ||
+              usernameCheck.state === 'checking'
+            }
             className="w-full bg-teal-500 text-black font-black py-3.5 rounded-xl hover:bg-teal-400 active:scale-[0.99] transition-all disabled:opacity-50"
           >
             {profileUploadProgress != null ? 'در حال ذخیره…' : 'ذخیره تغییرات'}

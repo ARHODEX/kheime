@@ -6,11 +6,16 @@ import type express from 'express';
 import type { Request, Response } from 'express';
 import multer from 'multer';
 import {
-  buildOtpUserRow,
+  createOtpUserRow,
   finalizePreRegistrationAppLogin,
   signupSourceLabel,
   SIGNUP_SOURCE_PRE_REGISTRATION,
 } from '../services/otpUserRegistration';
+import {
+  findUserRowByPhone,
+  safePublicUsername,
+  waitForPhoneUsernameMigration,
+} from '../services/usernameService';
 import type { MontiboxDataStore, UserRow } from '../persistence/montiboxDataStore';
 import { normalizePhone } from '../../src/shared/phoneNormalize';
 import { isMobileVerified, clearVerifiedMobile } from '../utils/otpStore';
@@ -51,18 +56,19 @@ export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) 
       if (!isMobileVerified(mobile) && req.session.verifiedMobile !== mobile) {
         return sendApiError(res, 400, 'bad_request', '????? ?????? ????? ???? ???.');
       }
-      if (await store.userExists(mobile)) {
-        return sendApiError(res, 409, 'conflict', '??? ????? ?? ??? ??? ??? ???.');
+      await waitForPhoneUsernameMigration();
+      if (await findUserRowByPhone(store, mobile)) {
+        return sendApiError(res, 409, 'conflict', 'این شماره قبلاً ثبت شده است.');
       }
 
       const color = profileColors[Math.floor(Math.random() * profileColors.length)];
-      const row = buildOtpUserRow(mobile, displayName, color, SIGNUP_SOURCE_PRE_REGISTRATION);
+      const row = await createOtpUserRow(store, mobile, displayName, color, SIGNUP_SOURCE_PRE_REGISTRATION);
       await store.saveUserRow(row);
 
       clearVerifiedMobile(mobile);
       delete req.session.verifiedMobile;
 
-      await logActivity(req, 'Pre-register (OTP)', { username: mobile });
+      await logActivity(req, 'Pre-register (OTP)', { username: row.username });
       void bumpPlatformMetric(store, 'preRegistrations', 1).catch(() => undefined);
 
       res.json({
@@ -85,7 +91,8 @@ export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) 
       if (entries.length === 0) {
         return res.status(400).json({ error: 'entries array required' });
       }
-      const results: { mobile: string; ok: boolean; error?: string }[] = [];
+      await waitForPhoneUsernameMigration();
+      const results: { mobile: string; username?: string; ok: boolean; error?: string }[] = [];
       for (const entry of entries) {
         const mobile = normalizePhone(String(entry?.mobile || '').trim());
         const displayName = String(entry?.displayName || '').trim();
@@ -93,13 +100,14 @@ export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) 
           results.push({ mobile: mobile || '?', ok: false, error: 'missing fields' });
           continue;
         }
-        if (await store.userExists(mobile)) {
+        if (await findUserRowByPhone(store, mobile)) {
           results.push({ mobile, ok: false, error: 'already exists' });
           continue;
         }
         const color = profileColors[Math.floor(Math.random() * profileColors.length)];
-        await store.saveUserRow(buildOtpUserRow(mobile, displayName, color, SIGNUP_SOURCE_PRE_REGISTRATION));
-        results.push({ mobile, ok: true });
+        const row = await createOtpUserRow(store, mobile, displayName, color, SIGNUP_SOURCE_PRE_REGISTRATION);
+        await store.saveUserRow(row);
+        results.push({ mobile, username: row.username, ok: true });
       }
       res.json({ success: true, results });
     } catch (err) {
@@ -199,33 +207,40 @@ export async function completeOtpLoginResponse(
 ) {
   const profile = { ...(row.profile as Record<string, unknown>) };
   if (!profile.phone) profile.phone = mobile;
+  const canonicalUsername = row.username;
+  const publicHandle = safePublicUsername(profile, canonicalUsername);
+  profile.username = canonicalUsername;
+  profile.publicUsername = publicHandle;
   row.profile = profile;
 
   const welcomePreRegistration = await finalizePreRegistrationAppLogin(store, row);
 
-  void logActivity(req, 'Login (OTP)', { username: mobile });
+  void logActivity(req, 'Login (OTP)', { username: canonicalUsername });
   void bumpPlatformMetric(store, 'logins', 1).catch(() => undefined);
   void import('../services/campaignAnalytics')
     .then(({ bumpCampaignMetric, touchCampaignUser }) => {
       void bumpCampaignMetric(store, 'logins', 1).catch(() => undefined);
-      void touchCampaignUser(store, mobile).catch(() => undefined);
+      void touchCampaignUser(store, canonicalUsername).catch(() => undefined);
     })
     .catch(() => undefined);
-  const issued = await issueAccessToken(store, mobile);
-  const refresh = await issueRefreshToken(store, mobile);
+  const issued = await issueAccessToken(store, canonicalUsername);
+  const refresh = await issueRefreshToken(store, canonicalUsername);
 
   // Regenerate session ID to prevent session fixation
   return new Promise<void>((resolve) => {
     req.session.regenerate((err) => {
       if (err) console.error('[auth] session regenerate error:', err);
       req.session.user = {
-        username: mobile,
-        displayName: String(profile.displayName || mobile),
+        username: canonicalUsername,
+        displayName: String(profile.displayName || publicHandle),
       };
       res.json({
         success: true,
         exists: true,
-        user: req.session.user,
+        user: {
+          username: publicHandle,
+          displayName: String(profile.displayName || publicHandle),
+        },
         signupSource: profile.signupSource || 'app',
         signupLabel: signupSourceLabel(String(profile.signupSource || 'app')),
         welcomePreRegistration,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { toast } from 'sonner';
 import { managerApi, type ManagerAlbum } from '../lib/managerApi';
 
@@ -87,7 +87,7 @@ export default function AlbumsTab() {
     coverRef.current?.click();
   };
 
-  const handleCoverUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleCoverUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f || !coverTarget) return;
     setUploadingCover(true);

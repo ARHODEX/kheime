@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { extractBearerToken, resolveAccessToken } from './accessToken';
 import { sendApiError } from './http';
+import { isPhoneLikeHandle } from '../../src/shared/usernameValidation';
 
 export type SessionUser = {
   username: string;
@@ -45,6 +46,17 @@ export function markUserDeleted(username: string): void {
   if (username) existenceCache.set(String(username), { exists: false, ts: Date.now() });
 }
 
+/** Call when an account is created or signs in so any prior deletion cache entry is cleared at once. */
+export function markUserActive(username: string): void {
+  if (username) existenceCache.set(String(username), { exists: true, ts: Date.now() });
+}
+
+/** Call when an account is renamed so live session cache updates immediately. */
+export function markUsernameRenamed(oldUsername: string, newUsername: string): void {
+  if (oldUsername) existenceCache.delete(String(oldUsername));
+  if (newUsername) existenceCache.set(String(newUsername), { exists: true, ts: Date.now() });
+}
+
 async function userStillExists(store: MontiboxDataStore, username: string): Promise<boolean> {
   const cached = existenceCache.get(username);
   if (cached && Date.now() - cached.ts < EXISTENCE_TTL) return cached.exists;
@@ -68,13 +80,22 @@ export function createAttachAuthUserMiddleware(store: MontiboxDataStore) {
 
       if (req.session?.user?.username) {
         const uname = req.session.user.username;
-        // A deleted account must stop working immediately — drop the stale session user.
+        // A deleted account must stop working immediately — unless it was renamed/migrated via alias.
         if (!isAdminSession && !(await userStillExists(store, uname))) {
-          delete req.session.user;
+          const { resolveUsernameAlias } = await import('../services/namayehStore');
+          const aliased = await resolveUsernameAlias(store, uname);
+          if (aliased && (await userStillExists(store, aliased))) {
+            req.session.user.username = aliased;
+            req.authMethod = 'session_cookie';
+            return next();
+          } else {
+            delete req.session.user;
+            // Fall through so a fresh Bearer token in the request still authenticates cleanly.
+          }
+        } else {
+          req.authMethod = 'session_cookie';
           return next();
         }
-        req.authMethod = 'session_cookie';
-        return next();
       }
       const token = extractBearerToken(req.headers.authorization);
       if (!token) return next();
@@ -134,5 +155,14 @@ export function sanitizePublicProfile(profile: Record<string, unknown>): Record<
   const out = { ...profile };
   delete out.password;
   delete out.phone;
+  delete out.legacyUsernames;
+  delete out.migratedFromPhone;
+  if (isPhoneLikeHandle(out.username)) {
+    const pub = typeof out.publicUsername === 'string' && !isPhoneLikeHandle(out.publicUsername)
+      ? out.publicUsername
+      : undefined;
+    if (pub) out.username = pub;
+    else delete out.username;
+  }
   return out;
 }

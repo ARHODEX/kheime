@@ -1,10 +1,6 @@
-import { toAsciiDigits } from './phoneNormalize';
+import { isPhoneLikeHandle } from '../shared/usernameValidation';
 
-/** True if string looks like an Iranian mobile stored as username. */
-export function isPhoneLikeHandle(value: string): boolean {
-  const d = toAsciiDigits(String(value || '').trim()).replace(/\D/g, '');
-  return /^09\d{9}$/.test(d);
-}
+export { isPhoneLikeHandle };
 
 /** Label safe to show in UI — never exposes mobile-as-username. */
 export function publicUserLabel(opts: {
@@ -13,8 +9,15 @@ export function publicUserLabel(opts: {
   fallback?: string;
 }): string {
   const dn = String(opts.displayName || '').trim();
-  if (dn) return dn;
+  if (dn && !isPhoneLikeHandle(dn)) return dn;
   const un = String(opts.username || '').trim();
   if (un && !isPhoneLikeHandle(un)) return un;
   return opts.fallback || 'کاربر';
+}
+
+/** Username safe to display as @handle — returns null if handle is phone-like. */
+export function publicSafeUsername(username?: string | null): string | null {
+  const un = String(username || '').trim();
+  if (!un || isPhoneLikeHandle(un)) return null;
+  return un;
 }

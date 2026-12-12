@@ -15,7 +15,6 @@ import {
   Music,
   Clock,
   Mail,
-  Calendar,
   Heart,
   Headphones,
   RefreshCw,
@@ -49,18 +48,6 @@ import {
   ImagePlus,
   Archive,
 } from 'lucide-react';
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
-} from 'recharts';
 import { motion, AnimatePresence } from 'motion/react';
 import { Link } from 'react-router-dom';
 import { toast, Toaster } from 'sonner';
@@ -70,6 +57,7 @@ import AdminMusicCatalog from './admin/AdminMusicCatalog';
 import { AdminArtistsPanel } from './admin/AdminArtistsPanel';
 import { AdminNamayehPanel } from './admin/AdminNamayehPanel';
 import { AdminAnalyticsPanel } from './admin/AdminAnalyticsPanel';
+import { AdminUsersPanel } from './admin/AdminUsersPanel';
 import { AdminHomeExplorePanel } from './admin/AdminHomeExplorePanel';
 import { AdminBackupPanel } from './admin/AdminBackupPanel';
 import { AdminUserReportsPanel } from './admin/AdminUserReportsPanel';
@@ -77,7 +65,6 @@ import { AdminPromoSlidesPanel } from './admin/AdminPromoSlidesPanel';
 import { AdminDonateLinkPanel } from './admin/AdminDonateLinkPanel';
 import { AdminTrackPicker } from './admin/AdminTrackPicker';
 import AdminManagersTab from './admin/AdminManagersTab';
-import { UserAvatar } from '../features/khime/components/UserAvatar';
 import { stripPlaylistFlairFromName } from '../lib/suggestionLabels';
 import {
   readinessLabelFa,
@@ -91,18 +78,6 @@ function adminFetch(input: string, init?: RequestInit): Promise<Response> {
   return fetch(input, { ...init, credentials: 'include', cache: 'no-store' });
 }
 
-const formatDuration = (seconds: number) => {
-  if (!seconds) return '0s';
-  if (seconds < 60) return `${Math.floor(seconds)}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.floor(seconds % 60);
-  if (minutes < 60) return `${minutes}m ${remainingSeconds}s`;
-  const hours = Math.floor(minutes / 60);
-  const remainingMinutes = minutes % 60;
-  return `${hours}h ${remainingMinutes}m`;
-};
-
-/** `user:status` may send `song` as a string or as `{ title, artist, path }` — never render raw objects in React. */
 function formatOnlineNowPlaying(song: unknown): string {
   if (song == null) return '';
   if (typeof song === 'string') return song.trim();
@@ -120,32 +95,6 @@ function formatOnlineNowPlaying(song: unknown): string {
   }
   return '';
 }
-
-interface User {
-  username: string;
-  displayName: string;
-  profilePic: string | null;
-  createdAt: number;
-  referralCode: string | null;
-  playlistsCount: number;
-  favoritesCount: number;
-  role?: string;
-  signupSource?: string;
-  signupLabel?: string;
-  playlists: any[];
-  favorites: any[];
-  listeningHistory?: any[];
-}
-
-type LeaderboardUser = {
-  username: string;
-  displayName: string;
-  profilePic: unknown;
-  signupSource: string;
-  signupLabel: string;
-  totalDurationSec: number;
-  totalPlays: number;
-};
 
 
 function AdminUsersTab({ activeTab }: { activeTab: string }) {
@@ -673,19 +622,14 @@ export default function AdminPanel() {
     | 'managers';
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [adminRole, setAdminRole] = useState<'owner' | 'limited' | null>(null);
-  const [users, setUsers] = useState<User[]>([]);
-  const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [addUserOpen, setAddUserOpen] = useState(false);
   const [passwordTarget, setPasswordTarget] = useState<string | null>(null);
   const [passwordDraft, setPasswordDraft] = useState('');
   const [passwordBusy, setPasswordBusy] = useState(false);
-  const [nameTarget, setNameTarget] = useState<{ username: string; name: string } | null>(null);
-  const [nameBusy, setNameBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const [selectedUser, setSelectedUser] = useState<User | null>(null);
-  const [userStats, setUserStats] = useState<any>(null);
+  const [usersRefreshSignal, setUsersRefreshSignal] = useState(0);
   const [activeTab, setActiveTab] = useState<AdminTab>('users');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const adminMainScrollRef = useRef<HTMLDivElement>(null);
@@ -736,16 +680,17 @@ export default function AdminPanel() {
   const [musicReindexBusy, setMusicReindexBusy] = useState(false);
   const [stats, setStats] = useState({
     totalUsers: 0,
+    totalArtists: 0,
+    preRegisteredCount: 0,
+    onlineNowCount: 0,
+    suspendedCount: 0,
     totalPlaylists: 0,
     totalLikes: 0,
+    totalListenHours: 0,
     totalStorage: 0,
-    freeStorage: 0
+    freeStorage: 0,
   });
   const [lyricsEntryCount, setLyricsEntryCount] = useState<number | null>(null);
-  const [leaderboard, setLeaderboard] = useState<{
-    topByListenTime: LeaderboardUser[];
-    topByPlays: LeaderboardUser[];
-  }>({ topByListenTime: [], topByPlays: [] });
   const [preRegMobile, setPreRegMobile] = useState('');
   const [preRegName, setPreRegName] = useState('');
   const [preRegBusy, setPreRegBusy] = useState(false);
@@ -815,7 +760,6 @@ export default function AdminPanel() {
   useEffect(() => {
     if (!isLoggedIn) return;
 
-    loadUsers();
     loadStorageInfo();
     loadConfig();
     if (activeTab === 'activity') loadLogs();
@@ -914,13 +858,15 @@ export default function AdminPanel() {
 
   useEffect(() => {
     if (!isLoggedIn) return;
-    if (activeTab === 'users') loadUsers(true);
+    if (activeTab === 'users') setUsersRefreshSignal((n) => n + 1);
   }, [isLoggedIn, activeTab]);
 
   useEffect(() => {
     if (!isLoggedIn) return;
     const onVis = () => {
-      if (document.visibilityState === 'visible' && activeTab === 'users') loadUsers(true);
+      if (document.visibilityState === 'visible' && activeTab === 'users') {
+        setUsersRefreshSignal((n) => n + 1);
+      }
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
@@ -1660,18 +1606,6 @@ export default function AdminPanel() {
     }
   };
 
-  const handleUserClick = async (u: User) => {
-      setSelectedUser(u);
-      try {
-          const res = await adminFetch(`/api/admin/users/${u.username}/history`);
-          const data = await res.json();
-          setSelectedUser({ ...u, listeningHistory: data.history });
-          setUserStats(data.stats);
-      } catch (err) {
-          console.error('Failed to fetch history:', err);
-      }
-  };
-
   const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const formData = new FormData(e.currentTarget);
@@ -1689,7 +1623,7 @@ export default function AdminPanel() {
         const data = await res.json();
         setIsLoggedIn(true);
         setAdminRole(data.role);
-        loadUsers();
+        setUsersRefreshSignal((n) => n + 1);
       } else {
         const err = await res.json().catch(() => ({}));
         toast.error(err?.error || 'ورود ناموفق');
@@ -1704,51 +1638,6 @@ export default function AdminPanel() {
     setIsLoggedIn(false);
     setAdminRole(null);
     void adminFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
-  };
-
-  const [usersPage, setUsersPage] = useState(1);
-  const [usersHasMore, setUsersHasMore] = useState(false);
-  const [usersTotal, setUsersTotal] = useState(0);
-
-  const loadUsers = async (silent = false, page = 1, append = false) => {
-    if (!silent) setLoading(true);
-    try {
-      const params = new URLSearchParams({ page: String(page), limit: '50' });
-      if (searchQuery.trim()) params.set('q', searchQuery.trim());
-      const [listRes, statsRes, leaderboardRes] = await Promise.all([
-        adminFetch(`/api/admin/users?${params}`),
-        page === 1 && !append ? adminFetch('/api/admin/users/stats') : Promise.resolve(null),
-        page === 1 && !append ? adminFetch('/api/admin/users/leaderboard?limit=5') : Promise.resolve(null),
-      ]);
-      if (listRes.ok) {
-        const data = await listRes.json();
-        const batch = data.users || [];
-        setUsers((prev) => (append ? [...prev, ...batch] : batch));
-        setUsersPage(data.page || page);
-        setUsersHasMore(!!data.hasMore);
-        setUsersTotal(data.total ?? batch.length);
-      }
-      if (statsRes?.ok) {
-        const statsData = await statsRes.json();
-        setStats((prev) => ({
-          ...prev,
-          totalUsers: statsData.totalUsers ?? 0,
-          totalPlaylists: statsData.totalPlaylists ?? 0,
-          totalLikes: statsData.totalLikes ?? 0,
-        }));
-      }
-      if (leaderboardRes?.ok) {
-        const lb = await leaderboardRes.json();
-        setLeaderboard({
-          topByListenTime: lb.topByListenTime || [],
-          topByPlays: lb.topByPlays || [],
-        });
-      }
-    } catch (err) {
-      console.error('Failed to load users:', err);
-    } finally {
-      if (!silent) setLoading(false);
-    }
   };
 
   const submitPasswordReset = async () => {
@@ -1773,45 +1662,12 @@ export default function AdminPanel() {
       toast.success('رمز کاربر به‌روز شد');
       setPasswordTarget(null);
       setPasswordDraft('');
+      setUsersRefreshSignal((n) => n + 1);
     } catch {
       toast.error('خطای شبکه هنگام تغییر رمز');
     } finally {
       setPasswordBusy(false);
     }
-  };
-
-  const handleUserUpdate = async (username: string, updates: any) => {
-    try {
-      const res = await adminFetch(`/api/admin/users/${username}/update`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates)
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        toast.error(typeof data.error === 'string' ? data.error : 'به‌روزرسانی کاربر ناموفق بود');
-        return false;
-      }
-      void loadUsers();
-      toast.success('کاربر به‌روز شد');
-      return true;
-    } catch {
-      toast.error('خطای شبکه هنگام به‌روزرسانی کاربر');
-      return false;
-    }
-  };
-
-  const submitDisplayName = async () => {
-    if (!nameTarget) return;
-    const displayName = nameTarget.name.trim();
-    if (!displayName) {
-      toast.error('نام نمایشی را وارد کنید');
-      return;
-    }
-    setNameBusy(true);
-    const ok = await handleUserUpdate(nameTarget.username, { displayName });
-    setNameBusy(false);
-    if (ok) setNameTarget(null);
   };
 
   const confirmDeleteUser = async () => {
@@ -1825,7 +1681,7 @@ export default function AdminPanel() {
       }
       toast.success('کاربر حذف شد');
       setDeleteTarget(null);
-      void loadUsers();
+      setUsersRefreshSignal((n) => n + 1);
     } catch {
       toast.error('خطای شبکه هنگام حذف کاربر');
     } finally {
@@ -1858,24 +1714,13 @@ export default function AdminPanel() {
       setPreRegName('');
       setAddUserOpen(false);
       toast.success('پیش‌ثبت‌نام انجام شد');
-      void loadUsers();
+      setUsersRefreshSignal((n) => n + 1);
     } catch {
       toast.error('خطای شبکه هنگام پیش‌ثبت‌نام');
     } finally {
       setPreRegBusy(false);
     }
   };
-
-  useEffect(() => {
-    if (!isLoggedIn || activeTab !== 'users') return;
-    const t = window.setTimeout(() => {
-      void loadUsers(true, 1, false);
-    }, 300);
-    return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchQuery, isLoggedIn, activeTab]);
-
-  const filteredUsers = users;
 
   if (!isLoggedIn) {
     return (
@@ -2185,398 +2030,251 @@ export default function AdminPanel() {
         {/* Dashboard Content */}
         <div
           ref={adminMainScrollRef}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-3 sm:p-5 lg:p-8 custom-scrollbar"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain bg-[#0b1120] p-4 sm:p-6 lg:p-8 custom-scrollbar"
         >
           {activeTab === 'users' ? (
-            <>
-              {/* Stats Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
-                <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-lg">
-                  <div className="flex items-center justify-between mb-4">
-                    <p className="text-xs font-black text-slate-500 uppercase tracking-widest">کل کاربران</p>
-                    <Users size={20} className="text-blue-500" />
-                  </div>
-                  <h2 className="text-3xl font-black text-white">{stats.totalUsers}</h2>
-                  <p className="text-[10px] text-slate-500 mt-2">حساب‌های ثبت‌شده</p>
-                </div>
-                <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-lg">
-                  <div className="flex items-center justify-between mb-4">
-                    <p className="text-xs font-black text-slate-500 uppercase tracking-widest">کل لیست‌پخش‌ها</p>
-                    <Music size={20} className="text-purple-500" />
-                  </div>
-                  <h2 className="text-3xl font-black text-white">{stats.totalPlaylists}</h2>
-                  <p className="text-[10px] text-slate-500 mt-2">لیست‌پخش‌های ساخته‌شده توسط کاربران</p>
-                </div>
-                <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-lg">
-                  <div className="flex items-center justify-between mb-4">
-                    <p className="text-xs font-black text-slate-500 uppercase tracking-widest">فضای مصرف‌شده</p>
-                    <Database size={20} className="text-teal-500" />
-                  </div>
-                  <h2 className="text-3xl font-black text-white">{(stats.totalStorage / (1024 * 1024 * 1024)).toFixed(2)} GB</h2>
-                  <p className="text-[10px] text-slate-500 mt-2">آزاد: {(stats.freeStorage / (1024 * 1024 * 1024)).toFixed(2)} GB</p>
-                </div>
-              </div>
+            <div className="max-w-[1440px] mx-auto space-y-6">
+              <AdminUsersPanel
+                adminFetch={adminFetch}
+                adminRole={adminRole}
+                searchQuery={searchQuery}
+                onSearchQueryChange={setSearchQuery}
+                stats={stats}
+                onStatsUpdate={(patch) => setStats((prev) => ({ ...prev, ...patch }))}
+                onNavigateTab={(tab) => setActiveTab(tab)}
+                onOpenAddUser={() => setAddUserOpen(true)}
+                onOpenPasswordReset={(username) => {
+                  setPasswordDraft('');
+                  setPasswordTarget(username);
+                }}
+                onOpenDeleteUser={(username) => setDeleteTarget(username)}
+                refreshSignal={usersRefreshSignal}
+              />
 
-              {/* Top Listeners Section */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-                <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-lg">
-                  <div className="flex items-center justify-between mb-6">
-                    <h3 className="text-sm font-black text-white uppercase tracking-widest flex items-center gap-2">
-                      <TrendingUp size={18} className="text-teal-500" /> بیشترین زمان گوش دادن
-                    </h3>
-                    <BarChart2 size={18} className="text-slate-500" />
-                  </div>
-                  <div className="space-y-4">
-                    {leaderboard.topByListenTime.length === 0 ? (
-                      <p className="text-xs text-slate-500 text-center py-6">هنوز داده‌ای ثبت نشده</p>
-                    ) : (
-                    leaderboard.topByListenTime.map((u, i) => (
-                        <div key={u.username} className="flex items-center justify-between group cursor-pointer" onClick={() => handleUserClick(u as unknown as User)}>
-                          <div className="flex items-center gap-3">
-                            <span className="text-xs font-black text-slate-600 w-4">{i + 1}</span>
-                            <UserAvatar
-                              profilePic={u.profilePic ? String(u.profilePic) : null}
-                              className="w-8 h-8 border border-white/5"
-                              roundedClassName="rounded-lg"
-                              iconClassName="w-[50%] h-[50%]"
-                            />
-                            <div>
-                              <p className="text-xs font-bold text-white group-hover:text-blue-400 transition-colors">{u.displayName}</p>
-                              <p className="text-[10px] text-slate-500 font-mono">@{u.username}</p>
-                            </div>
-                          </div>
-                          <div className="text-right">
-                            <p className="text-xs font-black text-teal-500">{formatDuration(u.totalDurationSec)}</p>
-                            <p className="text-[10px] text-slate-600 uppercase font-black">زمان گوش دادن</p>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-lg">
-                  <div className="flex items-center justify-between mb-6">
-                    <h3 className="text-sm font-black text-white uppercase tracking-widest flex items-center gap-2">
-                      <Music size={18} className="text-blue-500" /> فعال‌ترین کاربران (پخش)
-                    </h3>
-                    <Activity size={18} className="text-slate-500" />
-                  </div>
-                  <div className="space-y-4">
-                    {leaderboard.topByPlays.length === 0 ? (
-                      <p className="text-xs text-slate-500 text-center py-6">هنوز داده‌ای ثبت نشده</p>
-                    ) : (
-                    leaderboard.topByPlays.map((u, i) => (
-                        <div key={u.username} className="flex items-center justify-between group cursor-pointer" onClick={() => handleUserClick(u as unknown as User)}>
-                          <div className="flex items-center gap-3">
-                            <span className="text-xs font-black text-slate-600 w-4">{i + 1}</span>
-                            <UserAvatar
-                              profilePic={u.profilePic ? String(u.profilePic) : null}
-                              className="w-8 h-8 border border-white/5"
-                              roundedClassName="rounded-lg"
-                              iconClassName="w-[50%] h-[50%]"
-                            />
-                            <div>
-                              <p className="text-xs font-bold text-white group-hover:text-blue-400 transition-colors">{u.displayName}</p>
-                              <p className="text-[10px] text-slate-500 font-mono">@{u.username}</p>
-                            </div>
-                          </div>
-                          <div className="text-right">
-                            <p className="text-xs font-black text-blue-500">{u.totalPlays.toLocaleString('fa-IR')}</p>
-                            <p className="text-[10px] text-slate-600 uppercase font-black">پخش‌ها</p>
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* System Quick عملیات */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
-                <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-lg">
-                  <div className="flex items-center justify-between mb-4">
-                    <h3 className="text-sm font-black text-white uppercase tracking-widest">رمز فایل‌منیجر</h3>
-                    <Settings size={18} className="text-slate-500" />
+              {/* Balanced 3-Column System Quick Settings */}
+              <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+                {/* 1. File Manager Password */}
+                <div className="bg-[#111827] rounded-2xl border border-white/[0.07] p-5 flex flex-col justify-between gap-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <h3 className="text-sm font-black text-white flex items-center gap-2">
+                        <Key size={16} className="text-blue-400" />
+                        رمز فایل‌منیجر
+                      </h3>
+                      <span
+                        className={`text-[11px] font-bold ${
+                          fmPasswordConfigured ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        {fmPasswordConfigured ? 'تنظیم‌شده' : 'تنظیم‌نشده'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      برای قفل‌گشایی امن بخش مدیریت فایل‌ها استفاده می‌شود.
+                    </p>
                   </div>
                   <div className="flex gap-2">
-                    <input 
+                    <input
                       type="password"
                       value={fmPassword}
                       onChange={(e) => setFmPassword(e.target.value)}
-                      className="flex-1 bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none"
+                      className="flex-1 min-w-0 bg-[#090e1a] border border-white/10 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none"
                       placeholder="رمز قوی جدید (حداقل ۱۰ کاراکتر)"
                     />
-                    <button 
+                    <button
+                      type="button"
                       onClick={() => handleUpdateFmPassword()}
-                      className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-black transition-colors shrink-0 disabled:opacity-50"
                     >
                       ذخیره
                     </button>
                   </div>
-                  <p className="text-[10px] text-slate-500 mt-2 italic">
-                    وضعیت: {fmPasswordConfigured ? 'تنظیم شده' : 'تنظیم نشده'}
-                  </p>
                 </div>
 
-                <div className="bg-black/20 rounded-2xl border border-white/5 p-6 backdrop-blur-xl">
-                  <h3 className="text-lg font-bold text-white mb-2 flex items-center gap-2">
-                    <Settings className="text-teal-400" size={20} />
-                    تنظیمات حمایت مالی (Donate)
-                  </h3>
-                  <p className="text-sm text-slate-400 mb-6 leading-relaxed">
-                    با فعال‌سازی و تنظیم این بخش، دکمه حمایت مالی در منوی اپلیکیشن نمایش داده می‌شود.
-                  </p>
-                  
-                  <div className="flex flex-col gap-4">
-                    <label className="flex items-center gap-3 cursor-pointer select-none">
-                      <div className="relative inline-flex items-center">
-                        <input
-                          type="checkbox"
-                          checked={donateConfig.enabled}
-                          onChange={(e) => setDonateConfig({...donateConfig, enabled: e.target.checked})}
-                          className="sr-only peer"
-                        />
-                        <div className="w-11 h-6 bg-white/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-teal-500"></div>
-                      </div>
-                      <span className="text-sm font-medium text-white">نمایش در منوی اپلیکیشن</span>
-                    </label>
+                {/* 2. Donate Settings */}
+                <div className="bg-[#111827] rounded-2xl border border-white/[0.07] p-5 flex flex-col justify-between gap-4">
+                  <div>
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <h3 className="text-sm font-black text-white flex items-center gap-2">
+                        <Coffee size={16} className="text-teal-400" />
+                        تنظیمات حمایت مالی (Donate)
+                      </h3>
+                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                        <span className="text-[11px] font-bold text-slate-400">فعال</span>
+                        <div className="relative inline-flex items-center">
+                          <input
+                            type="checkbox"
+                            checked={donateConfig.enabled}
+                            onChange={(e) =>
+                              setDonateConfig({ ...donateConfig, enabled: e.target.checked })
+                            }
+                            className="sr-only peer"
+                          />
+                          <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-teal-500" />
+                        </div>
+                      </label>
+                    </div>
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      دکمه حمایت مالی را در منوی اپلیکیشن فعال و لینک پرداخت را تنظیم کنید.
+                    </p>
+                  </div>
 
-                    <div className="flex gap-3 mt-2">
-                      <input 
+                  <div className="space-y-2.5">
+                    <div className="flex gap-2">
+                      <input
                         type="text"
                         value={donateConfig.label}
-                        onChange={(e) => setDonateConfig({...donateConfig, label: e.target.value})}
-                        className="w-1/3 bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-teal-500 outline-none"
-                        placeholder="عنوان (مثلا: حمایت مالی)"
+                        onChange={(e) => setDonateConfig({ ...donateConfig, label: e.target.value })}
+                        className="w-2/5 bg-[#090e1a] border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                        placeholder="عنوان دکمه"
                       />
-                      <input 
+                      <input
                         type="url"
                         value={donateConfig.url}
-                        onChange={(e) => setDonateConfig({...donateConfig, url: e.target.value})}
-                        className="flex-1 bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-teal-500 outline-none"
-                        placeholder="لینک (https://zarinp.al/...)"
+                        onChange={(e) => setDonateConfig({ ...donateConfig, url: e.target.value })}
+                        className="flex-1 min-w-0 bg-[#090e1a] border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                        placeholder="https://zarinp.al/..."
                         dir="ltr"
                       />
                     </div>
-                    
-                    <button 
+                    <button
+                      type="button"
                       onClick={handleUpdateDonateLink}
-                      className="bg-teal-500 hover:bg-teal-400 text-black px-6 py-2.5 rounded-xl font-bold transition-all mt-2 w-max"
+                      className="w-full bg-teal-600 hover:bg-teal-500 text-white px-4 py-2 rounded-xl text-xs font-black transition-colors"
                     >
-                      ذخیره تنظیمات
+                      ذخیره تنظیمات حمایت مالی
                     </button>
                   </div>
                 </div>
 
-                <div className="bg-black/20 rounded-2xl border border-white/5 p-6 backdrop-blur-xl">
-                  <h3 className="text-lg font-bold text-white mb-2 flex items-center gap-2">
-                    <Settings className="text-teal-400" size={20} />
-                    نسخه اپلیکیشن موبایل (آپدیت اجباری)
-                  </h3>
-                  <p className="text-sm text-slate-400 mb-6 leading-relaxed">
-                    حداقل نسخه‌ی مجاز را تعیین کنید؛ اپ موبایل با صدا زدن
-                    <span dir="ltr" className="mx-1 font-mono text-teal-300">/api/app/version</span>
-                    می‌فهمد که کاربر باید آپدیت اجباری شود یا نه. (بقیه‌ی منطق سمت اپ موبایل هندل می‌شود.)
-                  </p>
+                {/* 3. Mobile App Version */}
+                <div className="bg-[#111827] rounded-2xl border border-white/[0.07] p-5 flex flex-col justify-between gap-4">
+                  <div>
+                    <h3 className="text-sm font-black text-white flex items-center gap-2 mb-1.5">
+                      <Settings size={16} className="text-amber-400" />
+                      نسخه اپلیکیشن موبایل
+                    </h3>
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      حداقل نسخه مجاز برای بررسی آپدیت اجباری در{' '}
+                      <span dir="ltr" className="font-mono text-teal-300">
+                        /api/app/version
+                      </span>
+                    </p>
+                  </div>
 
-                  <div className="flex flex-col gap-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <p className="text-xs font-bold text-slate-300 mb-2">اندروید (Android)</p>
-                        <div className="flex flex-col gap-2">
-                          <input type="text" dir="ltr" value={appVersionConfig.minVersion.android}
-                            onChange={(e) => setAppVersionConfig({ ...appVersionConfig, minVersion: { ...appVersionConfig.minVersion, android: e.target.value } })}
-                            className="bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-teal-500 outline-none" placeholder="حداقل نسخه مجاز (مثلا 1.2.0)" />
-                          <input type="text" dir="ltr" value={appVersionConfig.latestVersion.android}
-                            onChange={(e) => setAppVersionConfig({ ...appVersionConfig, latestVersion: { ...appVersionConfig.latestVersion, android: e.target.value } })}
-                            className="bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-teal-500 outline-none" placeholder="آخرین نسخه (مثلا 1.3.0)" />
-                          <input type="url" dir="ltr" value={appVersionConfig.updateUrl.android}
-                            onChange={(e) => setAppVersionConfig({ ...appVersionConfig, updateUrl: { ...appVersionConfig.updateUrl, android: e.target.value } })}
-                            className="bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-teal-500 outline-none" placeholder="لینک دانلود/استور اندروید" />
-                        </div>
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-bold text-slate-300">Android</p>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={appVersionConfig.minVersion.android}
+                          onChange={(e) =>
+                            setAppVersionConfig({
+                              ...appVersionConfig,
+                              minVersion: { ...appVersionConfig.minVersion, android: e.target.value },
+                            })
+                          }
+                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          placeholder="حداقل (1.2.0)"
+                        />
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={appVersionConfig.latestVersion.android}
+                          onChange={(e) =>
+                            setAppVersionConfig({
+                              ...appVersionConfig,
+                              latestVersion: {
+                                ...appVersionConfig.latestVersion,
+                                android: e.target.value,
+                              },
+                            })
+                          }
+                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          placeholder="آخرین (1.3.0)"
+                        />
+                        <input
+                          type="url"
+                          dir="ltr"
+                          value={appVersionConfig.updateUrl.android}
+                          onChange={(e) =>
+                            setAppVersionConfig({
+                              ...appVersionConfig,
+                              updateUrl: { ...appVersionConfig.updateUrl, android: e.target.value },
+                            })
+                          }
+                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          placeholder="لینک دانلود"
+                        />
                       </div>
-                      <div>
-                        <p className="text-xs font-bold text-slate-300 mb-2">آی‌اواس (iOS)</p>
-                        <div className="flex flex-col gap-2">
-                          <input type="text" dir="ltr" value={appVersionConfig.minVersion.ios}
-                            onChange={(e) => setAppVersionConfig({ ...appVersionConfig, minVersion: { ...appVersionConfig.minVersion, ios: e.target.value } })}
-                            className="bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-teal-500 outline-none" placeholder="حداقل نسخه مجاز (مثلا 1.2.0)" />
-                          <input type="text" dir="ltr" value={appVersionConfig.latestVersion.ios}
-                            onChange={(e) => setAppVersionConfig({ ...appVersionConfig, latestVersion: { ...appVersionConfig.latestVersion, ios: e.target.value } })}
-                            className="bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-teal-500 outline-none" placeholder="آخرین نسخه (مثلا 1.3.0)" />
-                          <input type="url" dir="ltr" value={appVersionConfig.updateUrl.ios}
-                            onChange={(e) => setAppVersionConfig({ ...appVersionConfig, updateUrl: { ...appVersionConfig.updateUrl, ios: e.target.value } })}
-                            className="bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-teal-500 outline-none" placeholder="لینک دانلود/استور آی‌اواس" />
-                        </div>
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-bold text-slate-300">iOS</p>
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={appVersionConfig.minVersion.ios}
+                          onChange={(e) =>
+                            setAppVersionConfig({
+                              ...appVersionConfig,
+                              minVersion: { ...appVersionConfig.minVersion, ios: e.target.value },
+                            })
+                          }
+                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          placeholder="حداقل (1.2.0)"
+                        />
+                        <input
+                          type="text"
+                          dir="ltr"
+                          value={appVersionConfig.latestVersion.ios}
+                          onChange={(e) =>
+                            setAppVersionConfig({
+                              ...appVersionConfig,
+                              latestVersion: { ...appVersionConfig.latestVersion, ios: e.target.value },
+                            })
+                          }
+                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          placeholder="آخرین (1.3.0)"
+                        />
+                        <input
+                          type="url"
+                          dir="ltr"
+                          value={appVersionConfig.updateUrl.ios}
+                          onChange={(e) =>
+                            setAppVersionConfig({
+                              ...appVersionConfig,
+                              updateUrl: { ...appVersionConfig.updateUrl, ios: e.target.value },
+                            })
+                          }
+                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          placeholder="لینک دانلود"
+                        />
                       </div>
                     </div>
 
-                    <textarea value={appVersionConfig.message}
-                      onChange={(e) => setAppVersionConfig({ ...appVersionConfig, message: e.target.value })}
-                      rows={2}
-                      className="bg-black/20 border border-white/5 rounded-xl px-4 py-2 text-sm text-white focus:ring-2 focus:ring-teal-500 outline-none resize-none"
-                      placeholder="پیام آپدیت (اختیاری) — در دیالوگ آپدیت اپ نمایش داده می‌شود" />
+                    <input
+                      type="text"
+                      value={appVersionConfig.message}
+                      onChange={(e) =>
+                        setAppVersionConfig({ ...appVersionConfig, message: e.target.value })
+                      }
+                      className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                      placeholder="پیام آپدیت اختیاری..."
+                    />
 
-                    <button onClick={handleUpdateAppVersion} disabled={appVersionSaving}
-                      className="bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-black px-6 py-2.5 rounded-xl font-bold transition-all mt-2 w-max">
+                    <button
+                      type="button"
+                      onClick={handleUpdateAppVersion}
+                      disabled={appVersionSaving}
+                      className="w-full bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-white px-4 py-2 rounded-xl text-xs font-black transition-colors border border-white/10"
+                    >
                       {appVersionSaving ? 'در حال ذخیره…' : 'ذخیره تنظیمات نسخه'}
                     </button>
                   </div>
                 </div>
-
-                {/* سیستم معرفی — غیرفعال در نسخه فعلی */}
               </div>
-
-              {/* کاربران Table */}
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden">
-                <div className="p-6 border-b border-white/5 flex items-center justify-between">
-                  <h2 className="text-xl font-black text-white">مدیریت کاربران</h2>
-                  <div className="flex items-center gap-2">
-                    <button 
-                      onClick={() => loadUsers(true)}
-                      className="p-2 bg-white/5 hover:bg-white/10 text-white/70 hover:text-white rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                      title="به‌روزرسانی کاربران"
-                    >
-                      <RefreshCw size={18} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAddUserOpen(true)}
-                      className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <UserPlus size={18} /> افزودن کاربر
-                    </button>
-                  </div>
-                </div>
-                
-                <div className="overflow-x-auto">
-                  <table className="admin-stack w-full text-left">
-                    <thead>
-                      <tr className="text-slate-500 text-xs font-black uppercase tracking-widest bg-black/20">
-                        <th className="py-4 px-6">پروفایل کاربر</th>
-                        <th className="py-4 px-6">آمار</th>
-                        <th className="py-4 px-6">تاریخ عضویت</th>
-                        <th className="py-4 px-6 text-right">عملیات</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/5">
-                      {loading ? (
-                        <tr>
-                          <td colSpan={4} className="py-20 text-center text-slate-500 italic">در حال بارگذاری کاربران...</td>
-                        </tr>
-                      ) : [...filteredUsers].sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)).map(u => (
-                        <tr key={u.username} className="hover:bg-white/5 transition-colors group cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed" onClick={() => handleUserClick(u)}>
-                          <td className="py-4 px-6" data-label="پروفایل کاربر">
-                            <div className="flex items-center gap-4">
-                              <UserAvatar
-                                profilePic={u.profilePic}
-                                className="w-12 h-12 border border-white/10"
-                                roundedClassName="rounded-xl"
-                                iconClassName="w-[46%] h-[46%]"
-                              />
-                              <div>
-                                <p className="font-bold text-white group-hover:text-blue-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">{u.displayName}</p>
-                                <p className="text-xs text-slate-500 font-mono">@{u.username}</p>
-                                {u.role === 'artist' ? (
-                                  <span className="inline-block mt-1 text-[10px] font-bold text-violet-300 bg-violet-500/15 px-2 py-0.5 rounded-full">
-                                    آرتیست
-                                  </span>
-                                ) : u.signupLabel ? (
-                                  <span className={`inline-block mt-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                                    u.signupSource === 'pre-registration'
-                                      ? 'text-amber-300 bg-amber-500/15'
-                                      : 'text-slate-300 bg-white/10'
-                                  }`}>
-                                    {u.signupLabel}
-                                  </span>
-                                ) : null}
-                              </div>
-                            </div>
-                          </td>
-                          <td className="py-4 px-6" data-label="آمار">
-                            <div className="flex items-center gap-4">
-                              <div className="flex flex-col">
-                                <span className="text-white font-bold">{u.playlistsCount}</span>
-                                <span className="text-[10px] text-slate-500 uppercase font-black">لیست‌پخش‌ها</span>
-                              </div>
-                              <div className="w-px h-6 bg-white/10" />
-                              <div className="flex flex-col">
-                                <span className="text-white font-bold">{u.favoritesCount}</span>
-                                <span className="text-[10px] text-slate-500 uppercase font-black">پسندها</span>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="py-4 px-6" data-label="تاریخ عضویت">
-                            <div className="flex items-center gap-2 text-slate-400 text-sm">
-                              <Calendar size={14} />
-                              {new Date(u.createdAt).toLocaleDateString()}
-                            </div>
-                          </td>
-                          <td className="py-4 px-6" data-label="عملیات" onClick={(e) => e.stopPropagation()}>
-                            <div className="flex items-center justify-end gap-2">
-                              {adminRole === 'owner' && (
-                                <>
-                                  <button 
-                                    type="button"
-                                    onClick={() => { setPasswordDraft(''); setPasswordTarget(u.username); }}
-                                    className="p-2 hover:bg-blue-600/20 text-blue-400 rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                                    title="بازنشانی رمز عبور"
-                                  >
-                                    <Key size={18} />
-                                  </button>
-                                  <button 
-                                    type="button"
-                                    onClick={() => setNameTarget({ username: u.username, name: u.displayName || '' })}
-                                    className="p-2 hover:bg-teal-600/20 text-teal-400 rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                                    title="ویرایش نام"
-                                  >
-                                    <Edit3 size={18} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      const next = u.role === 'artist' ? 'user' : 'artist';
-                                      void handleUserUpdate(u.username, { role: next });
-                                    }}
-                                    className="px-2 py-1.5 rounded-lg text-[10px] font-bold bg-violet-600/20 text-violet-300 hover:bg-violet-600/30"
-                                    title="تغییر نقش آرتیست"
-                                  >
-                                    {u.role === 'artist' ? 'لغو آرتیست' : 'آرتیست'}
-                                  </button>
-                                  {u.username !== 'admin' && (
-                                    <button 
-                                      type="button"
-                                      onClick={() => setDeleteTarget(u.username)}
-                                      className="p-2 hover:bg-red-600/20 text-red-400 rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                                      title="حذف کاربر"
-                                    >
-                                      <Trash2 size={18} />
-                                    </button>
-                                  )}
-                                </>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {usersHasMore ? (
-                    <div className="p-4 border-t border-white/5 flex justify-center">
-                      <button
-                        type="button"
-                        onClick={() => void loadUsers(true, usersPage + 1, true)}
-                        className="px-4 py-2 rounded-xl text-sm font-bold text-blue-400 bg-blue-500/10 border border-blue-500/20 hover:bg-blue-500/20"
-                      >
-                        بارگذاری بیشتر ({users.length.toLocaleString('fa-IR')} / {usersTotal.toLocaleString('fa-IR')})
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            </>
+            </div>
           ) : activeTab === 'capacity' ? (
             <div className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -2804,36 +2502,36 @@ export default function AdminPanel() {
           ) : activeTab === 'analytics' ? (
             <div className="space-y-6">
               <AdminAnalyticsPanel adminFetch={adminFetch} />
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 overflow-hidden">
+              <div className="bg-[#131b29] rounded-xl border border-white/[0.07] overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setVisitLogOpen((v) => !v)}
-                  className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/5 transition-colors"
+                  className="w-full flex items-center justify-between gap-3 px-5 py-3.5 text-right hover:bg-white/[0.03] transition-colors"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     {visitLogOpen ? (
-                      <ChevronDown size={18} className="text-slate-400 shrink-0" />
+                      <ChevronDown size={16} className="text-slate-400 shrink-0" />
                     ) : (
-                      <ChevronRight size={18} className="text-slate-400 shrink-0" />
+                      <ChevronRight size={16} className="text-slate-400 shrink-0" />
                     )}
                     <div className="min-w-0">
-                      <p className="text-sm font-black text-white">لاگ IP بازدید</p>
+                      <p className="text-[13px] font-bold text-slate-100">لاگ IP بازدید</p>
                       <p className="text-[11px] text-slate-500 truncate">
                         جزئیات بازدید پوسته برای بررسی کمپین
                       </p>
                     </div>
                   </div>
-                  <Globe size={18} className="text-indigo-300 shrink-0" />
+                  <Globe size={16} className="text-indigo-300 shrink-0" />
                 </button>
                 {visitLogOpen ? (
-                  <div className="border-t border-white/5 px-3 py-3 bg-black/20">
-                    <p className="text-[11px] text-slate-500 mb-2">{translateVisitLogNote(visitLogNote)}</p>
+                  <div className="border-t border-white/[0.06] px-4 py-3.5 bg-[#0f1622]">
+                    <p className="text-[11px] text-slate-500 mb-2.5">{translateVisitLogNote(visitLogNote)}</p>
                     {visitLogLoading ? (
-                      <p className="text-slate-500 text-sm py-6 text-center">در حال بارگذاری…</p>
+                      <p className="text-slate-500 text-xs py-6 text-center">در حال بارگذاری…</p>
                     ) : visitLogEntries.length === 0 ? (
-                      <p className="text-slate-500 text-sm py-6 text-center">هنوز موردی ثبت نشده.</p>
+                      <p className="text-slate-500 text-xs py-6 text-center">هنوز موردی ثبت نشده.</p>
                     ) : (
-                      <div className="max-h-[28rem] overflow-y-auto overflow-x-auto rounded-lg border border-white/5">
+                      <div className="max-h-[28rem] overflow-y-auto overflow-x-auto rounded-lg border border-white/[0.06]">
                         <table className="admin-stack w-full text-left text-xs whitespace-nowrap">
                           <thead className="text-[10px] uppercase text-slate-500 bg-black/30 sticky top-0">
                             <tr>
@@ -4054,159 +3752,7 @@ export default function AdminPanel() {
           ) : null}
         </div>
       </main>
-      {selectedUser && (
-          <div className="fixed inset-0 bg-black/80 flex items-center justify-center p-8 z-50 backdrop-blur-sm">
-              <motion.div 
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                className="bg-[#1e293b] rounded-2xl p-8 max-w-4xl w-full border border-white/10 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
-              >
-                  <div className="flex items-center justify-between mb-8">
-                    <div className="flex items-center gap-4">
-                      <UserAvatar
-                        profilePic={selectedUser.profilePic}
-                        className="w-16 h-16 border border-white/10"
-                        roundedClassName="rounded-2xl"
-                        iconClassName="w-[42%] h-[42%]"
-                      />
-                      <div>
-                        <h2 className="text-3xl font-black text-white">{selectedUser.displayName}</h2>
-                        <p className="text-slate-500 font-mono text-sm">@{selectedUser.username}</p>
-                      </div>
-                    </div>
-                    <button 
-                      onClick={() => setSelectedUser(null)}
-                      className="p-2 hover:bg-white/5 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <Trash2 size={24} className="text-slate-500 rotate-45" />
-                    </button>
-                  </div>
 
-                  <div className="flex-1 overflow-y-auto custom-scrollbar space-y-8 pr-2">
-                    {/* Stats Summary */}
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div className="bg-white/5 p-4 rounded-xl border border-white/5">
-                        <p className="text-[10px] font-black uppercase tracking-widest text-gray-500 mb-1">کل پخش‌ها</p>
-                        <p className="text-2xl font-black text-white">
-                          {selectedUser.listeningHistory?.reduce((acc: number, h: any) => acc + h.playCount, 0) || 0}
-                        </p>
-                      </div>
-                      <div className="bg-white/5 p-4 rounded-xl border border-white/5">
-                        <p className="text-[10px] font-black uppercase tracking-widest text-gray-500 mb-1">کل زمان</p>
-                        <p className="text-2xl font-black text-[#14b8a6]">
-                          {formatDuration(selectedUser.listeningHistory?.reduce((acc: number, h: any) => acc + Number(h.totalDuration || 0), 0) || 0)}
-                        </p>
-                      </div>
-                      <div className="bg-white/5 p-4 rounded-xl border border-white/5">
-                        <p className="text-[10px] font-black uppercase tracking-widest text-gray-500 mb-1">لیست‌پخش‌ها</p>
-                        <p className="text-2xl font-black text-blue-500">{selectedUser.playlistsCount}</p>
-                      </div>
-                    </div>
-
-                    {/* Charts */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                      <div className="bg-white/5 p-6 rounded-2xl border border-white/5">
-                        <h4 className="text-sm font-black uppercase tracking-widest text-gray-400 mb-6 flex items-center gap-2">
-                          <BarChart2 size={16} className="text-[#14b8a6]" /> فعالیت روزانه
-                        </h4>
-                        <div className="h-48 w-full">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <BarChart data={Object.entries(userStats?.daily || {}).map(([date, duration]: [string, any]) => ({
-                              date: new Date(date).toLocaleDateString(undefined, { weekday: 'short' }),
-                              minutes: Math.round(duration / 60)
-                            })).slice(-7)}>
-                              <CartesianGrid strokeDasharray="3 3" stroke="#333" vertical={false} />
-                              <XAxis dataKey="date" stroke="#555" fontSize={10} tickLine={false} axisLine={false} />
-                              <YAxis stroke="#555" fontSize={10} tickLine={false} axisLine={false} />
-                              <Tooltip 
-                                contentStyle={{ backgroundColor: '#181818', border: 'none', borderRadius: '8px', fontSize: '10px' }}
-                              />
-                              <Bar dataKey="minutes" fill="#14b8a6" radius={[4, 4, 0, 0]} />
-                            </BarChart>
-                          </ResponsiveContainer>
-                        </div>
-                      </div>
-
-                      <div className="bg-white/5 p-6 rounded-2xl border border-white/5">
-                        <h4 className="text-sm font-black uppercase tracking-widest text-gray-400 mb-6 flex items-center gap-2">
-                          <TrendingUp size={16} className="text-blue-500" /> برترین قطعات
-                        </h4>
-                        <div className="h-48 w-full">
-                          <ResponsiveContainer width="100%" height="100%">
-                            <PieChart>
-                              <Pie
-                                data={[...(selectedUser.listeningHistory || [])]
-                                  .sort((a: any, b: any) => Number(b.playCount) - Number(a.playCount))
-                                  .slice(0, 5)}
-                                dataKey="playCount"
-                                nameKey="songName"
-                                cx="50%"
-                                cy="50%"
-                                innerRadius={40}
-                                outerRadius={60}
-                                paddingAngle={5}
-                              >
-                                {[...(selectedUser.listeningHistory || [])]
-                                  .sort((a: any, b: any) => Number(b.playCount) - Number(a.playCount))
-                                  .slice(0, 5)
-                                  .map((_: any, index: number) => (
-                                  <Cell key={`cell-${index}`} fill={['#14b8a6', '#509bf5', '#f573a0', '#b49bc8', '#f5a623'][index % 5]} />
-                                ))}
-                              </Pie>
-                              <Tooltip 
-                                contentStyle={{ backgroundColor: '#181818', border: 'none', borderRadius: '8px', fontSize: '10px' }}
-                              />
-                            </PieChart>
-                          </ResponsiveContainer>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* History Table */}
-                    <div className="bg-white/5 rounded-2xl border border-white/5 overflow-hidden">
-                      <div className="p-4 border-b border-white/5 bg-white/10">
-                        <h4 className="text-sm font-black uppercase tracking-widest text-gray-400">تاریخچه کامل گوش دادن</h4>
-                      </div>
-                      <table className="admin-stack w-full text-left text-sm">
-                        <thead>
-                          <tr className="text-gray-500 text-[10px] uppercase font-black tracking-widest border-b border-white/5">
-                            <th className="p-4">قطعه</th>
-                            <th className="p-4">پخش‌ها</th>
-                            <th className="p-4">زمان</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-white/5">
-                          {selectedUser.listeningHistory?.map((h: any, i: number) => (
-                            <tr key={i} className="hover:bg-white/5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-                              <td className="p-4">
-                                <div className="flex items-center gap-3">
-                                  <img src={h.coverUrl} alt="" className="w-8 h-8 rounded shadow-lg" />
-                                  <div>
-                                    <p className="font-bold text-xs">{h.title?.trim() || h.songName}</p>
-                                    <p className="text-[10px] text-gray-500">{h.artist}</p>
-                                  </div>
-                                </div>
-                              </td>
-                              <td className="p-4 font-bold text-xs">{h.playCount}</td>
-                              <td className="p-4 text-xs text-gray-400">{formatDuration(Number(h.totalDuration || 0))}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-
-                  <div className="mt-8 flex justify-end">
-                    <button 
-                      onClick={() => setSelectedUser(null)} 
-                      className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-8 py-3 rounded-xl transition-all shadow-lg shadow-blue-600/20 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      بستن تحلیل
-                    </button>
-                  </div>
-              </motion.div>
-          </div>
-      )}
 
       {editingUpload ? (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-4" dir="rtl">
@@ -4351,28 +3897,6 @@ export default function AdminPanel() {
         </div>
       ) : null}
 
-      {nameTarget ? (
-        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">
-          <form
-            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] p-5 space-y-4"
-            onSubmit={(e) => { e.preventDefault(); void submitDisplayName(); }}
-          >
-            <h2 className="text-lg font-black text-white">نام نمایشی</h2>
-            <p className="text-xs text-slate-400" dir="ltr">@{nameTarget.username}</p>
-            <input
-              type="text"
-              value={nameTarget.name}
-              onChange={(e) => setNameTarget({ ...nameTarget, name: e.target.value })}
-              placeholder="نام نمایشی"
-              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setNameTarget(null)} className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black">انصراف</button>
-              <button type="submit" disabled={nameBusy} className="px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-black disabled:opacity-50">{nameBusy ? 'در حال ذخیره…' : 'ذخیره نام'}</button>
-            </div>
-          </form>
-        </div>
-      ) : null}
 
       {deleteTarget ? (
         <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">

@@ -939,6 +939,72 @@
       "device": "web",
       "kind": "heartbeat",
       "isPlaying": false
+    },
+    {
+      "at": 1797077246793,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
+    },
+    {
+      "at": 1797077303239,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
+    },
+    {
+      "at": 1797077371319,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
+    },
+    {
+      "at": 1797079508940,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
+    },
+    {
+      "at": 1797079509166,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
+    },
+    {
+      "at": 1797079543994,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
+    },
+    {
+      "at": 1797079544204,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
+    },
+    {
+      "at": 1797079545226,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
+    },
+    {
+      "at": 1797079579332,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
+    },
+    {
+      "at": 1797079579553,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
+    },
+    {
+      "at": 1797079580590,
+      "username": "karbr_tst_mought",
+      "device": "unknown",
+      "kind": "heartbeat"
     }
   ]
 }

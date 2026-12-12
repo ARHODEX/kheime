@@ -3,6 +3,7 @@ import { AlertCircle, Loader2, Phone, Key, User } from 'lucide-react';
 import { APP_LOGO_URL, BRAND, BRAND_NAME } from '../lib/brand';
 import { BrandWordmark } from './BrandWordmark';
 import { isValidIranMobile, normalizePhone, toAsciiDigits } from '../shared/phoneNormalize';
+import { transliterateDisplayNameToSlug, validateCustomUsername } from '../shared/usernameValidation';
 import { setStoredAccessToken } from '../lib/accessToken';
 import { toast } from 'sonner';
 
@@ -69,11 +70,15 @@ export function AuthScreen(_props: Props) {
   const [mobile, setMobile] = useState('');
   const [code, setCode] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [customUsername, setCustomUsername] = useState('');
+  const [editingUsername, setEditingUsername] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [timer, setTimer] = useState(0);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const verifyInFlightRef = useRef(false);
+
+  const suggestedUsername = transliterateDisplayNameToSlug(displayName);
 
   const startTimer = useCallback((seconds: number) => {
     setTimer(seconds);
@@ -213,13 +218,27 @@ export function AuthScreen(_props: Props) {
       return;
     }
 
+    let customHandlePayload: string | undefined;
+    if (editingUsername && customUsername.trim()) {
+      const check = validateCustomUsername(customUsername);
+      if ('message' in check) {
+        setError(check.message);
+        return;
+      }
+      customHandlePayload = check.username;
+    }
+
     setSubmitting(true);
     try {
       const res = await fetch('/api/auth/register-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ mobile: normalizePhone(mobile), displayName: cleanName }),
+        body: JSON.stringify({
+          mobile: normalizePhone(mobile),
+          displayName: cleanName,
+          ...(customHandlePayload ? { username: customHandlePayload } : {}),
+        }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
@@ -228,7 +247,7 @@ export function AuthScreen(_props: Props) {
         toast.success('ثبت‌نام با موفقیت انجام شد.');
         window.location.replace('/');
       } else {
-        setError(data.error || 'خطایی در ثبت‌نام رخ داد.');
+        setError(data.message || data.error || 'خطایی در ثبت‌نام رخ داد.');
       }
     } catch {
       setError('خطایی در ارتباط با سرور رخ داد.');
@@ -407,6 +426,61 @@ export function AuthScreen(_props: Props) {
                 <User size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-500" />
               </div>
             </div>
+
+            {!editingUsername ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.03] border border-white/5 px-3.5 py-2.5 text-xs">
+                <div className="min-w-0 text-right">
+                  <span className="text-slate-400">نام کاربری پیشنهادی: </span>
+                  <span dir="ltr" className="font-mono font-bold text-teal-300">
+                    @{suggestedUsername || 'user'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!customUsername && suggestedUsername) setCustomUsername(suggestedUsername);
+                    setEditingUsername(true);
+                  }}
+                  className="text-primary hover:text-primary/80 font-bold shrink-0 cursor-pointer"
+                >
+                  تغییر
+                </button>
+              </div>
+            ) : (
+              <div>
+                <div className="flex items-center justify-between mb-1.5 mr-1">
+                  <label className="block text-xs font-bold text-slate-400">نام کاربری دلخواه (انگلیسی)</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingUsername(false);
+                      setCustomUsername('');
+                    }}
+                    className="text-[11px] font-bold text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    استفاده از پیشنهاد خودکار
+                  </button>
+                </div>
+                <div className="relative" dir="ltr">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-500 select-none">@</span>
+                  <input
+                    type="text"
+                    value={customUsername}
+                    onChange={(e) => setCustomUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
+                    disabled={submitting}
+                    maxLength={32}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="w-full bg-popover/85 border border-white/5 rounded-xl pl-8 pr-4 py-3 text-sm font-mono focus:ring-2 focus:ring-primary focus:bg-popover transition-all outline-none disabled:opacity-50 text-white placeholder:text-slate-600 text-left"
+                    placeholder={suggestedUsername || 'ali_rezaei'}
+                  />
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1 text-right">
+                  فقط حروف کوچک انگلیسی، عدد و خط زیر (_) — هرگز شماره موبایل نمایش داده نمی‌شود.
+                </p>
+              </div>
+            )}
 
             <button
               type="submit"

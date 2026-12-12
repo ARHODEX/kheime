@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Toaster } from 'sonner';
 import { managerApi, type ManagerPermissions } from './lib/managerApi';
@@ -11,7 +11,7 @@ import AnalyticsTab from './tabs/AnalyticsTab';
 
 type Tab = 'dashboard' | 'music' | 'albums' | 'namayeh' | 'profile' | 'analytics';
 
-const NAV: { id: Tab; label: string; icon: React.ReactNode; perm?: keyof ManagerPermissions }[] = [
+const NAV: { id: Tab; label: string; icon: ReactNode; perm?: keyof ManagerPermissions }[] = [
   {
     id: 'dashboard', label: 'داشبورد',
     icon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>,

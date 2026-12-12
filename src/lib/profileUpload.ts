@@ -82,7 +82,21 @@ export function uploadUserProfileForm(
             ? `حجم تصویر حداکثر ${formatProfilePhotoSize(PROFILE_PHOTO_MAX_BYTES)} باشد`
             : data.error === 'invalid_image'
               ? 'فقط فایل تصویر مجاز است'
-              : 'ذخیره پروفایل ناموفق بود');
+              : data.error === 'username_taken'
+                ? 'این نام کاربری قبلاً انتخاب شده است.'
+                : data.error === 'phone_not_allowed'
+                  ? 'استفاده از شماره موبایل به‌عنوان نام کاربری مجاز نیست.'
+                  : data.error === 'username_too_short'
+                    ? 'نام کاربری باید حداقل ۳ کاراکتر باشد.'
+                    : data.error === 'username_too_long'
+                      ? 'نام کاربری نمی‌تواند بیشتر از ۳۲ کاراکتر باشد.'
+                      : data.error === 'username_needs_letter'
+                        ? 'نام کاربری باید حداقل یک حرف انگلیسی داشته باشد.'
+                        : data.error === 'username_reserved'
+                          ? 'این نام کاربری رزرو شده است.'
+                          : data.error === 'username_invalid'
+                            ? 'نام کاربری فقط می‌تواند شامل حروف کوچک انگلیسی، عدد و خط زیر (_) باشد.'
+                            : 'ذخیره پروفایل ناموفق بود');
       reject(new Error(msg));
     };
 

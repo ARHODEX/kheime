@@ -5,12 +5,13 @@
 
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { loadTrackPlayStats, trackStatsKey } from './trackPlayStats';
-import { summarizePlatformAnalytics, utcDayKey as platformUtcDay } from './platformAnalytics';
+import { summarizePlatformAnalytics, utcDayKey as platformUtcDay, type DailyPlatformRow } from './platformAnalytics';
 import { loadNamayehCatalog } from './namayehStore';
 import { getNamayehViewCounts, getNamayehSaveCounts } from './namayehEngagement';
 import { getNamayehLikeCounts } from './namayehLikes';
 import { loadArtistFollows } from './artistFollows';
 import { signupSourceLabel } from './otpUserRegistration';
+import { resolveUserRowByIdentifier, safePublicUsername } from './usernameService';
 import {
   bumpDeviceCounter,
   emptyDeviceCounters,
@@ -381,10 +382,14 @@ export async function getActiveNow(
     store,
     users.map((u) => u.username),
   );
-  users = users.map((u) => ({
-    ...u,
-    displayName: labels.get(u.username) || u.username,
-  }));
+  users = users.map((u) => {
+    const meta = labels.get(u.username);
+    return {
+      ...u,
+      username: meta?.publicUsername || safePublicUsername({}, u.username),
+      displayName: meta?.displayName || safePublicUsername({}, u.username),
+    };
+  });
 
   const playing = users.filter((u) => u.isPlaying);
   const byDevice = emptyDeviceCounters();
@@ -455,10 +460,14 @@ export async function getActivityUsers(
     store,
     users.map((u) => u.username),
   );
-  users = users.map((u) => ({
-    ...u,
-    displayName: labels.get(u.username) || u.username,
-  }));
+  users = users.map((u) => {
+    const meta = labels.get(u.username);
+    return {
+      ...u,
+      username: meta?.publicUsername || safePublicUsername({}, u.username),
+      displayName: meta?.displayName || safePublicUsername({}, u.username),
+    };
+  });
 
   const byKind = {
     play: 0,
@@ -495,22 +504,27 @@ export async function getActivityUsers(
   };
 }
 
-/** Resolve profile displayName for usernames (phone logins → نام نمایشی). */
+/** Resolve profile displayName & safe non-phone public handle for usernames. */
 async function resolveUserLabels(
   store: MontiboxDataStore,
   usernames: string[],
-): Promise<Map<string, string>> {
-  const out = new Map<string, string>();
+): Promise<Map<string, { displayName: string; publicUsername: string }>> {
+  const out = new Map<string, { displayName: string; publicUsername: string }>();
   const unique = [...new Set(usernames.map((u) => String(u || '').trim()).filter(Boolean))];
   await Promise.all(
     unique.map(async (username) => {
       try {
-        const row = await store.getUserRow(username);
+        const row = await resolveUserRowByIdentifier(store, username);
         const profile = (row?.profile || {}) as Record<string, unknown>;
+        const publicUsername = safePublicUsername(profile, row?.username || username);
         const display = String(profile.displayName || '').trim();
-        out.set(username, display || username);
+        out.set(username, {
+          displayName: display || publicUsername,
+          publicUsername,
+        });
       } catch {
-        out.set(username, username);
+        const fallback = safePublicUsername({}, username);
+        out.set(username, { displayName: fallback, publicUsername: fallback });
       }
     }),
   );
@@ -671,7 +685,7 @@ export async function listSignupsInRange(
     const rawSource = String(profile.signupSource || 'app');
     const signupSource =
       rawSource === 'pre-registration' && profile.hasCompletedAppLogin === true ? 'app' : rawSource;
-    const uname = String(profile.username || username);
+    const uname = safePublicUsername(profile, username);
     users.push({
       username: uname,
       displayName: String(profile.displayName || uname),
@@ -734,7 +748,9 @@ export async function buildCampaignSeries(
 ) {
   const doc = await loadDoc(store);
   const legacy = await summarizePlatformAnalytics(store, 400).catch(() => null);
-  const legacyByDate = new Map((legacy?.days || []).map((d) => [d.date, d.row]));
+  const legacyByDate = new Map<string, DailyPlatformRow>(
+    (legacy?.days || []).map((d) => [d.date, d.row]),
+  );
 
   const keys = dayKeysBetween(from, to);
   const days = keys.map((date) => {
@@ -895,6 +911,10 @@ export async function buildCampaignOverview(
   let namayehViewsLife = 0;
   let namayehLikesLife = 0;
   let namayehSavesLife = 0;
+  const namayehLabels = await resolveUserLabels(
+    store,
+    namayehCatalog.items.map((item) => item.artistUsername),
+  );
   const namayehTop = namayehCatalog.items.map((item) => {
     const views = viewMap[item.id] || 0;
     const likes = likeMap[item.id] || 0;
@@ -902,10 +922,12 @@ export async function buildCampaignOverview(
     namayehViewsLife += views;
     namayehLikesLife += likes;
     namayehSavesLife += saves;
+    const meta = namayehLabels.get(item.artistUsername);
     return {
       id: item.id,
       title: item.title,
-      artistUsername: item.artistUsername,
+      artistUsername: meta?.publicUsername || safePublicUsername({}, item.artistUsername),
+      artistDisplayName: meta?.displayName || safePublicUsername({}, item.artistUsername),
       views,
       likes,
       saves,
@@ -924,6 +946,17 @@ export async function buildCampaignOverview(
   }
 
   const period = series.totals;
+
+  // Previous equal-length window for period-over-period comparisons
+  const spanDays = Math.max(1, series.points.length);
+  const prevEndDt = new Date(`${opts.from}T12:00:00.000Z`);
+  prevEndDt.setUTCDate(prevEndDt.getUTCDate() - 1);
+  const prevStartDt = new Date(prevEndDt);
+  prevStartDt.setUTCDate(prevStartDt.getUTCDate() - (spanDays - 1));
+  const prevFrom = prevStartDt.toISOString().slice(0, 10);
+  const prevTo = prevEndDt.toISOString().slice(0, 10);
+  const prevSeries = await buildCampaignSeries(store, prevFrom, prevTo, 'day', device).catch(() => null);
+  const prevTotals = prevSeries?.totals;
 
   const { buildUserListeningLeaderboard } = await import('./userListeningLeaderboard');
   const [leaderboardLifetime, leaderboardInRange] = await Promise.all([
@@ -993,6 +1026,22 @@ export async function buildCampaignOverview(
       ...period,
       listenHours: Math.round((period.listenSeconds / 3600) * 10) / 10,
     },
+    previousPeriod: prevTotals
+      ? {
+          from: prevFrom,
+          to: prevTo,
+          plays: prevTotals.plays,
+          listenHours: Math.round((prevTotals.listenSeconds / 3600) * 10) / 10,
+          dau: prevTotals.dau,
+          registrations: prevTotals.registrations,
+          likesAdded: prevTotals.likesAdded,
+          namayehViews: prevTotals.namayehViews,
+          namayehLikes: prevTotals.namayehLikes,
+          logins: prevTotals.logins,
+          follows: prevTotals.follows,
+          playlistsCreated: prevTotals.playlistsCreated,
+        }
+      : undefined,
     series: series.points,
     topTracks: trackRows.slice(0, 40),
     topNamayehs: namayehTop.slice(0, 25),

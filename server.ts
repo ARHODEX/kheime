@@ -78,12 +78,12 @@ import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoute
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { registerPlaylistPlayRoutes } from './lib/routes/registerPlaylistPlayRoutes';
 import { registerPlaylistShortLinkRoutes } from './lib/routes/registerPlaylistShortLinkRoutes';
-import { followArtist, followState, unfollowArtist } from './lib/services/artistFollows';
+import { followArtist, followState, loadArtistFollows, unfollowArtist } from './lib/services/artistFollows';
 import {
     registerPreRegistrationRoutes,
     completeOtpLoginResponse,
 } from './lib/routes/registerPreRegistrationRoutes';
-import { buildOtpUserRow, signupSourceLabel, SIGNUP_SOURCE_APP } from './lib/services/otpUserRegistration';
+import { createOtpUserRow, signupSourceLabel, SIGNUP_SOURCE_APP } from './lib/services/otpUserRegistration';
 import { registerHomeExploreAdminRoutes,
     buildBrowseInitExploreExtras,
     fetchBrowseFeaturedArtists,
@@ -120,6 +120,7 @@ import {
     getRequestUser,
     getRequestAuthMethod,
     markUserDeleted,
+    markUserActive,
 } from './lib/utils/auth';
 import { extractBearerToken, issueAccessToken, revokeAccessToken, resolveAccessToken, revokeAllAccessTokens } from './lib/utils/accessToken';
 import { registerOfflineLibraryRoutes } from './lib/routes/offlineLibraryRoutes';
@@ -138,7 +139,20 @@ import {
     verifyPendingOtp,
 } from './lib/utils/otpStore';
 import { loadArtistIndex, resolveArtistUsername, saveArtistIndex, upsertArtistIndexEntry } from './lib/services/artistIndex';
+import { syncArtistsForSingleTrack, syncArtistsFromCatalogTracks } from './lib/services/artistAutoSync';
 import { getArtistVerification, isArtistUser, isProfilePublic, publicStageName, loadNamayehCatalog, saveNamayehCatalog } from './lib/services/namayehStore';
+import {
+    ensureNonPhoneUsername,
+    findUserRowByPhone,
+    isUsernameAvailable,
+    migrateAllPhoneUsernames,
+    registerPhoneIndex,
+    renameUserAccount,
+    resolveUserRowByIdentifier,
+    safePublicUsername,
+    validateCustomUsername,
+    waitForPhoneUsernameMigration,
+} from './lib/services/usernameService';
 import { playbackLeaseActive, sanitizePlaybackSession, type UserPlaybackSession } from './lib/services/userPlaybackSession';
 import { applyOverrideToTrack, loadMetadataOverrides, loadCatalogVersion } from './lib/services/musicMetadataOverrides';
 import {
@@ -457,6 +471,7 @@ async function startServer() {
             : false,
         crossOriginEmbedderPolicy: false,
         crossOriginResourcePolicy: { policy: 'cross-origin' },
+        frameguard: process.env.NODE_ENV === 'production' && !process.env.CSP_HEADER_VALUE ? { action: 'sameorigin' } : false,
     }));
     app.disable('x-powered-by');
 
@@ -523,7 +538,13 @@ async function startServer() {
 
     app.use(normalizeApiPathMiddleware);
     const server = http.createServer(app);
-    const PORT = Number(process.env.PORT || 3000);
+    const envPort = process.env.PORT;
+    const isContainerNginxPortCollision = Boolean(
+        process.env.NGINX_PORT && envPort && envPort === process.env.NGINX_PORT
+    );
+    const PORT = Number(
+        (isContainerNginxPortCollision ? process.env.DEFAULT_APP_PORT || '3000' : envPort) || 3000
+    );
     const API_SCOPE = String(process.env.MONTIBOX_API_SCOPE || 'all').toLowerCase();
     const SERVE_WEB = process.env.MONTIBOX_SERVE_WEB !== '0';
     const ALLOWED_HOSTS = [
@@ -532,6 +553,10 @@ async function startServer() {
             'localhost',
             '127.0.0.1',
             ...String(process.env.MONTIBOX_ALLOWED_HOSTS || '')
+                .split(',')
+                .map(host => host.trim())
+                .filter(Boolean),
+            ...String(process.env.NG_ALLOWED_HOSTS || '')
                 .split(',')
                 .map(host => host.trim())
                 .filter(Boolean),
@@ -572,6 +597,11 @@ async function startServer() {
     if (catChanged) {
         await saveNamayehCatalog(store, cat);
         console.log('[Migration] Namayeh catalog updated with artistIds');
+    }
+
+    const phoneMig = await migrateAllPhoneUsernames(store, { storageDir });
+    if (phoneMig.migrated > 0 || phoneMig.failed > 0) {
+        console.log(`[Migration] Phone usernames check: migrated=${phoneMig.migrated}, skipped=${phoneMig.skipped}, failed=${phoneMig.failed}`);
     }
 
     console.log(store.mongo ? '[Data] MongoDB' : '[Data] filesystem', store.mongo ? (process.env.MONGO_DB_NAME || 'montibox') : store.usersDir);
@@ -712,7 +742,11 @@ async function startServer() {
         return sessionMiddleware(req, res, next);
     });
     const attachAuthUser = createAttachAuthUserMiddleware(store);
-    app.use(attachAuthUser);
+    app.use((req, res, next) => {
+        const pathOnly = (req.originalUrl || '').split('?')[0];
+        if (pathOnly.startsWith('/api/manager')) return next();
+        return attachAuthUser(req, res, next);
+    });
     const managerAuthenticateGate = createManagerAuthenticate(store);
     app.use('/api/admin', (req, res, next) => {
         const pathOnly = (req.originalUrl || '').split('?')[0];
@@ -1063,7 +1097,7 @@ async function startServer() {
     // Admin: Get user listening history (Mongo or filesystem via store — never read JSON paths directly here)
     app.get('/api/admin/users/:username/history', adminAuthenticate, async (req, res) => {
         const { username } = req.params;
-        const row = await store.getUserRow(username);
+        const row = await resolveUserRowByIdentifier(store, username);
         if (!row) return res.json({ history: [], stats: { daily: {} } });
         res.json({
             history: Array.isArray(row.listeningHistory) ? row.listeningHistory : [],
@@ -1463,7 +1497,8 @@ async function startServer() {
     };
 
     const emitLoadingProgress = (progress: number, stage: string) => {
-        loadingProgress = Math.min(100, Math.max(0, progress));
+        if (loadingProgress >= 100 && progress < 100) return;
+        loadingProgress = Math.max(loadingProgress, Math.min(100, Math.max(0, progress)));
         loadingStage = stage;
         // Progress state is still tracked for the loading screen. Keep the console clean:
         // skip the noisy per-file "Indexing music N/total" ticks (the final summary line is
@@ -1646,6 +1681,11 @@ async function startServer() {
                     mediaAssetId: track.mediaAssetId,
                     songId: track.songId,
                 };
+            }
+            try {
+                await syncArtistsFromCatalogTracks(store, musicIndex);
+            } catch (syncErr) {
+                console.warn('[MusicIndex] Artist auto-sync warning:', syncErr);
             }
             rebuildMusicIndexPathMap();
             if (assignIdentity) await persistTrackIdentityIfSafe(identityBefore, hydrated.changed);
@@ -4250,6 +4290,7 @@ async function startServer() {
                 size: stats.size,
                 uploadedBy: username,
             };
+            await syncArtistsForSingleTrack(store, trackEntry);
             musicIndex.push(trackEntry);
             rebuildMusicIndexPathMap();
 
@@ -5089,6 +5130,20 @@ async function startServer() {
         adminAuthenticate,
         adminUsername: (req) => req.session.user?.username || 'admin',
         platformAdminUsernames: async () => (await getAdminUsers()).map((a) => a.username),
+        storageDir,
+        usersMusicsDirName: 'Users-Musics',
+        allowedAudioExts: ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.wma'],
+        sanitizeFileName: catalogSanitizeFileName,
+        getMusicIndex: () => musicIndex,
+        setMusicIndex: (tracks) => {
+            musicIndex = tracks;
+        },
+        rebuildMusicIndexPathMap,
+        loadMusicIndexCache,
+        saveMusicIndexCache,
+        indexSingleTrackFromFile,
+        scheduleMusicIndexSoon,
+        loadLyricsDoc,
     });
 
     registerManagerRoutes(app, {
@@ -5374,6 +5429,8 @@ async function startServer() {
         res.json({ items: Array.isArray(doc?.items) ? doc.items : [] });
     });
 
+    const lastCapacityEmit = { warn: 0, critical: 0, admin: 0 };
+
     app.post('/api/admin/broadcast-capacity', (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
         const message = String(req.body?.message || '').trim();
@@ -5393,23 +5450,106 @@ async function startServer() {
         res.json({ ok: true });
     });
 
+    const maskPhoneForAdmin = (raw: unknown): string | null => {
+        const clean = String(raw || '').trim();
+        if (!clean) return null;
+        if (clean.length <= 6) return '••••';
+        return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
+    };
+
+    const summarizeRowListening = (history: unknown[]) => {
+        let totalPlays = 0;
+        let totalListenSec = 0;
+        if (Array.isArray(history)) {
+            for (const item of history as Array<{ playCount?: number; totalDuration?: number }>) {
+                totalPlays += Number(item?.playCount) || 0;
+                totalListenSec += Number(item?.totalDuration) || 0;
+            }
+        }
+        return { totalPlays, totalListenSec };
+    };
+
+    const resolvePresenceForRow = (
+        presenceUsers: Record<string, { lastSeenAt?: number; device?: string; isPlaying?: boolean; trackTitle?: string | null; trackArtist?: string | null }>,
+        row: { username: string; profile: Record<string, unknown> },
+    ) => {
+        const candidates = new Set<string>();
+        const add = (v: unknown) => {
+            const s = String(v || '').trim();
+            if (s) candidates.add(s);
+        };
+        add(row.username);
+        add(row.profile.username);
+        add(row.profile.publicUsername);
+        add(row.profile.phone);
+        add(row.profile.migratedFromPhone);
+        if (Array.isArray(row.profile.legacyUsernames)) {
+            for (const l of row.profile.legacyUsernames) add(l);
+        }
+        let best: { lastSeenAt: number; device: string; isPlaying: boolean; trackTitle: string | null; trackArtist: string | null } | null = null;
+        for (const key of candidates) {
+            const entry = presenceUsers[key];
+            if (!entry) continue;
+            const seen = Number(entry.lastSeenAt || 0);
+            if (!best || seen > best.lastSeenAt) {
+                best = {
+                    lastSeenAt: seen,
+                    device: String(entry.device || 'unknown'),
+                    isPlaying: entry.isPlaying === true,
+                    trackTitle: entry.trackTitle ? String(entry.trackTitle) : null,
+                    trackArtist: entry.trackArtist ? String(entry.trackArtist) : null,
+                };
+            }
+        }
+        return best;
+    };
+
     app.get('/api/admin/users/stats', async (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
         res.setHeader('Cache-Control', 'private, no-store');
         try {
-            const names = await store.listUsernames();
+            const names = (await store.listUsernames()).filter(Boolean);
+            const presenceDoc = await store.loadAppDocument<{ users?: Record<string, any> }>('user_presence_v1').catch(() => null);
+            const presenceUsers = (presenceDoc?.users && typeof presenceDoc.users === 'object') ? presenceDoc.users : {};
+            const now = Date.now();
+            const ONLINE_WINDOW_MS = 5 * 60 * 1000;
+
+            let totalUsers = 0;
+            let totalArtists = 0;
+            let preRegisteredCount = 0;
+            let onlineNowCount = 0;
+            let suspendedCount = 0;
             let totalPlaylists = 0;
             let totalLikes = 0;
+            let totalListenSec = 0;
+
             for (const username of names) {
                 const row = await store.getUserRow(username);
                 if (!row) continue;
-                totalPlaylists += row.playlists.length;
-                totalLikes += row.favorites.length;
+                totalUsers += 1;
+                const profile = (row.profile || {}) as Record<string, unknown>;
+                if (profile.role === 'artist' || profile.isArtist === true) totalArtists += 1;
+                if (profile.signupSource === 'pre-registration' && profile.hasCompletedAppLogin !== true) {
+                    preRegisteredCount += 1;
+                }
+                if (profile.isSuspended === true) suspendedCount += 1;
+                totalPlaylists += Array.isArray(row.playlists) ? row.playlists.length : 0;
+                totalLikes += Array.isArray(row.favorites) ? row.favorites.length : 0;
+                totalListenSec += summarizeRowListening(row.listeningHistory).totalListenSec;
+                const pres = resolvePresenceForRow(presenceUsers, { username: row.username, profile });
+                if (pres && pres.lastSeenAt > 0 && now - pres.lastSeenAt <= ONLINE_WINDOW_MS) {
+                    onlineNowCount += 1;
+                }
             }
             res.json({
-                totalUsers: names.filter(Boolean).length,
+                totalUsers,
+                totalArtists,
+                preRegisteredCount,
+                onlineNowCount,
+                suspendedCount,
                 totalPlaylists,
                 totalLikes,
+                totalListenHours: Math.round((totalListenSec / 3600) * 10) / 10,
             });
         } catch (e) {
             console.error('admin/users/stats', e);
@@ -5419,22 +5559,97 @@ async function startServer() {
 
     app.get('/api/admin/users/:username', async (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+        res.setHeader('Cache-Control', 'private, no-store');
         const { username } = req.params;
-        const row = await store.getUserRow(username);
+        const row = await resolveUserRowByIdentifier(store, username);
         if (!row) return res.status(404).json({ error: 'User not found' });
-        const profile = row.profile as Record<string, unknown>;
+        const profile = (row.profile || {}) as Record<string, unknown>;
+        const safeUser = safePublicUsername(profile, row.username);
+        const rawSource = String(profile.signupSource || 'app');
+        const effectiveSource =
+            rawSource === 'pre-registration' && profile.hasCompletedAppLogin === true
+                ? 'app'
+                : rawSource;
+
+        const [presenceDoc, followsDoc] = await Promise.all([
+            store.loadAppDocument<{ users?: Record<string, any> }>('user_presence_v1').catch(() => null),
+            loadArtistFollows(store).catch(() => ({ version: 1 as const, byArtist: {}, updatedAt: 0 })),
+        ]);
+        const presenceUsers = (presenceDoc?.users && typeof presenceDoc.users === 'object') ? presenceDoc.users : {};
+        const pres = resolvePresenceForRow(presenceUsers, { username: row.username, profile });
+        const now = Date.now();
+        const isOnlineNow = Boolean(pres && pres.lastSeenAt > 0 && now - pres.lastSeenAt <= 5 * 60 * 1000);
+        const { totalPlays, totalListenSec } = summarizeRowListening(row.listeningHistory);
+
+        const followerKeys = new Set<string>([row.username, safeUser]);
+        if (Array.isArray(profile.legacyUsernames)) {
+            for (const l of profile.legacyUsernames) {
+                const s = String(l || '').trim();
+                if (s) followerKeys.add(s);
+            }
+        }
+        const followingArtists: string[] = [];
+        for (const [artistKey, followers] of Object.entries(followsDoc.byArtist || {})) {
+            if (!Array.isArray(followers)) continue;
+            if (followers.some((f) => followerKeys.has(String(f)))) {
+                followingArtists.push(artistKey);
+            }
+        }
+
+        const rawPhone = String(profile.phone || '').trim();
+        const artistProfileObj = (profile.artistProfile && typeof profile.artistProfile === 'object')
+            ? (profile.artistProfile as Record<string, unknown>)
+            : null;
+
         res.json({
             user: {
-                username: String(profile.username || username),
-                displayName: String(profile.displayName || username),
-                profilePic: profile.profilePic,
+                id: row.id || null,
+                username: safeUser,
+                displayName: String(profile.displayName || safeUser),
+                stageName: artistProfileObj?.stageName ? String(artistProfileObj.stageName) : null,
+                bio: artistProfileObj?.bio ? String(artistProfileObj.bio) : (profile.bio ? String(profile.bio) : null),
+                headline: artistProfileObj?.headline ? String(artistProfileObj.headline) : null,
+                profilePic: profile.profilePic ?? null,
+                profileColor: profile.profileColor ? String(profile.profileColor) : null,
                 role: profile.role || 'user',
+                isArtist: profile.role === 'artist' || profile.isArtist === true,
+                artistVerified: Boolean(getArtistVerification(profile)),
+                signupSource: effectiveSource,
+                signupLabel: signupSourceLabel(effectiveSource),
+                hasCompletedAppLogin: profile.hasCompletedAppLogin === true,
                 createdAt: Number(profile.createdAt) || 0,
+                firstAppLoginAt: Number(profile.firstAppLoginAt) || null,
+                preRegisteredAt: Number(profile.preRegisteredAt) || null,
                 referralCode: profile.referralCode || null,
-                playlistsCount: row.playlists.length,
-                favoritesCount: row.favorites.length,
-                playlists: row.playlists,
-                favorites: row.favorites,
+                hasPhone: Boolean(rawPhone),
+                phoneMasked: maskPhoneForAdmin(rawPhone),
+                hasPassword: Boolean(profile.password),
+                isSuspended: profile.isSuspended === true,
+                suspendedAt: Number(profile.suspendedAt) || null,
+                suspendReason: profile.suspendReason ? String(profile.suspendReason) : null,
+                lastSeenAt: pres?.lastSeenAt || null,
+                lastDevice: pres?.device || null,
+                isOnlineNow,
+                isPlayingNow: isOnlineNow && Boolean(pres?.isPlaying),
+                currentTrackTitle: isOnlineNow ? pres?.trackTitle || null : null,
+                currentTrackArtist: isOnlineNow ? pres?.trackArtist || null : null,
+                totalPlays,
+                totalListenSec,
+                playlistsCount: Array.isArray(row.playlists) ? row.playlists.length : 0,
+                favoritesCount: Array.isArray(row.favorites) ? row.favorites.length : 0,
+                favoritePlaylistsCount: Array.isArray(row.favoritePlaylists) ? row.favoritePlaylists.length : 0,
+                recentlyPlayedCount: Array.isArray(row.recentlyPlayed) ? row.recentlyPlayed.length : 0,
+                offlineCount: Array.isArray(row.offlineLibrary) ? row.offlineLibrary.length : 0,
+                followingCount: followingArtists.length,
+                followingArtists,
+                preferredGenres: Array.isArray(row.preferences?.genres) ? row.preferences?.genres : [],
+                tasteProfile: row.tasteProfile || null,
+                playlists: Array.isArray(row.playlists) ? row.playlists : [],
+                favorites: Array.isArray(row.favorites) ? row.favorites : [],
+                favoritePlaylists: Array.isArray(row.favoritePlaylists) ? row.favoritePlaylists : [],
+                recentlyPlayed: Array.isArray(row.recentlyPlayed) ? row.recentlyPlayed.slice(0, 30) : [],
+                listeningHistory: Array.isArray(row.listeningHistory) ? row.listeningHistory : [],
+                listeningStats: row.listeningStats && typeof row.listeningStats === 'object' ? row.listeningStats : { daily: {} },
             },
         });
     });
@@ -5443,50 +5658,125 @@ async function startServer() {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
         res.setHeader('Cache-Control', 'private, no-store');
         try {
-            const query = parseListQuery(req, { defaultLimit: 50, maxLimit: 100 });
+            const query = parseListQuery(req, { defaultLimit: 50, maxLimit: 200 });
+            const filter = String(req.query.filter || 'all').trim().toLowerCase();
+            const sort = String(req.query.sort || 'newest').trim().toLowerCase();
             const names = (await store.listUsernames()).filter(Boolean);
-            const summaries = await Promise.all(
+            const presenceDoc = await store.loadAppDocument<{ users?: Record<string, any> }>('user_presence_v1').catch(() => null);
+            const presenceUsers = (presenceDoc?.users && typeof presenceDoc.users === 'object') ? presenceDoc.users : {};
+            const now = Date.now();
+            const ONLINE_WINDOW_MS = 5 * 60 * 1000;
+
+            const allSummaries = await Promise.all(
                 names.map(async (username) => {
                     const row = await store.getUserRow(username);
                     if (!row) return null;
-                    const profile = row.profile as Record<string, unknown>;
-                    const displayName = String(profile.displayName || username);
-                    const uname = String(profile.username || username);
-                    if (query.q) {
-                        const low = query.q.toLowerCase();
-                        if (
-                            !uname.toLowerCase().includes(low) &&
-                            !displayName.toLowerCase().includes(low)
-                        ) {
-                            return null;
-                        }
-                    }
-                    // A pre-registered user who has completed app login is now a normal user —
-                    // show them as such (origin is still kept in profile.signupSource/preRegisteredAt).
+                    const profile = (row.profile || {}) as Record<string, unknown>;
+                    const uname = safePublicUsername(profile, row.username);
+                    const displayName = String(profile.displayName || uname);
+                    const stageName = publicStageName(profile, '');
+                    const rawPhone = String(profile.phone || '').trim();
                     const rawSource = String(profile.signupSource || 'app');
                     const effectiveSource =
                         rawSource === 'pre-registration' && profile.hasCompletedAppLogin === true
                             ? 'app'
                             : rawSource;
+                    const isArtist = profile.role === 'artist' || profile.isArtist === true;
+                    const isSuspended = profile.isSuspended === true;
+                    const pres = resolvePresenceForRow(presenceUsers, { username: row.username, profile });
+                    const isOnlineNow = Boolean(pres && pres.lastSeenAt > 0 && now - pres.lastSeenAt <= ONLINE_WINDOW_MS);
+                    const { totalPlays, totalListenSec } = summarizeRowListening(row.listeningHistory);
+
                     return {
                         username: uname,
                         displayName,
-                        profilePic: profile.profilePic,
+                        stageName: stageName || null,
+                        profilePic: profile.profilePic ?? null,
+                        profileColor: profile.profileColor ? String(profile.profileColor) : null,
                         role: profile.role || 'user',
+                        isArtist,
+                        artistVerified: Boolean(getArtistVerification(profile)),
                         signupSource: effectiveSource,
                         signupLabel: signupSourceLabel(effectiveSource),
+                        hasCompletedAppLogin: profile.hasCompletedAppLogin === true,
                         createdAt: Number(profile.createdAt) || 0,
+                        firstAppLoginAt: Number(profile.firstAppLoginAt) || null,
+                        preRegisteredAt: Number(profile.preRegisteredAt) || null,
                         referralCode: profile.referralCode || null,
-                        playlistsCount: row.playlists.length,
-                        favoritesCount: row.favorites.length,
+                        playlistsCount: Array.isArray(row.playlists) ? row.playlists.length : 0,
+                        favoritesCount: Array.isArray(row.favorites) ? row.favorites.length : 0,
+                        favoritePlaylistsCount: Array.isArray(row.favoritePlaylists) ? row.favoritePlaylists.length : 0,
+                        recentlyPlayedCount: Array.isArray(row.recentlyPlayed) ? row.recentlyPlayed.length : 0,
+                        totalPlays,
+                        totalListenSec,
+                        lastSeenAt: pres?.lastSeenAt || null,
+                        lastDevice: pres?.device || null,
+                        isOnlineNow,
+                        isPlayingNow: isOnlineNow && Boolean(pres?.isPlaying),
+                        currentTrackTitle: isOnlineNow ? pres?.trackTitle || null : null,
+                        hasPhone: Boolean(rawPhone),
+                        phoneMasked: maskPhoneForAdmin(rawPhone),
+                        phoneLast4: rawPhone.length >= 4 ? rawPhone.slice(-4) : '',
+                        hasPassword: Boolean(profile.password),
+                        isSuspended,
+                        suspendReason: profile.suspendReason ? String(profile.suspendReason) : null,
                     };
                 }),
             );
-            const filtered = summaries.filter(Boolean) as Record<string, unknown>[];
-            const page = paginateArray(filtered, { ...query, q: '' });
+
+            const validSummaries = allSummaries.filter((u): u is NonNullable<typeof u> => u !== null);
+            const counts = {
+                all: validSummaries.length,
+                artist: validSummaries.filter((u) => u.isArtist).length,
+                preRegistration: validSummaries.filter((u) => u.signupSource === 'pre-registration').length,
+                online: validSummaries.filter((u) => u.isOnlineNow).length,
+                suspended: validSummaries.filter((u) => u.isSuspended).length,
+            };
+
+            let filtered = validSummaries;
+            if (filter === 'artist') filtered = filtered.filter((u) => u.isArtist);
+            else if (filter === 'user') filtered = filtered.filter((u) => !u.isArtist);
+            else if (filter === 'pre-registration') filtered = filtered.filter((u) => u.signupSource === 'pre-registration');
+            else if (filter === 'online') filtered = filtered.filter((u) => u.isOnlineNow);
+            else if (filter === 'suspended') filtered = filtered.filter((u) => u.isSuspended);
+
+            if (query.q) {
+                const low = query.q.toLowerCase();
+                filtered = filtered.filter(
+                    (u) =>
+                        u.username.toLowerCase().includes(low) ||
+                        u.displayName.toLowerCase().includes(low) ||
+                        (u.stageName && u.stageName.toLowerCase().includes(low)) ||
+                        (u.phoneLast4 && u.phoneLast4 === low),
+                );
+            }
+
+            filtered = [...filtered].sort((a, b) => {
+                switch (sort) {
+                    case 'lastSeen':
+                        return (b.lastSeenAt || 0) - (a.lastSeenAt || 0) || b.createdAt - a.createdAt;
+                    case 'plays':
+                        return b.totalPlays - a.totalPlays || b.totalListenSec - a.totalListenSec;
+                    case 'listen':
+                        return b.totalListenSec - a.totalListenSec || b.totalPlays - a.totalPlays;
+                    case 'playlists':
+                        return b.playlistsCount - a.playlistsCount || b.favoritesCount - a.favoritesCount;
+                    case 'favorites':
+                        return b.favoritesCount - a.favoritesCount || b.totalPlays - a.totalPlays;
+                    case 'name':
+                        return a.displayName.localeCompare(b.displayName, 'fa');
+                    case 'newest':
+                    default:
+                        return (b.createdAt || 0) - (a.createdAt || 0);
+                }
+            });
+
+            const sanitizedForResponse = filtered.map(({ phoneLast4: _p4, ...rest }) => rest);
+            const page = paginateArray(sanitizedForResponse, { ...query, q: '' });
             res.json({
                 users: page.items,
                 total: page.total,
+                counts,
                 page: page.page,
                 limit: page.limit,
                 offset: page.offset,
@@ -5502,28 +5792,57 @@ async function startServer() {
         if (!isOwner(req)) return res.status(403).json({ error: 'Forbidden' });
         const { username } = req.params;
         const { newPassword } = req.body;
+        if (!newPassword || String(newPassword).trim().length < 4) {
+            return res.status(400).json({ error: 'رمز جدید باید حداقل ۴ کاراکتر باشد' });
+        }
 
-        const row = await store.getUserRow(username);
+        const row = await resolveUserRowByIdentifier(store, username);
         if (!row) return res.status(404).json({ error: 'User not found' });
 
-        (row.profile as any).password = await bcrypt.hash(newPassword, 10);
+        (row.profile as any).password = await bcrypt.hash(String(newPassword), 10);
         await store.saveUserRow(row);
-        void logActivity(req, 'Change Password', 'User changed their password');
+        void logActivity(req, 'Change Password', { target: row.username });
+        res.json({ success: true });
+    });
+
+    app.post('/api/admin/users/:username/revoke-sessions', async (req, res) => {
+        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+        const row = await resolveUserRowByIdentifier(store, req.params.username);
+        if (!row) return res.status(404).json({ error: 'User not found' });
+        if (row.username === 'admin') {
+            return res.status(403).json({ error: 'Cannot revoke super admin sessions' });
+        }
+        try { await revokeAllAccessTokens(store, row.username); } catch { /* noop */ }
+        try { await revokeAllRefreshTokens(store, row.username); } catch { /* noop */ }
+        void logActivity(req, 'revoke_user_sessions', { username: row.username });
         res.json({ success: true });
     });
 
     app.post('/api/admin/users/:username/update', async (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
-        const { username } = req.params;
-        const { displayName, role } = req.body;
+        const rawUsername = req.params.username;
+        const { displayName, role, username: nextUsernameRaw, isSuspended, suspendReason } = req.body;
 
-        const row = await store.getUserRow(username);
+        let row = await resolveUserRowByIdentifier(store, rawUsername);
         if (!row) return res.status(404).json({ error: 'User not found' });
+        let username = row.username;
+
+        if (nextUsernameRaw !== undefined && String(nextUsernameRaw).trim() !== '') {
+            const requested = String(nextUsernameRaw).trim();
+            if (requested.toLowerCase() !== username.toLowerCase()) {
+                const renamed = await renameUserAccount(store, username, requested, { storageDir });
+                if (!('newUsername' in renamed)) {
+                    return res.status(renamed.status).json({ error: renamed.code, message: renamed.message });
+                }
+                row = renamed.row;
+                username = renamed.newUsername;
+            }
+        }
 
         const profile = row.profile as Record<string, unknown>;
         let nameChanged = false;
         if (displayName && profile.displayName !== displayName) {
-            profile.displayName = displayName;
+            profile.displayName = String(displayName).trim();
             nameChanged = true;
         }
         if (role === 'artist' || role === 'user') {
@@ -5542,6 +5861,24 @@ async function startServer() {
                 }
             }
         }
+
+        if (typeof isSuspended === 'boolean') {
+            if (username === 'admin' && isSuspended) {
+                return res.status(403).json({ error: 'Cannot suspend super admin' });
+            }
+            if (isSuspended) {
+                profile.isSuspended = true;
+                profile.suspendedAt = Date.now();
+                profile.suspendReason = String(suspendReason || '').trim() || null;
+                try { await revokeAllAccessTokens(store, username); } catch { /* noop */ }
+                try { await revokeAllRefreshTokens(store, username); } catch { /* noop */ }
+            } else {
+                delete profile.isSuspended;
+                delete profile.suspendedAt;
+                delete profile.suspendReason;
+            }
+        }
+
         row.profile = profile;
         await store.saveUserRow(row);
         await upsertArtistIndexEntry(store, username, profile);
@@ -5550,24 +5887,30 @@ async function startServer() {
             const catalog = await loadNamayehCatalog(store);
             let updated = false;
             for (const item of catalog.items) {
-                if (item.artistUsername === username && item.artistDisplayName !== displayName) {
-                    item.artistDisplayName = displayName;
+                if (item.artistUsername === username && item.artistDisplayName !== profile.displayName) {
+                    item.artistDisplayName = String(profile.displayName || username);
                     updated = true;
                 }
             }
             if (updated) await saveNamayehCatalog(store, catalog);
         }
 
-        res.json({ success: true, role: profile.role || 'user' });
+        res.json({
+            success: true,
+            username: safePublicUsername(profile, username),
+            role: profile.role || 'user',
+            isSuspended: profile.isSuspended === true,
+        });
     });
 
     app.delete('/api/admin/users/:username', async (req, res) => {
         if (!isOwner(req)) return res.status(403).json({ error: 'Forbidden' });
-        const { username } = req.params;
+        const rawUsername = req.params.username;
+        const row = await resolveUserRowByIdentifier(store, rawUsername);
+        if (!row) return res.status(404).json({ error: 'User not found' });
+        const username = row.username;
         if (username === 'admin') return res.status(403).json({ error: 'Cannot delete super admin' });
 
-        const row = await store.getUserRow(username);
-        if (!row) return res.status(404).json({ error: 'User not found' });
         await store.deleteUser(username);
         // Deauthorize immediately: kill any access/refresh tokens and flag the username so a
         // live session cookie stops working at once (auth middleware checks this).
@@ -6122,27 +6465,31 @@ async function startServer() {
 
             // Call sms.ir verify API (template parameter name must match panel: «Code»)
             try {
-                const apiKey = process.env.SMS_IR_API_KEY || 'PvFMhsBI5a9yIY088pv5oJh9mpqxLz9cR2wOCgS8vjvu5iaj';
+                const apiKey = (process.env.SMS_IR_API_KEY || '').trim();
                 const templateId = Number(process.env.SMS_IR_OTP_TEMPLATE_ID || 819945);
-                const response = await axios.post('https://api.sms.ir/v1/send/verify', {
-                    mobile: mobile,
-                    templateId: Number.isFinite(templateId) ? templateId : 819945,
-                    parameters: [
-                        {
-                            name: 'Code',
-                            value: code
-                        }
-                    ]
-                }, {
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Accept': 'text/plain',
-                        'x-api-key': apiKey
-                    },
-                    timeout: 5000
-                });
+                if (!apiKey) {
+                    console.warn('[sms.ir] SMS_IR_API_KEY is not configured; skipping SMS send.');
+                } else {
+                    const response = await axios.post('https://api.sms.ir/v1/send/verify', {
+                        mobile: mobile,
+                        templateId: Number.isFinite(templateId) ? templateId : 819945,
+                        parameters: [
+                            {
+                                name: 'Code',
+                                value: code
+                            }
+                        ]
+                    }, {
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'text/plain',
+                            'x-api-key': apiKey
+                        },
+                        timeout: 5000
+                    });
 
-                console.log('[sms.ir response]', response.data);
+                    console.log('[sms.ir response]', response.data);
+                }
             } catch (smsError: any) {
                 console.error('[sms.ir send error]', smsError?.response?.data || smsError.message);
             }
@@ -6187,13 +6534,17 @@ async function startServer() {
             await markMobileVerified(mobile);
             req.session.verifiedMobile = mobile;
 
-            // Check if user exists
-            const exists = await store.userExists(mobile);
-            if (exists) {
-                const row = await store.getUserRow(mobile);
-                if (row) {
-                    return completeOtpLoginResponse(store, row, mobile, req, res, logActivity, bumpPlatformMetric);
+            await waitForPhoneUsernameMigration();
+
+            // Check if user exists by phone number (supports both migrated and legacy records)
+            const existingRow = await findUserRowByPhone(store, mobile);
+            if (existingRow) {
+                if ((existingRow.profile as Record<string, unknown> | undefined)?.isSuspended === true) {
+                    return sendApiError(res, 403, 'account_suspended', 'این حساب کاربری توسط مدیریت مسدود شده است.');
                 }
+                const row = await ensureNonPhoneUsername(store, existingRow, { storageDir });
+                markUserActive(row.username);
+                return completeOtpLoginResponse(store, row, mobile, req, res, logActivity, bumpPlatformMetric);
             }
 
             res.json({ success: true, exists: false });
@@ -6207,6 +6558,7 @@ async function startServer() {
         try {
             const mobile = normalizePhone(String(req.body?.mobile || '').trim());
             const displayName = String(req.body?.displayName || '').trim();
+            const customUsernameRaw = req.body?.username !== undefined ? String(req.body.username).trim() : '';
 
             if (!mobile || !displayName) {
                 return sendApiError(res, 400, 'bad_request', 'شماره موبایل و نام و نام خانوادگی الزامی هستند.');
@@ -6216,13 +6568,34 @@ async function startServer() {
                 return sendApiError(res, 400, 'bad_request', 'شماره موبایل تایید نشده است.');
             }
 
-            const exists = await store.userExists(mobile);
-            if (exists) {
+            await waitForPhoneUsernameMigration();
+            const existingByPhone = await findUserRowByPhone(store, mobile);
+            if (existingByPhone) {
                 return sendApiError(res, 409, 'conflict', 'این حساب از قبل ثبت شده است.');
             }
 
+            let chosenCustomUsername: string | undefined;
+            if (customUsernameRaw) {
+                const check = await isUsernameAvailable(store, customUsernameRaw);
+                if (!check.available || !check.validation || 'code' in check.validation) {
+                    const code = check.validation && 'code' in check.validation ? check.validation.code : 'username_taken';
+                    const message = check.validation && 'message' in check.validation
+                        ? check.validation.message
+                        : 'این نام کاربری قبلاً انتخاب شده است.';
+                    return res.status(check.reason === 'taken' ? 409 : 400).json({ error: code, message });
+                }
+                chosenCustomUsername = check.validation.username;
+            }
+
             const randomColor = profileColors[Math.floor(Math.random() * profileColors.length)];
-            const row = buildOtpUserRow(mobile, displayName, randomColor, SIGNUP_SOURCE_APP);
+            const row = await createOtpUserRow(
+                store,
+                mobile,
+                displayName,
+                randomColor,
+                SIGNUP_SOURCE_APP,
+                chosenCustomUsername,
+            );
 
             // If a manager was pre-assigned to a catalog stub with this display name, merge
             try {
@@ -6230,18 +6603,18 @@ async function startServer() {
                 if (normDisplay) {
                     const idx = await loadArtistIndex(store);
                     const existingUsername = idx.byName[normDisplay];
-                    if (existingUsername && existingUsername !== mobile) {
-                        const stubRow = await store.getUserRow(existingUsername).catch(() => null);
+                    if (existingUsername && existingUsername !== row.username) {
+                        const stubRow = await resolveUserRowByIdentifier(store, existingUsername).catch(() => null);
                         const stubProfile = stubRow?.profile as Record<string, unknown> | undefined;
                         if (stubProfile?.artistVerification) {
-                            console.log('[register-otp] merging catalog artist stub', existingUsername, '→', mobile);
+                            console.log('[register-otp] merging catalog artist stub', existingUsername, '→', row.username);
                             row.profile = {
                                 ...row.profile,
                                 isArtist: true,
                                 role: 'artist',
                                 artistVerification: stubProfile.artistVerification,
                             };
-                            idx.byName[normDisplay] = mobile;
+                            idx.byName[normDisplay] = row.username;
                             await saveArtistIndex(store, idx);
                         }
                     }
@@ -6251,18 +6624,20 @@ async function startServer() {
             }
 
             await store.saveUserRow(row);
+            await registerPhoneIndex(store, mobile, row.username).catch(() => undefined);
 
+            const publicHandle = safePublicUsername(row.profile as Record<string, unknown>, row.username);
             await clearVerifiedMobile(mobile);
             delete req.session.verifiedMobile;
-            req.session.user = { username: mobile, displayName: displayName };
-            await logActivity(req, 'Register (OTP)', { username: mobile });
+            req.session.user = { username: row.username, displayName };
+            await logActivity(req, 'Register (OTP)', { username: row.username });
             void bumpPlatformMetric(store, 'registrations', 1).catch(() => undefined);
             void bumpCampaignMetric(store, 'registrations', 1).catch(() => undefined);
-            const issued = await issueAccessToken(store, mobile);
-            const refresh = await issueRefreshToken(store, mobile);
+            const issued = await issueAccessToken(store, row.username);
+            const refresh = await issueRefreshToken(store, row.username);
             res.json({
                 success: true,
-                user: req.session.user,
+                user: { username: publicHandle, displayName },
                 accessToken: issued.token,
                 tokenType: 'Bearer',
                 expiresAt: issued.expiresAt,
@@ -6292,22 +6667,22 @@ async function startServer() {
     app.post('/api/auth/register', async (req, res) => {
         res.setHeader('Content-Type', 'application/json');
         try {
-        const username = String(req.body?.username || '').trim().toLowerCase();
+        const rawUsername = String(req.body?.username || '').trim();
         const password = String(req.body?.password || '');
         const referralCode = req.body?.referralCode != null ? String(req.body.referralCode).trim() : '';
 
-        if (!username) {
+        if (!rawUsername) {
             return res.status(400).json({ code: 'username_required', error: 'Username is required.' });
         }
-        if (username.length < 3 || username.length > 32) {
-            return res.status(400).json({ code: 'username_length', error: 'Username must be between 3 and 32 characters.' });
-        }
-        if (!/^[a-z0-9_]+$/.test(username)) {
+        const validation = validateCustomUsername(rawUsername);
+        if ('code' in validation) {
             return res.status(400).json({
-                code: 'username_format',
-                error: 'Username must use lowercase letters, numbers, and underscores only (a–z, 0–9, _).',
+                code: validation.code,
+                error: validation.message,
             });
         }
+        const username = validation.username;
+
         if (!password) {
             return res.status(400).json({ code: 'password_required', error: 'Password is required.' });
         }
@@ -6330,7 +6705,8 @@ async function startServer() {
             }
         }
 
-        if (await store.userExists(username)) {
+        const avail = await isUsernameAvailable(store, username);
+        if (!avail.available) {
             return res.status(409).json({ code: 'username_taken', error: 'That username is already taken. Pick another.' });
         }
 
@@ -6357,6 +6733,7 @@ async function startServer() {
             profileFiles: {} as Record<string, Buffer>,
         };
         await store.saveUserRow(row);
+        markUserActive(username);
 
         req.session.user = { username, displayName: username };
         await logActivity(req, 'Register', { username });
@@ -6394,27 +6771,35 @@ async function startServer() {
             return res.status(400).json({ code: 'password_required', error: 'Password is required.' });
         }
 
-        const row = await store.getUserRow(username);
+        let row = await resolveUserRowByIdentifier(store, username);
         if (!row) {
             return res.status(401).json({ code: 'user_not_found', error: 'No account exists with that username.' });
         }
+        row = await ensureNonPhoneUsername(store, row, { storageDir });
 
         const profile = row.profile as any;
+        if (profile?.isSuspended === true) {
+            return res.status(403).json({ code: 'account_suspended', error: 'این حساب کاربری توسط مدیریت مسدود شده است.' });
+        }
         const match = await bcrypt.compare(password, profile.password);
         if (!match) {
             return res.status(401).json({ code: 'invalid_password', error: 'Wrong password for this account.' });
         }
 
-        req.session.user = { username, displayName: profile.displayName };
-        void logActivity(req, 'Login', { username });
+        markUserActive(row.username);
+        req.session.user = { username: row.username, displayName: profile.displayName };
+        void logActivity(req, 'Login', { username: row.username });
         void bumpPlatformMetric(store, 'logins', 1).catch(() => undefined);
         void bumpCampaignMetric(store, 'logins', 1).catch(() => undefined);
-        void touchCampaignUser(store, username).catch(() => undefined);
-        const issued = await issueAccessToken(store, username);
-        const refresh = await issueRefreshToken(store, username);
+        void touchCampaignUser(store, row.username).catch(() => undefined);
+        const issued = await issueAccessToken(store, row.username);
+        const refresh = await issueRefreshToken(store, row.username);
         res.json({
             success: true,
-            user: req.session.user,
+            user: {
+                username: safePublicUsername(profile, row.username),
+                displayName: profile.displayName,
+            },
             accessToken: issued.token,
             tokenType: 'Bearer',
             expiresAt: issued.expiresAt,
@@ -6448,28 +6833,37 @@ async function startServer() {
             if (!resolved) {
                 return sendApiError(res, 401, 'unauthorized', 'نشست شما منقضی شده است. لطفاً دوباره وارد شوید.');
             }
-            const row = await store.getUserRow(resolved.username);
+            let row = await resolveUserRowByIdentifier(store, resolved.username);
             if (!row) {
                 // User was deleted — invalidate the token so it can't be reused.
                 await revokeRefreshToken(store, refreshToken).catch(() => undefined);
                 return sendApiError(res, 401, 'unauthorized', 'این حساب دیگر وجود ندارد.');
             }
+            row = await ensureNonPhoneUsername(store, row, { storageDir });
             const profile = row.profile as Record<string, unknown>;
+            if (profile.isSuspended === true) {
+                await revokeRefreshToken(store, refreshToken).catch(() => undefined);
+                return sendApiError(res, 403, 'account_suspended', 'این حساب کاربری توسط مدیریت مسدود شده است.');
+            }
+            const publicHandle = safePublicUsername(profile, row.username);
 
             // Rotate: revoke the presented refresh token and issue a fresh pair.
             await revokeRefreshToken(store, refreshToken).catch(() => undefined);
-            const issued = await issueAccessToken(store, resolved.username);
-            const refresh = await issueRefreshToken(store, resolved.username);
+            const issued = await issueAccessToken(store, row.username);
+            const refresh = await issueRefreshToken(store, row.username);
 
             // Keep the cookie session in sync for cookie-based clients.
             req.session.user = {
-                username: resolved.username,
-                displayName: String(profile.displayName || resolved.username),
+                username: row.username,
+                displayName: String(profile.displayName || publicHandle),
             };
 
             res.json({
                 success: true,
-                user: req.session.user,
+                user: {
+                    username: publicHandle,
+                    displayName: String(profile.displayName || publicHandle),
+                },
                 accessToken: issued.token,
                 tokenType: 'Bearer',
                 expiresAt: issued.expiresAt,
@@ -6532,15 +6926,30 @@ async function startServer() {
                 adminRole: null,
             });
         }
-        const row = await store.getUserRow(sessionUser.username);
+        let row = await resolveUserRowByIdentifier(store, sessionUser.username);
         if (!row) {
             return sendApiError(res, 401, 'unauthorized', 'نشست نامعتبر — دوباره وارد شوید');
         }
+        row = await ensureNonPhoneUsername(store, row, { storageDir });
+        if (!req.session.adminRole && (row.profile as Record<string, unknown>)?.isSuspended === true) {
+            if (req.session?.user) delete req.session.user;
+            return res.json({
+                authenticated: false,
+                authMethod: null,
+                sessionId: sid,
+                user: null,
+                adminRole: null,
+                accountSuspended: true,
+            });
+        }
+        if (req.session.user && req.session.user.username !== row.username) {
+            req.session.user.username = row.username;
+        }
         const profile = sanitizePublicProfile(row.profile as Record<string, unknown>);
-        let isAdmin = !!(req.session.adminRole || sessionUser.username === 'admin');
+        let isAdmin = !!(req.session.adminRole || row.username === 'admin');
         if (!isAdmin) {
             const admins = await getAdminUsers();
-            isAdmin = admins.some((a) => a.username === sessionUser.username);
+            isAdmin = admins.some((a) => a.username === row.username);
         }
         res.json({
             authenticated: true,
@@ -6548,13 +6957,14 @@ async function startServer() {
             sessionId: sid,
             adminRole: req.session.adminRole || null,
             user: {
+                id: row.id,
                 ...profile,
                 isAdmin,
                 canUseArtistStudio: canUseArtistStudio(profile, isAdmin),
             },
             ...(req.query.issueToken === '1' && getRequestAuthMethod(req) === 'session_cookie'
                 ? await (async () => {
-                      const issued = await issueAccessToken(store, sessionUser.username);
+                      const issued = await issueAccessToken(store, row.username);
                       return { accessToken: issued.token, tokenType: 'Bearer', expiresAt: issued.expiresAt };
                   })()
                 : {}),
@@ -6565,16 +6975,25 @@ async function startServer() {
         res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
         const sessionUser = getRequestUser(req);
         if (sessionUser?.username) {
-            const row = await store.getUserRow(sessionUser.username);
+            let row = await resolveUserRowByIdentifier(store, sessionUser.username);
             if (!row) return sendApiError(res, 401, 'unauthorized', 'نشست نامعتبر');
+            row = await ensureNonPhoneUsername(store, row, { storageDir });
+            if (!req.session.adminRole && (row.profile as Record<string, unknown>)?.isSuspended === true) {
+                if (req.session?.user) delete req.session.user;
+                return sendApiError(res, 403, 'account_suspended', 'این حساب کاربری توسط مدیریت مسدود شده است.');
+            }
+            if (req.session.user && req.session.user.username !== row.username) {
+                req.session.user.username = row.username;
+            }
             const profile = sanitizePublicProfile(row.profile as Record<string, unknown>);
-            let isAdmin = !!(req.session.adminRole || sessionUser.username === 'admin');
+            let isAdmin = !!(req.session.adminRole || row.username === 'admin');
             if (!isAdmin) {
                 const admins = await getAdminUsers();
-                isAdmin = admins.some((a) => a.username === sessionUser.username);
+                isAdmin = admins.some((a) => a.username === row.username);
             }
             res.json({
                 user: {
+                    id: row.id,
                     ...profile,
                     isAdmin,
                     canUseArtistStudio: canUseArtistStudio(profile, isAdmin),
@@ -6583,6 +7002,51 @@ async function startServer() {
         } else {
             sendApiError(res, 401, 'unauthorized', 'وارد نشده‌اید');
         }
+    });
+
+    // Live check & rename endpoints for custom username
+    app.get('/api/user/username/check', authenticate, async (req, res) => {
+        res.setHeader('Cache-Control', 'private, no-store');
+        const raw = String(req.query.username || '').trim();
+        const sessionUsername = getRequestUser(req)?.username || req.session.user!.username;
+        const row = await resolveUserRowByIdentifier(store, sessionUsername);
+        const currentUsername = row?.username || sessionUsername;
+        const resCheck = await isUsernameAvailable(store, raw, { currentUsername });
+        const v = resCheck.validation;
+        res.json({
+            available: resCheck.available,
+            username: v && 'username' in v ? v.username : raw.toLowerCase(),
+            reason: resCheck.reason || null,
+            code: v && 'code' in v ? v.code : resCheck.available ? 'ok' : 'username_taken',
+            message: v && 'message' in v
+                ? v.message
+                : resCheck.available
+                    ? 'این نام کاربری قابل استفاده است.'
+                    : 'این نام کاربری قبلاً انتخاب شده است.',
+        });
+    });
+
+    app.patch('/api/user/username', authenticate, async (req, res) => {
+        const sessionUsername = getRequestUser(req)?.username || req.session.user!.username;
+        const row = await resolveUserRowByIdentifier(store, sessionUsername);
+        if (!row) return res.status(404).json({ error: 'user_not_found', message: 'حساب کاربری یافت نشد.' });
+
+        const requested = String(req.body?.username || '').trim();
+        const renamed = await renameUserAccount(store, row.username, requested, { storageDir });
+        if (!('newUsername' in renamed)) {
+            return res.status(renamed.status).json({ error: renamed.code, message: renamed.message });
+        }
+
+        if (req.session.user) {
+            req.session.user.username = renamed.newUsername;
+        }
+        const sanitized = sanitizePublicProfile(renamed.row.profile as Record<string, unknown>);
+        void logActivity(req, 'Update Username', { newUsername: renamed.newUsername });
+        res.json({
+            success: true,
+            username: renamed.newUsername,
+            user: { id: renamed.row.id, ...sanitized },
+        });
     });
 
     // Profile Update
@@ -6601,10 +7065,30 @@ async function startServer() {
             next();
         });
     }, async (req, res) => {
-        const { displayName, bio, publicProfileEnabled } = req.body;
-        const username = req.session.user!.username;
-        const row = await store.getUserRow(username);
+        const { displayName, bio, publicProfileEnabled, username: requestedUsername } = req.body;
+        const sessionUsername = getRequestUser(req)?.username || req.session.user!.username;
+        let row = await resolveUserRowByIdentifier(store, sessionUsername);
         if (!row) return res.status(404).json({ error: 'User not found' });
+        let username = row.username;
+
+        if (requestedUsername !== undefined && String(requestedUsername).trim() !== '') {
+            const cleanReq = String(requestedUsername).trim();
+            if (cleanReq.toLowerCase() !== username.toLowerCase()) {
+                const renamed = await renameUserAccount(store, username, cleanReq, { storageDir });
+                if (!('newUsername' in renamed)) {
+                    if (req.file?.path) {
+                        try { fs.unlinkSync(req.file.path); } catch { /* ignore */ }
+                    }
+                    return res.status(renamed.status).json({ error: renamed.code, message: renamed.message });
+                }
+                row = renamed.row;
+                username = renamed.newUsername;
+                if (req.session.user) {
+                    req.session.user.username = username;
+                }
+            }
+        }
+
         const profile = row.profile as any;
 
         if (displayName !== undefined) profile.displayName = String(displayName);
@@ -6626,8 +7110,9 @@ async function startServer() {
                 const { full, thumb } = await processProfilePhotoFromTemp(req.file.path);
                 await store.writeProfilePhotoVariants(username, full, thumb);
                 const v = Date.now();
-                profile.profilePic = profilePhotoApiPath(username, PROFILE_PHOTO_THUMB_NAME, v);
-                profile.profilePhotoUrl = profilePhotoApiPath(username, PROFILE_PHOTO_FULL_NAME, v);
+                const photoKey = row.id || username;
+                profile.profilePic = profilePhotoApiPath(photoKey, PROFILE_PHOTO_THUMB_NAME, v);
+                profile.profilePhotoUrl = profilePhotoApiPath(photoKey, PROFILE_PHOTO_FULL_NAME, v);
             } catch (e) {
                 console.error('[user/profile photo]', e);
                 return res.status(500).json({ error: 'photo_process_failed', message: 'پردازش تصویر ناموفق بود' });
@@ -6637,12 +7122,15 @@ async function startServer() {
         row.profile = profile;
         delete row.profileFiles;
         await store.saveUserRow(row);
-        req.session.user!.displayName = profile.displayName;
-        if (profile.profilePic) {
-          (req.session.user as { profilePic?: string | null }).profilePic = profile.profilePic;
+        if (req.session.user) {
+            req.session.user.username = username;
+            req.session.user.displayName = profile.displayName;
+            if (profile.profilePic) {
+                (req.session.user as { profilePic?: string | null }).profilePic = profile.profilePic;
+            }
         }
         void logActivity(req, 'Update Profile', 'User updated their profile information');
-        res.json({ success: true, user: profile });
+        res.json({ success: true, user: { id: row.id, ...sanitizePublicProfile(profile) } });
     });
 
     // User banner upload (applies to both normal users and artists)
@@ -6656,10 +7144,10 @@ async function startServer() {
         } catch {
             /* keep raw */
         }
-        const row = await store.getUserRowById(userId);
+        const row = await resolveUserRowByIdentifier(store, userId);
         if (!row) return res.status(404).end();
-        const full = path.join(userBannerDir, `${row.username}.webp`);
-        if (!fs.existsSync(full)) return res.status(404).end();
+        const full = path.join(userBannerDir, `${path.basename(row.username)}.webp`);
+        if (!full.startsWith(userBannerDir) || !fs.existsSync(full)) return res.status(404).end();
         res.type('image/webp');
         res.sendFile(full);
     });
@@ -6671,7 +7159,9 @@ async function startServer() {
         }),
         limits: { fileSize: 8 * 1024 * 1024 },
     }).single('banner'), async (req, res) => {
-        const username = req.session.user!.username;
+        const sessionUsername = getRequestUser(req)?.username || req.session.user!.username;
+        const resolved = await resolveUserRowByIdentifier(store, sessionUsername);
+        const username = resolved?.username || sessionUsername;
         const file = req.file;
         if (!file) return res.status(400).json({ error: 'no_file', message: 'فایلی انتخاب نشده است' });
         if (!file.mimetype?.startsWith('image/')) {
@@ -6684,13 +7174,12 @@ async function startServer() {
             return res.status(400).json({ error: 'file_too_small', message: 'حجم بنر کمتر از حد مجاز است' });
         }
         try {
-            const dest = path.join(userBannerDir, `${username}.webp`);
+            const dest = path.join(userBannerDir, `${path.basename(username)}.webp`);
             await sharp(file.path).resize(1200, 400, { fit: 'cover' }).webp({ quality: 82 }).toFile(dest);
             try { fs.unlinkSync(file.path); } catch { /* ignore */ }
             const row = await store.getUserRow(username);
             if (!row || !row.id) return res.status(404).json({ error: 'not_found' });
             const bannerUrl = `/api/user/banner/${encodeURIComponent(row.id)}?v=${Date.now()}`;
-            if (!row) return res.status(404).json({ error: 'not_found' });
             const profile = row.profile as any;
             profile.bannerUrl = bannerUrl;
             row.profile = profile;
@@ -6713,7 +7202,7 @@ async function startServer() {
         const file = path.basename(String(req.params.file || '').trim());
         if (!userId || !file || file.includes('..')) return res.status(400).end();
 
-        const row = (await store.getUserRow(userId).catch(() => null)) ?? (await store.getUserRowById(userId).catch(() => null));
+        const row = await resolveUserRowByIdentifier(store, userId);
         if (!row) return res.status(404).end();
 
         const ph = await store.readProfilePhoto(row.username, file);
@@ -7056,12 +7545,12 @@ async function startServer() {
                     const row = await store.getUserRow(name);
                     if (!row) return null;
                     const profile = row.profile as Record<string, unknown>;
-                    const username = String(profile.username || name);
-                    const displayName = String(profile.displayName || name);
-                    const publicEnabled = isProfilePublic(profile, username);
+                    const username = safePublicUsername(profile, row.username);
+                    const displayName = String(profile.displayName || username);
+                    const publicEnabled = isProfilePublic(profile, row.username);
                     const viewer = req.session.user?.username || null;
                     const viewerIsAdmin = Boolean(req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole));
-                    if (!publicEnabled && !viewerIsAdmin && viewer !== username) {
+                    if (!publicEnabled && !viewerIsAdmin && viewer !== row.username) {
                         return null;
                     }
                     if (query.q) {
@@ -7101,10 +7590,11 @@ async function startServer() {
 
     app.get('/api/users/:userId', async (req, res) => {
         const { userId } = req.params;
-        const row = await store.getUserRowById(userId);
+        const row = await resolveUserRowByIdentifier(store, userId);
         if (!row) return res.status(404).json({ error: 'User not found' });
         const username = row.username;
         const profile = row.profile as any;
+        const publicHandle = safePublicUsername(profile, username);
         const viewer = req.session.user?.username || null;
         const viewerIsAdmin = Boolean(req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole));
         const publicEnabled = isProfilePublic(profile, username);
@@ -7115,8 +7605,8 @@ async function startServer() {
         res.json({ 
             user: {
                 id: row.id,
-                username: profile.username || username,
-                displayName: profile.displayName || username,
+                username: publicHandle,
+                displayName: profile.displayName || publicHandle,
                 profilePic: profile.profilePic,
                 bio: profile.bio || '',
                 bannerUrl: profile.bannerUrl || null,
@@ -7127,17 +7617,20 @@ async function startServer() {
 
     app.get('/api/users/:userId/playlists', async (req, res) => {
         const { userId } = req.params;
-        const row = await store.getUserRowById(userId);
+        const row = await resolveUserRowByIdentifier(store, userId);
         if (!row) return res.status(404).json({ error: 'User not found' });
         const username = row.username;
         const profile = row.profile as any;
+        const publicHandle = safePublicUsername(profile, username);
         const viewer = req.session.user?.username || null;
         const viewerIsAdmin = Boolean(req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole));
         const publicEnabled = isProfilePublic(profile, username);
         if (!publicEnabled && !viewerIsAdmin && viewer !== username) {
             return res.status(404).json({ error: 'User not found' });
         }
-        const publicPlaylists = (row.playlists as Record<string, unknown>[]).filter((p) => p.isPublic);
+        const publicPlaylists = (row.playlists as Record<string, unknown>[])
+            .filter((p) => p.isPublic)
+            .map((p) => ({ ...p, owner: publicHandle }));
         const query = parseListQuery(req, { defaultLimit: 50, maxLimit: 100 });
         const page = paginateArray(publicPlaylists, query);
         res.json({
@@ -7156,10 +7649,11 @@ async function startServer() {
         if (!userId || !playlistId) {
             return res.status(400).json({ error: 'userId_and_playlistId_required' });
         }
-        const row = await store.getUserRowById(userId);
+        const row = await resolveUserRowByIdentifier(store, userId);
         if (!row) return res.status(404).json({ error: 'User not found' });
         const username = row.username;
         const profile = row.profile as Record<string, unknown>;
+        const publicHandle = safePublicUsername(profile, username);
         const viewer = req.session.user?.username || null;
         const viewerIsAdmin = Boolean(
             req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole),
@@ -7183,7 +7677,7 @@ async function startServer() {
                 id: playlist.id,
                 name: playlist.name,
                 cover: playlist.cover ?? null,
-                owner: playlist.owner || username,
+                owner: publicHandle,
                 isPublic: Boolean(playlist.isPublic),
                 trackCount: tracks.length,
             },
@@ -7212,7 +7706,7 @@ async function startServer() {
 
     app.get('/api/playlists/playlists', async (req, res) => {
         try {
-            const cfg = await loadSuggestionsConfig(store);
+            const cfg = await loadSuggestionsConfig();
             const items = fs.readdirSync(playlistsDir, { withFileTypes: true });
             const folderNames = new Set(items.filter(item => item.isDirectory()).map(item => item.name));
 
@@ -7286,7 +7780,7 @@ async function startServer() {
 
     app.get('/api/albums/albums', async (_req, res) => {
         try {
-            const cfg = await loadSuggestionsConfig(store);
+            const cfg = await loadSuggestionsConfig();
             const items = fs.readdirSync(albumsDir, { withFileTypes: true });
             const folderNames = new Set(items.filter(item => item.isDirectory()).map(item => item.name));
 
@@ -7539,11 +8033,14 @@ async function startServer() {
         console.log('[Frontend] Serving app through Vite middleware');
         emitLoadingProgress(40, 'درحال آماده‌سازی Vite...');
         
+        const disableHmr = process.env.DISABLE_HMR === 'true';
         const vite = await createViteServer({
             root,
             server: { 
                 middlewareMode: true,
                 allowedHosts: ALLOWED_HOSTS,
+                hmr: disableHmr ? false : undefined,
+                ws: disableHmr ? false : undefined,
                 watch: {
                     usePolling: false,
                     ignored: [
