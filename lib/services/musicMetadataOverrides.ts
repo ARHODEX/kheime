@@ -14,6 +14,9 @@ export type TrackMetadataOverride = {
   /** Unix ms timestamp derived from created_date; falls back to file mtime when absent */
   createdDate?: number | null;
   lyricsSlug?: string;
+  hasCover?: boolean;
+  coverBust?: number;
+  seoDescription?: string;
 };
 
 export type MusicMetadataOverridesDoc = {
@@ -76,6 +79,9 @@ export function applyOverrideToTrack(
     next.createdDate = override.createdDate;
   }
   if (override.lyricsSlug !== undefined) next.lyricsSlug = override.lyricsSlug;
+  if (override.hasCover !== undefined) next.hasCover = Boolean(override.hasCover);
+  if (override.coverBust !== undefined) next.coverBust = override.coverBust;
+  if (override.seoDescription !== undefined) next.seoDescription = override.seoDescription;
   return next;
 }
 
@@ -90,6 +96,24 @@ export async function setTrackOverride(
   doc.byPath[key] = { ...prev, ...patch };
   await saveMetadataOverrides(store, doc);
   return doc;
+}
+
+export async function setManyTrackOverrides(
+  store: MontiboxDataStore,
+  updates: Map<string, TrackMetadataOverride>,
+): Promise<number> {
+  if (!updates.size) return 0;
+  const doc = await loadMetadataOverrides(store);
+  let count = 0;
+  for (const [relativePath, patch] of updates.entries()) {
+    const key = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!key) continue;
+    const prev = doc.byPath[key] || {};
+    doc.byPath[key] = { ...prev, ...patch };
+    count += 1;
+  }
+  if (count > 0) await saveMetadataOverrides(store, doc);
+  return count;
 }
 
 export async function removeTrackOverride(store: MontiboxDataStore, relativePath: string): Promise<void> {

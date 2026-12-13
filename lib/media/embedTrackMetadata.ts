@@ -4,6 +4,7 @@ import os from 'os';
 import ffmpeg from 'fluent-ffmpeg';
 import ffmpegStatic from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
+import sharp from 'sharp';
 
 if (ffmpegStatic) {
   ffmpeg.setFfmpegPath(ffmpegStatic);
@@ -29,11 +30,29 @@ function artistDisplay(input: EmbedTrackMetadataInput): string | undefined {
   return one || undefined;
 }
 
+function sanitizeMetaValue(val: string): string {
+  return val.replace(/[\r\n\0]+/g, ' ').trim();
+}
+
+function safeMoveReplaceSync(src: string, dest: string) {
+  try {
+    fs.renameSync(src, dest);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'EXDEV' || code === 'EPERM') {
+      fs.copyFileSync(src, dest);
+      fs.unlinkSync(src);
+    } else {
+      throw err;
+    }
+  }
+}
+
 export function canEmbedMetadataInFile(audioPath: string): boolean {
   return EMBED_EXTS.has(path.extname(audioPath).toLowerCase());
 }
 
-/** Write title/artist/album and optional cover into the audio file (in-place via temp file). */
+/** Write title/artist/album and optional cover into the audio file (in-place via same-filesystem temp file). */
 export async function embedTrackMetadataInFile(
   audioPath: string,
   input: EmbedTrackMetadataInput,
@@ -42,46 +61,78 @@ export async function embedTrackMetadataInFile(
   const ext = path.extname(audioPath).toLowerCase();
   if (!EMBED_EXTS.has(ext)) throw new Error('unsupported_format');
 
-  const tmpOut = path.join(os.tmpdir(), `.khime-meta-${Date.now()}${ext}`);
+  // Keep temp file in the SAME directory as audioPath to avoid cross-device EXDEV errors.
+  const dir = path.dirname(audioPath);
+  const rand = Math.random().toString(36).slice(2, 8);
+  const tmpOut = path.join(dir, `.khime-meta-${Date.now()}-${rand}${ext}`);
   const artist = artistDisplay(input);
 
-  await new Promise<void>((resolve, reject) => {
-    let cmd = ffmpeg(audioPath);
-    const hasCover = Boolean(input.coverPath && fs.existsSync(input.coverPath));
-
-    if (hasCover) {
-      cmd = cmd.input(input.coverPath!);
+  // Convert non-JPG covers (e.g., WebP/HEIC/PNG with transparency) to clean baseline JPEG
+  // so ffmpeg/ID3v2/MP4 muxers embed them reliably without failing.
+  let effectiveCoverPath = input.coverPath && fs.existsSync(input.coverPath) ? input.coverPath : undefined;
+  let tempJpgCover: string | null = null;
+  if (effectiveCoverPath) {
+    const coverExt = path.extname(effectiveCoverPath).toLowerCase();
+    if (!['.jpg', '.jpeg', '.png'].includes(coverExt)) {
+      tempJpgCover = path.join(os.tmpdir(), `.khime-cov-${Date.now()}-${rand}.jpg`);
+      await sharp(effectiveCoverPath)
+        .flatten({ background: { r: 16, g: 16, b: 16 } })
+        .jpeg({ quality: 90 })
+        .toFile(tempJpgCover);
+      effectiveCoverPath = tempJpgCover;
     }
+  }
 
-    const outOpts: string[] = ['-map', '0:a:0?', '-c:a', 'copy'];
-    if (hasCover) {
-      outOpts.push('-map', '1:0', '-c:v', 'copy', '-disposition:v:0', 'attached_pic');
-      if (ext === '.mp3') {
-        outOpts.push('-metadata:s:v', 'title=Album cover', '-metadata:s:v', 'comment=Cover (front)');
+  try {
+    await new Promise<void>((resolve, reject) => {
+      let cmd = ffmpeg(audioPath);
+      const hasCover = Boolean(effectiveCoverPath && fs.existsSync(effectiveCoverPath));
+
+      if (hasCover) {
+        cmd = cmd.input(effectiveCoverPath!);
       }
-    } else {
-      // No NEW cover supplied — preserve the source file's existing attached picture
-      // (cover art is stored as an optional video stream). Without this, a metadata-only
-      // edit silently strips the embedded cover and hasCover flips to false.
-      outOpts.push('-map', '0:v?', '-c:v', 'copy');
+
+      const outOpts: string[] = ['-map', '0:a:0?', '-c:a', 'copy'];
+      if (hasCover) {
+        outOpts.push('-map', '1:0', '-c:v', 'mjpeg', '-disposition:v:0', 'attached_pic');
+        if (ext === '.mp3') {
+          outOpts.push('-metadata:s:v', 'title=Album cover', '-metadata:s:v', 'comment=Cover (front)');
+        }
+      } else {
+        // Preserve the source file's existing attached picture (video stream).
+        outOpts.push('-map', '0:v?', '-c:v', 'copy');
+      }
+      if (input.title !== undefined) {
+        outOpts.push('-metadata', `title=${sanitizeMetaValue(input.title)}`);
+      }
+      if (artist !== undefined) {
+        outOpts.push('-metadata', `artist=${sanitizeMetaValue(artist)}`);
+      }
+      if (input.album !== undefined) {
+        outOpts.push('-metadata', `album=${sanitizeMetaValue(input.album)}`);
+      }
+      if (ext === '.mp3') outOpts.push('-id3v2_version', '3');
+
+      cmd
+        .outputOptions(...outOpts)
+        .on('error', (err) => reject(err))
+        .on('end', () => resolve())
+        .save(tmpOut);
+    });
+
+    if (!fs.existsSync(tmpOut) || fs.statSync(tmpOut).size === 0) {
+      throw new Error('ffmpeg_empty_output');
     }
-    if (input.title?.trim()) outOpts.push('-metadata', `title=${input.title.trim()}`);
-    if (artist) outOpts.push('-metadata', `artist=${artist}`);
-    if (input.album?.trim()) outOpts.push('-metadata', `album=${input.album.trim()}`);
-    if (ext === '.mp3') outOpts.push('-id3v2_version', '3');
 
-    cmd
-      // NOTE: must spread — outputOptions(array) sets doSplit=true and splits any
-      // 2-word value on its space (e.g. album="حسین جان." → "album=حسین" + "جان."),
-      // turning the trailing word into a phantom output file (ffmpeg code 234).
-      // Passing as separate args sets doSplit=false and disables that splitting.
-      .outputOptions(...outOpts)
-      .on('error', (err) => reject(err))
-      .on('end', () => resolve())
-      .save(tmpOut);
-  });
-
-  fs.renameSync(tmpOut, audioPath);
+    safeMoveReplaceSync(tmpOut, audioPath);
+  } finally {
+    try {
+      if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+    } catch { /* ignore */ }
+    try {
+      if (tempJpgCover && fs.existsSync(tempJpgCover)) fs.unlinkSync(tempJpgCover);
+    } catch { /* ignore */ }
+  }
 }
 
 /** Embed cover image from buffer (writes temp file). */
@@ -90,7 +141,7 @@ export async function embedTrackCoverInFile(
   coverBuffer: Buffer,
   coverExt = '.jpg',
 ): Promise<void> {
-  const tmpCover = path.join(os.tmpdir(), `khime-cover-${Date.now()}${coverExt}`);
+  const tmpCover = path.join(os.tmpdir(), `khime-cover-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${coverExt}`);
   fs.writeFileSync(tmpCover, coverBuffer);
   try {
     await embedTrackMetadataInFile(audioPath, { coverPath: tmpCover });

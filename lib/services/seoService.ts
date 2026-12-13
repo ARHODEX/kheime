@@ -1,0 +1,710 @@
+import type { Request } from 'express';
+import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import {
+  buildTrackSeoSlug,
+  matchTrackBySlugOrRef,
+  safeSeoHandle,
+  tryDecodeBase64UrlToUtf8,
+  type SeoTrackLike,
+} from '../../src/shared/seoSlug';
+import {
+  getArtistProfile,
+  getArtistVerification,
+  isArtistUser,
+  isProfilePublic,
+  publicStageName,
+} from './namayehStore';
+import { resolveArtistUsername } from './artistIndex';
+import { resolveUserRowByIdentifier, safePublicUsername } from './usernameService';
+import { resolvePlaylistShortLink } from './playlistShortLinks';
+
+export interface SeoSettingsDoc {
+  version: 1;
+  updatedAt: number;
+  siteName: string;
+  siteUrl: string;
+  defaultTitle: string;
+  defaultDescription: string;
+  defaultKeywords: string;
+  defaultOgImage: string;
+  titleTemplate: string;
+  lyricsTitleTemplate: string;
+  lyricsDescriptionTemplate: string;
+  trackTitleTemplate: string;
+  trackDescriptionTemplate: string;
+  artistTitleTemplate: string;
+  artistDescriptionTemplate: string;
+  robotsDisallowPaths: string[];
+  googleSiteVerification: string;
+  bingSiteVerification: string;
+  indexTracksInSitemap: boolean;
+  indexArtistsInSitemap: boolean;
+  indexLyricsInSitemap: boolean;
+}
+
+export const SEO_SETTINGS_DOC_ID = 'seo_settings';
+
+export const DEFAULT_SEO_SETTINGS: SeoSettingsDoc = {
+  version: 1,
+  updatedAt: 0,
+  siteName: 'خیمه',
+  siteUrl: '',
+  defaultTitle: 'خیمه | شنیدن آنلاین نوحه، مداحی، مناجات و متن نواها',
+  defaultDescription:
+    'رسانه خیمه — مرجع پخش آنلاین و دانلود نوحه، مرثیه، مناجات، نمایه و متن کامل نواهای مذهبی با کیفیت بالا و جستجوی هوشمند.',
+  defaultKeywords: 'خیمه, نوحه, مداحی, مناجات, متن نوحه, لیریکس مداحی, دانلود نوحه, نمایه',
+  defaultOgImage: '/khime.png',
+  titleTemplate: '{title} | {siteName}',
+  lyricsTitleTemplate: 'متن نوحه {trackName} — {artistName} | {siteName}',
+  lyricsDescriptionTemplate:
+    'متن کامل و پخش آنلاین نوای «{trackName}» با صدای {artistName} در رسانه مذهبی {siteName}. {snippet}',
+  trackTitleTemplate: 'شنیدن و دانلود {trackName} — {artistName} | {siteName}',
+  trackDescriptionTemplate:
+    'پخش آنلاین، دانلود و متن نوای «{trackName}» از {artistName} در {siteName}. {snippet}',
+  artistTitleTemplate: '{artistName} (@{handle}) — آثار و نواها | {siteName}',
+  artistDescriptionTemplate:
+    'صفحه رسمی {artistName} در {siteName} — شنیدن {trackCount} اثر منتشر شده، نمایه و متن کامل نواها.',
+  robotsDisallowPaths: ['/admin', '/api/', '/files', '/manager', '/login', '/register'],
+  googleSiteVerification: '',
+  bingSiteVerification: '',
+  indexTracksInSitemap: true,
+  indexArtistsInSitemap: true,
+  indexLyricsInSitemap: true,
+};
+
+let seoSettingsCache: { doc: SeoSettingsDoc; expiresAt: number } | null = null;
+const SEO_CACHE_MS = 30_000;
+
+export function invalidateSeoSettingsCache(): void {
+  seoSettingsCache = null;
+}
+
+export async function loadSeoSettings(store: MontiboxDataStore): Promise<SeoSettingsDoc> {
+  const now = Date.now();
+  if (seoSettingsCache && now < seoSettingsCache.expiresAt) {
+    return seoSettingsCache.doc;
+  }
+  const raw = await store.loadAppDocument<Partial<SeoSettingsDoc> | null>(SEO_SETTINGS_DOC_ID).catch(() => null);
+  const merged: SeoSettingsDoc = {
+    ...DEFAULT_SEO_SETTINGS,
+    ...(raw && typeof raw === 'object' ? raw : {}),
+    version: 1,
+    robotsDisallowPaths: Array.isArray(raw?.robotsDisallowPaths)
+      ? raw.robotsDisallowPaths.map((p) => String(p || '').trim()).filter(Boolean)
+      : DEFAULT_SEO_SETTINGS.robotsDisallowPaths,
+  };
+  seoSettingsCache = { doc: merged, expiresAt: now + SEO_CACHE_MS };
+  return merged;
+}
+
+export async function saveSeoSettings(
+  store: MontiboxDataStore,
+  patch: Partial<SeoSettingsDoc>,
+): Promise<SeoSettingsDoc> {
+  const current = await loadSeoSettings(store);
+  const next: SeoSettingsDoc = {
+    ...current,
+    ...patch,
+    version: 1,
+    updatedAt: Date.now(),
+    siteUrl: String(patch.siteUrl ?? current.siteUrl ?? '').trim().replace(/\/+$/, ''),
+    siteName: String(patch.siteName ?? current.siteName ?? 'خیمه').trim() || 'خیمه',
+    robotsDisallowPaths: Array.isArray(patch.robotsDisallowPaths)
+      ? patch.robotsDisallowPaths.map((p) => String(p || '').trim()).filter(Boolean)
+      : current.robotsDisallowPaths,
+  };
+  await store.saveAppDocument(SEO_SETTINGS_DOC_ID, next);
+  seoSettingsCache = { doc: next, expiresAt: Date.now() + SEO_CACHE_MS };
+  return next;
+}
+
+export function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function escapeAttr(raw: unknown): string {
+  return escapeHtml(raw).replace(/`/g, '&#96;');
+}
+
+export function escapeCssUrl(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/['"\\()<>]/g, '')
+    .replace(/[\r\n]/g, '')
+    .trim();
+}
+
+export function safeJsonLd(data: unknown): string {
+  return JSON.stringify(data, null, 2)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function applySeoTemplate(
+  template: string,
+  vars: Record<string, string | number | undefined | null>,
+): string {
+  let out = String(template || '');
+  for (const [k, v] of Object.entries(vars)) {
+    const val = String(v ?? '').trim();
+    out = out.split(`{${k}}`).join(val);
+  }
+  return out.replace(/\s{2,}/g, ' ').replace(/\.\s*$/, '').trim();
+}
+
+export function resolveSiteOrigin(req?: Request | null, settings?: Partial<SeoSettingsDoc> | null): string {
+  const configured = String(settings?.siteUrl || '').trim().replace(/\/+$/, '');
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured;
+  }
+  if (req) {
+    const xfProtoRaw = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const proto = xfProtoRaw === 'http' || xfProtoRaw === 'https' ? xfProtoRaw : req.protocol || 'https';
+    const xfHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    const host = xfHost || String(req.get('host') || '').trim();
+    if (host && !host.startsWith('127.0.0.1:') && !host.startsWith('localhost:')) {
+      return `${proto}://${host}`.replace(/\/+$/, '');
+    }
+    if (host) {
+      return `${proto}://${host}`.replace(/\/+$/, '');
+    }
+  }
+  const envUrl = String(process.env.SITE_URL || '').trim().replace(/\/+$/, '');
+  if (envUrl && /^https?:\/\//i.test(envUrl)) return envUrl;
+  return 'https://web.khime.app';
+}
+
+export function makeAbsoluteUrl(origin: string, maybeRelative: string): string {
+  const val = String(maybeRelative || '').trim();
+  if (!val) return `${origin}/khime.png`;
+  if (/^https?:\/\//i.test(val)) return val;
+  if (val.startsWith('/')) return `${origin}${val}`;
+  return `${origin}/${val}`;
+}
+
+export function buildLyricsSnippet(lyricsText: string, maxLen = 150): string {
+  const lines = String(lyricsText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+  const joined = lines.slice(0, 4).join(' / ');
+  if (joined.length <= maxLen) return joined;
+  return `${joined.slice(0, maxLen).trim()}…`;
+}
+
+function decodeOpaqueProfileParam(rawParam: string): string {
+  const p = String(rawParam || '').trim();
+  if (!p.startsWith('u_')) return p;
+  const decoded = tryDecodeBase64UrlToUtf8(p.slice(2));
+  return decoded || p;
+}
+
+export interface SsrSeoMeta {
+  title: string;
+  description: string;
+  keywords: string;
+  canonicalUrl: string;
+  robots: string;
+  ogType: string;
+  ogImage: string;
+  siteName: string;
+  googleSiteVerification?: string;
+  bingSiteVerification?: string;
+  jsonLd: Record<string, unknown>[];
+}
+
+export interface ResolveSsrSeoDeps {
+  store: MontiboxDataStore;
+  getMusicIndex: () => Array<SeoTrackLike & Record<string, unknown>>;
+  loadLyricsDoc: () => Promise<{ entries: Record<string, { text?: string; updatedAt?: number }> }>;
+}
+
+const NOINDEX_PREFIXES = ['/admin', '/files', '/manager', '/login', '/register', '/api'];
+
+export async function resolveSsrSeoMeta(
+  req: Request,
+  deps: ResolveSsrSeoDeps,
+): Promise<SsrSeoMeta> {
+  const settings = await loadSeoSettings(deps.store);
+  const origin = resolveSiteOrigin(req, settings);
+  const pathname = (req.path || '/').replace(/\/{2,}/g, '/');
+  const siteName = settings.siteName || 'خیمه';
+  const defaultOg = makeAbsoluteUrl(origin, settings.defaultOgImage || '/khime.png');
+
+  const isNoIndex = NOINDEX_PREFIXES.some(
+    (p) => pathname === p || pathname.startsWith(`${p}/`),
+  );
+
+  if (isNoIndex) {
+    return {
+      title: `مدیریت و حساب کاربری | ${siteName}`,
+      description: settings.defaultDescription,
+      keywords: settings.defaultKeywords,
+      canonicalUrl: `${origin}${pathname}`,
+      robots: 'noindex, nofollow',
+      ogType: 'website',
+      ogImage: defaultOg,
+      siteName,
+      googleSiteVerification: settings.googleSiteVerification || undefined,
+      bingSiteVerification: settings.bingSiteVerification || undefined,
+      jsonLd: [],
+    };
+  }
+
+  // 1. Track / Share Track / Music route
+  if (
+    pathname.startsWith('/track/') ||
+    pathname.startsWith('/music/') ||
+    pathname.startsWith('/share/track/')
+  ) {
+    const rawSeg = pathname.startsWith('/track/')
+      ? pathname.slice('/track/'.length)
+      : pathname.startsWith('/music/')
+        ? pathname.slice('/music/'.length)
+        : pathname.slice('/share/track/'.length);
+    const ref = rawSeg.split('/').filter(Boolean)[0] || '';
+    const tracks = deps.getMusicIndex() || [];
+    const matched = matchTrackBySlugOrRef(tracks, ref);
+
+    if (matched) {
+      const slug = buildTrackSeoSlug(matched);
+      const trackName = String(matched.title || matched.name || 'نوا').replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
+      const artistName = String(matched.artist || 'مداح').trim();
+      const canonicalUrl = `${origin}/track/${encodeURIComponent(slug)}`;
+      const coverUrl = matched.hasCover
+        ? `${origin}/api/cover?file=${encodeURIComponent(String(matched.path))}`
+        : defaultOg;
+
+      const lyricsDoc = await deps.loadLyricsDoc().catch(() => ({ entries: {} as Record<string, { text?: string }> }));
+      const lyricsEntry =
+        lyricsDoc.entries?.[String(matched.path)] ||
+        (matched.id ? lyricsDoc.entries?.[String(matched.id)] : undefined);
+      const lyricsText = String(lyricsEntry?.text || '').trim();
+      const snippet = buildLyricsSnippet(lyricsText, 140);
+
+      let artistHandle = '';
+      if (artistName) {
+        const resolvedArtist = await resolveArtistUsername(deps.store, artistName).catch(() => null);
+        if (resolvedArtist) {
+          const h = safeSeoHandle(resolvedArtist);
+          if (h) artistHandle = h;
+        }
+      }
+
+      const customDesc = typeof matched.seoDescription === 'string' ? matched.seoDescription.trim() : '';
+      const title = applySeoTemplate(settings.trackTitleTemplate, {
+        trackName,
+        artistName,
+        siteName,
+      });
+      const description =
+        customDesc ||
+        applySeoTemplate(settings.trackDescriptionTemplate, {
+          trackName,
+          artistName,
+          siteName,
+          snippet: snippet ? `بخشی از متن: ${snippet}` : '',
+        });
+
+      const artistUrl = artistHandle ? `${origin}/artist/${encodeURIComponent(artistHandle)}` : undefined;
+      const musicSchema: Record<string, unknown> = {
+        '@context': 'https://schema.org',
+        '@type': 'MusicRecording',
+        name: trackName,
+        url: canonicalUrl,
+        image: coverUrl,
+        byArtist: {
+          '@type': 'Person',
+          name: artistName,
+          ...(artistUrl ? { url: artistUrl } : {}),
+        },
+        ...(matched.album ? { inAlbum: { '@type': 'MusicAlbum', name: String(matched.album) } } : {}),
+        ...(lyricsText
+          ? {
+              lyrics: {
+                '@type': 'CreativeWork',
+                text: lyricsText,
+                url: `${origin}/lyrics/${encodeURIComponent(slug)}`,
+              },
+            }
+          : {}),
+      };
+      const breadcrumbSchema: Record<string, unknown> = {
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: siteName, item: origin },
+          ...(artistUrl
+            ? [{ '@type': 'ListItem', position: 2, name: artistName, item: artistUrl }]
+            : []),
+          {
+            '@type': 'ListItem',
+            position: artistUrl ? 3 : 2,
+            name: trackName,
+            item: canonicalUrl,
+          },
+        ],
+      };
+
+      return {
+        title,
+        description,
+        keywords: `${trackName}, ${artistName}, متن ${trackName}, دانلود ${trackName}, ${settings.defaultKeywords}`,
+        canonicalUrl,
+        robots: 'index, follow, max-image-preview:large',
+        ogType: 'music.song',
+        ogImage: coverUrl,
+        siteName,
+        googleSiteVerification: settings.googleSiteVerification || undefined,
+        bingSiteVerification: settings.bingSiteVerification || undefined,
+        jsonLd: [musicSchema, breadcrumbSchema],
+      };
+    }
+  }
+
+  // 2. Artist / Creator profile route
+  if (pathname.startsWith('/artist/') || pathname.startsWith('/creator/')) {
+    const rawSeg = pathname.startsWith('/artist/')
+      ? pathname.slice('/artist/'.length)
+      : pathname.slice('/creator/'.length);
+    const decodedSeg = (() => {
+      const part = rawSeg.split('/').filter(Boolean)[0] || '';
+      try {
+        return decodeURIComponent(part);
+      } catch {
+        return part;
+      }
+    })();
+    const candidate = decodeOpaqueProfileParam(decodedSeg);
+    let row = await resolveUserRowByIdentifier(deps.store, candidate).catch(() => null);
+    if (!row && candidate) {
+      const viaArtistIdx = await resolveArtistUsername(deps.store, candidate).catch(() => null);
+      if (viaArtistIdx) {
+        row = await resolveUserRowByIdentifier(deps.store, viaArtistIdx).catch(() => null);
+      }
+    }
+
+    if (row) {
+      const profile = (row.profile || {}) as Record<string, unknown>;
+      const publicHandle = safePublicUsername(profile, row.username);
+      const safeHandle = safeSeoHandle(publicHandle) || encodeURIComponent(publicHandle);
+      const stageName = publicStageName(profile, publicHandle);
+      const ap = getArtistProfile(profile);
+      const ver = getArtistVerification(profile);
+      const canonicalUrl = `${origin}/artist/${encodeURIComponent(safeHandle)}`;
+
+      const tracks = deps.getMusicIndex() || [];
+      const artistTracks = tracks.filter(
+        (t) => String(t.artist || '').trim().toLowerCase() === stageName.trim().toLowerCase(),
+      );
+      const trackCount = artistTracks.length;
+      const picUrl =
+        typeof profile.profilePic === 'string' && profile.profilePic
+          ? makeAbsoluteUrl(origin, profile.profilePic)
+          : defaultOg;
+
+      const bio = String(ap.bio || profile.bio || '').trim();
+      const title = applySeoTemplate(settings.artistTitleTemplate, {
+        artistName: stageName,
+        handle: safeHandle,
+        siteName,
+      });
+      const description =
+        bio ||
+        applySeoTemplate(settings.artistDescriptionTemplate, {
+          artistName: stageName,
+          handle: safeHandle,
+          trackCount,
+          siteName,
+        });
+
+      const personSchema: Record<string, unknown> = {
+        '@context': 'https://schema.org',
+        '@type': 'Person',
+        name: stageName,
+        alternateName: `@${safeHandle}`,
+        url: canonicalUrl,
+        image: picUrl,
+        ...(bio ? { description: bio } : {}),
+        ...(ver ? { additionalType: 'VerifiedArtist' } : {}),
+      };
+      const breadcrumbSchema: Record<string, unknown> = {
+        '@context': 'https://schema.org',
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: siteName, item: origin },
+          { '@type': 'ListItem', position: 2, name: stageName, item: canonicalUrl },
+        ],
+      };
+
+      return {
+        title,
+        description,
+        keywords: `${stageName}, @${safeHandle}, مداحی ${stageName}, نوحه ${stageName}, ${settings.defaultKeywords}`,
+        canonicalUrl,
+        robots: isArtistUser(profile) || trackCount > 0 ? 'index, follow, max-image-preview:large' : 'noindex, nofollow',
+        ogType: 'profile',
+        ogImage: picUrl,
+        siteName,
+        googleSiteVerification: settings.googleSiteVerification || undefined,
+        bingSiteVerification: settings.bingSiteVerification || undefined,
+        jsonLd: [personSchema, breadcrumbSchema],
+      };
+    }
+
+    // Catalog-only artist label fallback
+    if (candidate) {
+      const tracks = deps.getMusicIndex() || [];
+      const matches = tracks.filter(
+        (t) => String(t.artist || '').trim().toLowerCase() === candidate.trim().toLowerCase(),
+      );
+      if (matches.length > 0) {
+        const canonicalUrl = `${origin}/artist/${encodeURIComponent(candidate)}`;
+        return {
+          title: `${candidate} — آثار و نواها | ${siteName}`,
+          description: `مجموعه ${matches.length} اثر منتشر شده از ${candidate} در ${siteName}`,
+          keywords: `${candidate}, نوحه ${candidate}, ${settings.defaultKeywords}`,
+          canonicalUrl,
+          robots: 'index, follow',
+          ogType: 'music.musician',
+          ogImage: defaultOg,
+          siteName,
+          googleSiteVerification: settings.googleSiteVerification || undefined,
+          bingSiteVerification: settings.bingSiteVerification || undefined,
+          jsonLd: [
+            {
+              '@context': 'https://schema.org',
+              '@type': 'MusicGroup',
+              name: candidate,
+              url: canonicalUrl,
+            },
+          ],
+        };
+      }
+    }
+  }
+
+  // 3. Public User Profile route (/u/:handle or legacy /user/:token)
+  if (pathname.startsWith('/u/') || pathname.startsWith('/user/')) {
+    const rawSeg = pathname.startsWith('/u/') ? pathname.slice('/u/'.length) : pathname.slice('/user/'.length);
+    const decodedSeg = (() => {
+      const part = rawSeg.split('/').filter(Boolean)[0] || '';
+      try {
+        return decodeURIComponent(part);
+      } catch {
+        return part;
+      }
+    })();
+    const candidate = decodeOpaqueProfileParam(decodedSeg);
+    const row = await resolveUserRowByIdentifier(deps.store, candidate).catch(() => null);
+    if (row) {
+      const profile = (row.profile || {}) as Record<string, unknown>;
+      const publicEnabled = isProfilePublic(profile, row.username);
+      const publicHandle = safePublicUsername(profile, row.username);
+      const safeHandle = safeSeoHandle(publicHandle) || publicHandle;
+      if (!publicEnabled) {
+        return {
+          title: `پروفایل کاربری | ${siteName}`,
+          description: settings.defaultDescription,
+          keywords: settings.defaultKeywords,
+          canonicalUrl: `${origin}/u/${encodeURIComponent(safeHandle)}`,
+          robots: 'noindex, nofollow',
+          ogType: 'profile',
+          ogImage: defaultOg,
+          siteName,
+          jsonLd: [],
+        };
+      }
+      const displayName = String(profile.displayName || safeHandle);
+      const canonicalUrl = `${origin}/u/${encodeURIComponent(safeHandle)}`;
+      const picUrl =
+        typeof profile.profilePic === 'string' && profile.profilePic
+          ? makeAbsoluteUrl(origin, profile.profilePic)
+          : defaultOg;
+      const bio = String(profile.bio || '').trim();
+      return {
+        title: `${displayName} (@${safeHandle}) | ${siteName}`,
+        description: bio || `پروفایل و پلی‌لیست‌های عمومی ${displayName} در ${siteName}`,
+        keywords: `${displayName}, ${safeHandle}, ${settings.defaultKeywords}`,
+        canonicalUrl,
+        robots: 'index, follow',
+        ogType: 'profile',
+        ogImage: picUrl,
+        siteName,
+        googleSiteVerification: settings.googleSiteVerification || undefined,
+        bingSiteVerification: settings.bingSiteVerification || undefined,
+        jsonLd: [
+          {
+            '@context': 'https://schema.org',
+            '@type': 'ProfilePage',
+            mainEntity: {
+              '@type': 'Person',
+              name: displayName,
+              alternateName: `@${safeHandle}`,
+              url: canonicalUrl,
+              image: picUrl,
+            },
+          },
+        ],
+      };
+    }
+  }
+
+  // 4. Playlist / Short-link / Album routes
+  if (
+    pathname.startsWith('/p/') ||
+    pathname.startsWith('/playlist/') ||
+    pathname.startsWith('/share/playlist/') ||
+    pathname.startsWith('/album/')
+  ) {
+    let plTitle = 'پلی‌لیست';
+    const canonicalUrl = `${origin}${pathname}`;
+    if (pathname.startsWith('/p/')) {
+      const shortId = pathname.slice('/p/'.length).split('/').filter(Boolean)[0] || '';
+      const target = await resolvePlaylistShortLink(deps.store, shortId).catch(() => null);
+      if (target) {
+        const ownerRow = await resolveUserRowByIdentifier(deps.store, target.owner).catch(() => null);
+        const foundPl = (ownerRow?.playlists as Array<Record<string, unknown>> | undefined)?.find(
+          (p) => String(p.id || '') === target.id || String(p.name || '') === target.id,
+        );
+        if (foundPl && foundPl.isPublic !== false) {
+          plTitle = String(foundPl.name || target.id);
+        }
+      }
+    } else if (pathname.startsWith('/album/')) {
+      const albSeg = pathname.slice('/album/'.length).split('/').filter(Boolean).pop() || '';
+      try {
+        plTitle = decodeURIComponent(albSeg);
+      } catch {
+        plTitle = albSeg || 'آلبوم';
+      }
+    } else {
+      const lastSeg = pathname.split('/').filter(Boolean).pop() || '';
+      try {
+        plTitle = decodeURIComponent(lastSeg);
+      } catch {
+        plTitle = lastSeg || 'پلی‌لیست';
+      }
+    }
+
+    return {
+      title: `${plTitle} | ${siteName}`,
+      description: `شنیدن آنلاین و اشتراک‌گذاری «${plTitle}» در رسانه مذهبی ${siteName}`,
+      keywords: `${plTitle}, پلی‌لیست نوحه, ${settings.defaultKeywords}`,
+      canonicalUrl,
+      robots: 'index, follow',
+      ogType: 'music.playlist',
+      ogImage: defaultOg,
+      siteName,
+      googleSiteVerification: settings.googleSiteVerification || undefined,
+      bingSiteVerification: settings.bingSiteVerification || undefined,
+      jsonLd: [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'MusicPlaylist',
+          name: plTitle,
+          url: canonicalUrl,
+        },
+      ],
+    };
+  }
+
+  // 5. Explore page
+  if (pathname === '/explore') {
+    const canonicalUrl = `${origin}/explore`;
+    return {
+      title: `کاوش نواها، مداحان و سبک‌ها | ${siteName}`,
+      description: `مرور و کشف آثار منتخب، مداحان تایید شده و سبک‌های نوحه و مناجات در ${siteName}`,
+      keywords: `کاوش نوحه, مداحان تایید شده, سبک‌های مداحی, ${settings.defaultKeywords}`,
+      canonicalUrl,
+      robots: 'index, follow, max-image-preview:large',
+      ogType: 'website',
+      ogImage: defaultOg,
+      siteName,
+      googleSiteVerification: settings.googleSiteVerification || undefined,
+      bingSiteVerification: settings.bingSiteVerification || undefined,
+      jsonLd: [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'CollectionPage',
+          name: `کاوش در ${siteName}`,
+          url: canonicalUrl,
+        },
+      ],
+    };
+  }
+
+  // 6. Default Home / Generic public route
+  const canonicalUrl = pathname === '/' ? `${origin}/` : `${origin}${pathname}`;
+  const webSiteSchema: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'WebSite',
+    name: siteName,
+    url: origin,
+    potentialAction: {
+      '@type': 'SearchAction',
+      target: `${origin}/explore?q={search_term_string}`,
+      'query-input': 'required name=search_term_string',
+    },
+  };
+
+  return {
+    title: settings.defaultTitle,
+    description: settings.defaultDescription,
+    keywords: settings.defaultKeywords,
+    canonicalUrl,
+    robots: 'index, follow, max-image-preview:large',
+    ogType: 'website',
+    ogImage: defaultOg,
+    siteName,
+    googleSiteVerification: settings.googleSiteVerification || undefined,
+    bingSiteVerification: settings.bingSiteVerification || undefined,
+    jsonLd: [webSiteSchema],
+  };
+}
+
+export function injectSeoIntoHtml(html: string, meta: SsrSeoMeta): string {
+  // Remove any stale <title> tag first
+  let out = html.replace(/<title>[\s\S]*?<\/title>/i, '');
+
+  const tags: string[] = [
+    `<title>${escapeHtml(meta.title)}</title>`,
+    `<meta name="description" content="${escapeAttr(meta.description)}" />`,
+    `<meta name="keywords" content="${escapeAttr(meta.keywords)}" />`,
+    `<meta name="robots" content="${escapeAttr(meta.robots)}" />`,
+    `<link rel="canonical" href="${escapeAttr(meta.canonicalUrl)}" />`,
+    `<meta property="og:site_name" content="${escapeAttr(meta.siteName)}" />`,
+    `<meta property="og:type" content="${escapeAttr(meta.ogType)}" />`,
+    `<meta property="og:title" content="${escapeAttr(meta.title)}" />`,
+    `<meta property="og:description" content="${escapeAttr(meta.description)}" />`,
+    `<meta property="og:url" content="${escapeAttr(meta.canonicalUrl)}" />`,
+    `<meta property="og:image" content="${escapeAttr(meta.ogImage)}" />`,
+    `<meta name="twitter:card" content="summary_large_image" />`,
+    `<meta name="twitter:title" content="${escapeAttr(meta.title)}" />`,
+    `<meta name="twitter:description" content="${escapeAttr(meta.description)}" />`,
+    `<meta name="twitter:image" content="${escapeAttr(meta.ogImage)}" />`,
+  ];
+
+  if (meta.googleSiteVerification) {
+    tags.push(
+      `<meta name="google-site-verification" content="${escapeAttr(meta.googleSiteVerification)}" />`,
+    );
+  }
+  if (meta.bingSiteVerification) {
+    tags.push(`<meta name="msvalidate.01" content="${escapeAttr(meta.bingSiteVerification)}" />`);
+  }
+  for (const schema of meta.jsonLd) {
+    tags.push(`<script type="application/ld+json">\n${safeJsonLd(schema)}\n</script>`);
+  }
+
+  const injection = `    ${tags.join('\n    ')}\n  </head>`;
+  return out.replace(/<\/head>/i, injection);
+}

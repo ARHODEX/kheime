@@ -69,8 +69,17 @@ import { registerNamayehRoutes } from './lib/routes/registerNamayehRoutes';
 import { initQueueInfra } from './lib/queue/queue';
 import { registerAdminArtistRoutes } from './lib/routes/registerAdminArtistRoutes';
 import { registerAdminNamayehRoutes } from './lib/routes/registerAdminNamayehRoutes';
-import { generateLyricsPage } from './lib/services/generateLyricsPage';
-import { registerSitemapRoutes } from './lib/routes/registerSitemapRoutes';
+import { generateLyricsPage, renderLyricsHtmlForTrack } from './lib/services/generateLyricsPage';
+import { invalidateSitemapCache, registerSitemapRoutes } from './lib/routes/registerSitemapRoutes';
+import { registerAdminSeoRoutes } from './lib/routes/registerAdminSeoRoutes';
+import {
+    buildLyricsSnippet,
+    injectSeoIntoHtml,
+    loadSeoSettings,
+    resolveSiteOrigin,
+    resolveSsrSeoMeta,
+} from './lib/services/seoService';
+import { buildTrackSeoSlug, matchTrackBySlugOrRef, safeSeoHandle } from './src/shared/seoSlug';
 import { registerUnifiedMeiliSearchRoutes } from './lib/routes/registerUnifiedMeiliSearchRoutes';
 import { registerAdminUserReportsRoutes } from './lib/routes/registerAdminUserReportsRoutes';
 import { registerAdminBackupRoutes, startMongoBackupScheduler } from './lib/routes/registerAdminBackupRoutes';
@@ -2214,8 +2223,9 @@ async function startServer() {
          *  - 'manual'  → keep the explicit `paths` order (admin drag-and-drop). Default.
          *  - 'newest'  → sort by نوا upload/release date, newest first.
          *  - 'oldest'  → sort by نوا upload/release date, oldest first.
+         *  - 'title'   → sort alphabetically by track title.
          */
-        sortMode?: 'manual' | 'newest' | 'oldest';
+        sortMode?: 'manual' | 'newest' | 'oldest' | 'title';
         /** When false, playlist hidden everywhere in app. */
         visible?: boolean;
         /** When false, hidden from home «انتخاب‌های روز» (still in full list). */
@@ -2281,7 +2291,7 @@ async function startServer() {
                 const visible = c.visible !== false;
                 const coverPath = c.coverPath ? String(c.coverPath).trim() : null;
                 const sortMode: CustomDailyPlaylistConfig['sortMode'] =
-                    c.sortMode === 'newest' || c.sortMode === 'oldest' ? c.sortMode : 'manual';
+                    c.sortMode === 'newest' || c.sortMode === 'oldest' || c.sortMode === 'title' ? c.sortMode : 'manual';
                 return { id, name, genres, paths, trackCount, trackMin, trackMax, sortMode, showOnHome, visible, coverPath };
             }),
         };
@@ -2328,6 +2338,10 @@ async function startServer() {
                 const releaseTs = (t: any): number =>
                     t?.created_date ? Date.parse(String(t.created_date)) : Number(t?.createdDate || t?.modified || 0);
                 resolvedRaw.sort((a, b) => pl.sortMode === 'oldest' ? releaseTs(a) - releaseTs(b) : releaseTs(b) - releaseTs(a));
+            } else if (pl.sortMode === 'title') {
+                resolvedRaw.sort((a, b) =>
+                    String(a?.title || a?.name || '').localeCompare(String(b?.title || b?.name || ''), 'fa'),
+                );
             }
             const tracks = resolvedRaw.map(projectTrack);
             if (!tracks.length) return null;
@@ -3566,6 +3580,7 @@ async function startServer() {
             };
             await store.saveAppDocument('lyrics', doc);
             invalidateLyricsDocCache();
+            invalidateSitemapCache();
             generateLyricsPage(storageKey).catch(err => console.error('lyrics page gen failed:', err));
             console.log('[lyrics] PUT saved', {
                 user: username,
@@ -3645,6 +3660,7 @@ async function startServer() {
             };
             await store.saveAppDocument('lyrics', doc);
             invalidateLyricsDocCache();
+            invalidateSitemapCache();
             generateLyricsPage(storageKey).catch(err => console.error('lyrics page gen failed:', err));
             const remaining = await bumpUsageAfterSuccessfulSave();
             return { entry: doc.entries[storageKey], remaining };
@@ -4030,34 +4046,75 @@ async function startServer() {
         await store.saveAppDocument('playlist_share_codes', map);
     };
 
+    const resolveSafeTrackArtistMeta = async (track: any): Promise<{ artistUsername: string | null; artistStageName: string | null }> => {
+        try {
+            const artistName = String(track?.artist || '').trim();
+            if (!artistName) return { artistUsername: null, artistStageName: null };
+            const resolvedUname = await resolveArtistUsername(store, artistName).catch(() => null);
+            if (!resolvedUname) return { artistUsername: null, artistStageName: artistName };
+            const row = await resolveUserRowByIdentifier(store, resolvedUname).catch(() => null);
+            const prof = (row?.profile || {}) as Record<string, unknown>;
+            const safeHandle = safeSeoHandle(safePublicUsername(prof, row?.username || resolvedUname));
+            return {
+                artistUsername: safeHandle || null,
+                artistStageName: row ? publicStageName(prof, artistName) : artistName,
+            };
+        } catch {
+            return { artistUsername: null, artistStageName: null };
+        }
+    };
+
+    app.get('/api/track/by-slug/:slug', async (req, res) => {
+        try {
+            const slugParam = String(req.params.slug || '').trim();
+            if (!slugParam) return res.status(400).json({ error: 'slug_required' });
+            const matched = matchTrackBySlugOrRef(musicIndex, slugParam);
+            if (!matched) return res.status(404).json({ error: 'track_not_found' });
+            const canonicalSlug = buildTrackSeoSlug(matched);
+            const artistMeta = await resolveSafeTrackArtistMeta(matched);
+            const lyricsDoc = await loadLyricsDoc().catch(() => ({ entries: {} as Record<string, any> }));
+            const lyricsEntry =
+                lyricsDoc.entries?.[String(matched.path)] ||
+                (matched.id ? lyricsDoc.entries?.[String(matched.id)] : undefined);
+            const lyricsText = String(lyricsEntry?.text || '').trim();
+            res.setHeader('Cache-Control', 'public, max-age=120');
+            res.json({
+                slug: canonicalSlug,
+                track: {
+                    name: matched.name,
+                    path: matched.path,
+                    title: matched.title,
+                    artist: matched.artist,
+                    album: matched.album,
+                    duration: matched.duration,
+                    hasCover: matched.hasCover,
+                    genres: matched.genres,
+                    lyricsSlug: matched.lyricsSlug,
+                    seoDescription: matched.seoDescription,
+                },
+                artistUsername: artistMeta.artistUsername,
+                artistStageName: artistMeta.artistStageName,
+                lyricsSnippet: lyricsText ? buildLyricsSnippet(lyricsText, 180) : null,
+                hasLyrics: Boolean(lyricsText),
+            });
+        } catch (err) {
+            console.error('[track/by-slug]', err);
+            res.status(500).json({ error: 'track_resolve_failed' });
+        }
+    });
+
     app.get('/api/share/resolve', async (req, res) => {
-        const kind = String(req.query.kind || '');
-        const ref = String(req.query.ref || '');
+        const kind = String(req.query.kind || '').trim();
+        const ref = String(req.query.ref || '').trim();
         if (!kind || !ref) return res.status(400).json({ error: 'kind and ref are required' });
 
         if (kind === 'track') {
-            // Decode base64url back to the original track path.
-            let trackPath: string;
-            try {
-                trackPath = Buffer.from(ref.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf-8');
-            } catch {
-                return res.status(400).json({ error: 'Invalid ref' });
-            }
-            const track = musicIndex.find(t => t.path === trackPath);
+            const track = matchTrackBySlugOrRef(musicIndex, ref);
             if (!track) return res.status(404).json({ error: 'Track not found' });
-            // Look up artist username via artist index for richer deep-link navigation.
-            let artistUsername: string | null = null;
-            try {
-                const artistName = String(track.artist || '').trim();
-                if (artistName) {
-                    const idx = await loadArtistIndex(store);
-                    const { normalizeCatalogArtistKey } = await import('./lib/services/homeExploreCuration');
-                    const key = normalizeCatalogArtistKey(artistName);
-                    artistUsername = idx.byName[key] ?? null;
-                }
-            } catch { /* non-critical */ }
+            const artistMeta = await resolveSafeTrackArtistMeta(track);
             return res.json({
                 kind: 'track',
+                slug: buildTrackSeoSlug(track),
                 track: {
                     name: track.name,
                     path: track.path,
@@ -4067,8 +4124,54 @@ async function startServer() {
                     duration: track.duration,
                     hasCover: track.hasCover,
                     genres: track.genres,
+                    lyricsSlug: track.lyricsSlug,
                 },
-                artistUsername,
+                artistUsername: artistMeta.artistUsername,
+                artistStageName: artistMeta.artistStageName,
+            });
+        }
+
+        if (kind === 'artist') {
+            const row = await resolveUserRowByIdentifier(store, ref).catch(() => null);
+            if (row) {
+                const profile = (row.profile || {}) as Record<string, unknown>;
+                const handle = safeSeoHandle(safePublicUsername(profile, row.username));
+                return res.json({
+                    kind: 'artist',
+                    username: handle || safePublicUsername(profile, row.username),
+                    displayName: publicStageName(profile, handle),
+                    isArtist: isArtistUser(profile),
+                    verified: Boolean(getArtistVerification(profile)),
+                });
+            }
+            const byName = await resolveArtistUsername(store, ref).catch(() => null);
+            if (byName) {
+                const resolvedRow = await resolveUserRowByIdentifier(store, byName).catch(() => null);
+                const profile = (resolvedRow?.profile || {}) as Record<string, unknown>;
+                const handle = safeSeoHandle(safePublicUsername(profile, resolvedRow?.username || byName));
+                return res.json({
+                    kind: 'artist',
+                    username: handle || byName,
+                    displayName: resolvedRow ? publicStageName(profile, handle) : ref,
+                    isArtist: true,
+                    verified: Boolean(getArtistVerification(profile)),
+                });
+            }
+            return res.status(404).json({ error: 'Artist not found' });
+        }
+
+        if (kind === 'user') {
+            const row = await resolveUserRowByIdentifier(store, ref).catch(() => null);
+            if (!row) return res.status(404).json({ error: 'User not found' });
+            const profile = (row.profile || {}) as Record<string, unknown>;
+            if (!isProfilePublic(profile, row.username)) {
+                return res.status(404).json({ error: 'User not found' });
+            }
+            const handle = safeSeoHandle(safePublicUsername(profile, row.username));
+            return res.json({
+                kind: 'user',
+                username: handle || safePublicUsername(profile, row.username),
+                displayName: String(profile.displayName || handle),
             });
         }
 
@@ -4654,10 +4757,11 @@ async function startServer() {
                                   trackCount = trackMin;
                               }
                               const showOnHome = pl.showOnHome !== false;
+                              const visible = pl.visible !== false;
                               const coverPath = pl.coverPath ? String(pl.coverPath).trim() : null;
                               const sortMode: CustomDailyPlaylistConfig['sortMode'] =
-                                  pl.sortMode === 'newest' || pl.sortMode === 'oldest' ? pl.sortMode : 'manual';
-                              return { id, name, genres, paths, trackCount, trackMin, trackMax, sortMode, showOnHome, coverPath };
+                                  pl.sortMode === 'newest' || pl.sortMode === 'oldest' || pl.sortMode === 'title' ? pl.sortMode : 'manual';
+                              return { id, name, genres, paths, trackCount, trackMin, trackMax, sortMode, showOnHome, visible, coverPath };
                           })
                     : [],
             };
@@ -4832,9 +4936,9 @@ async function startServer() {
     app.patch('/api/admin/suggestions-config/playlist-sort', async (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
         const playlistId = String(req.body?.playlistId || '').trim();
-        const sortMode = String(req.body?.sortMode || '') as 'manual' | 'newest' | 'oldest';
-        if (!playlistId || !['manual', 'newest', 'oldest'].includes(sortMode)) {
-            return res.status(400).json({ error: 'playlistId and sortMode (manual|newest|oldest) required' });
+        const sortMode = String(req.body?.sortMode || '') as 'manual' | 'newest' | 'oldest' | 'title';
+        if (!playlistId || !['manual', 'newest', 'oldest', 'title'].includes(sortMode)) {
+            return res.status(400).json({ error: 'playlistId and sortMode (manual|newest|oldest|title) required' });
         }
         try {
             const raw = (await store.loadAppDocument<SuggestionsConfigDoc>('suggestions_config')) || {};
@@ -7993,30 +8097,79 @@ async function startServer() {
         loadSuggestionsConfig,
     });
 
-    // Static lyrics pages serving and sitemap
+    registerAdminSeoRoutes(app, {
+        store,
+        adminAuthenticate: requireAdminSession,
+        getMusicIndex: () => musicIndex,
+        setMusicIndex: (tracks: any[]) => {
+            musicIndex = tracks;
+        },
+        rebuildMusicIndexPathMap,
+        loadLyricsDoc,
+    });
+
+    // SEO Lyrics Landing Pages (static fast-path + live SSR fallback) & Sitemaps / robots.txt
     const publicLyricsDir = path.join(process.cwd(), 'public', 'lyrics');
     if (!fs.existsSync(publicLyricsDir)) {
-        try { fs.mkdirSync(publicLyricsDir, { recursive: true }); } catch (e) { /* ignore */ }
+        try { fs.mkdirSync(publicLyricsDir, { recursive: true }); } catch { /* ignore */ }
     }
     app.get('/lyrics/:slug.html', (req, res) => {
-        res.redirect(301, `/lyrics/${req.params.slug}`);
+        res.redirect(301, `/lyrics/${encodeURIComponent(req.params.slug)}`);
     });
-    app.use('/lyrics', express.static(publicLyricsDir, {
-        extensions: ['html'],
-        index: false,
-        fallthrough: false,
-        setHeaders: (res) => {
-            res.setHeader('Cache-Control', 'public, max-age=3600');
-        }
-    }));
-    app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-        if (req.path.startsWith('/lyrics/') && err.status === 404) {
-            res.status(404).send('Lyrics not found');
-        } else {
-            next(err);
+    app.get('/lyrics/:slug', async (req, res) => {
+        try {
+            const rawSlug = String(req.params.slug || '').replace(/\.html$/i, '').trim();
+            if (!rawSlug || /[\\/]/.test(rawSlug)) {
+                return res.status(404).type('text/html').send('<!doctype html><html lang="fa" dir="rtl"><body style="background:#0f0f0f;color:#fff;font-family:sans-serif;text-align:center;padding:64px"><h1>صفحه متن نوای مورد نظر یافت نشد</h1><p><a href="/" style="color:#00d4aa">بازگشت به خیمه</a></p></body></html>');
+            }
+            const safeBase = path.basename(rawSlug);
+            const staticCandidate = path.join(publicLyricsDir, `${safeBase}.html`);
+            if (fs.existsSync(staticCandidate)) {
+                res.setHeader('Cache-Control', 'public, max-age=1800');
+                return res.sendFile(staticCandidate);
+            }
+
+            // Dynamic SSR fallback: match track by slug/hash/legacy ref and render lyrics on demand
+            const matched = matchTrackBySlugOrRef(musicIndex, rawSlug);
+            if (matched) {
+                const lyricsDoc = await loadLyricsDoc().catch(() => ({ entries: {} as Record<string, any> }));
+                const entry =
+                    lyricsDoc.entries?.[String(matched.path)] ||
+                    (matched.id ? lyricsDoc.entries?.[String(matched.id)] : undefined);
+                const text = String(entry?.text || '').trim();
+                if (text) {
+                    const settings = await loadSeoSettings(store).catch(() => null);
+                    const origin = resolveSiteOrigin(req, settings);
+                    const rendered = await renderLyricsHtmlForTrack(store, matched, text, {
+                        siteOrigin: origin,
+                        siteName: settings?.siteName || 'خیمه',
+                    });
+                    // Cache to disk asynchronously without blocking response
+                    fs.promises
+                        .mkdir(publicLyricsDir, { recursive: true })
+                        .then(() => fs.promises.writeFile(rendered.filePath, rendered.html, 'utf-8'))
+                        .catch(() => undefined);
+                    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                    res.setHeader('Cache-Control', 'public, max-age=1800');
+                    return res.status(200).send(rendered.html);
+                }
+            }
+
+            return res
+                .status(404)
+                .type('text/html; charset=utf-8')
+                .send('<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="robots" content="noindex, nofollow"><title>متن نوا یافت نشد | خیمه</title></head><body style="background:#0f0f0f;color:#fff;font-family:sans-serif;text-align:center;padding:64px"><h1>متن این نوا هنوز ثبت نشده است</h1><p style="margin-top:20px"><a href="/explore" style="color:#00d4aa">مشاهده نواها در خیمه</a></p></body></html>');
+        } catch (err) {
+            console.error('[lyrics/:slug]', err);
+            return res.status(500).send('Error rendering lyrics page');
         }
     });
-    registerSitemapRoutes(app);
+
+    registerSitemapRoutes(app, {
+        store,
+        getMusicIndex: () => musicIndex,
+        loadLyricsDoc,
+    });
 
     // Frontend delivery
     const distPath = path.resolve(root, 'dist');
@@ -8067,7 +8220,15 @@ async function startServer() {
             try {
                 let template = fs.readFileSync(path.resolve(root, 'index.html'), 'utf-8');
                 template = await vite.transformIndexHtml(url, template);
-                res.status(200).set({ 'Content-Type': 'text/html' }).end(template);
+                const seoMeta = await resolveSsrSeoMeta(req, {
+                    store,
+                    getMusicIndex: () => musicIndex,
+                    loadLyricsDoc,
+                }).catch(() => null);
+                if (seoMeta) {
+                    template = injectSeoIntoHtml(template, seoMeta);
+                }
+                res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(template);
             } catch (e: any) {
                 vite.ssrFixStacktrace(e);
                 next(e);
@@ -8076,6 +8237,7 @@ async function startServer() {
     } else {
         console.log('[Frontend] Serving app from dist bundle');
         app.use(express.static(distPath, {
+            index: false,
             maxAge: '1h',
             etag: true,
             lastModified: true,
@@ -8085,7 +8247,8 @@ async function startServer() {
                 }
             },
         }));
-        app.get('*', (req, res) => {
+        const distIndexPath = path.resolve(distPath, 'index.html');
+        app.get('*', async (req, res) => {
             // Never let the SPA HTML fallback handle a missed /api/* request —
             // otherwise downloads and other binary endpoints silently turn
             // into "download.html" if a route is misregistered.
@@ -8093,7 +8256,20 @@ async function startServer() {
                 res.status(404).json({ error: 'API route not found', path: req.originalUrl });
                 return;
             }
-            res.sendFile(path.resolve(distPath, 'index.html'));
+            try {
+                let html = fs.readFileSync(distIndexPath, 'utf-8');
+                const seoMeta = await resolveSsrSeoMeta(req, {
+                    store,
+                    getMusicIndex: () => musicIndex,
+                    loadLyricsDoc,
+                }).catch(() => null);
+                if (seoMeta) {
+                    html = injectSeoIntoHtml(html, seoMeta);
+                }
+                res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).send(html);
+            } catch {
+                res.sendFile(distIndexPath);
+            }
         });
     }
 

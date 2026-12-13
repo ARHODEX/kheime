@@ -64,16 +64,20 @@ export async function browseCatalog(dir = '') {
 export type BrowseCategoryPageRow = { id: string; label: string; trackCount: number };
 export type CatalogGenreRow = { name: string; count: number };
 
+export type CatalogHealthFilter = '' | 'missing_cover' | 'missing_genre' | 'missing_lyrics' | 'missing_artist';
+
 export async function searchCatalogTracks(
   q: string,
   limit = 40,
   offset = 0,
-  opts?: { genre?: string; category?: string; sortBy?: 'modified' | 'created_date' | 'title' | 'artist' | 'playCount'; sortOrder?: 'asc' | 'desc' },
+  opts?: { genre?: string; category?: string; artist?: string; health?: CatalogHealthFilter; sortBy?: 'modified' | 'created_date' | 'title' | 'artist' | 'playCount'; sortOrder?: 'asc' | 'desc' },
 ) {
   const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   if (q.trim()) params.set('q', q.trim());
   if (opts?.genre?.trim()) params.set('genre', opts.genre.trim());
   if (opts?.category?.trim()) params.set('category', opts.category.trim());
+  if (opts?.artist?.trim()) params.set('artist', opts.artist.trim());
+  if (opts?.health?.trim()) params.set('health', opts.health.trim());
   if (opts?.sortBy) params.set('sortBy', opts.sortBy);
   if (opts?.sortOrder) params.set('sortOrder', opts.sortOrder);
   const res = await adminFetch(`/api/admin/catalog/tracks?${params}`);
@@ -83,20 +87,23 @@ export async function searchCatalogTracks(
 
 export async function patchCatalogTrack(
   path: string,
-  metadata: Partial<CatalogTrack> & { artists?: string[] },
+  metadata: Partial<CatalogTrack> & { artists?: string[]; lyricsSlug?: string; seoDescription?: string },
 ) {
   const res = await adminFetch('/api/admin/catalog/track', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path, metadata }),
   });
-  if (!res.ok) throw new Error('patch_failed');
-  return res.json() as Promise<{
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { message?: string; error?: string }).message || (data as { error?: string }).error || 'patch_failed');
+  }
+  return data as {
     success: boolean;
     version: number;
     track: CatalogTrack;
     librarySync?: { usersUpdated: number; entriesUpdated: number };
-  }>;
+  };
 }
 
 /** Re-read tracks from files, sync user playlists/favorites, bump catalog version for the app. */
@@ -317,6 +324,9 @@ export async function uploadCatalogCover(path: string, file: File) {
   form.append('path', path);
   form.append('file', file);
   const res = await adminFetch('/api/admin/catalog/cover', { method: 'POST', body: form });
-  if (!res.ok) throw new Error('cover_failed');
-  return res.json();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { message?: string; error?: string }).message || (data as { error?: string }).error || 'cover_failed');
+  }
+  return data as { success: boolean; version: number; track: CatalogTrack; hasCover: boolean; coverBust?: number };
 }

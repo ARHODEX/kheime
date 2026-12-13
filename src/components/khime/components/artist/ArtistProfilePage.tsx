@@ -23,6 +23,8 @@ import { applyCoverImageFallback, trackCoverSrc } from '../../../../lib/coverFal
 import { publicSafeUsername } from '../../../../lib/publicUser';
 import { normalizeUsernameInput, validateCustomUsername } from '../../../../shared/usernameValidation';
 
+import { safeSeoHandle } from '../../../../shared/seoSlug';
+
 type TrackLike = {
   path: string;
   title?: string;
@@ -44,6 +46,7 @@ type Props = {
   onOpenArtist?: (username: string) => void;
   onOpenArtistByName?: (name: string) => void;
   onUsernameRenamed?: (newUsername: string) => void;
+  onRequireAuth?: () => void;
 };
 
 export function ArtistProfilePage({
@@ -57,6 +60,7 @@ export function ArtistProfilePage({
   onOpenArtist,
   onOpenArtistByName,
   onUsernameRenamed,
+  onRequireAuth,
 }: Props) {
   const [data, setData] = useState<ArtistProfileSummary | null>(null);
   const [tracks, setTracks] = useState<TrackLike[]>([]);
@@ -270,10 +274,12 @@ export function ArtistProfilePage({
   const displayHandle = publicSafeUsername(data.username);
   const showVerified = Boolean(data.verified);
 
-  // Anyone can copy a privacy-safe profile link (the opaque token never exposes the
-  // account username / phone number). Uses the native share sheet when available.
+  // Share clean SEO handle URL (/artist/:handle) and fall back to opaque token if no safe handle exists.
   const shareProfile = async () => {
-    const url = `${window.location.origin}/creator/${encodeProfileId(userId)}`;
+    const seoHandle = safeSeoHandle(displayHandle || data.username || userId);
+    const url = seoHandle
+      ? `${window.location.origin}/artist/${encodeURIComponent(seoHandle)}`
+      : `${window.location.origin}/creator/${encodeProfileId(userId)}`;
     const title = `${stage} · خیمه`;
     try {
       if (typeof navigator !== 'undefined' && navigator.share) {
@@ -305,11 +311,15 @@ export function ArtistProfilePage({
   );
 
   const followButton =
-    !isOwnProfile && viewerUsername ? (
+    !isOwnProfile && (viewerUsername || onRequireAuth) ? (
       <button
         type="button"
         disabled={followBusy}
         onClick={() => {
+          if (!viewerUsername) {
+            onRequireAuth?.();
+            return;
+          }
           if (followBusy) return;
           setFollowBusy(true);
           const next = !(followState?.isFollowing);

@@ -337,7 +337,10 @@ export async function computeArtistDetailedAnalytics(
     if (trackStat) Object.keys(trackStat.userLastCountedAt).forEach((u) => totalListenerSet.add(u));
     const hasLyrics = lyricsKeys.has(p.replace(/^\/+/, ''));
     const likeCount = likeMap[p] ?? 0;
-    const coverUrl = t.hasCover ? `/api/cover?file=${encodeURIComponent(p)}` : null;
+    const coverBust = Number(t.coverBust || 0);
+    const coverUrl = t.hasCover
+      ? `/api/cover?file=${encodeURIComponent(p)}${coverBust ? `&t=${coverBust}` : ''}`
+      : null;
 
     return {
       path: p,

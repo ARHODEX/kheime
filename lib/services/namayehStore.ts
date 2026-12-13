@@ -78,12 +78,12 @@ export function getArtistVerification(profile: Record<string, unknown>): ArtistV
   return doc;
 }
 
-/** Verified artist badge (blue tick) — admin accounts or artist role with optional verification record. */
+/** Verified artist badge (blue tick) — admin accounts or artist accounts with an explicit verification record. */
 export function isVerifiedArtist(profile: Record<string, unknown>, username?: string): boolean {
   if (username === 'admin') return true;
   if (String(profile.role || '').trim() === 'admin') return true;
   if (getArtistVerification(profile)) return true;
-  return isArtistUser(profile);
+  return false;
 }
 
 /** Profile visible in search / public user endpoints (verified artists + admins always public). */

@@ -25,6 +25,13 @@ export type AutoSyncResult = {
   createdList: Array<{ username: string; displayName: string; rawSource: string }>;
   matchedExisting: number;
   aliasesAdded: number;
+  normalizedCount: number;
+  normalizedTracks: Array<{
+    path: string;
+    artist: string;
+    artists: string[];
+    artistUsername: string;
+  }>;
 };
 
 type CachedArtistEntry = {
@@ -97,6 +104,8 @@ export async function syncArtistsFromCatalogTracks(
       createdList: [],
       matchedExisting: 0,
       aliasesAdded: 0,
+      normalizedCount: 0,
+      normalizedTracks: [],
     };
 
     if (!safeTracks.length) return result;
@@ -191,6 +200,8 @@ export async function syncArtistsFromCatalogTracks(
       }
 
       let primaryUsername: string | null = null;
+      const resolvedEntries: CachedArtistEntry[] = [];
+      const seenResolvedUsernames = new Set<string>();
 
       for (const rawName of credits) {
         if (!rawName || typeof rawName !== 'string') continue;
@@ -221,6 +232,10 @@ export async function syncArtistsFromCatalogTracks(
           registerKeys(matched, rawName);
           ensureIndexMapped(matched, rawName);
           if (!primaryUsername) primaryUsername = matched.username;
+          if (!seenResolvedUsernames.has(matched.username)) {
+            seenResolvedUsernames.add(matched.username);
+            resolvedEntries.push(matched);
+          }
           continue;
         }
 
@@ -302,11 +317,44 @@ export async function syncArtistsFromCatalogTracks(
         result.createdArtists += 1;
         result.createdList.push({ username, displayName: cleanDisplay, rawSource: rawName });
         if (!primaryUsername) primaryUsername = username;
+        if (!seenResolvedUsernames.has(username)) {
+          seenResolvedUsernames.add(username);
+          resolvedEntries.push(createdEntry);
+        }
       }
 
       if (primaryUsername) {
+        const canonicalNames = [...new Set(resolvedEntries.map((e) => e.stageName.trim()).filter(Boolean))];
+        const canonicalPrimary = canonicalNames[0] || '';
+        const prevArtist = String(track.artist || '').trim();
+        const prevArtists = Array.isArray(track.artists) ? track.artists.map((a) => String(a || '').trim()).filter(Boolean) : [];
+        const prevUsername = String(track.artistUsername || '').trim();
+
+        const artistsDiffer =
+          canonicalNames.length > 0 &&
+          (prevArtist !== canonicalPrimary ||
+            prevArtists.length !== canonicalNames.length ||
+            canonicalNames.some((n, idx) => prevArtists[idx] !== n));
+
+        if (artistsDiffer && canonicalPrimary) {
+          track.artist = canonicalPrimary;
+          track.artists = canonicalNames;
+        }
         track.artistUsername = primaryUsername;
         result.linkedTracks += 1;
+
+        if (artistsDiffer || prevUsername !== primaryUsername) {
+          result.normalizedCount += 1;
+          const relPath = String(track.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+          if (relPath && canonicalPrimary) {
+            result.normalizedTracks.push({
+              path: relPath,
+              artist: canonicalPrimary,
+              artists: canonicalNames,
+              artistUsername: primaryUsername,
+            });
+          }
+        }
       }
     }
 

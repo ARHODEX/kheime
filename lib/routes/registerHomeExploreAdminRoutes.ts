@@ -105,102 +105,63 @@ export async function buildFeaturedArtistsList(
   curation: HomeExploreCurationDoc,
 ): Promise<ExploreFeaturedArtist[]> {
   const catalogMap = buildCatalogArtistMap(musicIndex);
-  const aliases = curation.catalogArtistAliases || {};
   const out: ExploreFeaturedArtist[] = [];
-  const seen = new Set<string>();
+  const seenUsernames = new Set<string>();
+  const seenStageKeys = new Set<string>();
 
-  // Pre-load artist index so catalog-type entries can resolve a username → profilePic
   let artistIndex = await loadArtistIndex(store);
   if (!Object.keys(artistIndex.byName).length) artistIndex = await rebuildArtistIndex(store);
 
-  // Admin-uploaded photos for unverified/catalog artists live here (same source the main
-  // artists list reads). Featured artists must honour it too — otherwise a freshly-set photo
-  // shows everywhere EXCEPT the popular section, which kept an old/non-existent profilePic.
-  const coverOverrides = (await store.loadAppDocument<Record<string, string>>('catalog_artist_covers')) ?? {};
-  const coverFor = (name: string): string | null => coverOverrides[normalizeCatalogArtistKey(name)] ?? null;
-
-  // Helper: look up profile photo for any artist name via the index
-  const resolveProfilePic = async (artistName: string): Promise<{ pic: string | null; username: string | null; canonical: string | null; verified: boolean }> => {
-    const key = normalizeCatalogArtistKey(artistName);
-    const rawUsername = artistIndex.byName[key] ?? null;
-    if (!rawUsername) return { pic: null, username: null, canonical: null, verified: false };
-    const row = await resolveUserRowByIdentifier(store, rawUsername).catch(() => null);
-    if (!row) return { pic: null, username: null, canonical: null, verified: false };
-    const profile = (row.profile || {}) as Record<string, unknown>;
-    const pic = String(profile.profilePic || '').trim() || null;
-    const verified = isVerifiedArtist(profile, row.username);
-    return {
-      pic,
-      username: safePublicUsername(profile, row.username),
-      canonical: row.username,
-      verified,
-    };
+  const countForStage = (stage: string): number => {
+    const sk = normalizeCatalogArtistKey(stage);
+    if (catalogMap[stage]?.count) return catalogMap[stage].count;
+    let total = 0;
+    for (const [name, data] of Object.entries(catalogMap)) {
+      if (normalizeCatalogArtistKey(name) === sk) total += data.count;
+    }
+    return total;
   };
 
   for (const ref of curation.featuredArtists) {
-    if (ref.kind === 'username') {
-      const rawRef = String(ref.username || '').trim();
-      if (!rawRef) continue;
-      // Resolve aliases, phone legacy handles, or stage names to the canonical user record.
-      let row = await resolveUserRowByIdentifier(store, rawRef);
-      if (!row) {
-        const artistMatch = await resolveArtistUsername(store, rawRef);
-        if (artistMatch) {
-          row = await resolveUserRowByIdentifier(store, artistMatch);
-        }
+    const rawRef =
+      ref.kind === 'username' ? String(ref.username || '').trim() : String(ref.name || '').trim();
+    if (!rawRef) continue;
+
+    // Resolve aliases, safe handles, catalog artist names, or stage names to the canonical user record
+    let row = await resolveUserRowByIdentifier(store, rawRef);
+    if (!row) {
+      const idxKey = normalizeCatalogArtistKey(rawRef);
+      const indexedUsername = artistIndex.byName[idxKey] || (await resolveArtistUsername(store, rawRef));
+      if (indexedUsername) {
+        row = await resolveUserRowByIdentifier(store, indexedUsername);
       }
-      if (!row) continue;
-      const username = row.username;
-      if (seen.has(`u:${username}`)) continue;
-      seen.add(`u:${username}`);
-      const profile = (row.profile || {}) as Record<string, unknown>;
-      if (!isArtistUser(profile)) continue;
-      const verified = isVerifiedArtist(profile, username);
-      const stage = publicStageName(profile, username);
-      const safeUname = safePublicUsername(profile, username);
-      const pic = String(profile.profilePic || '').trim();
-      const count =
-        catalogMap[stage]?.count ||
-        Object.entries(catalogMap).find(([n]) => normalizeCatalogArtistKey(n) === normalizeCatalogArtistKey(stage))
-          ?.[1]?.count ||
-        0;
-      out.push({
-        name: stage,
-        displayName: stage,
-        count,
-        // Priority (matches the main artists list): account profilePic → admin cover override
-        // → default avatar. Never a random track cover.
-        image: pic || coverFor(stage) || coverFor(rawRef) || null,
-        username: safeUname,
-        verified,
-      });
-      continue;
     }
+    if (!row) continue;
 
-    const catalogName = String(ref.name || '').trim();
-    if (!catalogName || seen.has(`c:${normalizeCatalogArtistKey(catalogName)}`)) continue;
-    seen.add(`c:${normalizeCatalogArtistKey(catalogName)}`);
-    const data = catalogMap[catalogName] || { count: 0, image: null };
-    const displayName = resolveCatalogArtistDisplay(catalogName, aliases);
+    const canonical = row.username;
+    const profile = (row.profile || {}) as Record<string, unknown>;
+    if (!isArtistUser(profile) || !isVerifiedArtist(profile, canonical)) continue;
 
-    // Try to find a verified user account for this catalog artist
-    const { pic, username, verified } = await resolveProfilePic(catalogName);
-    if (!username) continue;
+    const stage = publicStageName(profile, canonical);
+    const stageKey = normalizeCatalogArtistKey(stage);
+    if (seenUsernames.has(canonical) || (stageKey && seenStageKeys.has(stageKey))) continue;
+    seenUsernames.add(canonical);
+    if (stageKey) seenStageKeys.add(stageKey);
+
+    const safeUname = safePublicUsername(profile, canonical);
+    const pic = String(profile.profilePic || '').trim() || null;
 
     out.push({
-      name: catalogName,
-      displayName,
-      count: data.count,
-      // Priority (matches the main artists list): account profilePic → admin cover override
-      // → track-derived image. The cover override is the photo admins set for unverified
-      // artists; without it the popular section kept showing an old/non-existent profilePic.
-      image: pic || coverFor(catalogName) || coverFor(displayName) || data.image || null,
-      username,
-      verified,
+      name: stage,
+      displayName: stage,
+      count: countForStage(stage),
+      image: pic,
+      username: safeUname,
+      verified: true,
     });
   }
 
-  return out.filter((artist) => Boolean(artist.username));
+  return out;
 }
 
 /** Public payload for GET /api/browse/featured-artists (???????? ???? / ????????). */
@@ -288,9 +249,8 @@ export async function fetchCatalogArtistsBrowse(
     });
   }
 
-  // Ensure EVERY verified artist appears in the public list — even those with no
-  // catalog tracks, or whose track artist-name doesn't normalize to their profile.
-  // Manually-verified users must be discoverable in the app's هنرمندان section.
+  // Ensure EVERY artist account appears accurately, strictly deduped by username & normalized displayName,
+  // with genuine verified status (`isVerifiedArtist` — never hardcoded true for auto-created stubs).
   try {
     const byKey = new Map<string, ExploreFeaturedArtist>();
     for (const a of artists) {
@@ -306,6 +266,7 @@ export async function fetchCatalogArtistsBrowse(
       const profile = row.profile as Record<string, unknown>;
       if (!isArtistUser(profile)) continue;
       const canonical = row.username;
+      const officialVerified = isVerifiedArtist(profile, canonical);
       const safeUname = safePublicUsername(profile, canonical);
       const displayName = publicStageName(profile, canonical);
       const image = String(profile.profilePic || '').trim() || null;
@@ -314,12 +275,26 @@ export async function fetchCatalogArtistsBrowse(
         byKey.get(`u:${canonical}`) ||
         byKey.get(normalizeCatalogArtistKey(displayName));
       if (existing) {
-        existing.verified = true;
+        existing.verified = Boolean(existing.verified || officialVerified);
         existing.username = safeUname;
         existing.displayName = displayName;
         if (image) existing.image = image;
+        byKey.set(`u:${safeUname}`, existing);
+        byKey.set(`u:${canonical}`, existing);
+        byKey.set(normalizeCatalogArtistKey(displayName), existing);
       } else {
-        artists.push({ name: displayName, displayName, count: 0, image, username: safeUname, verified: true });
+        const entry: ExploreFeaturedArtist = {
+          name: displayName,
+          displayName,
+          count: 0,
+          image,
+          username: safeUname,
+          verified: officialVerified,
+        };
+        artists.push(entry);
+        byKey.set(`u:${safeUname}`, entry);
+        byKey.set(`u:${canonical}`, entry);
+        byKey.set(normalizeCatalogArtistKey(displayName), entry);
       }
     }
   } catch { /* non-critical — fall back to catalog-derived list */ }
@@ -327,15 +302,31 @@ export async function fetchCatalogArtistsBrowse(
   artists = artists.filter((a) => Boolean(a.username));
 
   if (opts?.verifiedOnly) {
-    artists = artists.filter((a) => a.verified);
-  }
-
-  artists.sort((a, b) => b.count - a.count);
-
-  // Apply verifiedOnly filter before search/pagination so total counts are accurate
-  if (opts?.verifiedOnly) {
     artists = artists.filter((a) => a.verified === true);
   }
+
+  // Strict deduplication by username and normalized displayName (merge counts & prefer verified/photo)
+  const dedupedByUser = new Map<string, ExploreFeaturedArtist>();
+  const dedupedByName = new Map<string, ExploreFeaturedArtist>();
+  const deduped: ExploreFeaturedArtist[] = [];
+  for (const a of artists) {
+    const uname = String(a.username || '').trim();
+    const nkey = normalizeCatalogArtistKey(a.displayName || a.name);
+    const prev = (uname && dedupedByUser.get(uname)) || (nkey && dedupedByName.get(nkey)) || null;
+    if (prev) {
+      prev.count = Math.max(prev.count, a.count);
+      prev.verified = prev.verified || a.verified;
+      if (!prev.image && a.image) prev.image = a.image;
+      continue;
+    }
+    const copy = { ...a };
+    deduped.push(copy);
+    if (uname) dedupedByUser.set(uname, copy);
+    if (nkey) dedupedByName.set(nkey, copy);
+  }
+  artists = deduped;
+
+  artists.sort((a, b) => b.count - a.count);
 
   const q = String(opts?.q || '')
     .trim()
@@ -493,8 +484,6 @@ export function registerHomeExploreAdminRoutes(app: Express, deps: Deps) {
     const q = String(req.query.q || '').trim().toLowerCase();
     const musicIndex = getMusicIndex();
     const catalogMap = buildCatalogArtistMap(musicIndex);
-    const curation = await loadHomeExploreCuration(store);
-    const aliases = curation.catalogArtistAliases || {};
 
     const verified: Array<{
       kind: 'username';
@@ -506,25 +495,30 @@ export function registerHomeExploreAdminRoutes(app: Express, deps: Deps) {
     }> = [];
 
     try {
-      const index = await loadArtistIndex(store);
-      const seen = new Set<string>();
-      for (const rawUsername of new Set(Object.values(index.byName))) {
+      const seenUsernames = new Set<string>();
+      const seenStageKeys = new Set<string>();
+      const allUsernames = await store.listUsernames();
+      for (const rawUsername of allUsernames) {
         if (!rawUsername) continue;
-        const row = await resolveUserRowByIdentifier(store, rawUsername);
+        const row = await store.getUserRow(rawUsername).catch(() => null);
         if (!row) continue;
         const canonical = row.username;
-        if (seen.has(canonical)) continue;
-        seen.add(canonical);
         const profile = (row.profile || {}) as Record<string, unknown>;
-        if (!isArtistUser(profile)) continue;
+        if (!isArtistUser(profile) || !isVerifiedArtist(profile, canonical)) continue;
+
         const stage = publicStageName(profile, canonical);
+        const stageKey = normalizeCatalogArtistKey(stage);
+        if (seenUsernames.has(canonical) || (stageKey && seenStageKeys.has(stageKey))) continue;
+        seenUsernames.add(canonical);
+        if (stageKey) seenStageKeys.add(stageKey);
+
         const safeUname = safePublicUsername(profile, canonical);
         const low = `${stage} ${safeUname}`.toLowerCase();
         if (q && !low.includes(q)) continue;
         const count =
           catalogMap[stage]?.count ||
           Object.entries(catalogMap).find(
-            ([n]) => normalizeCatalogArtistKey(n) === normalizeCatalogArtistKey(stage),
+            ([n]) => normalizeCatalogArtistKey(n) === stageKey,
           )?.[1]?.count ||
           0;
         verified.push({
@@ -533,32 +527,17 @@ export function registerHomeExploreAdminRoutes(app: Express, deps: Deps) {
           displayName: stage,
           trackCount: count,
           image: String(profile.profilePic || '').trim() || catalogMap[stage]?.image || null,
-          verified: isVerifiedArtist(profile, canonical),
+          verified: true,
         });
       }
+      verified.sort((a, b) => b.trackCount - a.trackCount || a.displayName.localeCompare(b.displayName, 'fa'));
     } catch {
       /* ignore */
     }
 
-    const catalog = Object.entries(catalogMap)
-      .map(([name, data]) => ({
-        kind: 'catalog' as const,
-        name,
-        displayName: resolveCatalogArtistDisplay(name, aliases),
-        trackCount: data.count,
-        image: data.image,
-        verified: false,
-      }))
-      .filter((a) => {
-        if (!q) return true;
-        const low = `${a.name} ${a.displayName}`.toLowerCase();
-        return low.includes(q);
-      })
-      .slice(0, 40);
-
     res.json({
-      verified: verified.slice(0, 30),
-      catalog: catalog.slice(0, 40),
+      verified: verified.slice(0, 50),
+      catalog: [],
     });
   });
 

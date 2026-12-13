@@ -27,7 +27,7 @@ const PERM_LABELS: { key: keyof ManagerPermissions; label: string }[] = [
   { key: 'editBanner', label: 'ویرایش بنر' },
 ];
 
-function adminFetch(url: string, init?: RequestInit) {
+function defaultAdminFetch(url: string, init?: RequestInit) {
   return fetch(url, { ...init, credentials: 'include', headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) } });
 }
 
@@ -48,10 +48,34 @@ type CatalogArtist = {
   username: string | null;
   verified: boolean;
   count: number;
-  assigned?: boolean;
 };
 
-export default function AdminManagersTab() {
+export type AdminManagersTabProps = {
+  adminFetch?: (url: string, init?: RequestInit) => Promise<Response>;
+  preselectArtist?: { accountId: string; displayName: string; verified: boolean } | null;
+  onClearPreselect?: () => void;
+  onChanged?: () => void;
+  onOpenArtist?: (accountId: string) => void;
+};
+
+export default function AdminManagersTab({
+  adminFetch: customAdminFetch,
+  preselectArtist,
+  onClearPreselect,
+  onChanged,
+  onOpenArtist,
+}: AdminManagersTabProps = {}) {
+  const reqFetch = (url: string, init?: RequestInit) => {
+    const fn = customAdminFetch || defaultAdminFetch;
+    return fn(url, {
+      ...init,
+      headers: {
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init?.headers || {}),
+      },
+    });
+  };
+
   const [managers, setManagers] = useState<ManagerRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
@@ -84,7 +108,7 @@ export default function AdminManagersTab() {
   const load = async () => {
     setLoading(true);
     try {
-      const r = await adminFetch('/api/admin/managers');
+      const r = await reqFetch('/api/admin/managers');
       if (r.ok) { const d = await r.json(); setManagers(d.managers || []); }
     } finally { setLoading(false); }
   };
@@ -92,39 +116,43 @@ export default function AdminManagersTab() {
   const loadArtists = async () => {
     setArtistsLoading(true);
     try {
-      // Load ALL artists (verified + unverified) so a manager can be assigned to either.
-      const r = await adminFetch('/api/admin/artists?filter=all&limit=1000');
+      const r = await reqFetch('/api/admin/artists?filter=verified&limit=500');
       if (r.ok) {
         const d = await r.json();
-        const assignedSet = new Set(managers.map((m) => m.artistUsername));
-        // `filter=all` returns every account. Show ONLY: unverified artists, and verified
-        // artists that don't already have a manager. Exclude ordinary users entirely, and
-        // exclude verified artists that are already assigned to a manager.
         const mapped: CatalogArtist[] = (d.artists || [])
-          .filter((a: Record<string, unknown>) => {
-            const isArtist = Boolean(a.isArtist);
-            const isApplicant = Boolean(a.artistVerification);
-            if (!isArtist && !isApplicant) return false; // ordinary user → never show
-            const assigned = assignedSet.has(String(a.accountId || ''));
-            if (isArtist && assigned) return false; // verified artist already managed → hide
-            return true;
-          })
+          .filter((a: Record<string, unknown>) => Boolean(a.isArtist) || Boolean(a.artistVerification))
           .map((a: Record<string, unknown>) => ({
-          name: String(a.stageName || a.displayName || a.accountId || ''),
-          displayName: String(a.stageName || a.displayName || a.accountId || ''),
-          username: String(a.accountId || ''),
-          verified: Boolean(a.isArtist),
-          count: 0,
-          assigned: assignedSet.has(String(a.accountId || '')),
-        }));
-        // Verified first, then alphabetical
+            name: String(a.stageName || a.displayName || a.accountId || ''),
+            displayName: String(a.stageName || a.displayName || a.accountId || ''),
+            username: String(a.accountId || ''),
+            verified: Boolean(a.artistVerification),
+            count: Number(a.trackCount || 0),
+          }));
         mapped.sort((x, y) => (Number(y.verified) - Number(x.verified)) || x.displayName.localeCompare(y.displayName, 'fa'));
         setArtistOptions(mapped);
       }
     } finally { setArtistsLoading(false); }
   };
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+    void loadArtists();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!preselectArtist) return;
+    setSelectedArtist({
+      name: preselectArtist.displayName,
+      displayName: preselectArtist.displayName,
+      username: preselectArtist.accountId,
+      verified: preselectArtist.verified,
+      count: 0,
+    });
+    setFDisplay(`مدیر برنامه ${preselectArtist.displayName}`);
+    setError('');
+    setShowCreate(true);
+  }, [preselectArtist]);
 
   const openCreate = () => {
     setShowCreate(true);
@@ -135,21 +163,29 @@ export default function AdminManagersTab() {
     if (artistOptions.length === 0) void loadArtists();
   };
 
-  const filteredArtists = artistOptions.filter((a) => {
-    const q = artistSearch.toLowerCase();
-    return (
-      a.displayName.toLowerCase().includes(q) ||
-      (a.username || '').toLowerCase().includes(q) ||
-      a.name.toLowerCase().includes(q)
-    );
-  });
+  const assignedSet = new Set(managers.map((m) => String(m.artistUsername || '').toLowerCase()));
+
+  const filteredArtists = artistOptions
+    .map((a) => ({
+      ...a,
+      assigned: assignedSet.has(String(a.username || a.name || '').toLowerCase()),
+    }))
+    .filter((a) => {
+      if (a.verified && a.assigned) return false;
+      const q = artistSearch.toLowerCase();
+      return (
+        a.displayName.toLowerCase().includes(q) ||
+        (a.username || '').toLowerCase().includes(q) ||
+        a.name.toLowerCase().includes(q)
+      );
+    });
 
   const handleCreate = async () => {
     setError('');
     if (!fUsername || !fPassword || !fDisplay || !fArtist) { setError('همه فیلدهای ضروری را پر کنید.'); return; }
     setBusy(true);
     try {
-      const r = await adminFetch('/api/admin/managers', {
+      const r = await reqFetch('/api/admin/managers', {
         method: 'POST',
         body: JSON.stringify({ username: fUsername, password: fPassword, displayName: fDisplay, artistUsername: fArtist, permissions: fPerms }),
       });
@@ -158,7 +194,9 @@ export default function AdminManagersTab() {
       setShowCreate(false);
       setFUsername(''); setFPassword(''); setFDisplay('');
       setSelectedArtist(null); setArtistSearch('');
-      void load();
+      onClearPreselect?.();
+      await load();
+      onChanged?.();
     } finally { setBusy(false); }
   };
 
@@ -176,18 +214,24 @@ export default function AdminManagersTab() {
       if (eNewPass.length >= 8) body.newPassword = eNewPass;
       if (eDisplayName.trim()) body.displayName = eDisplayName.trim();
       if (cleanNew && cleanNew !== editing.username) body.newUsername = cleanNew;
-      const r = await adminFetch(`/api/admin/managers/${editing.username}`, { method: 'PUT', body: JSON.stringify(body) });
+      const r = await reqFetch(`/api/admin/managers/${editing.username}`, { method: 'PUT', body: JSON.stringify(body) });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) { setError(data?.error?.message || data?.message || 'خطا در ذخیره تغییرات'); return; }
-      setEditing(null); setENewPass(''); setEDisplayName(''); setEUsername(''); void load();
+      setEditing(null); setENewPass(''); setEDisplayName(''); setEUsername('');
+      await load();
+      onChanged?.();
     } finally { setBusy(false); }
   };
 
   const handleRevoke = async (username: string) => {
     setBusy(true);
     try {
-      const r = await adminFetch(`/api/admin/managers/${username}`, { method: 'DELETE' });
-      if (r.ok) { setConfirmRevoke(null); void load(); }
+      const r = await reqFetch(`/api/admin/managers/${username}`, { method: 'DELETE' });
+      if (r.ok) {
+        setConfirmRevoke(null);
+        await load();
+        onChanged?.();
+      }
     } finally { setBusy(false); }
   };
 
@@ -223,7 +267,17 @@ export default function AdminManagersTab() {
                     <span className="text-sm font-black text-white">{m.displayName}</span>
                     <span className="text-xs text-gray-500 font-mono">{m.username}</span>
                   </div>
-                  <div className="text-xs text-teal-400 mt-0.5">آرتیست: @{m.artistUsername}</div>
+                  {onOpenArtist ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenArtist(m.artistUsername)}
+                      className="text-xs text-teal-400 hover:text-teal-300 mt-0.5 inline-flex items-center gap-1 underline-offset-2 hover:underline"
+                    >
+                      آرتیست: @{m.artistUsername}
+                    </button>
+                  ) : (
+                    <div className="text-xs text-teal-400 mt-0.5">آرتیست: @{m.artistUsername}</div>
+                  )}
                   <div className="text-xs text-gray-600 mt-0.5">اختصاص توسط {m.assignedBy} • {formatDate(m.assignedAt)}</div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -356,7 +410,7 @@ export default function AdminManagersTab() {
             </div>
             <div className="flex gap-2 pt-1">
               <button onClick={handleCreate} disabled={busy} className="flex-1 bg-teal-500 hover:bg-teal-400 disabled:opacity-40 text-black font-black text-sm py-2.5 rounded-xl transition-colors">ایجاد مدیر</button>
-              <button onClick={() => { setShowCreate(false); setError(''); setSelectedArtist(null); setArtistSearch(''); }} className="px-4 bg-white/8 hover:bg-white/12 text-gray-300 text-sm rounded-xl transition-colors">لغو</button>
+              <button onClick={() => { setShowCreate(false); setError(''); setSelectedArtist(null); setArtistSearch(''); onClearPreselect?.(); }} className="px-4 bg-white/8 hover:bg-white/12 text-gray-300 text-sm rounded-xl transition-colors">لغو</button>
             </div>
           </div>
         </div>

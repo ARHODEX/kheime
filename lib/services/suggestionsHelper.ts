@@ -168,6 +168,7 @@ export type CustomDailyPlaylistConfig = {
   paths?: string[];
   showOnHome?: boolean;
   visible?: boolean;
+  sortMode?: 'manual' | 'newest' | 'oldest' | 'title';
   /** Manual cover — track path or CuratedCovers/{id}.jpg */
   coverPath?: string | null;
 };
@@ -279,8 +280,10 @@ export async function loadSuggestionsConfig(store: MontiboxDataStore): Promise<R
       const showOnHome = c.showOnHome !== false;
       const visible = c.visible !== false;
       const coverPath = c.coverPath || diskDefault?.coverPath || null;
+      const sortMode: CustomDailyPlaylistConfig['sortMode'] =
+        c.sortMode === 'newest' || c.sortMode === 'oldest' || c.sortMode === 'title' ? c.sortMode : 'manual';
 
-      mergedPlaylists.push({ id, name, genres, paths, trackCount, trackMin, trackMax, showOnHome, visible, coverPath });
+      mergedPlaylists.push({ id, name, genres, paths, trackCount, trackMin, trackMax, sortMode, showOnHome, visible, coverPath });
       processedIds.add(id);
     }
   }
@@ -367,7 +370,13 @@ export const buildCustomDailyPlaylist = (
   if (pl.id.startsWith('Playlists/') || pl.id.startsWith('Albums/')) {
     const prefix = pl.id + '/';
     const pool = getMusicIndex().filter((t) => t.path && (t.path === pl.id || t.path.startsWith(prefix)));
-    pool.sort(byReleaseDateDesc); // newest first
+    if (pl.sortMode === 'oldest') {
+      pool.sort((a, b) => -byReleaseDateDesc(a, b));
+    } else if (pl.sortMode === 'title') {
+      pool.sort((a, b) => String(a?.title || a?.name || '').localeCompare(String(b?.title || b?.name || ''), 'fa'));
+    } else {
+      pool.sort(byReleaseDateDesc); // newest first
+    }
     const tracks = pool.map(projectTrack);
     const coverTrack = tracks.find((t: any) => t.hasCover) || tracks[0];
     const rawForMosaic = tracks.map((t: any) => getMusicIndex().find((x) => x.path === t.path)).filter(Boolean);
@@ -391,7 +400,13 @@ export const buildCustomDailyPlaylist = (
 
   if (pl.paths && pl.paths.length > 0) {
     const resolved = pl.paths.map((p) => resolveTrackByCatalogPath(p, getMusicIndex)).filter(Boolean);
-    resolved.sort(byReleaseDateDesc); // newest first
+    if (pl.sortMode === 'oldest') {
+      resolved.sort((a, b) => -byReleaseDateDesc(a, b));
+    } else if (pl.sortMode === 'newest') {
+      resolved.sort(byReleaseDateDesc);
+    } else if (pl.sortMode === 'title') {
+      resolved.sort((a, b) => String(a?.title || a?.name || '').localeCompare(String(b?.title || b?.name || ''), 'fa'));
+    }
     const tracks = resolved.map(projectTrack);
     if (!tracks.length) return null;
     const cap = fixedCount ?? tMax;

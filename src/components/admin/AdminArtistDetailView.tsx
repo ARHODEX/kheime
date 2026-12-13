@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Unlink,
@@ -208,6 +209,23 @@ export function AdminArtistDetailView({
 
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [uploadingCoverPath, setUploadingCoverPath] = useState<string | null>(null);
+
+  // Manager modal state (unified with verified artists)
+  const [mgrModalOpen, setMgrModalOpen] = useState(false);
+  const [mgrLoading, setMgrLoading] = useState(false);
+  const [mgrSaving, setMgrSaving] = useState(false);
+  const [mgrUsername, setMgrUsername] = useState('');
+  const [mgrNewUsername, setMgrNewUsername] = useState('');
+  const [mgrDisplayName, setMgrDisplayName] = useState('');
+  const [mgrPassword, setMgrPassword] = useState('');
+  const [mgrPerms, setMgrPerms] = useState({
+    uploadMusic: true,
+    uploadNamayeh: true,
+    editProfile: true,
+    editLyrics: true,
+    manageAlbums: true,
+    editBanner: true,
+  });
 
   const loadDetails = useCallback(async () => {
     setLoading(true);
@@ -449,13 +467,14 @@ export function AdminArtistDetailView({
             .filter(Boolean),
         }),
       });
-      if (!res.ok) throw new Error('save_failed');
+      const errBody = res.ok ? null : await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error((errBody as { message?: string; error?: string })?.message || 'save_failed');
       toast.success('اطلاعات نوا ذخیره و همگام‌سازی شد');
       setEditingTrack(null);
       await loadDetails();
       onChanged();
-    } catch {
-      toast.error('ذخیره اطلاعات نوا ناموفق بود');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message !== 'save_failed' ? err.message : 'ذخیره اطلاعات نوا ناموفق بود');
     } finally {
       setTSaving(false);
     }
@@ -471,12 +490,26 @@ export function AdminArtistDetailView({
         method: 'POST',
         body: form,
       });
-      if (!res.ok) throw new Error('cover_failed');
+      const body = await res.json().catch(() => ({})) as { message?: string; error?: string; coverBust?: number };
+      if (!res.ok) throw new Error(body?.message || body?.error || 'cover_failed');
+      const bust = body?.coverBust || Date.now();
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              tracks: prev.tracks.map((tr) =>
+                tr.path === trackPath
+                  ? { ...tr, hasCover: true, coverUrl: `/api/cover?file=${encodeURIComponent(trackPath)}&t=${bust}` }
+                  : tr,
+              ),
+            }
+          : prev,
+      );
       toast.success('کاور نوا ذخیره شد');
       await loadDetails();
       onChanged();
-    } catch {
-      toast.error('آپلود کاور ناموفق بود');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message !== 'cover_failed' ? err.message : 'آپلود کاور ناموفق بود');
     } finally {
       setUploadingCoverPath(null);
     }
@@ -500,6 +533,121 @@ export function AdminArtistDetailView({
       onChanged();
     } catch {
       toast.error('عملیات ناموفق بود');
+    }
+  };
+
+  const openManagerModal = async () => {
+    if (!data) return;
+    setMgrModalOpen(true);
+    setMgrPassword('');
+    const existing = data.artist.manager;
+    if (!existing) {
+      setMgrUsername('');
+      setMgrNewUsername('');
+      setMgrDisplayName(`مدیر برنامه ${data.artist.stageName || data.artist.displayName}`);
+      setMgrPerms({
+        uploadMusic: true,
+        uploadNamayeh: true,
+        editProfile: true,
+        editLyrics: true,
+        manageAlbums: true,
+        editBanner: true,
+      });
+      return;
+    }
+    setMgrLoading(true);
+    try {
+      const r = await adminFetch(`/api/admin/managers/${encodeURIComponent(existing.username)}`);
+      if (r.ok) {
+        const d = await r.json();
+        setMgrUsername(String(d.username || existing.username));
+        setMgrNewUsername(String(d.username || existing.username));
+        setMgrDisplayName(String(d.displayName || existing.displayName));
+        if (d.permissions && typeof d.permissions === 'object') {
+          setMgrPerms((prev) => ({ ...prev, ...d.permissions }));
+        }
+      } else {
+        setMgrUsername(existing.username);
+        setMgrNewUsername(existing.username);
+        setMgrDisplayName(existing.displayName);
+      }
+    } catch {
+      setMgrUsername(existing.username);
+      setMgrNewUsername(existing.username);
+      setMgrDisplayName(existing.displayName);
+    } finally {
+      setMgrLoading(false);
+    }
+  };
+
+  const saveManager = async () => {
+    if (!data) return;
+    const isEdit = Boolean(data.artist.manager);
+    setMgrSaving(true);
+    try {
+      if (!isEdit) {
+        if (!mgrNewUsername.trim() || !mgrDisplayName.trim() || mgrPassword.length < 8) {
+          toast.error('نام کاربری لاتین، نام نمایشی و رمز عبور (حداقل ۸ کاراکتر) الزامی است');
+          return;
+        }
+        const r = await adminFetch('/api/admin/managers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: mgrNewUsername.trim().toLowerCase(),
+            password: mgrPassword,
+            displayName: mgrDisplayName.trim(),
+            artistUsername: accountId,
+            permissions: mgrPerms,
+          }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error?.message || 'خطا در اختصاص مدیر');
+        toast.success('مدیر برنامه اختصاص داده شد و آرتیست تأیید گردید');
+      } else {
+        const body: Record<string, unknown> = {
+          displayName: mgrDisplayName.trim(),
+          permissions: mgrPerms,
+        };
+        if (mgrPassword.length >= 8) body.newPassword = mgrPassword;
+        const cleanNew = mgrNewUsername.trim().toLowerCase();
+        if (cleanNew && cleanNew !== mgrUsername) body.newUsername = cleanNew;
+        const r = await adminFetch(`/api/admin/managers/${encodeURIComponent(mgrUsername)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d?.error?.message || 'خطا در ذخیره تنظیمات مدیر');
+        toast.success('اطلاعات مدیر برنامه ذخیره شد');
+      }
+      setMgrModalOpen(false);
+      await loadDetails();
+      onChanged();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'عملیات ناموفق بود');
+    } finally {
+      setMgrSaving(false);
+    }
+  };
+
+  const revokeManager = async () => {
+    if (!data?.artist.manager) return;
+    if (!confirm(`دسترسی مدیر برنامه «${data.artist.manager.displayName}» لغو شود؟`)) return;
+    setMgrSaving(true);
+    try {
+      const r = await adminFetch(`/api/admin/managers/${encodeURIComponent(data.artist.manager.username)}`, {
+        method: 'DELETE',
+      });
+      if (!r.ok) throw new Error('revoke_failed');
+      toast.success('دسترسی مدیر برنامه لغو شد');
+      setMgrModalOpen(false);
+      await loadDetails();
+      onChanged();
+    } catch {
+      toast.error('لغو دسترسی ناموفق بود');
+    } finally {
+      setMgrSaving(false);
     }
   };
 
@@ -718,6 +866,14 @@ export function AdminArtistDetailView({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-amber-200 bg-amber-500/10 border border-amber-500/25 hover:bg-amber-500/20"
             >
               <Edit3 size={14} /> ویرایش پروفایل
+            </button>
+            <button
+              type="button"
+              onClick={() => void openManagerModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-violet-200 bg-violet-500/15 border border-violet-500/30 hover:bg-violet-500/25"
+            >
+              <ShieldCheck size={14} />
+              {artist.manager ? 'مدیریت مدیر برنامه' : 'افزودن مدیر برنامه'}
             </button>
             <button
               type="button"
@@ -1550,6 +1706,122 @@ export function AdminArtistDetailView({
                 {merging ? <Loader2 size={14} className="animate-spin" /> : <GitMerge size={14} />}
                 تأیید ادغام
               </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Program Manager Modal (unified with verified artists) */}
+      {mgrModalOpen ? (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
+          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold text-violet-400">مدیر برنامه آرتیست</p>
+                <p className="text-white font-black">{artist.stageName || artist.displayName}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMgrModalOpen(false)}
+                className="p-2 rounded-full hover:bg-white/10 text-slate-300"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            {mgrLoading ? (
+              <div className="p-8 flex justify-center">
+                <Loader2 className="animate-spin text-violet-400" size={24} />
+              </div>
+            ) : (
+              <div className="p-5 space-y-3 max-h-[70vh] overflow-y-auto">
+                <label className="block text-xs font-bold text-slate-400">
+                  نام کاربری مدیر (لاتین)
+                  <input
+                    dir="ltr"
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                    placeholder="manager_username"
+                    value={mgrNewUsername}
+                    onChange={(e) => setMgrNewUsername(e.target.value)}
+                  />
+                </label>
+                <label className="block text-xs font-bold text-slate-400">
+                  نام نمایشی مدیر
+                  <input
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                    value={mgrDisplayName}
+                    onChange={(e) => setMgrDisplayName(e.target.value)}
+                  />
+                </label>
+                <label className="block text-xs font-bold text-slate-400">
+                  {artist.manager ? 'رمز عبور جدید (اختیاری — حداقل ۸ کاراکتر)' : 'رمز عبور (حداقل ۸ کاراکتر)'}
+                  <input
+                    type="password"
+                    dir="ltr"
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                    placeholder="••••••••"
+                    value={mgrPassword}
+                    onChange={(e) => setMgrPassword(e.target.value)}
+                  />
+                </label>
+                <div>
+                  <p className="text-xs font-bold text-slate-400 mb-2">دسترسی‌های مدیر برنامه</p>
+                  <div className="grid grid-cols-2 gap-2 text-xs text-slate-200">
+                    {[
+                      ['uploadMusic', 'آپلود موزیک'],
+                      ['uploadNamayeh', 'آپلود نمایه'],
+                      ['editProfile', 'ویرایش پروفایل'],
+                      ['editLyrics', 'ویرایش لیریکس'],
+                      ['manageAlbums', 'مدیریت آلبوم'],
+                      ['editBanner', 'ویرایش بنر'],
+                    ].map(([k, lbl]) => {
+                      const key = k as keyof typeof mgrPerms;
+                      return (
+                        <label key={k} className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={mgrPerms[key]}
+                            onChange={(e) => setMgrPerms((p) => ({ ...p, [key]: e.target.checked }))}
+                            className="rounded accent-violet-500"
+                          />
+                          <span>{lbl}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="p-5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+              {artist.manager ? (
+                <button
+                  type="button"
+                  disabled={mgrSaving}
+                  onClick={() => void revokeManager()}
+                  className="px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 text-red-300 text-xs font-black disabled:opacity-50"
+                >
+                  لغو مدیر
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMgrModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="button"
+                  disabled={mgrSaving || mgrLoading}
+                  onClick={() => void saveManager()}
+                  className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+                >
+                  {mgrSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                  ذخیره
+                </button>
+              </div>
             </div>
           </div>
         </div>

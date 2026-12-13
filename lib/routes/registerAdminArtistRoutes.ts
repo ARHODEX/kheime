@@ -6,7 +6,14 @@ import type { Express, Request, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { profilePhotoApiPath, PROFILE_PHOTO_FULL_NAME, PROFILE_PHOTO_THUMB_NAME } from '../services/profilePhotoProcess';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
-import { rebuildArtistIndex, upsertArtistIndexEntry } from '../services/artistIndex';
+import {
+  artistCandidateKeys,
+  cleanupEmptyArtistsFromIndex,
+  normalizeArtistExactKey,
+  rebuildArtistIndex,
+  splitArtistCredits,
+  upsertArtistIndexEntry,
+} from '../services/artistIndex';
 import { syncArtistsForSingleTrack, syncArtistsFromCatalogTracks } from '../services/artistAutoSync';
 import { computeArtistDetailedAnalytics, summarizeAllArtistsStats } from '../services/artistAnalytics';
 import { normalizePhone, profilePhoneCandidates } from '../../src/shared/phoneNormalize';
@@ -28,6 +35,11 @@ import {
 } from '../services/namayehStore';
 import { loadArtistFollows, saveArtistFollows } from '../services/artistFollows';
 import { invalidateCatalogArtistsCache } from '../services/catalogArtistsCache';
+import {
+  loadHomeExploreCuration,
+  normalizeCatalogArtistKey,
+  saveHomeExploreCuration,
+} from '../services/homeExploreCuration';
 import { parseDeviceFilter } from '../services/campaignAnalytics';
 import { containInsideStorage } from '../utils/storagePath';
 import {
@@ -35,12 +47,18 @@ import {
   bumpCatalogVersion,
   loadMetadataOverrides,
   removeTrackOverride,
+  setManyTrackOverrides,
   setTrackOverride,
   stripFileFieldsFromTrackOverride,
   type TrackMetadataOverride,
 } from '../services/musicMetadataOverrides';
-import { canEmbedMetadataInFile, embedTrackMetadataInFile, type EmbedTrackMetadataInput } from '../media/embedTrackMetadata';
-import { syncTrackFieldsInAllUserLibraries } from '../services/syncTrackFieldsInUserLibraries';
+import {
+  canEmbedMetadataInFile,
+  embedTrackCoverInFile,
+  embedTrackMetadataInFile,
+  type EmbedTrackMetadataInput,
+} from '../media/embedTrackMetadata';
+import { syncManyTracksInAllUserLibraries, syncTrackFieldsInAllUserLibraries } from '../services/syncTrackFieldsInUserLibraries';
 import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
 
 type MusicIndexCacheFile = {
@@ -304,24 +322,47 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
     }
   });
 
-  /** Smartly scan all catalog tracks, link variants (حاج/کربلایی/...), and create missing artist profiles. */
+  /** Smartly scan all catalog tracks, normalize variants (حاج/کربلایی/...) into canonical stage names, and remove phantom catalog artists. */
   app.post('/api/admin/artists/sync-catalog', adminAuthenticate, async (_req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     try {
       const tracks = typeof getMusicIndex === 'function' ? (getMusicIndex() || []) : [];
       const result = await syncArtistsFromCatalogTracks(store, tracks);
 
-      // If tracks were linked or artists were created, ensure cache and music index reflect changes
-      if (result.linkedTracks > 0 || result.createdArtists > 0) {
+      const overrideUpdates = new Map<string, TrackMetadataOverride>();
+      const libUpdates = new Map<string, Record<string, unknown>>();
+      for (const item of result.normalizedTracks) {
+        overrideUpdates.set(item.path, {
+          artist: item.artist,
+          artists: item.artists,
+        });
+        libUpdates.set(item.path, {
+          artist: item.artist,
+          artists: item.artists,
+        });
+      }
+
+      if (overrideUpdates.size > 0) {
+        await setManyTrackOverrides(store, overrideUpdates);
+      }
+
+      if (result.linkedTracks > 0 || result.createdArtists > 0 || result.normalizedCount > 0) {
         try {
           const cache = await loadMusicIndexCache();
           let cacheChanged = false;
           for (const track of tracks) {
             if (!track || typeof track !== 'object') continue;
-            const p = String(track.path || '').replace(/\\/g, '/');
+            const p = String(track.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
             if (p && cache.tracks && cache.tracks[p]?.track) {
-              if (track.artistUsername && cache.tracks[p].track.artistUsername !== track.artistUsername) {
-                cache.tracks[p].track.artistUsername = String(track.artistUsername);
+              const cachedTr = cache.tracks[p].track;
+              if (
+                cachedTr.artistUsername !== track.artistUsername ||
+                cachedTr.artist !== track.artist ||
+                JSON.stringify(cachedTr.artists || []) !== JSON.stringify(track.artists || [])
+              ) {
+                cachedTr.artistUsername = track.artistUsername ? String(track.artistUsername) : undefined;
+                cachedTr.artist = track.artist;
+                cachedTr.artists = track.artists;
                 cacheChanged = true;
               }
             }
@@ -329,13 +370,20 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
           if (cacheChanged) {
             cache.updatedAt = Date.now();
             saveMusicIndexCache(cache);
-            setMusicIndex(tracks);
-            rebuildMusicIndexPathMap();
-            scheduleMusicIndexSoon();
           }
         } catch (cacheErr) {
           console.warn('[admin/artists/sync-catalog] Failed to persist music index cache:', cacheErr);
         }
+
+        setMusicIndex(tracks);
+        rebuildMusicIndexPathMap();
+        if (libUpdates.size > 0) {
+          await syncManyTracksInAllUserLibraries(store, libUpdates);
+        }
+        await cleanupEmptyArtistsFromIndex(store, tracks);
+        await bumpCatalogVersion(store);
+        invalidateCatalogArtistsCache();
+        scheduleMusicIndexSoon();
       }
 
       res.json({ success: true, ...result });
@@ -598,8 +646,9 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
       if (Object.keys(filePatch).length && canEmbedMetadataInFile(fullPath)) {
         try {
           await embedTrackMetadataInFile(fullPath, filePatch);
-          await stripFileFieldsFromTrackOverride(store, rel);
-        } catch { /* fall back to override */ }
+        } catch (embedErr) {
+          console.warn('[admin/artists/tracks PATCH] non-fatal embed failed, using override:', embedErr);
+        }
       }
 
       if (Object.keys(patch).length) {
@@ -679,18 +728,31 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
         const dirFull = path.dirname(audioFull);
         const audioBase = path.basename(audioFull, path.extname(audioFull));
         const sidecarPath = path.join(dirFull, `${audioBase}.cover.webp`);
-        const coverBuf = await sharp(file.path)
-          .resize(500, 500, { fit: 'inside', withoutEnlargement: true })
-          .webp({ quality: 85 })
-          .toBuffer();
+        const sharpInput = sharp(file.path).rotate();
+        const [coverBuf, jpgBuf] = await Promise.all([
+          sharpInput.clone().resize(600, 600, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 88 }).toBuffer(),
+          sharpInput.clone().resize(600, 600, { fit: 'inside', withoutEnlargement: true }).flatten({ background: { r: 16, g: 16, b: 16 } }).jpeg({ quality: 90 }).toBuffer(),
+        ]);
         cleanup();
         fs.writeFileSync(sidecarPath, coverBuf);
+
+        if (canEmbedMetadataInFile(audioFull)) {
+          try {
+            await embedTrackCoverInFile(audioFull, jpgBuf, '.jpg');
+          } catch (embedErr) {
+            console.warn('[admin/artists/tracks/cover] non-fatal embed failed:', embedErr);
+          }
+        }
+
+        const coverBust = Date.now();
+        await setTrackOverride(store, rel, { hasCover: true, coverBust });
 
         const cache = await loadMusicIndexCache();
         const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
         let track = await indexSingleTrackFromFile(audioFull, rel);
         if (oldCreatedDate) track.createdDate = oldCreatedDate;
         track.hasCover = true;
+        track.coverBust = coverBust;
 
         const freshOverrides = await loadMetadataOverrides(store);
         track = applyOverrideToTrack(track, freshOverrides.byPath[rel]);
@@ -710,11 +772,11 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
         await syncTrackFieldsInAllUserLibraries(store, rel, { hasCover: true });
         const version = await bumpCatalogVersion(store);
         scheduleMusicIndexSoon();
-        res.json({ success: true, version, track, hasCover: true });
+        res.json({ success: true, version, track, hasCover: true, coverBust });
       } catch (err) {
         cleanup();
         console.error('[admin/artists/tracks/cover]', err);
-        res.status(500).json({ error: 'cover_failed' });
+        res.status(500).json({ error: 'cover_failed', message: err instanceof Error ? err.message : 'آپلود کاور ناموفق بود' });
       }
     },
   );
@@ -778,73 +840,217 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
     }
   });
 
-  /** Merge two artist profiles (sourceUsername -> targetUsername). */
+  /** Merge two artist profiles (sourceUsername -> targetUsername) and permanently normalize track metadata. */
   app.post('/api/admin/artists/merge', adminAuthenticate, async (req, res) => {
-    const sourceUsername = String(req.body?.sourceUsername || '').trim();
-    const targetUsername = String(req.body?.targetUsername || '').trim();
-    if (!sourceUsername || !targetUsername || sourceUsername === targetUsername) {
-      return res.status(400).json({ error: 'invalid_merge_targets' });
-    }
-    const [srcRow, tgtRow] = await Promise.all([
-      store.getUserRow(sourceUsername),
-      store.getUserRow(targetUsername),
-    ]);
-    if (!srcRow || !tgtRow) return res.status(404).json({ error: 'artist_not_found' });
-
-    const srcProfile = (srcRow.profile || {}) as Record<string, unknown>;
-    const tgtProfile = (tgtRow.profile || {}) as Record<string, unknown>;
-    const srcStage = publicStageName(srcProfile, sourceUsername);
-    const tgtStage = publicStageName(tgtProfile, targetUsername);
-
-    const tgtAp = getArtistProfile(tgtProfile) as Record<string, unknown>;
-    const srcAp = getArtistProfile(srcProfile) as Record<string, unknown>;
-    const mergedAliases = new Set<string>([
-      ...(Array.isArray(tgtAp.aliases) ? (tgtAp.aliases as unknown[]).map(String) : []),
-      ...(Array.isArray(srcAp.aliases) ? (srcAp.aliases as unknown[]).map(String) : []),
-      srcStage,
-      String(srcProfile.displayName || ''),
-    ].filter((s) => Boolean(s && s.trim() && s !== tgtStage)));
-
-    tgtProfile.artistProfile = { ...tgtAp, aliases: [...mergedAliases] };
-    tgtRow.profile = tgtProfile;
-    await store.saveUserRow(tgtRow);
-
-    // Move follows
-    const follows = await loadArtistFollows(store);
-    const srcFollowers = follows.byArtist[sourceUsername] || [];
-    if (srcFollowers.length) {
-      const mergedFollowers = new Set([...(follows.byArtist[targetUsername] || []), ...srcFollowers]);
-      follows.byArtist[targetUsername] = [...mergedFollowers];
-      delete follows.byArtist[sourceUsername];
-      await saveArtistFollows(store, follows);
-    }
-
-    // Move Namayeh items
-    const namayehDoc = await loadNamayehCatalog(store);
-    let namayehChanged = false;
-    for (const item of namayehDoc.items) {
-      if (item.artistUsername === sourceUsername) {
-        item.artistUsername = targetUsername;
-        item.artistDisplayName = tgtStage;
-        if (tgtRow.id) item.artistId = tgtRow.id;
-        namayehChanged = true;
+    try {
+      const rawSource = String(req.body?.sourceUsername || '').trim();
+      const rawTarget = String(req.body?.targetUsername || '').trim();
+      if (!rawSource || !rawTarget) {
+        return res.status(400).json({ error: 'invalid_merge_targets' });
       }
+      const [srcRow, tgtRow] = await Promise.all([
+        resolveUserRowByIdentifier(store, rawSource),
+        resolveUserRowByIdentifier(store, rawTarget),
+      ]);
+      if (!srcRow || !tgtRow) return res.status(404).json({ error: 'artist_not_found' });
+      const sourceUsername = srcRow.username;
+      const targetUsername = tgtRow.username;
+      if (sourceUsername === targetUsername) {
+        return res.status(400).json({ error: 'invalid_merge_targets' });
+      }
+
+      const srcProfile = (srcRow.profile || {}) as Record<string, unknown>;
+      const tgtProfile = (tgtRow.profile || {}) as Record<string, unknown>;
+      const srcStage = publicStageName(srcProfile, sourceUsername);
+      const tgtStage = publicStageName(tgtProfile, targetUsername);
+
+      const tgtAp = getArtistProfile(tgtProfile) as Record<string, unknown>;
+      const srcAp = getArtistProfile(srcProfile) as Record<string, unknown>;
+      const mergedAliases = new Set<string>([
+        ...(Array.isArray(tgtAp.aliases) ? (tgtAp.aliases as unknown[]).map(String) : []),
+        ...(Array.isArray(srcAp.aliases) ? (srcAp.aliases as unknown[]).map(String) : []),
+        srcStage,
+        String(srcProfile.displayName || ''),
+      ].filter((s) => Boolean(s && s.trim() && s.trim() !== tgtStage)));
+
+      tgtProfile.artistProfile = { ...tgtAp, stageName: tgtStage, aliases: [...mergedAliases] };
+      tgtRow.profile = tgtProfile;
+      await store.saveUserRow(tgtRow);
+
+      // Build source match keys to rewrite every track belonging to the merged source artist
+      const srcExactKeys = new Set<string>();
+      const srcBaseKeys = new Set<string>();
+      for (const candidate of [
+        srcStage,
+        String(srcProfile.displayName || ''),
+        ...(Array.isArray(srcAp.aliases) ? (srcAp.aliases as unknown[]).map(String) : []),
+      ]) {
+        const clean = String(candidate || '').trim();
+        if (!clean) continue;
+        const { exactKey, baseKey } = artistCandidateKeys(clean);
+        if (exactKey) srcExactKeys.add(exactKey);
+        if (baseKey) srcBaseKeys.add(baseKey);
+      }
+
+      const idx = getMusicIndex();
+      const cache = await loadMusicIndexCache();
+      const overrideUpdates = new Map<string, TrackMetadataOverride>();
+      const libUpdates = new Map<string, Record<string, unknown>>();
+      let updatedTracks = 0;
+
+      for (const track of idx) {
+        if (!track || typeof track !== 'object') continue;
+        const rel = String(track.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const currentUser = String(track.artistUsername || '').trim();
+        const rawList = Array.isArray(track.artists) && track.artists.length
+          ? (track.artists as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
+          : splitArtistCredits(String(track.artist || ''));
+
+        let matchesSource = currentUser === sourceUsername || currentUser === rawSource;
+        const rewrittenList: string[] = [];
+        for (const name of rawList) {
+          const { exactKey, baseKey } = artistCandidateKeys(name);
+          if ((exactKey && srcExactKeys.has(exactKey)) || (baseKey && srcBaseKeys.has(baseKey))) {
+            matchesSource = true;
+            if (!rewrittenList.includes(tgtStage)) rewrittenList.push(tgtStage);
+          } else if (normalizeArtistExactKey(name) === normalizeArtistExactKey(tgtStage)) {
+            if (!rewrittenList.includes(tgtStage)) rewrittenList.push(tgtStage);
+          } else {
+            if (!rewrittenList.includes(name)) rewrittenList.push(name);
+          }
+        }
+
+        if (!matchesSource) continue;
+        if (!rewrittenList.length) rewrittenList.push(tgtStage);
+        const primaryArtist = rewrittenList[0] || tgtStage;
+
+        track.artist = primaryArtist;
+        track.artists = rewrittenList;
+        track.artistUsername = targetUsername;
+        updatedTracks += 1;
+
+        if (rel) {
+          overrideUpdates.set(rel, { artist: primaryArtist, artists: rewrittenList });
+          libUpdates.set(rel, { artist: primaryArtist, artists: rewrittenList });
+          if (cache.tracks[rel]?.track) {
+            cache.tracks[rel].track = {
+              ...cache.tracks[rel].track,
+              artist: primaryArtist,
+              artists: rewrittenList,
+              artistUsername: targetUsername,
+            };
+          }
+        }
+      }
+
+      if (overrideUpdates.size > 0) {
+        await setManyTrackOverrides(store, overrideUpdates);
+      }
+      if (updatedTracks > 0) {
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+        setMusicIndex(idx);
+        rebuildMusicIndexPathMap();
+        await syncManyTracksInAllUserLibraries(store, libUpdates);
+      }
+
+      // Move follows
+      const follows = await loadArtistFollows(store);
+      const srcFollowers = follows.byArtist[sourceUsername] || [];
+      if (srcFollowers.length) {
+        const mergedFollowers = new Set([...(follows.byArtist[targetUsername] || []), ...srcFollowers]);
+        follows.byArtist[targetUsername] = [...mergedFollowers];
+        delete follows.byArtist[sourceUsername];
+        await saveArtistFollows(store, follows);
+      }
+
+      // Move Namayeh items
+      const namayehDoc = await loadNamayehCatalog(store);
+      let namayehChanged = false;
+      for (const item of namayehDoc.items) {
+        if (item.artistUsername === sourceUsername) {
+          item.artistUsername = targetUsername;
+          item.artistDisplayName = tgtStage;
+          if (tgtRow.id) item.artistId = tgtRow.id;
+          namayehChanged = true;
+        }
+      }
+      if (namayehChanged) await saveNamayehCatalog(store, namayehDoc);
+
+      // Update curation aliases & remap featuredArtists refs from source -> target (deduped)
+      const curation = await loadHomeExploreCuration(store);
+      const nextAliases = { ...(curation.catalogArtistAliases || {}) };
+      for (const alias of mergedAliases) {
+        const k = normalizeCatalogArtistKey(alias);
+        if (k) nextAliases[k] = tgtStage;
+      }
+      const remappedFeatured: typeof curation.featuredArtists = [];
+      const seenFeat = new Set<string>();
+      for (const ref of curation.featuredArtists || []) {
+        if (ref.kind === 'username') {
+          const uname = ref.username === sourceUsername || ref.username === rawSource ? targetUsername : ref.username;
+          const k = `u:${uname}`;
+          if (seenFeat.has(k)) continue;
+          seenFeat.add(k);
+          remappedFeatured.push({ kind: 'username', username: uname });
+        } else {
+          const ck = normalizeCatalogArtistKey(ref.name);
+          if (ck && (srcExactKeys.has(ck) || srcBaseKeys.has(ck))) {
+            const k = `u:${targetUsername}`;
+            if (seenFeat.has(k)) continue;
+            seenFeat.add(k);
+            remappedFeatured.push({ kind: 'username', username: targetUsername });
+          } else if (!seenFeat.has(`c:${ck}`)) {
+            seenFeat.add(`c:${ck}`);
+            remappedFeatured.push(ref);
+          }
+        }
+      }
+      await saveHomeExploreCuration(store, {
+        ...curation,
+        catalogArtistAliases: nextAliases,
+        featuredArtists: remappedFeatured,
+      });
+
+      // Prune source keys from catalog_artist_covers
+      try {
+        const covers = (await store.loadAppDocument<Record<string, string>>('catalog_artist_covers')) || {};
+        let coversDirty = false;
+        for (const key of Object.keys(covers)) {
+          if (srcExactKeys.has(key) || srcBaseKeys.has(key)) {
+            delete covers[key];
+            coversDirty = true;
+          }
+        }
+        if (coversDirty) await store.saveAppDocument('catalog_artist_covers', covers);
+      } catch { /* ignore */ }
+
+      // Revoke artist flags on source so it doesn't show separately
+      srcProfile.role = 'user';
+      delete srcProfile.isArtist;
+      delete srcProfile.artistVerification;
+      delete srcProfile.autoCreated;
+      srcRow.profile = srcProfile;
+      await store.saveUserRow(srcRow);
+
+      await rebuildArtistIndex(store);
+      await syncArtistsFromCatalogTracks(store, idx);
+      await cleanupEmptyArtistsFromIndex(store, idx);
+      await bumpCatalogVersion(store);
+      invalidateCatalogArtistsCache();
+      scheduleMusicIndexSoon();
+
+      res.json({
+        success: true,
+        targetUsername,
+        targetStageName: tgtStage,
+        updatedTracks,
+        mergedAliases: [...mergedAliases],
+      });
+    } catch (err) {
+      console.error('[admin/artists/merge]', err);
+      res.status(500).json({ error: 'merge_failed', message: err instanceof Error ? err.message : 'ادغام ناموفق بود' });
     }
-    if (namayehChanged) await saveNamayehCatalog(store, namayehDoc);
-
-    // Revoke artist flags on source so it doesn't show separately
-    srcProfile.role = 'user';
-    delete srcProfile.isArtist;
-    delete srcProfile.artistVerification;
-    delete srcProfile.autoCreated;
-    srcRow.profile = srcProfile;
-    await store.saveUserRow(srcRow);
-
-    await rebuildArtistIndex(store);
-    await syncArtistsFromCatalogTracks(store, getMusicIndex());
-    invalidateCatalogArtistsCache();
-
-    res.json({ success: true, targetUsername, mergedAliases: [...mergedAliases] });
   });
 
   app.post('/api/admin/artists/verify', adminAuthenticate, async (req, res) => {

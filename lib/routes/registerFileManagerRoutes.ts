@@ -495,7 +495,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         ];
         for (const sp of sidecarPaths) {
             if (fs.existsSync(sp)) {
-                res.set('Cache-Control', 'no-cache');
+                res.set('Cache-Control', 'public, max-age=0, must-revalidate');
                 return res.sendFile(sp);
             }
         }

@@ -31,6 +31,7 @@ import { loadArtistIndex, cleanupEmptyArtistsFromIndex } from '../services/artis
 import { getArtistVerification, isArtistUser, isVerifiedArtist, publicStageName } from '../services/namayehStore';
 import {
   canEmbedMetadataInFile,
+  embedTrackCoverInFile,
   embedTrackMetadataInFile,
   type EmbedTrackMetadataInput,
 } from '../media/embedTrackMetadata';
@@ -141,12 +142,25 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     } catch {
       /* ignore */
     }
+    const lyricsDoc = await store.loadAppDocument<{ entries?: Record<string, { text?: string }> }>('lyrics').catch(() => null);
+    const lyricsPathsWithText = new Set<string>();
+    for (const [k, v] of Object.entries(lyricsDoc?.entries ?? {})) {
+      if (String((v as { text?: string } | null | undefined)?.text || '').trim()) {
+        lyricsPathsWithText.add(catalogPathFromLyricsClientInput(k));
+      }
+    }
+    let lyricsWithCount = 0;
+    for (const t of tracks) {
+      if (lyricsPathsWithText.has(catalogPathFromLyricsClientInput(String(t.path || '')))) lyricsWithCount++;
+    }
     res.json({
       version: await loadCatalogVersion(store),
       trackCount: tracks.length,
       overrideCount: Object.keys(overrides.byPath).length,
       playlists: playlistFolders.sort((a, b) => a.localeCompare(b, 'fa')),
       albums: albumFolders.sort((a, b) => a.localeCompare(b, 'fa')),
+      lyricsWithCount,
+      lyricsWithoutCount: Math.max(0, tracks.length - lyricsWithCount),
     });
   });
 
@@ -239,6 +253,8 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     const q = String(req.query.q || '').trim().toLowerCase();
     const genre = String(req.query.genre || '').trim();
     const category = String(req.query.category || '').trim();
+    const artistFilter = String(req.query.artist || '').trim();
+    const health = String(req.query.health || '').trim() as '' | 'missing_cover' | 'missing_genre' | 'missing_lyrics' | 'missing_artist';
     const sortBy = String(req.query.sortBy || 'modified').trim() as 'modified' | 'created_date' | 'title' | 'artist' | 'playCount';
     const sortOrder = String(req.query.sortOrder || 'desc').trim() as 'asc' | 'desc';
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 40));
@@ -246,6 +262,13 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     let tracks = getMusicIndex();
     if (category) {
       tracks = tracks.filter((t) => String(t.category || '').trim() === category);
+    }
+    if (artistFilter) {
+      tracks = tracks.filter((t) => {
+        const main = String(t.artist || '').trim();
+        const list = Array.isArray(t.artists) ? (t.artists as unknown[]).map((a) => String(a || '').trim()) : [];
+        return main === artistFilter || list.includes(artistFilter);
+      });
     }
     if (genre) {
       tracks = tracks.filter(
@@ -275,6 +298,20 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
       playCount: playStatsDoc.tracks[trackStatsKey(String(t.path))]?.playCount ?? 0,
       hasLyrics: lyricsPathsWithText.has(catalogPathFromLyricsClientInput(String(t.path))),
     }));
+
+    if (health === 'missing_cover') {
+      tracks = tracks.filter((t) => !t.hasCover);
+    } else if (health === 'missing_genre') {
+      tracks = tracks.filter((t) => !Array.isArray(t.genres) || t.genres.length === 0);
+    } else if (health === 'missing_lyrics') {
+      tracks = tracks.filter((t) => !t.hasLyrics);
+    } else if (health === 'missing_artist') {
+      tracks = tracks.filter((t) => {
+        const main = String(t.artist || '').trim();
+        const list = Array.isArray(t.artists) ? t.artists.map((a) => String(a || '').trim()).filter(Boolean) : [];
+        return !main && list.length === 0;
+      });
+    }
 
     // Sort tracks
     tracks = [...tracks].sort((a, b) => {
@@ -320,33 +357,67 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     if (!fs.existsSync(fullPath)) return res.status(404).json({ error: 'not_found' });
 
     const filePatch: EmbedTrackMetadataInput = {};
-    if (patch.title != null) filePatch.title = String(patch.title).trim();
-    if (patch.artist != null) filePatch.artist = String(patch.artist).trim();
-    if (Array.isArray(patch.artists)) {
-      filePatch.artists = patch.artists.map((a) => String(a).trim()).filter(Boolean);
+    const overridePatch: TrackMetadataOverride = {};
+    if (patch.title !== undefined) {
+      const val = String(patch.title ?? '').trim();
+      if (val) {
+        filePatch.title = val;
+        overridePatch.title = val;
+      }
     }
-    if (patch.album != null) filePatch.album = String(patch.album).trim();
+    if (patch.artist !== undefined) {
+      const val = String(patch.artist ?? '').trim();
+      filePatch.artist = val;
+      overridePatch.artist = val;
+    }
+    if (Array.isArray(patch.artists)) {
+      const cleanArtists = patch.artists.map((a) => String(a ?? '').trim()).filter(Boolean);
+      filePatch.artists = cleanArtists;
+      overridePatch.artists = cleanArtists;
+      if (!overridePatch.artist && cleanArtists[0]) {
+        overridePatch.artist = cleanArtists[0];
+        filePatch.artist = cleanArtists[0];
+      }
+    }
+    if (patch.album !== undefined) {
+      const val = String(patch.album ?? '').trim();
+      filePatch.album = val;
+      overridePatch.album = val;
+    }
 
-    const hasFileFields = Boolean(
-      filePatch.title || filePatch.artist || filePatch.artists?.length || filePatch.album,
-    );
+    if (Array.isArray(patch.genres)) overridePatch.genres = patch.genres;
+    if (patch.category != null) overridePatch.category = patch.category;
+    if (patch.year !== undefined) overridePatch.year = patch.year;
+    if (patch.trackNo !== undefined) overridePatch.trackNo = patch.trackNo;
+    if (patch.created_date !== undefined) overridePatch.created_date = patch.created_date ?? null;
+    if ((patch as TrackMetadataOverride).lyricsSlug !== undefined) {
+      overridePatch.lyricsSlug = String((patch as TrackMetadataOverride).lyricsSlug || '').trim();
+    }
+    if ((patch as TrackMetadataOverride).seoDescription !== undefined) {
+      overridePatch.seoDescription = String((patch as TrackMetadataOverride).seoDescription || '').trim();
+    }
+
+    const hasFileFields =
+      filePatch.title !== undefined ||
+      filePatch.artist !== undefined ||
+      filePatch.artists !== undefined ||
+      filePatch.album !== undefined;
 
     try {
-      if (hasFileFields) {
-        if (!canEmbedMetadataInFile(fullPath)) {
-          return res.status(400).json({ error: 'embed_not_supported_for_format' });
+      let embeddedInFile = false;
+      if (hasFileFields && canEmbedMetadataInFile(fullPath)) {
+        try {
+          await embedTrackMetadataInFile(fullPath, filePatch);
+          embeddedInFile = true;
+        } catch (embedErr) {
+          console.warn('[admin/catalog/track] ffmpeg embed failed, persisting via override:', embedErr);
         }
-        await embedTrackMetadataInFile(fullPath, filePatch);
-        await stripFileFieldsFromTrackOverride(store, rel);
       }
 
-      const serverOnly: TrackMetadataOverride = {};
-      if (Array.isArray(patch.genres)) serverOnly.genres = patch.genres;
-      if (patch.category != null) serverOnly.category = patch.category;
-      if (patch.year !== undefined) serverOnly.year = patch.year;
-      if (patch.trackNo !== undefined) serverOnly.trackNo = patch.trackNo;
-      if (patch.created_date !== undefined) serverOnly.created_date = patch.created_date ?? null;
-      if (Object.keys(serverOnly).length) await setTrackOverride(store, rel, serverOnly);
+      if (Object.keys(overridePatch).length) {
+        await setTrackOverride(store, rel, overridePatch);
+      }
+      void embeddedInFile;
 
       // Capture existing createdDate before re-indexing — will be restored if not explicitly changed
       const cache = await loadMusicIndexCache();
@@ -563,57 +634,78 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     async (req, res) => {
       const file = req.file;
       const rel = String(req.body?.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
-      console.log('[catalog/cover] file:', file?.originalname, '| size:', file?.size, '| path:', rel);
+      const cleanupTemp = () => {
+        try {
+          if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        } catch { /* ignore */ }
+      };
       if (!file || !rel) {
-        console.log('[catalog/cover] missing file or path — aborting');
-        if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
-        return res.status(400).json({ error: 'file_and_path_required' });
+        cleanupTemp();
+        return res.status(400).json({ error: 'file_and_path_required', message: 'فایل تصویر یا مسیر نوحه مشخص نیست' });
       }
       try {
         const ext = path.extname(file.originalname).toLowerCase();
         const imageExts = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
         if (!imageExts.includes(ext)) {
-          fs.unlinkSync(file.path);
-          return res.status(400).json({ error: 'invalid_image' });
+          cleanupTemp();
+          return res.status(400).json({ error: 'invalid_image', message: 'فرمت تصویر پشتیبانی نمی‌شود (JPG, PNG, WEBP)' });
         }
 
         const parts = rel.split('/');
         const fileName = parts.pop();
         const dirRel = parts.join('/');
         const dirFull = safeStoragePath(storageDir, dirRel);
-        if (!dirFull || !fileName) return res.status(400).json({ error: 'invalid_path' });
-
-        const audioFull = path.join(dirFull, fileName);
-        console.log('[catalog/cover] audioFull:', audioFull, '| exists:', fs.existsSync(audioFull));
-        if (!fs.existsSync(audioFull)) {
-          console.log('[catalog/cover] audio file not found');
-          fs.unlinkSync(file.path);
-          return res.status(400).json({ error: 'audio_file_not_found' });
+        if (!dirFull || !fileName) {
+          cleanupTemp();
+          return res.status(400).json({ error: 'invalid_path', message: 'مسیر فایل نامعتبر است' });
         }
 
-        // Save as sidecar .cover.webp — no ffmpeg needed
+        const audioFull = path.join(dirFull, fileName);
+        if (!fs.existsSync(audioFull)) {
+          cleanupTemp();
+          return res.status(404).json({ error: 'audio_file_not_found', message: 'فایل صوتی یافت نشد' });
+        }
+
+        // Convert to normalized WebP sidecar AND clean JPEG buffer for optional ID3/MP4 embed
+        const sharpInput = sharp(file.path).rotate();
+        const [coverBuf, jpgBuf] = await Promise.all([
+          sharpInput.clone().resize(600, 600, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 88 }).toBuffer(),
+          sharpInput.clone().resize(600, 600, { fit: 'inside', withoutEnlargement: true }).flatten({ background: { r: 16, g: 16, b: 16 } }).jpeg({ quality: 90 }).toBuffer(),
+        ]);
+        cleanupTemp();
+
         const audioBase = path.basename(fileName, path.extname(fileName));
         const sidecarPath = path.join(dirFull, `${audioBase}.cover.webp`);
-        const coverBuf = await sharp(file.path).resize(500, 500, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 85 }).toBuffer();
-        fs.unlinkSync(file.path);
         fs.writeFileSync(sidecarPath, coverBuf);
-        console.log('[catalog/cover] sidecar saved:', sidecarPath);
+
+        // Best-effort embedded cover write (never blocks sidecar success)
+        if (canEmbedMetadataInFile(audioFull)) {
+          try {
+            await embedTrackCoverInFile(audioFull, jpgBuf, '.jpg');
+          } catch (embedErr) {
+            console.warn('[catalog/cover] non-fatal embed cover failed, sidecar active:', embedErr);
+          }
+        }
+
+        const coverBust = Date.now();
+        await setTrackOverride(store, rel, { hasCover: true, coverBust });
 
         const cache = await loadMusicIndexCache();
         const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
 
         const track = await indexSingleTrackFromFile(audioFull, rel);
         if (oldCreatedDate) (track as Record<string, unknown>).createdDate = oldCreatedDate;
-        // Sidecar doesn't update embedded metadata, so force hasCover true
         (track as Record<string, unknown>).hasCover = true;
-
-        const st = fs.statSync(audioFull);
-        cache.tracks[rel] = { size: st.size, modified: st.mtimeMs, track };
-        cache.updatedAt = Date.now();
-        saveMusicIndexCache(cache);
+        (track as Record<string, unknown>).coverBust = coverBust;
 
         const freshOverrides = await loadMetadataOverrides(store);
         const trackWithOverrides = applyOverrideToTrack(track, freshOverrides.byPath[rel]);
+
+        const st = fs.statSync(audioFull);
+        cache.tracks[rel] = { size: st.size, modified: st.mtimeMs, track: trackWithOverrides };
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+
         const idx = getMusicIndex();
         const i = idx.findIndex((t) => String(t.path) === rel);
         if (i >= 0) idx[i] = trackWithOverrides;
@@ -625,11 +717,11 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
 
         const version = await notifyCatalogUpdated(store);
         scheduleMusicIndexSoon();
-        console.log('[catalog/cover] done, version:', version);
-        res.json({ success: true, version, track: trackWithOverrides, hasCover: true });
+        res.json({ success: true, version, track: trackWithOverrides, hasCover: true, coverBust });
       } catch (err) {
+        cleanupTemp();
         console.error('[admin/catalog/cover]', err);
-        res.status(500).json({ error: 'cover_failed' });
+        res.status(500).json({ error: 'cover_failed', message: err instanceof Error ? err.message : 'ذخیره کاور ناموفق بود' });
       }
     },
   );

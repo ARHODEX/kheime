@@ -1,56 +1,299 @@
 import fs from 'fs/promises';
 import path from 'path';
-import type { Express } from 'express';
+import type { Express, Request, Response } from 'express';
+import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { buildLyricsSeoSlug, buildTrackSeoSlug, safeSeoHandle, type SeoTrackLike } from '../../src/shared/seoSlug';
+import { escapeHtml, loadSeoSettings, resolveSiteOrigin } from '../services/seoService';
+import { isArtistUser, isProfilePublic } from '../services/namayehStore';
+import { safePublicUsername } from '../services/usernameService';
 
-let cachedSitemap: { xml: string; expiresAt: number } | null = null;
-const CACHE_DURATION_MS = 60 * 60 * 1000; // 1 hour
+export interface SitemapRoutesDeps {
+  store: MontiboxDataStore;
+  getMusicIndex: () => Array<SeoTrackLike & Record<string, unknown>>;
+  loadLyricsDoc: () => Promise<{ entries: Record<string, { text?: string; updatedAt?: number }> }>;
+}
 
-export function registerSitemapRoutes(app: Express) {
-  app.get('/sitemap-lyrics.xml', async (req, res) => {
+interface CachedXml {
+  xml: string;
+  expiresAt: number;
+}
+
+const sitemapCache = new Map<string, CachedXml>();
+const CACHE_DURATION_MS = 30 * 60 * 1000;
+
+export function invalidateSitemapCache(): void {
+  sitemapCache.clear();
+}
+
+function getCached(key: string): string | null {
+  const hit = sitemapCache.get(key);
+  if (hit && Date.now() < hit.expiresAt) return hit.xml;
+  return null;
+}
+
+function setCached(key: string, xml: string): void {
+  sitemapCache.set(key, { xml, expiresAt: Date.now() + CACHE_DURATION_MS });
+}
+
+function formatW3cDate(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms)) return new Date().toISOString().slice(0, 10);
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
+  const { store, getMusicIndex, loadLyricsDoc } = deps;
+
+  app.get('/robots.txt', async (req: Request, res: Response) => {
     try {
-      const now = Date.now();
-      if (cachedSitemap && now < cachedSitemap.expiresAt) {
-        res.setHeader('Content-Type', 'application/xml');
-        return res.send(cachedSitemap.xml);
+      const settings = await loadSeoSettings(store);
+      const origin = resolveSiteOrigin(req, settings);
+      const disallows = settings.robotsDisallowPaths.length
+        ? settings.robotsDisallowPaths
+        : ['/admin', '/api/', '/files', '/manager', '/login', '/register'];
+
+      const lines = [
+        'User-agent: *',
+        'Allow: /',
+        ...disallows.map((p) => `Disallow: ${p.startsWith('/') ? p : `/${p}`}`),
+        '',
+        `Sitemap: ${origin}/sitemap.xml`,
+      ];
+
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.send(`${lines.join('\n')}\n`);
+    } catch (err) {
+      console.error('[robots.txt] error:', err);
+      res.type('text/plain').send('User-agent: *\nAllow: /\n');
+    }
+  });
+
+  app.get('/sitemap.xml', async (req: Request, res: Response) => {
+    try {
+      const settings = await loadSeoSettings(store);
+      const origin = resolveSiteOrigin(req, settings);
+      const cacheKey = `index:${origin}`;
+      const cached = getCached(cacheKey);
+      if (cached) {
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+        return res.send(cached);
       }
 
-      const publicLyricsDir = path.join(process.cwd(), 'public', 'lyrics');
-      let files: string[] = [];
-      try {
-        files = await fs.readdir(publicLyricsDir);
-      } catch (err: any) {
-        if (err.code !== 'ENOENT') {
-          console.error('[sitemap] Failed to read lyrics dir:', err);
-        }
-        // If directory doesn't exist, files remains empty
+      const today = formatW3cDate(Date.now());
+      const parts: string[] = [
+        `  <sitemap>\n    <loc>${escapeHtml(origin)}/sitemap-core.xml</loc>\n    <lastmod>${today}</lastmod>\n  </sitemap>`,
+      ];
+      if (settings.indexLyricsInSitemap !== false) {
+        parts.push(
+          `  <sitemap>\n    <loc>${escapeHtml(origin)}/sitemap-lyrics.xml</loc>\n    <lastmod>${today}</lastmod>\n  </sitemap>`,
+        );
+      }
+      if (settings.indexTracksInSitemap !== false) {
+        parts.push(
+          `  <sitemap>\n    <loc>${escapeHtml(origin)}/sitemap-tracks.xml</loc>\n    <lastmod>${today}</lastmod>\n  </sitemap>`,
+        );
+      }
+      if (settings.indexArtistsInSitemap !== false) {
+        parts.push(
+          `  <sitemap>\n    <loc>${escapeHtml(origin)}/sitemap-artists.xml</loc>\n    <lastmod>${today}</lastmod>\n  </sitemap>`,
+        );
       }
 
-      const slugs = files
-        .filter(f => f.endsWith('.html'))
-        .map(f => f.replace(/\.html$/, ''));
-
-      const siteUrl = (process.env.SITE_URL || 'https://web.khime.app').replace(/\/+$/, '');
-
-      const urlsXml = slugs.map(slug => `
-  <url>
-    <loc>${siteUrl}/lyrics/${slug}</loc>
-    <changefreq>weekly</changefreq>
-    <priority>0.8</priority>
-  </url>`).join('');
-
-      const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urlsXml}
-</urlset>`;
-
-      cachedSitemap = {
-        xml,
-        expiresAt: now + CACHE_DURATION_MS
-      };
-
-      res.setHeader('Content-Type', 'application/xml');
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${parts.join('\n')}\n</sitemapindex>`;
+      setCached(cacheKey, xml);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.send(xml);
     } catch (error) {
-      console.error('[sitemap] Error generating sitemap-lyrics.xml:', error);
+      console.error('[sitemap.xml] error:', error);
+      res.status(500).end();
+    }
+  });
+
+  app.get('/sitemap-core.xml', async (req: Request, res: Response) => {
+    try {
+      const settings = await loadSeoSettings(store);
+      const origin = resolveSiteOrigin(req, settings);
+      const today = formatW3cDate(Date.now());
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>${escapeHtml(origin)}/</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>${escapeHtml(origin)}/explore</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>0.9</priority>
+  </url>
+</urlset>`;
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.send(xml);
+    } catch (error) {
+      console.error('[sitemap-core.xml] error:', error);
+      res.status(500).end();
+    }
+  });
+
+  app.get('/sitemap-lyrics.xml', async (req: Request, res: Response) => {
+    try {
+      const settings = await loadSeoSettings(store);
+      const origin = resolveSiteOrigin(req, settings);
+      const cacheKey = `lyrics:${origin}`;
+      const cached = getCached(cacheKey);
+      if (cached) {
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+        return res.send(cached);
+      }
+
+      const tracks = getMusicIndex() || [];
+      const trackByPath = new Map<string, SeoTrackLike & Record<string, unknown>>();
+      for (const t of tracks) {
+        if (t?.path) trackByPath.set(String(t.path), t);
+      }
+
+      const lyricsDoc = await loadLyricsDoc().catch(() => ({ entries: {} as Record<string, { text?: string; updatedAt?: number }> }));
+      const urlItems: Array<{ slug: string; lastmod: string }> = [];
+      const seen = new Set<string>();
+
+      for (const [trackPath, entry] of Object.entries(lyricsDoc.entries || {})) {
+        if (!entry?.text || !String(entry.text).trim()) continue;
+        const matched = trackByPath.get(trackPath) || { path: trackPath, name: trackPath.split('/').pop() };
+        const slug = buildLyricsSeoSlug(matched);
+        if (!slug || seen.has(slug)) continue;
+        seen.add(slug);
+        urlItems.push({ slug, lastmod: formatW3cDate(entry.updatedAt) });
+      }
+
+      // Also include any static html files present on disk that weren't matched in entries
+      const publicLyricsDir = path.join(process.cwd(), 'public', 'lyrics');
+      try {
+        const files = await fs.readdir(publicLyricsDir);
+        for (const f of files) {
+          if (!f.endsWith('.html')) continue;
+          const slug = f.replace(/\.html$/i, '');
+          if (slug && !seen.has(slug)) {
+            seen.add(slug);
+            urlItems.push({ slug, lastmod: formatW3cDate(Date.now()) });
+          }
+        }
+      } catch {
+        // dir optional
+      }
+
+      const urlsXml = urlItems
+        .map(
+          (item) => `  <url>
+    <loc>${escapeHtml(origin)}/lyrics/${escapeHtml(encodeURIComponent(item.slug))}</loc>
+    <lastmod>${item.lastmod}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>`,
+        )
+        .join('\n');
+
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>`;
+      setCached(cacheKey, xml);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.send(xml);
+    } catch (error) {
+      console.error('[sitemap-lyrics.xml] error:', error);
+      res.status(500).end();
+    }
+  });
+
+  app.get('/sitemap-tracks.xml', async (req: Request, res: Response) => {
+    try {
+      const settings = await loadSeoSettings(store);
+      const origin = resolveSiteOrigin(req, settings);
+      const cacheKey = `tracks:${origin}`;
+      const cached = getCached(cacheKey);
+      if (cached) {
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+        return res.send(cached);
+      }
+
+      const tracks = (getMusicIndex() || []).slice(0, 25000);
+      const seen = new Set<string>();
+      const items: string[] = [];
+
+      for (const t of tracks) {
+        if (!t?.path) continue;
+        const slug = buildTrackSeoSlug(t);
+        if (!slug || seen.has(slug)) continue;
+        seen.add(slug);
+        const mod = typeof t.createdDate === 'number' ? formatW3cDate(t.createdDate) : formatW3cDate(Date.now());
+        items.push(`  <url>
+    <loc>${escapeHtml(origin)}/track/${escapeHtml(encodeURIComponent(slug))}</loc>
+    <lastmod>${mod}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>`);
+      }
+
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${items.join('\n')}\n</urlset>`;
+      setCached(cacheKey, xml);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.send(xml);
+    } catch (error) {
+      console.error('[sitemap-tracks.xml] error:', error);
+      res.status(500).end();
+    }
+  });
+
+  app.get('/sitemap-artists.xml', async (req: Request, res: Response) => {
+    try {
+      const settings = await loadSeoSettings(store);
+      const origin = resolveSiteOrigin(req, settings);
+      const cacheKey = `artists:${origin}`;
+      const cached = getCached(cacheKey);
+      if (cached) {
+        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+        return res.send(cached);
+      }
+
+      const usernames = await store.listUsernames().catch(() => []);
+      const seenHandles = new Set<string>();
+      const items: string[] = [];
+      const today = formatW3cDate(Date.now());
+
+      for (const uname of usernames) {
+        const row = await store.getUserRow(uname).catch(() => null);
+        if (!row) continue;
+        const profile = (row.profile || {}) as Record<string, unknown>;
+        const artist = isArtistUser(profile);
+        const pub = isProfilePublic(profile, row.username);
+        if (!artist && !pub) continue;
+
+        const handle = safeSeoHandle(safePublicUsername(profile, row.username));
+        if (!handle || seenHandles.has(handle.toLowerCase())) continue;
+        seenHandles.add(handle.toLowerCase());
+
+        if (artist) {
+          items.push(`  <url>
+    <loc>${escapeHtml(origin)}/artist/${escapeHtml(encodeURIComponent(handle))}</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.75</priority>
+  </url>`);
+        } else {
+          items.push(`  <url>
+    <loc>${escapeHtml(origin)}/u/${escapeHtml(encodeURIComponent(handle))}</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>`);
+        }
+      }
+
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${items.join('\n')}\n</urlset>`;
+      setCached(cacheKey, xml);
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.send(xml);
+    } catch (error) {
+      console.error('[sitemap-artists.xml] error:', error);
       res.status(500).end();
     }
   });

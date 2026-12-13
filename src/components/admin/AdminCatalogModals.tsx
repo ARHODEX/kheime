@@ -79,6 +79,8 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
   );
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [coverUploading, setCoverUploading] = useState(false);
+  const [coverBust, setCoverBust] = useState<number>(track.coverBust || 0);
 
   useEffect(() => {
     setForm({
@@ -90,7 +92,8 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
     setGenres(
       Array.isArray(track.genres) ? track.genres.map((g) => String(g).trim()).filter(Boolean) : [],
     );
-  }, [track.path]);
+    setCoverBust(track.coverBust || 0);
+  }, [track.path, track.coverBust]);
 
   const parseArtists = () =>
     form.artistsText
@@ -113,8 +116,8 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
       toast.success('روی فایل نوحه ذخیره شد و کتابخانه‌ها به‌روز شد');
       await onSaved();
       onClose();
-    } catch {
-      toast.error('ذخیره ناموفق بود');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message !== 'patch_failed' ? err.message : 'ذخیره ناموفق بود');
     } finally {
       setSaving(false);
     }
@@ -219,28 +222,48 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
 
       <div className="pt-2">
         <label className="block">
-          <span className="text-xs font-bold text-slate-500 mb-1.5 block">کاور (ذخیره داخل فایل صوتی)</span>
-          <div className="relative flex items-center justify-center p-4 border-2 border-dashed border-slate-700 rounded-xl hover:border-teal-500/50 bg-[#0f172a] cursor-pointer transition-colors">
-            <input
-              type="file"
-              accept="image/*"
-              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                try {
-                  await uploadCatalogCover(track.path, file);
-                  toast.success('کاور داخل فایل ذخیره شد');
-                  await onSaved();
-                } catch {
-                  toast.error('آپلود کاور ناموفق بود');
-                }
-                e.target.value = '';
-              }}
+          <span className="text-xs font-bold text-slate-500 mb-1.5 block">کاور (ذخیره سایدکار و داخل فایل صوتی)</span>
+          <div className="flex items-center gap-3">
+            <img
+              key={`${track.path}-${coverBust}`}
+              src={`/api/cover?file=${encodeURIComponent(track.path)}${coverBust ? `&t=${coverBust}` : ''}`}
+              alt=""
+              className="w-16 h-16 rounded-xl object-cover bg-[#0f172a] border border-white/10 shrink-0"
+              onError={(e) => { e.currentTarget.style.opacity = '0.25'; }}
+              onLoad={(e) => { e.currentTarget.style.opacity = '1'; }}
             />
-            <div className="text-center pointer-events-none">
-              <span className="text-sm font-bold text-teal-400">انتخاب فایل عکس</span>
-              <p className="text-[10px] text-slate-500 mt-1">PNG یا JPG</p>
+            <div className="relative flex-1 flex items-center justify-center p-4 border-2 border-dashed border-slate-700 rounded-xl hover:border-teal-500/50 bg-[#0f172a] cursor-pointer transition-colors">
+              <input
+                type="file"
+                accept="image/*"
+                disabled={coverUploading}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  setCoverUploading(true);
+                  try {
+                    const r = await uploadCatalogCover(track.path, file);
+                    setCoverBust(r.coverBust || Date.now());
+                    toast.success('کاور ذخیره شد');
+                    await onSaved();
+                  } catch (err) {
+                    toast.error(err instanceof Error && err.message !== 'cover_failed' ? err.message : 'آپلود کاور ناموفق بود');
+                  } finally {
+                    setCoverUploading(false);
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <div className="text-center pointer-events-none flex items-center gap-2">
+                {coverUploading ? <Loader2 size={14} className="animate-spin text-teal-400" /> : null}
+                <div>
+                  <span className="text-sm font-bold text-teal-400">
+                    {coverUploading ? 'در حال ذخیره کاور…' : 'انتخاب فایل عکس'}
+                  </span>
+                  <p className="text-[10px] text-slate-500 mt-0.5">JPG، PNG یا WebP</p>
+                </div>
+              </div>
             </div>
           </div>
         </label>

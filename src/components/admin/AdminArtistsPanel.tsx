@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  ShieldCheck,
   Sparkles,
   UserMinus,
   UserPlus,
@@ -23,6 +24,7 @@ import { toast } from 'sonner';
 import { normalizePhone } from '../../shared/phoneNormalize';
 import { UserAvatar } from '../../features/khime/components/UserAvatar';
 import { AdminArtistDetailView } from './AdminArtistDetailView';
+import AdminManagersTab from './AdminManagersTab';
 
 type ArtistFilter = 'verified' | 'official' | 'auto' | 'pending';
 
@@ -63,16 +65,37 @@ type FoundUser = {
   profilePic: string | null;
 };
 
+type ManagerSummary = {
+  username: string;
+  displayName: string;
+  artistUsername: string;
+};
+
 type Props = {
   adminFetch: (url: string, init?: RequestInit) => Promise<Response>;
+  isOwner?: boolean;
+  initialSubTab?: 'artists' | 'managers';
+  onSubTabChange?: (sub: 'artists' | 'managers') => void;
 };
 
 function fmtNum(n?: number): string {
   return Number(n || 0).toLocaleString('fa-IR');
 }
 
-export function AdminArtistsPanel({ adminFetch }: Props) {
+export function AdminArtistsPanel({
+  adminFetch,
+  isOwner = true,
+  initialSubTab = 'artists',
+  onSubTabChange,
+}: Props) {
+  const [subTab, setSubTab] = useState<'artists' | 'managers'>(initialSubTab);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+  const [preselectArtistForManager, setPreselectArtistForManager] = useState<{
+    accountId: string;
+    displayName: string;
+    verified: boolean;
+  } | null>(null);
+  const [managersByArtist, setManagersByArtist] = useState<Record<string, ManagerSummary>>({});
   const [filter, setFilter] = useState<ArtistFilter>('verified');
   const [listQ, setListQ] = useState('');
   const [artists, setArtists] = useState<ArtistRow[]>([]);
@@ -103,6 +126,36 @@ export function AdminArtistsPanel({ adminFetch }: Props) {
   const [editNote, setEditNote] = useState('');
   const [editSaving, setEditSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  const switchSubTab = (next: 'artists' | 'managers') => {
+    setSubTab(next);
+    setSelectedAccountId(null);
+    onSubTabChange?.(next);
+  };
+
+  const loadManagersMap = useCallback(async () => {
+    if (!isOwner) return;
+    try {
+      const r = await adminFetch('/api/admin/managers');
+      if (!r.ok) return;
+      const d = await r.json().catch(() => ({}));
+      const map: Record<string, ManagerSummary> = {};
+      for (const m of (d.managers || []) as ManagerSummary[]) {
+        if (m.artistUsername) map[String(m.artistUsername).toLowerCase()] = m;
+      }
+      setManagersByArtist(map);
+    } catch {
+      /* ignore */
+    }
+  }, [adminFetch, isOwner]);
+
+  useEffect(() => {
+    void loadManagersMap();
+  }, [loadManagersMap]);
 
   const load = useCallback(
     async (reset: boolean) => {
@@ -359,7 +412,7 @@ export function AdminArtistsPanel({ adminFetch }: Props) {
     [artists],
   );
 
-  if (selectedAccountId) {
+  if (selectedAccountId && subTab === 'artists') {
     return (
       <AdminArtistDetailView
         accountId={selectedAccountId}
@@ -368,9 +421,11 @@ export function AdminArtistsPanel({ adminFetch }: Props) {
         onBack={() => {
           setSelectedAccountId(null);
           void load(true);
+          void loadManagersMap();
         }}
         onChanged={() => {
           void load(true);
+          void loadManagersMap();
         }}
       />
     );
@@ -381,47 +436,98 @@ export function AdminArtistsPanel({ adminFetch }: Props) {
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-black text-white">مدیریت آرتیست‌ها و مداحان</h1>
+          <h1 className="text-2xl font-black text-white">مدیریت آرتیست‌ها، مداحان و مدیران برنامه</h1>
           <p className="text-sm text-slate-400 mt-1">
-            روی هر آرتیست کلیک کنید تا صفحه کامل آمار واقعی، دنبال‌کنندگان و مدیریت تمام نواهای او باز شود.
+            پروفایل رسمی مداحان، همگام‌سازی خودکار نواها و مدیریت دسترسی مدیران برنامه هر آرتیست در یک بخش یکپارچه.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={syncingCatalog}
-            onClick={() => void syncFromCatalog()}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black transition-colors disabled:opacity-50"
-            title="تمام نواهای کاتالوگ را اسکن می‌کند، القاب مثل حاج/کربلایی را یکپارچه کرده و پروفایل‌های جاافتاده را می‌سازد"
-          >
-            {syncingCatalog ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-            همگام‌سازی هوشمند آرتیست‌ها از نواها
-          </button>
+          {isOwner ? (
+            <div className="inline-flex items-center rounded-xl bg-[#0f172a] border border-white/10 p-1">
+              <button
+                type="button"
+                onClick={() => switchSubTab('artists')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-colors inline-flex items-center gap-1.5 ${
+                  subTab === 'artists' ? 'bg-teal-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <BadgeCheck size={14} />
+                آرتیست‌ها و مداحان
+              </button>
+              <button
+                type="button"
+                onClick={() => switchSubTab('managers')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-colors inline-flex items-center gap-1.5 ${
+                  subTab === 'managers' ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <ShieldCheck size={14} />
+                مدیران برنامه
+                {Object.keys(managersByArtist).length > 0 ? (
+                  <span className="tabular-nums opacity-85">({fmtNum(Object.keys(managersByArtist).length)})</span>
+                ) : null}
+              </button>
+            </div>
+          ) : null}
 
-          <button
-            type="button"
-            onClick={() => setShowPhoneVerify((v) => !v)}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black border transition-colors ${
-              showPhoneVerify
-                ? 'bg-violet-500/20 text-violet-200 border-violet-500/30'
-                : 'bg-white/5 hover:bg-white/10 text-slate-200 border-white/10'
-            }`}
-          >
-            <BadgeCheck size={15} />
-            تأیید با شماره تماس
-          </button>
+          {subTab === 'artists' ? (
+            <>
+              <button
+                type="button"
+                disabled={syncingCatalog}
+                onClick={() => void syncFromCatalog()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black transition-colors disabled:opacity-50"
+                title="تمام نواهای کاتالوگ را اسکن می‌کند، القاب مثل حاج/کربلایی را یکپارچه کرده و پروفایل‌های جاافتاده را می‌سازد"
+              >
+                {syncingCatalog ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+                همگام‌سازی هوشمند آرتیست‌ها از نواها
+              </button>
 
-          <button
-            type="button"
-            onClick={() => void load(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold border border-white/10"
-            title="بازخوانی"
-          >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-          </button>
+              <button
+                type="button"
+                onClick={() => setShowPhoneVerify((v) => !v)}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black border transition-colors ${
+                  showPhoneVerify
+                    ? 'bg-violet-500/20 text-violet-200 border-violet-500/30'
+                    : 'bg-white/5 hover:bg-white/10 text-slate-200 border-white/10'
+                }`}
+              >
+                <BadgeCheck size={15} />
+                تأیید با شماره تماس
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void load(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold border border-white/10"
+                title="بازخوانی"
+              >
+                <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+              </button>
+            </>
+          ) : null}
         </div>
       </div>
+
+      {subTab === 'managers' && isOwner ? (
+        <div className="rounded-2xl bg-[#111827] border border-white/[0.06] p-5">
+          <AdminManagersTab
+            adminFetch={adminFetch}
+            preselectArtist={preselectArtistForManager}
+            onClearPreselect={() => setPreselectArtistForManager(null)}
+            onChanged={() => {
+              void loadManagersMap();
+              void load(true);
+            }}
+            onOpenArtist={(artistId) => {
+              switchSubTab('artists');
+              setSelectedAccountId(artistId);
+            }}
+          />
+        </div>
+      ) : (
+        <>
 
       {/* Overview KPI Bar */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -627,6 +733,7 @@ export function AdminArtistsPanel({ adminFetch }: Props) {
           {artists.map((a) => {
             const title = a.stageName || a.displayName;
             const extraAliases = (a.aliases || []).filter((al) => al !== title);
+            const assignedManager = managersByArtist[a.accountId.toLowerCase()];
             return (
               <div
                 key={a.accountId}
@@ -667,6 +774,12 @@ export function AdminArtistsPanel({ adminFetch }: Props) {
                       ) : (
                         <span className="text-[11px] font-bold text-slate-400">کاربر عادی</span>
                       )}
+                      {assignedManager ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-violet-300">
+                          <ShieldCheck size={12} />
+                          مدیر: {assignedManager.displayName}
+                        </span>
+                      ) : null}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 mt-1">
@@ -761,6 +874,23 @@ export function AdminArtistsPanel({ adminFetch }: Props) {
                       }}
                     />
                   </label>
+
+                  {isOwner && a.isArtist && !assignedManager ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreselectArtistForManager({
+                          accountId: a.accountId,
+                          displayName: title,
+                          verified: Boolean(a.artistVerification),
+                        });
+                        switchSubTab('managers');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold text-violet-300 bg-violet-500/10 border border-violet-500/20 hover:bg-violet-500/20"
+                    >
+                      <ShieldCheck size={13} /> مدیر
+                    </button>
+                  ) : null}
 
                   {!a.artistVerification ? (
                     <button
@@ -873,6 +1003,8 @@ export function AdminArtistsPanel({ adminFetch }: Props) {
           </div>
         </div>
       ) : null}
+        </>
+      )}
     </div>
   );
 }

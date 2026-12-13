@@ -49,7 +49,7 @@ import {
   Archive,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { toast, Toaster } from 'sonner';
 import Monitoring from './Monitoring';
 import AdminLyricsPanel from './admin/AdminLyricsPanel';
@@ -63,8 +63,8 @@ import { AdminBackupPanel } from './admin/AdminBackupPanel';
 import { AdminUserReportsPanel } from './admin/AdminUserReportsPanel';
 import { AdminPromoSlidesPanel } from './admin/AdminPromoSlidesPanel';
 import { AdminDonateLinkPanel } from './admin/AdminDonateLinkPanel';
-import { AdminTrackPicker } from './admin/AdminTrackPicker';
-import AdminManagersTab from './admin/AdminManagersTab';
+import { AdminSeoPanel } from './admin/AdminSeoPanel';
+import AdminPlaylistsWorkspace, { type DailyPlaylistEditorRow } from './admin/AdminPlaylistsWorkspace';
 import { stripPlaylistFlairFromName } from '../lib/suggestionLabels';
 import {
   readinessLabelFa,
@@ -585,13 +585,41 @@ const ADMIN_TAB_TITLE: Record<string, string> = {
   backup: 'بکاپ دیتابیس',
   uploads: 'بارگذاری‌های کاربر',
   lyrics: 'مدیریت شعر',
+  seo: 'سئو و گوگل',
   'user-reports': 'گزارش‌های کاربران',
   feedback: 'بازخوردها',
   settings: 'تنظیمات',
   admins: 'نقش‌های مدیر',
-  managers: 'مدیران برنامه',
   referrals: 'کد معرفی',
 };
+
+const VALID_ADMIN_TABS = new Set<string>([
+  'users',
+  'artists',
+  'namayeh',
+  'home-explore',
+  'home-promo',
+  'donate',
+  'capacity',
+  'readiness',
+  'analytics',
+  'requests',
+  'incidents',
+  'activity',
+  'monitoring',
+  'backup',
+  'user-reports',
+  'settings',
+  'referrals',
+  'notifications',
+  'uploads',
+  'feedback',
+  'suggestions',
+  'music-catalog',
+  'lyrics',
+  'seo',
+  'admins',
+]);
 
 export default function AdminPanel() {
   type AdminTab =
@@ -618,8 +646,29 @@ export default function AdminPanel() {
     | 'suggestions'
     | 'music-catalog'
     | 'lyrics'
-    | 'admins'
-    | 'managers';
+    | 'seo'
+    | 'admins';
+
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const resolveAdminRouteState = (pathname: string, search: string): { tab: AdminTab; sub: 'artists' | 'managers' } => {
+    const clean = pathname.replace(/^\/admin\/?/, '').split('/').filter(Boolean);
+    const seg = (clean[0] || '').toLowerCase();
+    const sp = new URLSearchParams(search);
+    if (seg === 'managers') return { tab: 'artists', sub: 'managers' };
+    if (seg === 'artists' && (clean[1]?.toLowerCase() === 'managers' || sp.get('subtab') === 'managers')) {
+      return { tab: 'artists', sub: 'managers' };
+    }
+    if (VALID_ADMIN_TABS.has(seg)) {
+      return { tab: seg as AdminTab, sub: 'artists' };
+    }
+    return { tab: 'users', sub: 'artists' };
+  };
+
+  const [artistsSubTab, setArtistsSubTabState] = useState<'artists' | 'managers'>(() =>
+    resolveAdminRouteState(location.pathname, location.search).sub,
+  );
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [adminRole, setAdminRole] = useState<'owner' | 'limited' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -630,9 +679,37 @@ export default function AdminPanel() {
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [usersRefreshSignal, setUsersRefreshSignal] = useState(0);
-  const [activeTab, setActiveTab] = useState<AdminTab>('users');
+  const [activeTab, setActiveTabState] = useState<AdminTab>(() =>
+    resolveAdminRouteState(location.pathname, location.search).tab,
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const adminMainScrollRef = useRef<HTMLDivElement>(null);
+
+  const setActiveTab = (next: AdminTab) => {
+    setActiveTabState(next);
+    if (next === 'artists') {
+      navigate(artistsSubTab === 'managers' ? '/admin/managers' : '/admin/artists');
+    } else {
+      navigate(`/admin/${next}`);
+    }
+  };
+
+  const setArtistsSubTab = (sub: 'artists' | 'managers') => {
+    setArtistsSubTabState(sub);
+    if (activeTab === 'artists') {
+      navigate(sub === 'managers' ? '/admin/managers' : '/admin/artists', { replace: true });
+    }
+  };
+
+  useEffect(() => {
+    if (!location.pathname.startsWith('/admin')) return;
+    const { tab, sub } = resolveAdminRouteState(location.pathname, location.search);
+    setActiveTabState(tab);
+    setArtistsSubTabState(sub);
+    if (location.pathname === '/admin' || location.pathname === '/admin/') {
+      navigate('/admin/users', { replace: true });
+    }
+  }, [location.pathname, location.search, navigate]);
 
   useEffect(() => {
     adminMainScrollRef.current?.scrollTo({ top: 0, behavior: 'instant' });
@@ -1010,24 +1087,6 @@ export default function AdminPanel() {
     }
   };
 
-  type DailyPlaylistEditorRow = {
-    id: string;
-    name: string;
-    genres: string[];
-    trackCount: number;
-    paths: string[];
-    /** Track ordering: 'manual' = the drag-ordered `paths`; 'newest'/'oldest' = by نوا date. */
-    sortMode: 'manual' | 'newest' | 'oldest';
-    coverPath?: string | null;
-    /** Cache-bust token bumped on each cover upload — the cover is written to a fixed
-        path, so without this the browser keeps showing the old (cached) image. */
-    coverBust?: number;
-    showOnHome: boolean;
-    visible?: boolean;
-    expanded: boolean;
-    trackPickerOpen: boolean;
-  };
-
   const dailyRowsComparable = (rows: DailyPlaylistEditorRow[]) =>
     rows.map((r) => ({
       id: r.id.trim(),
@@ -1049,26 +1108,8 @@ export default function AdminPanel() {
     dailyTracksMax: 24,
   });
   const [dailyPlaylistRows, setDailyPlaylistRows] = useState<DailyPlaylistEditorRow[]>([]);
-  // Drag state for reordering tracks *within* a manual playlist: { rowIdx, from }.
-  const [trackReorderDrag, setTrackReorderDrag] = useState<{ rowIdx: number; from: number } | null>(null);
-  const trackLabelFromPath = (p: string) => {
-    const base = (p.split('/').pop() || p);
-    return base.replace(/\.[^.]+$/, '').replace(/^\d+[-_.\s]+/, '').replace(/[-_]+/g, ' ').trim() || p;
-  };
-  const moveTrackInRow = (rowIdx: number, from: number, to: number) =>
-    setDailyPlaylistRows((rows) => {
-      if (from === to || from < 0 || to < 0) return rows;
-      const next = rows.slice();
-      const row = next[rowIdx];
-      if (!row || from >= row.paths.length || to >= row.paths.length) return rows;
-      const paths = row.paths.slice();
-      const [moved] = paths.splice(from, 1);
-      paths.splice(to, 0, moved);
-      next[rowIdx] = { ...row, paths, sortMode: 'manual' };
-      return next;
-    });
-  const [dailySuggestDragId, setDailySuggestDragId] = useState<string | null>(null);
-  const dailySuggestDropLockRef = React.useRef(false);
+  const [savedPlaylistRowsSnapshot, setSavedPlaylistRowsSnapshot] = useState<DailyPlaylistEditorRow[]>([]);
+  const [savedRefreshHoursSnapshot, setSavedRefreshHoursSnapshot] = useState(1);
   const [dailyRowsBaseline, setDailyRowsBaseline] = useState<string | null>(null);
   const [suggestionsNonce, setSuggestionsNonce] = useState(0);
   const [suggestionsLoading, setSuggestionsLoading] = useState(false);
@@ -1109,6 +1150,7 @@ export default function AdminPanel() {
         dailyTracksMax: mx,
       });
       setSuggestionsRefreshHours(Math.max(1, Math.round((Number(c.dailyRefreshMinutes) || 60) / 60)));
+      const resolvedHours = Math.max(1, Math.round((Number(c.dailyRefreshMinutes) || 60) / 60));
 
       const custom = Array.isArray(c.customDailyPlaylists) ? c.customDailyPlaylists : [];
       let rows: DailyPlaylistEditorRow[];
@@ -1125,13 +1167,15 @@ export default function AdminPanel() {
             trackCount = Math.max(1, Math.min(200, previewPls[i].tracks.length));
           }
           const paths = Array.isArray(p.paths) ? p.paths.map((x: string) => String(x).trim()).filter(Boolean) : [];
+          const sortMode =
+            p.sortMode === 'newest' || p.sortMode === 'oldest' || p.sortMode === 'title' ? p.sortMode : 'manual';
           return {
             id: String(p.id || ''),
             name: stripPlaylistFlairFromName(String(p.name || '')),
             genres: Array.isArray(p.genres) ? p.genres.map((g: string) => String(g).trim()).filter(Boolean) : [],
             trackCount,
             paths,
-            sortMode: p.sortMode === 'newest' || p.sortMode === 'oldest' ? p.sortMode : 'manual',
+            sortMode,
             coverPath: p.coverPath ?? previewPls[i]?.coverPath ?? null,
             coverBust: Number(c.cacheBustNonce) || 0,
             showOnHome: p.showOnHome !== false,
@@ -1174,6 +1218,8 @@ export default function AdminPanel() {
         setDailyRowsBaseline(JSON.stringify(dailyRowsComparable(rows)));
       }
       setDailyPlaylistRows(rows);
+      setSavedPlaylistRowsSnapshot(rows.map((r) => ({ ...r, genres: [...r.genres], paths: [...r.paths] })));
+      setSavedRefreshHoursSnapshot(resolvedHours);
     } catch (err) {
       console.error(err);
       toast.error('خطا در بارگذاری تنظیمات پیشنهادات');
@@ -1181,6 +1227,11 @@ export default function AdminPanel() {
       setSuggestionsLoading(false);
     }
   };
+
+  const hasUnsavedSuggestionsChanges =
+    JSON.stringify(dailyRowsComparable(dailyPlaylistRows)) !==
+      JSON.stringify(dailyRowsComparable(savedPlaylistRowsSnapshot)) ||
+    suggestionsRefreshHours !== savedRefreshHoursSnapshot;
 
   const saveSuggestionsAdmin = async () => {
     const bad = dailyPlaylistRows.filter((r) => !r.name.trim());
@@ -1816,171 +1867,149 @@ export default function AdminPanel() {
           </button>
         </div>
         
-        <nav className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 space-y-2 custom-scrollbar">
-          <button 
-            onClick={() => setActiveTab('users')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'users' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Users size={20} /> کاربران
-          </button>
-          <button
-            onClick={() => setActiveTab('analytics')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'analytics' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <BarChart2 size={20} /> آنالیز
-          </button>
-          <button
-            onClick={() => setActiveTab('artists')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'artists' ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <BadgeCheck size={20} /> آرتیست‌ها
-          </button>
-          <button
-            onClick={() => setActiveTab('namayeh')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'namayeh' ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Clapperboard size={20} /> نمایه‌ها
-          </button>
-          <button
-            onClick={() => setActiveTab('capacity')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'capacity' ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Signal size={20} /> ظرفیت زنده
-          </button>
-          <button
-            onClick={() => setActiveTab('music-catalog')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'music-catalog' ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Music size={20} /> مدیریت نوحه و مناجات
-          </button>
-          <button
-            onClick={() => setActiveTab('suggestions')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'suggestions' ? 'bg-violet-600 text-white shadow-lg shadow-violet-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <ListMusic size={20} /> پلی‌لیست‌ها
-          </button>
-          <button
-            onClick={() => setActiveTab('home-explore')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'home-explore' ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Compass size={20} /> کاوش · صفحهٔ اصلی
-          </button>
-          <button
-            onClick={() => setActiveTab('home-promo')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'home-promo' ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <ImagePlus size={20} /> اسلایدر پیشنهاد ویژه
-          </button>
-          <button
-            onClick={() => setActiveTab('donate')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'donate' ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Coffee size={20} /> لینک دونیت
-          </button>
-          <button
-            onClick={() => setActiveTab('readiness')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'readiness' ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Shield size={20} /> آمادگی راه‌اندازی
-          </button>
-          <button
-            onClick={() => setActiveTab('requests')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'requests' ? 'bg-cyan-600 text-white shadow-lg shadow-cyan-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <BarChart2 size={20} /> درخواست‌های API
-          </button>
-          <button
-            onClick={() => setActiveTab('incidents')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'incidents' ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <AlertTriangle size={20} /> حوادث
-          </button>
-          <button 
-            onClick={() => setActiveTab('notifications')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'notifications' ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Bell size={20} /> اعلان‌ها
-          </button>
-          <button 
-            onClick={() => setActiveTab('activity')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'activity' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Activity size={20} /> گزارش فعالیت‌ها
-          </button>
-          <button 
-            onClick={() => setActiveTab('monitoring')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'monitoring' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Database size={20} /> نظارت
-          </button>
-          <button
-            onClick={() => setActiveTab('backup')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'backup' ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Archive size={20} /> بکاپ دیتابیس
-          </button>
-          <button
-            onClick={() => setActiveTab('uploads')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'uploads' ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <UploadCloud size={20} /> بارگذاری‌های کاربر
-          </button>
-          <button
-            onClick={() => setActiveTab('lyrics')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'lyrics' ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <ListMusic size={20} /> مدیریت شعر
-          </button>
-          <button
-            onClick={() => setActiveTab('user-reports')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'user-reports' ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <AlertTriangle size={20} /> گزارش‌های کاربران
-          </button>
-          <button
-            onClick={() => setActiveTab('feedback')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'feedback' ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <MessageCircle size={20} /> بازخوردها
-            {feedbackUnseen > 0 ? (
-              <span className="ml-auto inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-rose-500 text-[10px] font-black px-1.5">
-                {feedbackUnseen > 99 ? '99+' : feedbackUnseen}
-              </span>
-            ) : null}
-          </button>
-          {/* Referral codes — disabled for Khime v1 */}
-          <Link 
-            to="/files"
-            className="w-full flex items-center gap-3 px-4 py-3 text-slate-400 hover:bg-white/5 rounded-xl transition-colors font-bold disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <Folder size={20} /> باز کردن فایلیفای
-          </Link>
-          <button 
-            onClick={() => setActiveTab('settings')}
-            className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'settings' ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-          >
-            <Settings size={20} /> تنظیمات
-          </button>
-          {adminRole === 'owner' && (
-            <button
-              onClick={() => setActiveTab('admins')}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'admins' ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' : 'text-slate-400 hover:bg-white/5'}`}
+        <nav className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3 space-y-1.5 custom-scrollbar">
+          {(() => {
+            const workspaces: Array<{
+              id: string;
+              label: string;
+              icon: React.ReactNode;
+              defaultTab: AdminTab;
+              tabs: { id: AdminTab; label: string }[];
+              activeBg: string;
+              badge?: number;
+            }> = [
+              {
+                id: 'users-access',
+                label: 'کاربران و دسترسی‌ها',
+                icon: <Users size={19} />,
+                defaultTab: 'users',
+                activeBg: 'bg-blue-600 text-white shadow-lg shadow-blue-600/20',
+                tabs: [
+                  { id: 'users', label: 'کاربران' },
+                  ...(adminRole === 'owner' ? [{ id: 'admins' as AdminTab, label: 'نقش‌های مدیر و امنیت' }] : []),
+                ],
+              },
+              {
+                id: 'artists-media',
+                label: 'مداحان و نمایه‌ها',
+                icon: <BadgeCheck size={19} />,
+                defaultTab: 'artists',
+                activeBg: 'bg-violet-600 text-white shadow-lg shadow-violet-600/20',
+                tabs: [
+                  { id: 'artists', label: 'آرتیست‌ها و مدیران' },
+                  { id: 'namayeh', label: 'نمایه‌ها (ویدیو)' },
+                ],
+              },
+              {
+                id: 'catalog-hub',
+                label: 'مدیریت نوحه و مناجات',
+                icon: <Music size={19} />,
+                defaultTab: 'music-catalog',
+                activeBg: 'bg-teal-600 text-white shadow-lg shadow-teal-600/20',
+                tabs: [
+                  { id: 'music-catalog', label: 'کتابخانه نواها و سبک‌ها' },
+                  { id: 'uploads', label: 'بارگذاری‌های کاربر' },
+                  { id: 'lyrics', label: 'مدیریت متون و شعر' },
+                ],
+              },
+              {
+                id: 'playlists',
+                label: 'پلی‌لیست‌ها',
+                icon: <ListMusic size={19} />,
+                defaultTab: 'suggestions',
+                activeBg: 'bg-violet-600 text-white shadow-lg shadow-violet-600/20',
+                tabs: [{ id: 'suggestions', label: 'پلی‌لیست‌ها' }],
+              },
+              {
+                id: 'storefront-seo',
+                label: 'صفحهٔ اصلی و سئو',
+                icon: <Compass size={19} />,
+                defaultTab: 'home-explore',
+                activeBg: 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20',
+                tabs: [
+                  { id: 'home-explore', label: 'کاوش و خانه' },
+                  { id: 'home-promo', label: 'اسلایدر ویژه' },
+                  { id: 'seo', label: 'سئو و گوگل' },
+                  { id: 'donate', label: 'حمایت مالی' },
+                ],
+              },
+              {
+                id: 'community-hub',
+                label: 'گزارش‌ها و ارتباطات',
+                icon: <MessageCircle size={19} />,
+                defaultTab: 'feedback',
+                activeBg: 'bg-rose-600 text-white shadow-lg shadow-rose-600/20',
+                badge: feedbackUnseen,
+                tabs: [
+                  { id: 'feedback', label: 'بازخوردها' },
+                  { id: 'user-reports', label: 'گزارش‌های کاربران' },
+                  { id: 'notifications', label: 'اعلان‌ها' },
+                ],
+              },
+              {
+                id: 'observability',
+                label: 'آنالیز و پایش سیستم',
+                icon: <BarChart2 size={19} />,
+                defaultTab: 'analytics',
+                activeBg: 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20',
+                tabs: [
+                  { id: 'analytics', label: 'آنالیز و بازدید' },
+                  { id: 'capacity', label: 'ظرفیت زنده' },
+                  { id: 'requests', label: 'درخواست‌های API' },
+                  { id: 'monitoring', label: 'نظارت سرور' },
+                  { id: 'incidents', label: 'حوادث' },
+                  { id: 'activity', label: 'فعالیت فایل‌منیجر' },
+                  { id: 'readiness', label: 'آمادگی راه‌اندازی' },
+                ],
+              },
+              {
+                id: 'system-settings',
+                label: 'تنظیمات و بکاپ',
+                icon: <Settings size={19} />,
+                defaultTab: 'settings',
+                activeBg: 'bg-blue-600 text-white shadow-lg shadow-blue-600/20',
+                tabs: [
+                  { id: 'settings', label: 'تنظیمات سیستم' },
+                  { id: 'backup', label: 'بکاپ دیتابیس' },
+                ],
+              },
+            ];
+
+            return workspaces.map((ws) => {
+              const isCurrent = ws.tabs.some((t) => t.id === activeTab);
+              return (
+                <button
+                  key={ws.id}
+                  type="button"
+                  onClick={() => setActiveTab(ws.defaultTab)}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all ${
+                    isCurrent ? ws.activeBg : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
+                  }`}
+                >
+                  {ws.icon}
+                  <span className="truncate flex-1 text-right">{ws.label}</span>
+                  {ws.badge && ws.badge > 0 ? (
+                    <span className="inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-rose-500 text-[10px] font-black text-white px-1.5 tabular-nums">
+                      {ws.badge > 99 ? '99+' : ws.badge}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            });
+          })()}
+
+          <div className="pt-2 mt-2 border-t border-white/5">
+            <Link
+              to="/files"
+              className="w-full flex items-center gap-3 px-3.5 py-2.5 text-slate-400 hover:bg-white/5 hover:text-slate-200 rounded-xl transition-colors text-sm font-bold"
             >
-              <Shield size={18} /> نقش‌های مدیر
-            </button>
-          )}
-          {adminRole === 'owner' && (
-            <button
-              onClick={() => setActiveTab('managers')}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-bold transition-all ${activeTab === 'managers' ? 'bg-teal-600 text-white shadow-lg shadow-teal-600/20' : 'text-slate-400 hover:bg-white/5'}`}
-            >
-              <Music size={18} /> مدیران برنامه
-            </button>
-          )}
+              <Folder size={19} /> باز کردن فایلیفای
+            </Link>
+          </div>
         </nav>
-        
+
         <div className="p-4 border-t border-white/5">
-          <button 
+          <button
             onClick={handleLogout}
             className="w-full flex items-center gap-3 px-4 py-3 text-red-400 hover:bg-red-400/10 rounded-xl transition-colors font-bold disabled:opacity-50 disabled:cursor-not-allowed"
           >
@@ -2006,7 +2035,7 @@ export default function AdminPanel() {
           {activeTab === 'users' ? (
           <div className="relative w-full max-w-[14rem] sm:max-w-sm lg:w-96">
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500" size={18} />
-            <input 
+            <input
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -2017,7 +2046,7 @@ export default function AdminPanel() {
           ) : (
             <h1 className="min-w-0 flex-1 text-sm sm:text-base font-black text-white truncate">{ADMIN_TAB_TITLE[activeTab] || 'پنل مدیریت'}</h1>
           )}
-          
+
           <div className="flex items-center gap-2 sm:gap-4">
             <div className="text-right hidden sm:block">
               <p className="text-sm font-bold text-white">مدیر</p>
@@ -2026,6 +2055,91 @@ export default function AdminPanel() {
             <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 border-2 border-white/10" />
           </div>
         </header>
+
+        {/* Unified Workspace Sub-tabs */}
+        {(() => {
+          const groups: { tabs: { id: AdminTab; label: string; badge?: number }[] }[] = [
+            {
+              tabs: [
+                { id: 'users', label: 'کاربران' },
+                ...(adminRole === 'owner' ? [{ id: 'admins' as AdminTab, label: 'نقش‌های مدیر و امنیت' }] : []),
+              ],
+            },
+            {
+              tabs: [
+                { id: 'artists', label: 'آرتیست‌ها و مدیران' },
+                { id: 'namayeh', label: 'نمایه‌ها (ویدیو)' },
+              ],
+            },
+            {
+              tabs: [
+                { id: 'music-catalog', label: 'کتابخانه نواها و سبک‌ها' },
+                { id: 'uploads', label: 'بارگذاری‌های کاربر' },
+                { id: 'lyrics', label: 'مدیریت متون و شعر' },
+              ],
+            },
+            {
+              tabs: [
+                { id: 'home-explore', label: 'کاوش و خانه' },
+                { id: 'home-promo', label: 'اسلایدر ویژه' },
+                { id: 'seo', label: 'سئو و گوگل' },
+                { id: 'donate', label: 'حمایت مالی' },
+              ],
+            },
+            {
+              tabs: [
+                { id: 'feedback', label: 'بازخوردها', badge: feedbackUnseen },
+                { id: 'user-reports', label: 'گزارش‌های کاربران' },
+                { id: 'notifications', label: 'اعلان‌ها' },
+              ],
+            },
+            {
+              tabs: [
+                { id: 'analytics', label: 'آنالیز و بازدید' },
+                { id: 'capacity', label: 'ظرفیت زنده' },
+                { id: 'requests', label: 'درخواست‌های API' },
+                { id: 'monitoring', label: 'نظارت سرور' },
+                { id: 'incidents', label: 'حوادث' },
+                { id: 'activity', label: 'گزارش فعالیت‌ها' },
+                { id: 'readiness', label: 'آمادگی راه‌اندازی' },
+              ],
+            },
+            {
+              tabs: [
+                { id: 'settings', label: 'تنظیمات سیستم' },
+                { id: 'backup', label: 'بکاپ دیتابیس' },
+              ],
+            },
+          ];
+          const currentGroup = groups.find((g) => g.tabs.some((t) => t.id === activeTab));
+          if (!currentGroup || currentGroup.tabs.length <= 1) return null;
+          return (
+            <div className="shrink-0 bg-[#111927] border-b border-white/[0.06] px-4 sm:px-6 lg:px-8 py-2 flex items-center gap-1.5 overflow-x-auto custom-scrollbar">
+              {currentGroup.tabs.map((sub) => {
+                const isSubActive = sub.id === activeTab;
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => setActiveTab(sub.id)}
+                    className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
+                      isSubActive
+                        ? 'bg-white/10 text-white border border-white/15'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04] border border-transparent'
+                    }`}
+                  >
+                    <span>{sub.label}</span>
+                    {sub.badge && sub.badge > 0 ? (
+                      <span className="inline-flex min-w-4 h-4 items-center justify-center rounded-full bg-rose-500 text-[9px] font-black text-white px-1 tabular-nums">
+                        {sub.badge > 99 ? '99+' : sub.badge}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })()}
 
         {/* Dashboard Content */}
         <div
@@ -2969,7 +3083,12 @@ export default function AdminPanel() {
               </div>
             </div>
           ) : activeTab === 'artists' ? (
-            <AdminArtistsPanel adminFetch={adminFetch} />
+            <AdminArtistsPanel
+              adminFetch={adminFetch}
+              isOwner={adminRole === 'owner'}
+              initialSubTab={artistsSubTab}
+              onSubTabChange={setArtistsSubTab}
+            />
           ) : activeTab === 'backup' ? (
             <AdminBackupPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
           ) : activeTab === 'user-reports' ? (
@@ -2984,595 +3103,37 @@ export default function AdminPanel() {
             <AdminDonateLinkPanel adminFetch={adminFetch} />
           ) : activeTab === 'music-catalog' ? (
             <AdminMusicCatalog />
+          ) : activeTab === 'seo' ? (
+            <AdminSeoPanel adminFetch={adminFetch} />
           ) : activeTab === 'lyrics' ? (
             <AdminLyricsPanel />
-          ) : activeTab === 'managers' ? (
-            <AdminManagersTab />
           ) : activeTab === 'suggestions' ? (
-            <div className="space-y-6 max-w-6xl font-sans">
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden">
-                <div className="p-5 border-b border-white/5 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-lg font-black text-white flex items-center gap-2">
-                      <ListMusic size={20} className="text-violet-400" /> پلی‌لیست‌ها
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-1">
-                      <span className="text-white font-bold">{suggestionsMode === 'custom' ? 'سفارشی' : 'خودکار'}</span>
-                      {' — '}
-                      با تیک «نمایش در خانه» مشخص کنید کدام‌ها در انتخاب‌های روز دیده شوند؛ بقیه از دکمه «همه» در اپ قابل دسترسی‌اند.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={loadSuggestionsAdmin}
-                      className="p-2 hover:bg-white/5 rounded-lg text-slate-400"
-                      title="بارگذاری مجدد"
-                    >
-                      <RefreshCw size={18} className={suggestionsLoading ? 'animate-spin' : ''} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={refreshSuggestionsCache}
-                      className="px-3 py-2 rounded-xl bg-amber-500/15 text-amber-200 border border-amber-500/30 text-xs font-bold"
-                    >
-                      تازه‌سازی حافظه
-                    </button>
-                    <button
-                      type="button"
-                      onClick={saveSuggestionsAdmin}
-                      disabled={suggestionsSaving}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-black hover:bg-violet-500 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {suggestionsSaving ? <RefreshCw size={14} className="animate-spin" /> : <Send size={14} />}
-                      ذخیره و انتشار
-                    </button>
-                  </div>
-                </div>
-
-                <div className="p-5 space-y-6">
-                  {musicCatalogTracks === 0 ? (
-                    <p className="text-sm text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
-                      کاتالوگ موسیقی در این فرایند سرور خالی است (۰ نوحه). اگر در اپ اصلی لیست می‌بینید، مطمئن شوید ادمین به همان فرایند سروری وصل است که ایندکس تمام شده.
-                    </p>
-                  ) : null}
-                  <div className="max-w-xs">
-                    <label className="text-slate-500 font-bold text-xs">
-                      دوره به‌هم‌زنی / تازه‌سازی (ساعت)
-                      <input
-                        type="number"
-                        min={1}
-                        max={168}
-                        className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-2 py-1.5 text-white"
-                        value={suggestionsRefreshHours}
-                        onChange={(e) =>
-                          setSuggestionsRefreshHours(Math.max(1, Math.min(168, Number(e.target.value) || 1)))
-                        }
-                      />
-                    </label>
-                    <p className="text-[10px] text-slate-500 mt-1.5 leading-relaxed">
-                      وقتی لیست سفارشی ذخیره نشده، استخر خودکار سرور از آخرین تنظیمات تعداد لیست و آستانه سبک استفاده می‌کند.
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-4">
-                    <div>
-                      <p className="text-[10px] font-bold text-slate-500">
-                        لیست‌پخش‌ها ({dailyPlaylistRows.length.toLocaleString('fa-IR')}) · پیش‌نمایش {dailyPreview?.date || '—'} ·{' '}
-                        {musicCatalogTracks.toLocaleString('fa-IR')} نوحه در کاتالوگ
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDailyPlaylistRows((rows) => [
-                            ...rows,
-                            {
-                              id: `pl-${Date.now().toString(36)}`,
-                              name: '',
-                              genres: [],
-                              trackCount: 20,
-                              paths: [],
-                              sortMode: 'manual',
-                              coverPath: null,
-                              showOnHome: true,
-                              expanded: true,
-                              trackPickerOpen: false,
-                            },
-                          ])
-                        }
-                        className="text-xs font-bold text-violet-300 hover:text-white inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-violet-500/30"
-                      >
-                        <Plus size={14} /> افزودن لیست
-                      </button>
-                      <button
-                        type="button"
-                        onClick={clearCustomPlaylistsAndSave}
-                        className="text-xs font-bold text-red-300 hover:text-red-200 px-2 py-1 rounded-lg border border-red-500/20"
-                      >
-                        بازگشت به خودکار
-                      </button>
-                    </div>
-                  </div>
-
-                  {dailyPlaylistRows.length === 0 ? (
-                    <p className="text-sm text-slate-500 italic">
-                      هنوز لیستی در پیش‌نمایش نیست — ایندکس کاتالوگ یا بارگذاری مجدد را بررسی کنید.
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {dailyPlaylistRows.map((row, idx) => (
-                        <div
-                          key={row.id}
-                          className={`rounded-xl border bg-black/20 overflow-hidden transition-shadow ${
-                            dailySuggestDragId === row.id
-                              ? 'border-violet-500/60 ring-1 ring-violet-500/30'
-                              : 'border-white/10'
-                          }`}
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            e.dataTransfer.dropEffect = 'move';
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (dailySuggestDropLockRef.current) return;
-                            const draggedId = e.dataTransfer.getData('application/x-khime-suggest-id');
-                            if (!draggedId || draggedId === row.id) return;
-                            dailySuggestDropLockRef.current = true;
-                            window.setTimeout(() => {
-                              dailySuggestDropLockRef.current = false;
-                            }, 150);
-                            setDailyPlaylistRows((rows) => {
-                              const from = rows.findIndex((r) => r.id === draggedId);
-                              if (from === -1 || from === idx) return rows;
-                              const next = [...rows];
-                              const [item] = next.splice(from, 1);
-                              let insertAt = idx;
-                              if (from < idx) insertAt = idx - 1;
-                              next.splice(insertAt, 0, item);
-                              return next;
-                            });
-                            setDailySuggestDragId(null);
-                          }}
-                        >
-                          <div className="w-full flex items-center gap-1.5 px-2 py-2 sm:px-3 sm:py-2.5 hover:bg-white/[0.04] transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-                            <span
-                              draggable
-                              title="کشیدن برای مرتب‌سازی"
-                              className="shrink-0 cursor-grab active:cursor-grabbing text-slate-500 hover:text-violet-300 p-1 rounded-md hover:bg-white/5 touch-none"
-                              onDragStart={(e) => {
-                                e.stopPropagation();
-                                e.dataTransfer.setData('application/x-khime-suggest-id', row.id);
-                                e.dataTransfer.effectAllowed = 'move';
-                                setDailySuggestDragId(row.id);
-                              }}
-                              onDragEnd={() => setDailySuggestDragId(null)}
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <GripVertical size={18} aria-hidden />
-                            </span>
-                            <label
-                              className="shrink-0 flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-white/5 cursor-pointer"
-                              title="فعال در برنامه"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={row.visible !== false}
-                                onChange={(e) => {
-                                  const checked = e.target.checked;
-                                  setDailyPlaylistRows((rows) => {
-                                    const next = rows.slice();
-                                    next[idx] = { ...next[idx], visible: checked };
-                                    return next;
-                                  });
-                                }}
-                                className="rounded border-slate-600 text-emerald-500"
-                              />
-                              <span className="text-[10px] text-slate-400 font-bold hidden sm:inline">فعال</span>
-                            </label>
-                            <label
-                              className="shrink-0 flex items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-white/5 cursor-pointer"
-                              title="نمایش در خانه"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={row.showOnHome}
-                                onChange={(e) => {
-                                  const checked = e.target.checked;
-                                  setDailyPlaylistRows((rows) => {
-                                    const next = rows.slice();
-                                    next[idx] = { ...next[idx], showOnHome: checked };
-                                    return next;
-                                  });
-                                }}
-                                className="rounded border-slate-600 text-violet-500"
-                              />
-                              <span className="text-[10px] text-slate-400 font-bold hidden sm:inline">خانه</span>
-                            </label>
-                            <button
-                              type="button"
-                              className="flex-1 min-w-0 flex items-center gap-3 py-0.5 text-right transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                              onClick={() =>
-                                setDailyPlaylistRows((rows) => {
-                                  const next = rows.slice();
-                                  next[idx] = { ...next[idx], expanded: !next[idx].expanded };
-                                  return next;
-                                })
-                              }
-                            >
-                              <span className="text-slate-500 shrink-0">
-                                {row.expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-                              </span>
-                              {row.coverPath ? (
-                                <img
-                                  src={`/api/cover?file=${encodeURIComponent(row.coverPath)}${row.coverBust ? `&t=${row.coverBust}` : ''}`}
-                                  alt=""
-                                  className="w-11 h-11 rounded-lg object-cover shrink-0 bg-slate-800"
-                                />
-                              ) : (
-                                <img
-                                  src="/playlist.png"
-                                  alt=""
-                                  className="w-11 h-11 rounded-lg object-cover shrink-0 bg-slate-800"
-                                />
-                              )}
-                              <div className="flex-1 min-w-0">
-                                <p className="font-bold text-white truncate text-sm">{row.name || 'بدون عنوان'}</p>
-                                <p className="text-[11px] text-slate-500 truncate">
-                                  {!row.showOnHome ? 'فقط از «همه» · ' : ''}
-                                  {row.paths.length > 0
-                                    ? `${row.paths.length.toLocaleString('fa-IR')} نوحه دستی`
-                                    : row.genres.length
-                                      ? row.genres.join(' · ')
-                                      : 'سبک یا انتخاب دستی نوحه'}
-                                </p>
-                              </div>
-                              <span className="text-[11px] text-violet-300 shrink-0 tabular-nums font-bold">
-                                {row.paths.length > 0
-                                  ? `${row.paths.length.toLocaleString('fa-IR')} انتخاب`
-                                  : `حداکثر ${row.trackCount.toLocaleString('fa-IR')}`}
-                              </span>
-                            </button>
-                          </div>
-                          {row.expanded ? (
-                            <div className="border-t border-white/10 p-3 space-y-3 bg-black/30">
-                              <div className="flex flex-wrap items-center gap-3 pb-2 border-b border-white/5">
-                                <div className="w-16 h-16 rounded-xl overflow-hidden bg-slate-800 shrink-0">
-                                  {row.coverPath ? (
-                                    <img
-                                      src={`/api/cover?file=${encodeURIComponent(row.coverPath)}${row.coverBust ? `&t=${row.coverBust}` : ''}`}
-                                      alt=""
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <img src="/playlist.png" alt="" className="w-full h-full object-cover" />
-                                  )}
-                                </div>
-                                <div className="flex flex-wrap gap-2">
-                                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-violet-600/20 text-violet-200 text-xs font-bold cursor-pointer hover:bg-violet-600/30">
-                                    <UploadCloud size={14} />
-                                    آپلود کاور
-                                    <input
-                                      type="file"
-                                      accept="image/*"
-                                      className="hidden"
-                                      onChange={(e) => {
-                                        const f = e.target.files?.[0];
-                                        if (f) void uploadSuggestionCover(idx, f);
-                                        e.target.value = '';
-                                      }}
-                                    />
-                                  </label>
-                                  {row.coverPath ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => void removeSuggestionCover(idx)}
-                                      className="px-3 py-2 rounded-lg bg-red-500/10 text-red-300 text-xs font-bold hover:bg-red-500/20"
-                                    >
-                                      حذف کاور
-                                    </button>
-                                  ) : null}
-                                </div>
-                              </div>
-                              <div className="flex flex-wrap gap-2 items-end">
-                                <label className="flex-1 min-w-[120px] text-[10px] font-bold text-slate-500">
-                                  شناسه ثابت
-                                  <input
-                                    className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-2 py-1.5 text-sm text-white"
-                                    dir="ltr"
-                                    value={row.id}
-                                    onChange={(e) => {
-                                      const v = e.target.value;
-                                      setDailyPlaylistRows((rows) => {
-                                        const next = rows.slice();
-                                        next[idx] = { ...next[idx], id: v };
-                                        return next;
-                                      });
-                                    }}
-                                  />
-                                </label>
-                                <label className="flex-[2] min-w-[160px] text-[10px] font-bold text-slate-500">
-                                  عنوان
-                                  <input
-                                    className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-2 py-1.5 text-sm text-white"
-                                    value={row.name}
-                                    onChange={(e) => {
-                                      const v = e.target.value;
-                                      setDailyPlaylistRows((rows) => {
-                                        const next = rows.slice();
-                                        next[idx] = { ...next[idx], name: v };
-                                        return next;
-                                      });
-                                    }}
-                                    placeholder="نام لیست پخش"
-                                  />
-                                </label>
-                                <label className="w-28 text-[10px] font-bold text-slate-500">
-                                  حداکثر نوحه
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    max={200}
-                                    className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-2 py-1.5 text-sm text-white tabular-nums"
-                                    value={row.trackCount}
-                                    onChange={(e) => {
-                                      const n = Math.max(1, Math.min(200, Number(e.target.value) || 1));
-                                      setDailyPlaylistRows((rows) => {
-                                        const next = rows.slice();
-                                        next[idx] = { ...next[idx], trackCount: n };
-                                        return next;
-                                      });
-                                    }}
-                                  />
-                                </label>
-                                <label className="flex items-center gap-2 text-[10px] font-bold text-slate-400 shrink-0 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={row.visible !== false}
-                                    onChange={(e) => {
-                                      const checked = e.target.checked;
-                                      setDailyPlaylistRows((rows) => {
-                                        const next = rows.slice();
-                                        next[idx] = { ...next[idx], visible: checked };
-                                        return next;
-                                      });
-                                    }}
-                                    className="rounded border-slate-600 text-emerald-500"
-                                  />
-                                  نمایش در برنامه (فعال)
-                                </label>
-                                <label className="flex items-center gap-2 text-[10px] font-bold text-slate-400 shrink-0 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={row.showOnHome}
-                                    onChange={(e) => {
-                                      const checked = e.target.checked;
-                                      setDailyPlaylistRows((rows) => {
-                                        const next = rows.slice();
-                                        next[idx] = { ...next[idx], showOnHome: checked };
-                                        return next;
-                                      });
-                                    }}
-                                    className="rounded border-slate-600 text-violet-500"
-                                  />
-                                  نمایش در خانه
-                                </label>
-                                <button
-                                  type="button"
-                                  className="text-xs text-red-400 font-bold px-2 py-2 shrink-0"
-                                  onClick={() =>
-                                    setDailyPlaylistRows((rows) => rows.filter((_, i) => i !== idx))
-                                  }
-                                >
-                                  حذف
-                                </button>
-                              </div>
-                              <div className="flex flex-wrap gap-1.5 items-center">
-                                {row.genres.map((g) => (
-                                  <span
-                                    key={g}
-                                    className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white"
-                                  >
-                                    {g}
-                                    <button
-                                      type="button"
-                                      className="text-slate-400 hover:text-white"
-                                      onClick={() =>
-                                        setDailyPlaylistRows((rows) => {
-                                          const next = rows.slice();
-                                          next[idx] = {
-                                            ...next[idx],
-                                            genres: next[idx].genres.filter((x) => x !== g),
-                                          };
-                                          return next;
-                                        })
-                                      }
-                                    >
-                                      ×
-                                    </button>
-                                  </span>
-                                ))}
-                                <select
-                                  className="bg-[#0f172a] border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-300 max-w-[12rem]"
-                                  defaultValue=""
-                                  onChange={(e) => {
-                                    const g = e.target.value;
-                                    if (!g) return;
-                                    setDailyPlaylistRows((rows) => {
-                                      const next = rows.slice();
-                                      if (next[idx].genres.includes(g)) return rows;
-                                      next[idx] = { ...next[idx], genres: [...next[idx].genres, g] };
-                                      return next;
-                                    });
-                                    e.target.value = '';
-                                  }}
-                                >
-                                  <option value="">+ سبک…</option>
-                                  {catalogGenres.map((cg) => (
-                                    <option key={cg.genre} value={cg.genre}>
-                                      {cg.genre} ({cg.count.toLocaleString('fa-IR')})
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              <div className="rounded-xl border border-violet-500/20 bg-violet-500/5 overflow-hidden">
-                                <button
-                                  type="button"
-                                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm font-bold text-violet-200 hover:bg-white/5"
-                                  onClick={() =>
-                                    setDailyPlaylistRows((rows) => {
-                                      const next = rows.slice();
-                                      next[idx] = { ...next[idx], trackPickerOpen: !next[idx].trackPickerOpen };
-                                      return next;
-                                    })
-                                  }
-                                >
-                                  <span>
-                                    انتخاب دستی نوحه‌ها
-                                    {row.paths.length > 0 ? ` (${row.paths.length.toLocaleString('fa-IR')})` : ''}
-                                  </span>
-                                  {row.trackPickerOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                                </button>
-                                {row.trackPickerOpen ? (
-                                  <div className="border-t border-white/10 p-3">
-                                    {/* Track ordering mode — manual (drag) / by نوا date */}
-                                    <div className="mb-3">
-                                      <label className="block text-[11px] font-bold text-slate-400 mb-1.5">ترتیب نوحه‌ها</label>
-                                      <div className="inline-flex rounded-lg border border-white/10 overflow-hidden text-xs font-bold">
-                                        {([
-                                          { k: 'manual', t: 'دستی' },
-                                          { k: 'newest', t: 'جدیدترین' },
-                                          { k: 'oldest', t: 'قدیمی‌ترین' },
-                                        ] as const).map((opt) => (
-                                          <button
-                                            key={opt.k}
-                                            type="button"
-                                            onClick={() =>
-                                              setDailyPlaylistRows((rows) => {
-                                                const next = rows.slice();
-                                                next[idx] = { ...next[idx], sortMode: opt.k };
-                                                return next;
-                                              })
-                                            }
-                                            className={`px-3 py-1.5 transition-colors ${
-                                              (row.sortMode || 'manual') === opt.k
-                                                ? 'bg-violet-500 text-white'
-                                                : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                                            }`}
-                                          >
-                                            {opt.t}
-                                          </button>
-                                        ))}
-                                      </div>
-                                      <p className="mt-1.5 text-[10px] text-slate-500">
-                                        {(row.sortMode || 'manual') === 'manual'
-                                          ? 'ترتیب دستی — نوحه‌ها را با کشیدن جابه‌جا کنید.'
-                                          : 'ترتیب خودکار بر اساس تاریخ آپلود نوا.'}
-                                      </p>
-                                    </div>
-
-                                    {/* Manual drag-reorder list of selected نوحه‌ها */}
-                                    {(row.sortMode || 'manual') === 'manual' && row.paths.length > 0 ? (
-                                      <div className="mb-3 space-y-1">
-                                        {row.paths.map((p, ti) => (
-                                          <div
-                                            key={p}
-                                            draggable
-                                            onDragStart={(e) => {
-                                              e.stopPropagation();
-                                              e.dataTransfer.effectAllowed = 'move';
-                                              e.dataTransfer.setData('text/plain', String(ti)); // Firefox needs data to start a drag
-                                              setTrackReorderDrag({ rowIdx: idx, from: ti });
-                                            }}
-                                            onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }}
-                                            onDrop={(e) => {
-                                              e.preventDefault();
-                                              e.stopPropagation();
-                                              if (trackReorderDrag && trackReorderDrag.rowIdx === idx) {
-                                                moveTrackInRow(idx, trackReorderDrag.from, ti);
-                                              }
-                                              setTrackReorderDrag(null);
-                                            }}
-                                            onDragEnd={() => setTrackReorderDrag(null)}
-                                            className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border bg-white/5 cursor-grab active:cursor-grabbing ${
-                                              trackReorderDrag?.rowIdx === idx && trackReorderDrag?.from === ti
-                                                ? 'border-violet-400/60 opacity-60'
-                                                : 'border-white/10'
-                                            }`}
-                                          >
-                                            <GripVertical size={14} className="shrink-0 text-slate-500" aria-hidden />
-                                            <span className="shrink-0 text-[10px] tabular-nums text-slate-500 w-5 text-center">
-                                              {(ti + 1).toLocaleString('fa-IR')}
-                                            </span>
-                                            <span className="flex-1 min-w-0 truncate text-xs text-slate-200" dir="rtl">
-                                              {trackLabelFromPath(p)}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                setDailyPlaylistRows((rows) => {
-                                                  const next = rows.slice();
-                                                  next[idx] = { ...next[idx], paths: next[idx].paths.filter((_, j) => j !== ti) };
-                                                  return next;
-                                                })
-                                              }
-                                              className="shrink-0 text-slate-500 hover:text-red-300"
-                                              aria-label="حذف نوحه"
-                                            >
-                                              <X size={14} />
-                                            </button>
-                                          </div>
-                                        ))}
-                                      </div>
-                                    ) : null}
-                                    {row.paths.length > 0 ? (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setDailyPlaylistRows((rows) => {
-                                            const next = rows.slice();
-                                            next[idx] = { ...next[idx], paths: [] };
-                                            return next;
-                                          })
-                                        }
-                                        className="mb-3 text-xs font-bold text-red-300 hover:text-red-200"
-                                      >
-                                        پاک کردن انتخاب‌ها
-                                      </button>
-                                    ) : null}
-                                    <AdminTrackPicker
-                                      selectedPaths={row.paths}
-                                      onChangeSelected={(paths) =>
-                                        setDailyPlaylistRows((rows) => {
-                                          const next = rows.slice();
-                                          next[idx] = {
-                                            ...next[idx],
-                                            paths,
-                                            trackCount: Math.max(paths.length, next[idx].trackCount),
-                                          };
-                                          return next;
-                                        })
-                                      }
-                                      filterGenre={row.genres[0]}
-                                      maxHeightClass="max-h-[min(70vh,44rem)]"
-                                    />
-                                  </div>
-                                ) : null}
-                              </div>
-                            </div>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
+            <AdminPlaylistsWorkspace
+              rows={dailyPlaylistRows}
+              onChangeRows={setDailyPlaylistRows}
+              suggestionsMode={suggestionsMode}
+              refreshHours={suggestionsRefreshHours}
+              onChangeRefreshHours={setSuggestionsRefreshHours}
+              catalogGenres={catalogGenres}
+              dailyPreview={dailyPreview}
+              musicCatalogTracks={musicCatalogTracks}
+              loading={suggestionsLoading}
+              saving={suggestionsSaving}
+              hasUnsavedChanges={hasUnsavedSuggestionsChanges}
+              onReload={loadSuggestionsAdmin}
+              onRefreshCache={refreshSuggestionsCache}
+              onSave={saveSuggestionsAdmin}
+              onResetAuto={clearCustomPlaylistsAndSave}
+              onResetDraft={() => {
+                setDailyPlaylistRows(
+                  savedPlaylistRowsSnapshot.map((r) => ({ ...r, genres: [...r.genres], paths: [...r.paths] })),
+                );
+                setSuggestionsRefreshHours(savedRefreshHoursSnapshot);
+                toast.info('تغییرات ذخیره‌نشده بازگردانی شد');
+              }}
+              onUploadCover={uploadSuggestionCover}
+              onRemoveCover={removeSuggestionCover}
+            />
           ) : activeTab === 'feedback' ? (
             <div className="space-y-6">
               <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden">

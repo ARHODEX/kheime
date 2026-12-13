@@ -1,59 +1,77 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Music,
-  RefreshCw,
-  X,
-  Save,
-  Loader2,
-  Tags,
-  Pencil,
-  Trash2,
-  FileText,
-  ChevronRight,
+  CheckSquare,
   ChevronLeft,
-  UploadCloud,
+  ChevronRight,
+  FileText,
   FolderPlus,
+  ListMusic,
+  Loader2,
+  Music,
+  Pause,
+  Pencil,
+  Play,
   Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Send,
+  Sparkles,
+  Tags,
+  Trash2,
+  UploadCloud,
+  Users,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  searchCatalogTracks,
-  fetchCatalogSummary,
-  fetchCatalogGenres,
-  patchCatalogTrack,
-  publishCatalogToApp,
-  deleteCatalogTrack,
-  uploadCatalogTrack,
+  batchAssignGenres,
+  batchAssignMetadata,
   createCatalogFolder,
   createCatalogGenre,
-  renameCatalogGenre,
+  deleteCatalogAlbum,
   deleteCatalogGenre,
-  uploadCatalogCover,
-  batchAssignGenres,
+  deleteCatalogTrack,
+  fetchAdminPlaylistsInfo,
   fetchAllCatalogArtistNames,
   fetchArtistAlbums,
-  deleteCatalogAlbum,
-  fetchAdminPlaylistsInfo,
+  fetchCatalogGenres,
+  fetchCatalogSummary,
+  patchCatalogTrack,
+  publishCatalogToApp,
+  renameCatalogGenre,
+  searchCatalogTracks,
   toggleTrackInPlaylist,
-  type CatalogTrack,
-  type CatalogGenreRow,
+  uploadCatalogCover,
+  uploadCatalogTrack,
   type AdminPlaylistInfo,
+  type CatalogGenreRow,
+  type CatalogHealthFilter,
+  type CatalogTrack,
 } from '../../lib/adminCatalogApi';
 import { fetchLyricsForPath } from '../../lib/lyricsApi';
 import { catalogPathFromLyricsClientInput } from '../../shared/lyricsPath';
-import { AdminGenreMultiSelect, AdminGenreBadges, AdminGenreSelect } from './AdminGenreSelect';
+import { AdminGenreMultiSelect, AdminGenreSelect } from './AdminGenreSelect';
 
 const PAGE_SIZE = 25;
 
 type SortKey = 'created_date_desc' | 'created_date_asc' | 'playCount_desc' | 'title_asc' | 'modified_desc';
 
 const SORT_OPTIONS: { value: SortKey; label: string }[] = [
-  { value: 'created_date_desc', label: 'جدیدترین' },
-  { value: 'created_date_asc', label: 'قدیمی‌ترین' },
+  { value: 'created_date_desc', label: 'جدیدترین انتشار' },
+  { value: 'created_date_asc', label: 'قدیمی‌ترین انتشار' },
   { value: 'playCount_desc', label: 'بیشترین پخش' },
   { value: 'title_asc', label: 'نام (الفبا)' },
-  { value: 'modified_desc', label: 'تاریخ آپلود' },
+  { value: 'modified_desc', label: 'آخرین آپلود فایل' },
+];
+
+const HEALTH_FILTERS: { id: CatalogHealthFilter; label: string }[] = [
+  { id: '', label: 'همه نواها' },
+  { id: 'missing_cover', label: 'بدون کاور' },
+  { id: 'missing_genre', label: 'بدون سبک' },
+  { id: 'missing_lyrics', label: 'بدون متن شعر' },
+  { id: 'missing_artist', label: 'بدون مداح' },
 ];
 
 function sortKeyToApi(sort: SortKey) {
@@ -84,6 +102,13 @@ function formatMtimeJalali(ms: number | undefined): string {
   }
 }
 
+function formatTimeSec(sec: number | null | undefined): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return '0:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 function artistsFromTrack(track: CatalogTrack): string {
   if (Array.isArray(track.artists) && track.artists.length) {
     return track.artists.map((a) => String(a).trim()).filter(Boolean).join('، ');
@@ -91,71 +116,24 @@ function artistsFromTrack(track: CatalogTrack): string {
   return String(track.artist || '').trim();
 }
 
-// ─── Side Drawer ────────────────────────────────────────────────────────────
+// ─── Unified Slide-Over Inspector Drawer (Metadata + Lyrics) ────────────────
 
-function Drawer({
-  open,
-  onClose,
-  title,
-  subtitle,
-  footer,
-  children,
-}: {
-  open: boolean;
-  onClose: () => void;
-  title: string;
-  subtitle?: string;
-  footer?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  if (!open) return null;
-  return (
-    <div
-      className="fixed inset-0 z-[300] flex justify-start bg-black/50 backdrop-blur-sm"
-      dir="rtl"
-      onClick={onClose}
-    >
-      <div
-        className="relative w-full sm:max-w-md h-full bg-[#1e293b] border-l border-white/10 shadow-2xl flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-white/10 shrink-0">
-          <div className="min-w-0">
-            <h3 className="text-base font-black text-white">{title}</h3>
-            {subtitle ? (
-              <p className="text-[10px] text-slate-400 mt-0.5 truncate leading-relaxed">{subtitle}</p>
-            ) : null}
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-2 rounded-lg text-slate-400 hover:bg-white/5 shrink-0"
-          >
-            <X size={18} />
-          </button>
-        </div>
-        <div className="flex-1 overflow-y-auto custom-scrollbar px-4 py-4 space-y-3">{children}</div>
-        {footer ? (
-          <div className="shrink-0 px-4 py-3 border-t border-white/10 flex gap-2">{footer}</div>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-// ─── Edit Drawer ─────────────────────────────────────────────────────────────
-
-function EditDrawer({
+function TrackInspectorDrawer({
   track,
+  initialSection,
   catalogGenres,
+  catalogArtists,
   onClose,
   onSaved,
 }: {
   track: CatalogTrack;
+  initialSection: 'meta' | 'lyrics';
   catalogGenres: CatalogGenreRow[];
+  catalogArtists: string[];
   onClose: () => void;
   onSaved: () => void | Promise<void>;
 }) {
+  const [section, setSection] = useState<'meta' | 'lyrics'>(initialSection);
   const [form, setForm] = useState({
     title: String(track.title || track.name || ''),
     artistsText: artistsFromTrack(track),
@@ -167,6 +145,17 @@ function EditDrawer({
   );
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [coverUploading, setCoverUploading] = useState(false);
+  const [coverBust, setCoverBust] = useState<number>(track.coverBust || 0);
+
+  // Lyrics state inside the same drawer
+  const [lyricsText, setLyricsText] = useState('');
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsSaving, setLyricsSaving] = useState(false);
+
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
 
   useEffect(() => {
     setForm({
@@ -178,6 +167,23 @@ function EditDrawer({
     setGenres(
       Array.isArray(track.genres) ? track.genres.map((g) => String(g).trim()).filter(Boolean) : [],
     );
+    setCoverBust(track.coverBust || 0);
+  }, [track.path, track.coverBust]);
+
+  useEffect(() => {
+    let active = true;
+    setLyricsLoading(true);
+    fetchLyricsForPath(track.path)
+      .then((d) => {
+        if (active) setLyricsText(d.text || '');
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLyricsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [track.path]);
 
   const parseArtists = () =>
@@ -186,7 +192,7 @@ function EditDrawer({
       .map((s) => s.trim())
       .filter(Boolean);
 
-  const save = async () => {
+  const saveMetadata = async () => {
     setSaving(true);
     try {
       const artists = parseArtists();
@@ -198,13 +204,35 @@ function EditDrawer({
         genres,
         created_date: form.created_date.trim() || null,
       });
-      toast.success('ذخیره شد');
+      toast.success('مشخصات نوا ذخیره شد');
       await onSaved();
       onClose();
-    } catch {
-      toast.error('ذخیره ناموفق بود');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message !== 'patch_failed' ? err.message : 'ذخیره ناموفق بود');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveLyrics = async () => {
+    setLyricsSaving(true);
+    try {
+      const res = await fetch('/api/lyrics', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          path: catalogPathFromLyricsClientInput(track.path),
+          text: lyricsText,
+        }),
+      });
+      if (!res.ok) throw new Error('save_failed');
+      toast.success('متن شعر ذخیره شد');
+      await onSaved();
+    } catch {
+      toast.error('خطا در ذخیره متن شعر');
+    } finally {
+      setLyricsSaving(false);
     }
   };
 
@@ -224,212 +252,226 @@ function EditDrawer({
   };
 
   return (
-    <Drawer
-      open
-      onClose={onClose}
-      title="ویرایش نوحه"
-      subtitle={track.title || track.path}
-      footer={
-        <>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex-1 py-2.5 rounded-xl bg-white/5 text-slate-300 text-sm font-bold"
-          >
-            انصراف
-          </button>
-          <button
-            type="button"
-            disabled={publishing || saving}
-            onClick={() => void publishApp()}
-            className="flex-1 py-2.5 rounded-xl bg-violet-600/80 text-white text-sm font-black disabled:opacity-50"
-          >
-            {publishing ? '…' : 'ثبت در اپ'}
-          </button>
-          <button
-            type="button"
-            disabled={saving || publishing}
-            onClick={() => void save()}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-teal-600 text-white text-sm font-black disabled:opacity-50"
-          >
-            <Save size={16} /> ذخیره
-          </button>
-        </>
-      }
+    <div
+      className="fixed inset-0 z-[300] flex justify-start bg-black/65 backdrop-blur-sm"
+      dir="rtl"
+      onClick={onClose}
     >
-      <p className="text-[10px] text-slate-400 leading-relaxed">
-        عنوان، مداح و کاور داخل فایل صوتی ذخیره می‌شوند. بعد از ویرایش، «ثبت در اپ» را بزنید.
-      </p>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <label className="block text-xs font-bold text-slate-500">
-          عنوان
-          <input
-            className="mt-1.5 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-            value={form.title}
-            onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
-          />
-        </label>
-        <label className="block text-xs font-bold text-slate-500">
-          مداح / ذاکر (با «،» جدا کنید)
-          <input
-            className="mt-1.5 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-            value={form.artistsText}
-            onChange={(e) => setForm((f) => ({ ...f, artistsText: e.target.value }))}
-            placeholder="مداح ۱، مداح ۲"
-          />
-        </label>
-        <label className="block text-xs font-bold text-slate-500">
-          آلبوم
-          <input
-            className="mt-1.5 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-            value={form.album}
-            onChange={(e) => setForm((f) => ({ ...f, album: e.target.value }))}
-          />
-        </label>
-        <label className="block text-xs font-bold text-slate-500">
-          تاریخ انتشار (YYYY-MM-DD)
-          <input
-            type="date"
-            className="mt-1.5 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white text-left"
-            dir="ltr"
-            value={form.created_date}
-            onChange={(e) => setForm((f) => ({ ...f, created_date: e.target.value }))}
-          />
-        </label>
-      </div>
-      <div className="pt-1">
-        <p className="text-xs font-bold text-slate-500 mb-2 flex items-center gap-1">
-          <Tags size={14} className="text-violet-400" /> سبک‌ها
-        </p>
-        <AdminGenreMultiSelect compact genres={catalogGenres} value={genres} onChange={setGenres} />
-      </div>
-      <div className="pt-1">
-        <label className="block">
-          <span className="text-xs font-bold text-slate-500 mb-1.5 block">کاور</span>
-          <div className="relative flex items-center justify-center p-4 border-2 border-dashed border-slate-700 rounded-xl hover:border-teal-500/50 bg-[#0f172a] cursor-pointer">
-            <input
-              type="file"
-              accept="image/*"
-              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-              onChange={async (e) => {
-                const file = e.target.files?.[0];
-                if (!file) return;
-                try {
-                  await uploadCatalogCover(track.path, file);
-                  toast.success('کاور ذخیره شد');
-                  await onSaved();
-                } catch {
-                  toast.error('آپلود کاور ناموفق بود');
-                }
-                e.target.value = '';
-              }}
-            />
-            <span className="text-sm font-bold text-teal-400 pointer-events-none">انتخاب فایل عکس</span>
+      <div
+        className="relative w-full sm:max-w-lg h-full bg-[#111927] border-l border-white/[0.1] shadow-2xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-start justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <h3 className="text-base font-black text-white truncate">
+              {track.title || track.name || 'ویرایش نوحه'}
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5 truncate" dir="ltr">
+              {track.path}
+            </p>
           </div>
-        </label>
-      </div>
-    </Drawer>
-  );
-}
-
-// ─── Lyrics Drawer ───────────────────────────────────────────────────────────
-
-function LyricsDrawer({
-  track,
-  onClose,
-  onSaved,
-}: {
-  track: CatalogTrack;
-  onClose: () => void;
-  onSaved?: () => void | Promise<void>;
-}) {
-  const [lyricsText, setLyricsText] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    fetchLyricsForPath(track.path)
-      .then((d) => {
-        if (active) setLyricsText(d.text || '');
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [track.path]);
-
-  const save = async () => {
-    setSaving(true);
-    try {
-      const res = await fetch('/api/lyrics', {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path: catalogPathFromLyricsClientInput(track.path),
-          text: lyricsText,
-        }),
-      });
-      if (!res.ok) throw new Error('save_failed');
-      toast.success('متن شعر ذخیره شد');
-      if (onSaved) await onSaved();
-      onClose();
-    } catch {
-      toast.error('خطا در ذخیره متن شعر');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Drawer
-      open
-      onClose={onClose}
-      title="متن شعر"
-      subtitle={track.title || track.path}
-      footer={
-        <>
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2.5 rounded-xl bg-white/5 text-slate-300 text-sm font-bold"
+            className="p-2 rounded-lg text-slate-400 hover:bg-white/5 shrink-0"
           >
-            انصراف
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Section Switcher */}
+        <div className="px-5 py-2.5 border-b border-white/[0.06] bg-[#0b1120] flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSection('meta')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+              section === 'meta'
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+            }`}
+          >
+            مشخصات و کاور
           </button>
           <button
             type="button"
-            disabled={loading || saving}
-            onClick={() => void save()}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-teal-600 text-white text-sm font-black disabled:opacity-50"
+            onClick={() => setSection('lyrics')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+              section === 'lyrics'
+                ? 'bg-violet-600 text-white'
+                : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
+            }`}
           >
-            {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />} ذخیره
+            متن نوا (شعر)
           </button>
-        </>
-      }
-    >
-      {loading ? (
-        <div className="flex items-center justify-center py-16">
-          <Loader2 className="w-8 h-8 animate-spin text-teal-400" />
         </div>
-      ) : (
-        <textarea
-          className="w-full h-[calc(100vh-14rem)] min-h-60 bg-[#0f172a] border border-slate-700 rounded-xl p-3 text-sm text-white resize-none leading-8"
-          dir="rtl"
-          value={lyricsText}
-          onChange={(e) => setLyricsText(e.target.value)}
-          placeholder="متن شعر را اینجا وارد کنید…"
-        />
-      )}
-    </Drawer>
+
+        {/* Body */}
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-5 space-y-4">
+          {section === 'meta' ? (
+            <>
+              <div className="flex items-center gap-4 p-3.5 rounded-xl bg-[#0b1120] border border-white/[0.08]">
+                <img
+                  key={`${track.path}-${coverBust}`}
+                  src={`/api/cover?file=${encodeURIComponent(track.path)}${coverBust ? `&t=${coverBust}` : ''}`}
+                  alt=""
+                  className="w-20 h-20 rounded-xl object-cover bg-slate-800 border border-white/10 shrink-0"
+                  onError={(e) => { e.currentTarget.style.opacity = '0.25'; }}
+                  onLoad={(e) => { e.currentTarget.style.opacity = '1'; }}
+                />
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <p className="text-xs font-bold text-slate-200">تصویر کاور فایل</p>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    در خود فایل صوتی و کش کاورها ثبت می‌شود.
+                  </p>
+                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/30 text-xs font-bold text-teal-200 cursor-pointer">
+                    {coverUploading ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
+                    {coverUploading ? 'در حال آپلود…' : 'انتخاب و جایگزینی کاور'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={coverUploading}
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setCoverUploading(true);
+                        try {
+                          const r = await uploadCatalogCover(track.path, file);
+                          setCoverBust(r.coverBust || Date.now());
+                          toast.success('کاور ذخیره شد');
+                          await onSaved();
+                        } catch (err) {
+                          toast.error(err instanceof Error && err.message !== 'cover_failed' ? err.message : 'آپلود کاور ناموفق بود');
+                        } finally {
+                          setCoverUploading(false);
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <label className="block text-xs font-bold text-slate-400 sm:col-span-2">
+                  عنوان نوا
+                  <input
+                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
+                    value={form.title}
+                    onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+                  />
+                </label>
+
+                <label className="block text-xs font-bold text-slate-400 sm:col-span-2">
+                  مداح / ذاکر (چند مداح را با «،» جدا کنید)
+                  <input
+                    list="catalog-artist-suggestions"
+                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
+                    value={form.artistsText}
+                    onChange={(e) => setForm((f) => ({ ...f, artistsText: e.target.value }))}
+                    placeholder="مداح ۱، مداح ۲"
+                  />
+                  <datalist id="catalog-artist-suggestions">
+                    {catalogArtists.map((a) => (
+                      <option key={a} value={a} />
+                    ))}
+                  </datalist>
+                </label>
+
+                <label className="block text-xs font-bold text-slate-400">
+                  آلبوم
+                  <input
+                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
+                    value={form.album}
+                    onChange={(e) => setForm((f) => ({ ...f, album: e.target.value }))}
+                  />
+                </label>
+
+                <label className="block text-xs font-bold text-slate-400">
+                  تاریخ انتشار
+                  <input
+                    type="date"
+                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white text-left outline-none focus:border-teal-500/60"
+                    dir="ltr"
+                    value={form.created_date}
+                    onChange={(e) => setForm((f) => ({ ...f, created_date: e.target.value }))}
+                  />
+                </label>
+              </div>
+
+              <div>
+                <p className="text-xs font-bold text-slate-400 mb-2 flex items-center gap-1.5">
+                  <Tags size={14} className="text-violet-400" /> سبک‌های نوا
+                </p>
+                <AdminGenreMultiSelect compact genres={catalogGenres} value={genres} onChange={setGenres} />
+              </div>
+            </>
+          ) : lyricsLoading ? (
+            <div className="flex items-center justify-center py-20">
+              <Loader2 className="w-7 h-7 animate-spin text-violet-400" />
+            </div>
+          ) : (
+            <div className="space-y-2 h-full flex flex-col">
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                متن واردشده در صفحات اختصاصی نوا و نتایج جستجوی گوگل ایندکس می‌شود.
+              </p>
+              <textarea
+                className="w-full flex-1 min-h-[22rem] bg-[#0b1120] border border-white/[0.1] rounded-xl p-3.5 text-sm text-white resize-none leading-8 outline-none focus:border-violet-500/60"
+                dir="rtl"
+                value={lyricsText}
+                onChange={(e) => setLyricsText(e.target.value)}
+                placeholder="متن کامل نوحه یا مناجات را اینجا وارد کنید…"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="shrink-0 px-5 py-3.5 border-t border-white/[0.08] bg-[#0b1120] flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.08] text-slate-300 text-xs font-bold"
+          >
+            بستن
+          </button>
+          {section === 'meta' ? (
+            <>
+              <button
+                type="button"
+                disabled={publishing || saving}
+                onClick={() => void publishApp()}
+                className="px-4 py-2.5 rounded-xl bg-violet-600/80 hover:bg-violet-600 text-white text-xs font-black disabled:opacity-50"
+              >
+                {publishing ? 'در حال ثبت…' : 'انتشار در اپ'}
+              </button>
+              <button
+                type="button"
+                disabled={saving || publishing}
+                onClick={() => void saveMetadata()}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black disabled:opacity-50"
+              >
+                {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} ذخیره مشخصات
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={lyricsLoading || lyricsSaving}
+              onClick={() => void saveLyrics()}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-black disabled:opacity-50"
+            >
+              {lyricsSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} ذخیره متن شعر
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
   );
 }
 
-// ─── Inline Artist Cell ──────────────────────────────────────────────────────
+// ─── Inline Cells (Clean Zero-Pill Design) ──────────────────────────────────
 
 function InlineArtistCell({
   track,
@@ -515,16 +557,16 @@ function InlineArtistCell({
         type="button"
         onClick={open ? flushAndClose : openDrop}
         disabled={saving}
-        title="ویرایش ارتیست‌ها"
-        className="flex items-center gap-1 min-h-[1.5rem] max-w-[8rem]"
+        title="ویرایش مداح"
+        className="flex items-center gap-1 min-h-[1.5rem] max-w-[9rem] text-right"
       >
         {saving && <Loader2 size={11} className="animate-spin text-teal-400 shrink-0" />}
         {first ? (
-          <span className="text-slate-300 text-[10px] font-medium hover:text-white transition-colors truncate cursor-pointer">
+          <span className="text-slate-200 text-xs font-medium hover:text-teal-300 transition-colors truncate">
             {first}{extra}
           </span>
         ) : (
-          <span className="text-slate-600 text-[10px] italic hover:text-slate-400 transition-colors cursor-pointer">بدون ارتیست</span>
+          <span className="text-amber-400/70 text-[11px] hover:text-amber-300 transition-colors">بدون مداح</span>
         )}
       </button>
       {open && pos && createPortal(
@@ -532,21 +574,21 @@ function InlineArtistCell({
           ref={dropRef}
           dir="rtl"
           style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 9999 }}
-          className="w-52 bg-[#0f172a] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
+          className="w-56 bg-[#0b1120] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="px-2 py-1.5 border-b border-white/10">
+          <div className="px-2.5 py-2 border-b border-white/10">
             <input
               autoFocus
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="جستجوی ارتیست…"
-              className="w-full bg-white/5 rounded-lg px-2 py-1 text-[11px] text-white placeholder-slate-500 outline-none"
+              placeholder="جستجوی مداح…"
+              className="w-full bg-white/5 rounded-lg px-2.5 py-1 text-xs text-white placeholder-slate-500 outline-none"
             />
           </div>
-          <div className="max-h-44 overflow-y-auto py-1 custom-scrollbar">
+          <div className="max-h-48 overflow-y-auto py-1 custom-scrollbar">
             {filtered.length === 0 ? (
-              <p className="px-3 py-2 text-[11px] text-slate-500">موردی یافت نشد</p>
+              <p className="px-3 py-2 text-xs text-slate-500">موردی یافت نشد</p>
             ) : filtered.map((artist) => {
               const checked = local.includes(artist);
               return (
@@ -554,9 +596,9 @@ function InlineArtistCell({
                   key={artist}
                   type="button"
                   onClick={() => toggle(artist)}
-                  className={`w-full text-right px-3 py-1.5 text-[11px] flex items-center gap-2 hover:bg-white/5 transition-colors ${checked ? 'text-orange-300' : 'text-slate-300'}`}
+                  className={`w-full text-right px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-white/5 transition-colors ${checked ? 'text-teal-300 font-bold' : 'text-slate-300'}`}
                 >
-                  <span className={`w-3 h-3 rounded border shrink-0 flex items-center justify-center text-[7px] font-black transition-colors ${checked ? 'bg-orange-500 border-orange-400 text-white' : 'border-slate-600'}`}>
+                  <span className={`w-3.5 h-3.5 rounded border shrink-0 flex items-center justify-center text-[8px] font-black transition-colors ${checked ? 'bg-teal-600 border-teal-500 text-white' : 'border-slate-600'}`}>
                     {checked && '✓'}
                   </span>
                   <span className="truncate">{artist}</span>
@@ -565,9 +607,19 @@ function InlineArtistCell({
             })}
           </div>
           <div className="border-t border-white/10 px-3 py-1.5 flex justify-between items-center">
-            <button type="button" onClick={flushAndClose} className="text-[11px] text-teal-400 font-bold hover:text-teal-300">تأیید</button>
+            <button type="button" onClick={flushAndClose} className="text-xs text-teal-400 font-bold hover:text-teal-300">تأیید</button>
             {local.length > 0 && (
-              <button type="button" onClick={() => { setLocal([]); if (timerRef.current) clearTimeout(timerRef.current); timerRef.current = setTimeout(() => { timerRef.current = null; onSaveRef.current([]); }, 350); }} className="text-[11px] text-slate-500 hover:text-red-400 transition-colors">پاک</button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLocal([]);
+                  if (timerRef.current) clearTimeout(timerRef.current);
+                  timerRef.current = setTimeout(() => { timerRef.current = null; onSaveRef.current([]); }, 350);
+                }}
+                className="text-xs text-slate-500 hover:text-red-400"
+              >
+                پاک‌کردن
+              </button>
             )}
           </div>
         </div>,
@@ -576,8 +628,6 @@ function InlineArtistCell({
     </>
   );
 }
-
-// ─── Inline Album Cell ───────────────────────────────────────────────────────
 
 function InlineAlbumCell({
   track,
@@ -605,18 +655,12 @@ function InlineAlbumCell({
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (
-        !triggerRef.current?.contains(e.target as Node) &&
-        !dropRef.current?.contains(e.target as Node)
-      ) close();
+      if (!triggerRef.current?.contains(e.target as Node) && !dropRef.current?.contains(e.target as Node)) close();
     };
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
   }, [open, close]);
 
   const openDrop = async () => {
@@ -654,17 +698,17 @@ function InlineAlbumCell({
     if (!albumArtistName || deletingAlbum) return;
     if (!window.confirm(`حذف کامل آلبوم «${name}»؟ این آلبوم از همه نواهای این مداح پاک می‌شود.`)) return;
     setDeletingAlbum(name);
-    const tid = toast.loading('در حال حذف آلبوم و پاک‌سازی متادیتای نواها…');
+    const tid = toast.loading('در حال حذف آلبوم…');
     try {
       const cleared = await deleteCatalogAlbum(albumArtistName, name);
       setAlbumOptions((prev) => prev.filter((a) => a !== name));
       toast.success(
-        cleared > 0 ? `آلبوم حذف شد — از متادیتای ${cleared.toLocaleString('fa-IR')} نوا پاک شد` : 'آلبوم حذف شد',
+        cleared > 0 ? `آلبوم حذف شد — از ${cleared.toLocaleString('fa-IR')} نوا پاک شد` : 'آلبوم حذف شد',
         { id: tid },
       );
-      if (name === String(track.album || '').trim()) onSaveRef.current(''); // reflect on this row
+      if (name === String(track.album || '').trim()) onSaveRef.current('');
     } catch (e) {
-      toast.error(`✗ ${e instanceof Error ? e.message : 'حذف آلبوم ناموفق بود'}`, { id: tid });
+      toast.error(e instanceof Error ? e.message : 'حذف آلبوم ناموفق بود', { id: tid });
     } finally {
       setDeletingAlbum(null);
     }
@@ -680,15 +724,15 @@ function InlineAlbumCell({
         onClick={open ? close : () => void openDrop()}
         disabled={saving}
         title="ویرایش آلبوم"
-        className="flex items-center gap-1 min-h-[1.5rem]"
+        className="flex items-center gap-1 min-h-[1.5rem] max-w-[8.5rem] text-right"
       >
         {saving && <Loader2 size={11} className="animate-spin text-teal-400 shrink-0" />}
         {currentAlbum ? (
-          <span className="px-2 py-0.5 rounded-full bg-amber-600/20 text-amber-300 text-[10px] font-bold hover:bg-amber-600/40 transition-colors cursor-pointer truncate max-w-[8rem]">
+          <span className="text-amber-200/90 text-xs font-medium hover:text-amber-200 transition-colors truncate">
             {currentAlbum}
           </span>
         ) : (
-          <span className="text-slate-600 text-[10px] italic hover:text-slate-400 transition-colors cursor-pointer">بدون آلبوم</span>
+          <span className="text-slate-600 text-[11px] hover:text-slate-400 transition-colors">—</span>
         )}
       </button>
       {open && pos && createPortal(
@@ -696,7 +740,7 @@ function InlineAlbumCell({
           ref={dropRef}
           dir="rtl"
           style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 9999 }}
-          className="w-52 bg-[#0f172a] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
+          className="w-56 bg-[#0b1120] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="max-h-44 overflow-y-auto py-1 custom-scrollbar">
@@ -705,14 +749,14 @@ function InlineAlbumCell({
                 <Loader2 size={14} className="animate-spin text-teal-400" />
               </div>
             ) : albumOptions.length === 0 ? (
-              <p className="px-3 py-2 text-[11px] text-slate-500">آلبومی یافت نشد</p>
+              <p className="px-3 py-2 text-xs text-slate-500">آلبومی یافت نشد</p>
             ) : albumOptions.map((name) => (
               <div
                 key={name}
-                className={`w-full px-3 py-1.5 text-[11px] flex items-center gap-2 hover:bg-white/5 transition-colors ${name === currentAlbum ? 'text-amber-300' : 'text-slate-300'}`}
+                className={`w-full px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-white/5 ${name === currentAlbum ? 'text-amber-300 font-bold' : 'text-slate-300'}`}
               >
                 <button type="button" onClick={() => pick(name)} className="flex-1 text-right flex items-center gap-2 min-w-0">
-                  <span className={`w-3 h-3 rounded border shrink-0 flex items-center justify-center text-[7px] font-black transition-colors ${name === currentAlbum ? 'bg-amber-600 border-amber-500 text-white' : 'border-slate-600'}`}>
+                  <span className={`w-3.5 h-3.5 rounded border shrink-0 flex items-center justify-center text-[8px] font-black ${name === currentAlbum ? 'bg-amber-600 border-amber-500 text-white' : 'border-slate-600'}`}>
                     {name === currentAlbum && '✓'}
                   </span>
                   <span className="truncate">{name}</span>
@@ -722,42 +766,38 @@ function InlineAlbumCell({
                   title="حذف کامل آلبوم"
                   onClick={(e) => { e.stopPropagation(); void removeAlbum(name); }}
                   disabled={deletingAlbum === name}
-                  className="shrink-0 text-slate-600 hover:text-red-400 disabled:opacity-40 transition-colors"
+                  className="shrink-0 text-slate-600 hover:text-red-400 disabled:opacity-40"
                 >
                   {deletingAlbum === name ? <Loader2 size={11} className="animate-spin" /> : <Trash2 size={11} />}
                 </button>
               </div>
             ))}
           </div>
-          <div className="border-t border-white/10 px-2 py-1.5 flex gap-1.5">
+          <div className="border-t border-white/10 px-2 py-2 flex gap-1.5">
             <input
               ref={inputRef}
               type="text"
-              placeholder="آلبوم جدید…"
+              placeholder="نام آلبوم جدید…"
               value={newAlbum}
               onChange={(e) => setNewAlbum(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') { e.preventDefault(); submitNew(); }
                 if (e.key === 'Escape') close();
               }}
-              className="flex-1 bg-white/5 border border-white/10 rounded px-2 py-1 text-[11px] text-white placeholder-slate-600 focus:outline-none focus:border-teal-500/50"
+              className="flex-1 bg-white/5 border border-white/10 rounded-lg px-2 py-1 text-xs text-white placeholder-slate-600 outline-none"
             />
             <button
               type="button"
               onClick={submitNew}
               disabled={!newAlbum.trim()}
-              className="px-2 py-1 rounded bg-teal-600/20 text-teal-400 text-[11px] font-bold hover:bg-teal-600/40 disabled:opacity-40 transition-colors"
+              className="px-2.5 py-1 rounded-lg bg-teal-600/20 text-teal-300 text-xs font-bold hover:bg-teal-600/40 disabled:opacity-40"
             >
               ثبت
             </button>
           </div>
           {currentAlbum && (
-            <div className="border-t border-white/5 px-3 py-1">
-              <button
-                type="button"
-                onClick={() => pick('')}
-                className="text-[11px] text-slate-500 hover:text-red-400 transition-colors"
-              >
+            <div className="border-t border-white/5 px-3 py-1.5">
+              <button type="button" onClick={() => pick('')} className="text-xs text-slate-500 hover:text-red-400">
                 پاک‌کردن آلبوم
               </button>
             </div>
@@ -768,8 +808,6 @@ function InlineAlbumCell({
     </>
   );
 }
-
-// ─── Inline Genre Cell ───────────────────────────────────────────────────────
 
 function InlineGenreCell({
   track,
@@ -790,13 +828,11 @@ function InlineGenreCell({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dropRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Always-current refs so stale closures in effects get latest values
   const localRef = useRef(local);
   localRef.current = local;
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
 
-  // Sync from parent when not actively editing (e.g. after optimistic rollback)
   useEffect(() => {
     if (!open) {
       setLocal(Array.isArray(track.genres) ? track.genres.map(String).filter(Boolean) : []);
@@ -812,22 +848,15 @@ function InlineGenreCell({
     setOpen(false);
   }, []);
 
-  // Outside-click + Escape
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (
-        !triggerRef.current?.contains(e.target as Node) &&
-        !dropRef.current?.contains(e.target as Node)
-      ) flushAndClose();
+      if (!triggerRef.current?.contains(e.target as Node) && !dropRef.current?.contains(e.target as Node)) flushAndClose();
     };
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') flushAndClose(); };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
   }, [open, flushAndClose]);
 
   useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
@@ -847,9 +876,6 @@ function InlineGenreCell({
     timerRef.current = setTimeout(() => { timerRef.current = null; onSaveRef.current(next); }, 350);
   };
 
-  const firstGenre = local[0] ?? null;
-  const extra = local.length > 1 ? ` +${local.length - 1}` : '';
-
   return (
     <>
       <button
@@ -858,15 +884,15 @@ function InlineGenreCell({
         onClick={open ? flushAndClose : openDrop}
         disabled={saving}
         title="ویرایش سبک"
-        className="flex items-center gap-1 min-h-[1.5rem]"
+        className="flex items-center gap-1 min-h-[1.5rem] max-w-[9rem] text-right"
       >
         {saving && <Loader2 size={11} className="animate-spin text-teal-400 shrink-0" />}
-        {firstGenre ? (
-          <span className="px-2 py-0.5 rounded-full bg-violet-600/20 text-violet-300 text-[10px] font-bold hover:bg-violet-600/40 transition-colors cursor-pointer">
-            {firstGenre}{extra}
+        {local.length > 0 ? (
+          <span className="text-violet-300 text-xs font-medium hover:text-violet-200 transition-colors truncate">
+            {local.join(' · ')}
           </span>
         ) : (
-          <span className="text-slate-600 text-[10px] italic hover:text-slate-400 transition-colors cursor-pointer">بدون سبک</span>
+          <span className="text-amber-400/70 text-[11px] hover:text-amber-300 transition-colors">بدون سبک</span>
         )}
       </button>
       {open && pos && createPortal(
@@ -874,12 +900,12 @@ function InlineGenreCell({
           ref={dropRef}
           dir="rtl"
           style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 9999 }}
-          className="w-44 bg-[#0f172a] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
+          className="w-48 bg-[#0b1120] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="max-h-48 overflow-y-auto py-1 custom-scrollbar">
+          <div className="max-h-52 overflow-y-auto py-1 custom-scrollbar">
             {allGenres.length === 0 ? (
-              <p className="px-3 py-2 text-[11px] text-slate-500">سبکی تعریف نشده</p>
+              <p className="px-3 py-2 text-xs text-slate-500">سبکی تعریف نشده</p>
             ) : allGenres.map((g) => {
               const checked = local.includes(g.name);
               return (
@@ -887,9 +913,9 @@ function InlineGenreCell({
                   key={g.name}
                   type="button"
                   onClick={() => toggle(g.name)}
-                  className={`w-full text-right px-3 py-1.5 text-[11px] flex items-center gap-2 hover:bg-white/5 transition-colors ${checked ? 'text-violet-300' : 'text-slate-300'}`}
+                  className={`w-full text-right px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-white/5 ${checked ? 'text-violet-300 font-bold' : 'text-slate-300'}`}
                 >
-                  <span className={`w-3 h-3 rounded border shrink-0 flex items-center justify-center text-[7px] font-black transition-colors ${checked ? 'bg-violet-600 border-violet-500 text-white' : 'border-slate-600'}`}>
+                  <span className={`w-3.5 h-3.5 rounded border shrink-0 flex items-center justify-center text-[8px] font-black ${checked ? 'bg-violet-600 border-violet-500 text-white' : 'border-slate-600'}`}>
                     {checked && '✓'}
                   </span>
                   {g.name}
@@ -898,9 +924,7 @@ function InlineGenreCell({
             })}
           </div>
           <div className="border-t border-white/10 px-3 py-1.5 flex justify-between items-center">
-            <button type="button" onClick={flushAndClose} className="text-[11px] text-teal-400 font-bold hover:text-teal-300 transition-colors">
-              تأیید
-            </button>
+            <button type="button" onClick={flushAndClose} className="text-xs text-teal-400 font-bold hover:text-teal-300">تأیید</button>
             {local.length > 0 && (
               <button
                 type="button"
@@ -909,7 +933,7 @@ function InlineGenreCell({
                   if (timerRef.current) clearTimeout(timerRef.current);
                   timerRef.current = setTimeout(() => { timerRef.current = null; onSaveRef.current([]); }, 350);
                 }}
-                className="text-[11px] text-slate-500 hover:text-red-400 transition-colors"
+                className="text-xs text-slate-500 hover:text-red-400"
               >
                 پاک‌کردن
               </button>
@@ -921,8 +945,6 @@ function InlineGenreCell({
     </>
   );
 }
-
-// ─── Inline Playlist Cell ────────────────────────────────────────────────────
 
 function InlinePlaylistCell({
   trackPath,
@@ -961,10 +983,6 @@ function InlinePlaylistCell({
     setOpen(true);
   };
 
-  const toggle = (playlistId: string) => {
-    onToggle(playlistId, currentIds.includes(playlistId) ? 'remove' : 'add');
-  };
-
   const firstName = currentIds.length > 0
     ? (adminPlaylists.find((p) => p.id === currentIds[0])?.name ?? null)
     : null;
@@ -977,16 +995,16 @@ function InlinePlaylistCell({
         type="button"
         onClick={open ? () => setOpen(false) : openDrop}
         disabled={saving}
-        title="تغییر پلی‌لیست"
-        className="flex items-center gap-1 min-h-[1.5rem]"
+        title="تغییر عضویت پلی‌لیست"
+        className="flex items-center gap-1 min-h-[1.5rem] max-w-[8.5rem] text-right"
       >
         {saving && <Loader2 size={11} className="animate-spin text-teal-400 shrink-0" />}
         {firstName ? (
-          <span className="px-2 py-0.5 rounded-full bg-teal-600/20 text-teal-300 text-[10px] font-bold hover:bg-teal-600/40 transition-colors cursor-pointer">
+          <span className="text-teal-300 text-xs font-medium hover:text-teal-200 transition-colors truncate">
             {firstName}{extra}
           </span>
         ) : (
-          <span className="text-slate-600 text-[10px] italic hover:text-slate-400 transition-colors cursor-pointer">بدون پلی‌لیست</span>
+          <span className="text-slate-600 text-[11px] hover:text-slate-400 transition-colors">افزودن…</span>
         )}
       </button>
       {open && pos && createPortal(
@@ -994,12 +1012,12 @@ function InlinePlaylistCell({
           ref={dropRef}
           dir="rtl"
           style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 9999 }}
-          className="w-48 bg-[#0f172a] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
+          className="w-52 bg-[#0b1120] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="max-h-52 overflow-y-auto py-1 custom-scrollbar">
+          <div className="max-h-56 overflow-y-auto py-1 custom-scrollbar">
             {adminPlaylists.length === 0 && (
-              <p className="px-3 py-2 text-[11px] text-slate-500">پلی‌لیستی یافت نشد</p>
+              <p className="px-3 py-2 text-xs text-slate-500">پلی‌لیستی یافت نشد</p>
             )}
             {adminPlaylists.map((pl) => {
               const checked = currentIds.includes(pl.id);
@@ -1007,19 +1025,19 @@ function InlinePlaylistCell({
                 <button
                   key={pl.id}
                   type="button"
-                  onClick={() => toggle(pl.id)}
-                  className={`w-full text-right px-3 py-1.5 text-[11px] flex items-center gap-2 hover:bg-white/5 transition-colors ${checked ? 'text-teal-300' : 'text-slate-300'}`}
+                  onClick={() => onToggle(pl.id, checked ? 'remove' : 'add')}
+                  className={`w-full text-right px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-white/5 ${checked ? 'text-teal-300 font-bold' : 'text-slate-300'}`}
                 >
-                  <span className={`w-3 h-3 rounded border shrink-0 flex items-center justify-center text-[7px] font-black transition-colors ${checked ? 'bg-teal-600 border-teal-500 text-white' : 'border-slate-600'}`}>
+                  <span className={`w-3.5 h-3.5 rounded border shrink-0 flex items-center justify-center text-[8px] font-black ${checked ? 'bg-teal-600 border-teal-500 text-white' : 'border-slate-600'}`}>
                     {checked && '✓'}
                   </span>
-                  {pl.name}
+                  <span className="truncate">{pl.name}</span>
                 </button>
               );
             })}
           </div>
           <div className="border-t border-white/10 px-3 py-1.5">
-            <button type="button" onClick={() => setOpen(false)} className="text-[11px] text-teal-400 font-bold hover:text-teal-300">بستن</button>
+            <button type="button" onClick={() => setOpen(false)} className="text-xs text-teal-400 font-bold hover:text-teal-300">بستن</button>
           </div>
         </div>,
         document.body,
@@ -1028,16 +1046,21 @@ function InlinePlaylistCell({
   );
 }
 
-// ─── Main Component ──────────────────────────────────────────────────────────
+// ─── Main Workspace Component ────────────────────────────────────────────────
 
 export default function AdminMusicCatalog() {
   const [tab, setTab] = useState<'library' | 'genres' | 'upload'>('library');
 
   // Summary
   const [summary, setSummary] = useState<{
-    trackCount: number; playlists: string[]; albums: string[]; version: number;
+    trackCount: number;
+    playlists: string[];
+    albums: string[];
+    version: number;
+    lyricsWithCount?: number;
+    lyricsWithoutCount?: number;
   } | null>(null);
-  const [summaryLoading, setSummaryLoading] = useState(true);
+  const [, setSummaryLoading] = useState(true);
 
   // Catalog genres
   const [catalogGenres, setCatalogGenres] = useState<CatalogGenreRow[]>([]);
@@ -1045,6 +1068,7 @@ export default function AdminMusicCatalog() {
   // Library tab state
   const [search, setSearch] = useState('');
   const [genreFilter, setGenreFilter] = useState('');
+  const [healthFilter, setHealthFilter] = useState<CatalogHealthFilter>('');
   const [sort, setSort] = useState<SortKey>('created_date_desc');
   const [artistFilter, setArtistFilter] = useState('');
   const [page, setPage] = useState(0);
@@ -1052,9 +1076,25 @@ export default function AdminMusicCatalog() {
   const [total, setTotal] = useState(0);
   const [tracksLoading, setTracksLoading] = useState(false);
 
-  // Drawers
-  const [editTrack, setEditTrack] = useState<CatalogTrack | null>(null);
-  const [lyricsTrack, setLyricsTrack] = useState<CatalogTrack | null>(null);
+  // Multi-selection for batch actions
+  const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
+  const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
+  const [batchModal, setBatchModal] = useState<null | 'genres' | 'metadata' | 'playlist'>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchGenres, setBatchGenres] = useState<string[]>([]);
+  const [batchGenreMode, setBatchGenreMode] = useState<'add' | 'replace' | 'remove'>('add');
+  const [batchMeta, setBatchMeta] = useState({ artist: '', album: '', created_date: '' });
+  const [batchPlaylistId, setBatchPlaylistId] = useState('');
+
+  // Unified Inspector Drawer
+  const [inspector, setInspector] = useState<{ track: CatalogTrack; section: 'meta' | 'lyrics' } | null>(null);
+
+  // Inline Audio Audition Bar
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playingTrack, setPlayingTrack] = useState<CatalogTrack | null>(null);
+  const [audioPaused, setAudioPaused] = useState(true);
+  const [audioTime, setAudioTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
 
   // Inline editing
   const [inlineSaving, setInlineSaving] = useState<Set<string>>(new Set());
@@ -1068,34 +1108,6 @@ export default function AdminMusicCatalog() {
   const [quickCoverPath, setQuickCoverPath] = useState<string | null>(null);
   const [quickCoverUploading, setQuickCoverUploading] = useState(false);
   const quickCoverInputRef = useRef<HTMLInputElement>(null);
-
-  const handleQuickCoverUpload = async (file: File) => {
-    if (!quickCoverPath) return;
-    const targetPath = quickCoverPath;
-    setQuickCoverUploading(true);
-    try {
-      const form = new FormData();
-      form.append('path', targetPath);
-      form.append('file', file);
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('POST', '/api/admin/catalog/cover');
-        xhr.withCredentials = true;
-        xhr.responseType = 'json';
-        xhr.onload = () => xhr.status < 300 ? resolve() : reject(new Error('upload_failed'));
-        xhr.onerror = () => reject(new Error('network'));
-        xhr.send(form);
-      });
-      setTracks((cur) => cur.map((t) => t.path === targetPath ? { ...t, hasCover: true, coverBust: Date.now() } : t));
-      toast.success('کاور ذخیره شد');
-    } catch {
-      toast.error('آپلود کاور ناموفق بود');
-    } finally {
-      setQuickCoverUploading(false);
-      setQuickCoverPath(null);
-      if (quickCoverInputRef.current) quickCoverInputRef.current.value = '';
-    }
-  };
 
   // Genres tab
   const [mgmtSelected, setMgmtSelected] = useState<string | null>(null);
@@ -1113,16 +1125,62 @@ export default function AdminMusicCatalog() {
   const [newFolderName, setNewFolderName] = useState('');
   const [reindexing, setReindexing] = useState(false);
 
-  // Unique artists from current page for the artist filter dropdown
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+    };
+  }, []);
+
+  const togglePlayTrack = (track: CatalogTrack) => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (playingTrack?.path === track.path) {
+      if (audioPaused) {
+        void el.play();
+        setAudioPaused(false);
+      } else {
+        el.pause();
+        setAudioPaused(true);
+      }
+      return;
+    }
+    el.src = `/api/stream?file=${encodeURIComponent(track.path)}`;
+    setPlayingTrack(track);
+    setAudioTime(0);
+    setAudioDuration(Number(track.duration || 0));
+    setAudioPaused(false);
+    void el.play().catch(() => {
+      toast.error('پخش این فایل ناموفق بود');
+      setAudioPaused(true);
+    });
+  };
+
+  const handleQuickCoverUpload = async (file: File) => {
+    if (!quickCoverPath) return;
+    const targetPath = quickCoverPath;
+    setQuickCoverUploading(true);
+    try {
+      const r = await uploadCatalogCover(targetPath, file);
+      const bust = r.coverBust || Date.now();
+      setTracks((cur) => cur.map((t) => t.path === targetPath ? { ...t, hasCover: true, coverBust: bust } : t));
+      toast.success('کاور ذخیره شد');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message !== 'cover_failed' ? err.message : 'آپلود کاور ناموفق بود');
+    } finally {
+      setQuickCoverUploading(false);
+      setQuickCoverPath(null);
+      if (quickCoverInputRef.current) quickCoverInputRef.current.value = '';
+    }
+  };
+
   const artistOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const out: string[] = [];
+    const seen = new Set<string>(catalogArtists);
     for (const t of tracks) {
       const a = String(t.artist || '').trim();
-      if (a && !seen.has(a)) { seen.add(a); out.push(a); }
+      if (a) seen.add(a);
     }
-    return out.sort((a, b) => a.localeCompare(b, 'fa'));
-  }, [tracks]);
+    return [...seen].sort((a, b) => a.localeCompare(b, 'fa'));
+  }, [tracks, catalogArtists]);
 
   const reloadSummary = useCallback(async () => {
     setSummaryLoading(true);
@@ -1151,31 +1209,33 @@ export default function AdminMusicCatalog() {
       const { sortBy, sortOrder } = sortKeyToApi(sort);
       const d = await searchCatalogTracks(search, PAGE_SIZE, pg * PAGE_SIZE, {
         genre: genreFilter || undefined,
+        artist: artistFilter || undefined,
+        health: healthFilter || undefined,
         sortBy,
         sortOrder,
       });
-      const filtered = artistFilter
-        ? d.tracks.filter((t) => String(t.artist || '').trim() === artistFilter)
-        : d.tracks;
-      setTracks(filtered);
-      setTotal(artistFilter ? filtered.length : d.total);
+      setTracks(d.tracks);
+      setTotal(d.total);
     } catch {
       toast.error('بارگذاری نوحه‌ها ناموفق بود');
     } finally {
       setTracksLoading(false);
     }
-  }, [search, genreFilter, sort, artistFilter]);
+  }, [search, genreFilter, sort, artistFilter, healthFilter]);
 
   useEffect(() => {
     void reloadSummary();
     void reloadGenres();
     void fetchAllCatalogArtistNames(500).then(setCatalogArtists).catch(() => {});
-    void fetchAdminPlaylistsInfo().then(setAdminPlaylists).catch(() => {});
+    void fetchAdminPlaylistsInfo().then((pls) => {
+      setAdminPlaylists(pls);
+      if (pls[0]?.id) setBatchPlaylistId((cur) => cur || pls[0].id);
+    }).catch(() => {});
   }, [reloadSummary, reloadGenres]);
 
   useEffect(() => {
     setPage(0);
-  }, [search, genreFilter, sort, artistFilter]);
+  }, [search, genreFilter, sort, artistFilter, healthFilter]);
 
   useEffect(() => {
     if (tab === 'library') void loadTracks(page);
@@ -1189,10 +1249,7 @@ export default function AdminMusicCatalog() {
   const handleReindex = async () => {
     setReindexing(true);
     try {
-      const res = await fetch('/api/admin/music-reindex', {
-        method: 'POST',
-        credentials: 'include',
-      });
+      const res = await fetch('/api/admin/music-reindex', { method: 'POST', credentials: 'include' });
       if (!res.ok) throw new Error('reindex_failed');
       toast.success('بازسازی ایندکس شروع شد');
     } catch {
@@ -1202,11 +1259,28 @@ export default function AdminMusicCatalog() {
     }
   };
 
+  const handleRefreshMetadata = async () => {
+    setRefreshingMeta(true);
+    try {
+      await fetch('/api/admin/music-reindex', { method: 'POST', credentials: 'include' });
+      const cleanRes = await fetch('/api/admin/catalog/cleanup-artists', { method: 'POST', credentials: 'include' });
+      const cleanData = cleanRes.ok ? await cleanRes.json() as { removed?: number } : { removed: 0 };
+      toast.success(`ایندکس بازسازی شد · ${cleanData.removed ?? 0} مداح خالی پاک شد`);
+      const artists = await fetchAllCatalogArtistNames(500).catch(() => []);
+      if (artists.length) setCatalogArtists(artists);
+    } catch {
+      toast.error('بروزرسانی متادیتا ناموفق بود');
+    } finally {
+      setTimeout(() => setRefreshingMeta(false), 3000);
+    }
+  };
+
   const handleDelete = async (track: CatalogTrack) => {
     const title = track.title || track.name || track.path;
     if (!confirm(`نوحه «${title}» از سرور حذف شود؟ این عمل برگشت‌پذیر نیست.`)) return;
     try {
       await deleteCatalogTrack(track.path);
+      setSelectedPaths((prev) => prev.filter((p) => p !== track.path));
       toast.success('نوحه حذف شد');
       await refreshAll();
     } catch {
@@ -1214,7 +1288,7 @@ export default function AdminMusicCatalog() {
     }
   };
 
-  // Inline save handlers (optimistic update + revert on error)
+  // Inline saves
   const handleInlineGenreSave = useCallback(async (track: CatalogTrack, newGenres: string[]) => {
     const key = `${track.path}:genre`;
     const prev = track.genres;
@@ -1241,7 +1315,7 @@ export default function AdminMusicCatalog() {
       await patchCatalogTrack(track.path, { artist: first, artists: newArtists });
     } catch {
       setTracks((cur) => cur.map((t) => t.path === track.path ? { ...t, artist: prevArtist, artists: prevArtists } : t));
-      toast.error('ذخیره ارتیست ناموفق بود');
+      toast.error('ذخیره مداح ناموفق بود');
     } finally {
       setInlineSaving((s) => { const n = new Set(s); n.delete(key); return n; });
     }
@@ -1262,29 +1336,9 @@ export default function AdminMusicCatalog() {
     }
   }, []);
 
-  const handleRefreshMetadata = async () => {
-    setRefreshingMeta(true);
-    try {
-      // 1. Trigger reindex
-      await fetch('/api/admin/music-reindex', { method: 'POST', credentials: 'include' });
-      // 2. Clean up artist index entries with no tracks
-      const cleanRes = await fetch('/api/admin/catalog/cleanup-artists', { method: 'POST', credentials: 'include' });
-      const cleanData = cleanRes.ok ? await cleanRes.json() as { removed?: number } : { removed: 0 };
-      toast.success(`ایندکس بازسازی شد · ${cleanData.removed ?? 0} ارتیست خالی پاک شد`);
-      // 3. Reload artists list
-      const artists = await fetchAllCatalogArtistNames(500).catch(() => []);
-      if (artists.length) setCatalogArtists(artists);
-    } catch {
-      toast.error('بروزرسانی متادیتا ناموفق بود');
-    } finally {
-      setTimeout(() => setRefreshingMeta(false), 3000);
-    }
-  };
-
   const handlePlaylistToggle = useCallback(async (trackPath: string, playlistId: string, action: 'add' | 'remove') => {
     const key = `${trackPath}:pl:${playlistId}`;
     setPlaylistSaving((s) => new Set([...s, key]));
-    // Optimistic: update local adminPlaylists paths
     setAdminPlaylists((pls) => pls.map((pl) => {
       if (pl.id !== playlistId) return pl;
       const paths = action === 'add'
@@ -1295,7 +1349,6 @@ export default function AdminMusicCatalog() {
     try {
       await toggleTrackInPlaylist(playlistId, trackPath, action);
     } catch (err) {
-      // Revert
       setAdminPlaylists((pls) => pls.map((pl) => {
         if (pl.id !== playlistId) return pl;
         const paths = action === 'add'
@@ -1304,7 +1357,6 @@ export default function AdminMusicCatalog() {
         return { ...pl, paths };
       }));
       const msg = err instanceof Error ? err.message : 'unknown';
-      console.error('[playlist-toggle]', msg, { trackPath, playlistId, action });
       toast.error(`ذخیره پلی‌لیست ناموفق بود (${msg})`);
     } finally {
       setPlaylistSaving((s) => { const n = new Set(s); n.delete(key); return n; });
@@ -1319,11 +1371,80 @@ export default function AdminMusicCatalog() {
     try {
       const res = await patchCatalogTrack(path, { created_date: trimmed });
       setTracks((prev) => prev.map((t) => t.path === path ? { ...t, created_date: res.track.created_date ?? trimmed } : t));
-      toast.success('تاریخ ذخیره شد ✓');
+      toast.success('تاریخ ذخیره شد');
     } catch {
       toast.error('ذخیره تاریخ ناموفق بود');
     } finally {
       setInlineSaving((s) => { const n = new Set(s); n.delete(`date:${path}`); return n; });
+    }
+  };
+
+  // Batch handlers
+  const allOnPageSelected = tracks.length > 0 && tracks.every((t) => selectedSet.has(t.path));
+  const toggleSelectAllOnPage = () => {
+    if (allOnPageSelected) {
+      const onPage = new Set(tracks.map((t) => t.path));
+      setSelectedPaths((prev) => prev.filter((p) => !onPage.has(p)));
+    } else {
+      setSelectedPaths((prev) => Array.from(new Set([...prev, ...tracks.map((t) => t.path)])));
+    }
+  };
+
+  const applyBatchGenres = async () => {
+    if (!selectedPaths.length || !batchGenres.length) return;
+    setBatchBusy(true);
+    try {
+      await batchAssignGenres(selectedPaths, batchGenres, batchGenreMode);
+      toast.success(`سبک‌ها روی ${selectedPaths.length.toLocaleString('fa-IR')} نوا اعمال شد`);
+      setBatchModal(null);
+      setBatchGenres([]);
+      await refreshAll();
+    } catch {
+      toast.error('اعمال سبک گروهی ناموفق بود');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const applyBatchMetadata = async () => {
+    if (!selectedPaths.length) return;
+    const payload: { artist?: string; album?: string; created_date?: string | null } = {};
+    if (batchMeta.artist.trim()) payload.artist = batchMeta.artist.trim();
+    if (batchMeta.album.trim()) payload.album = batchMeta.album.trim();
+    if (batchMeta.created_date.trim()) payload.created_date = batchMeta.created_date.trim();
+    if (!Object.keys(payload).length) {
+      toast.error('حداقل یک فیلد برای ویرایش وارد کنید');
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      await batchAssignMetadata(selectedPaths, payload);
+      toast.success(`مشخصات ${selectedPaths.length.toLocaleString('fa-IR')} نوا بروزرسانی شد`);
+      setBatchModal(null);
+      setBatchMeta({ artist: '', album: '', created_date: '' });
+      await refreshAll();
+    } catch {
+      toast.error('ویرایش گروهی ناموفق بود');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const applyBatchPlaylist = async () => {
+    if (!selectedPaths.length || !batchPlaylistId) return;
+    setBatchBusy(true);
+    try {
+      for (const p of selectedPaths) {
+        await toggleTrackInPlaylist(batchPlaylistId, p, 'add');
+      }
+      const pls = await fetchAdminPlaylistsInfo();
+      setAdminPlaylists(pls);
+      toast.success(`${selectedPaths.length.toLocaleString('fa-IR')} نوا به پلی‌لیست اضافه شد`);
+      setBatchModal(null);
+    } catch {
+      toast.error('افزودن گروهی به پلی‌لیست ناموفق بود');
+    } finally {
+      setBatchBusy(false);
     }
   };
 
@@ -1384,7 +1505,7 @@ export default function AdminMusicCatalog() {
         if (uploadGenres.length) form.append('genres', uploadGenres.join(','));
         await uploadCatalogTrack(form);
       }
-      toast.success('بارگذاری انجام شد');
+      toast.success('بارگذاری با موفقیت انجام شد');
       await reloadSummary();
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : 'بارگذاری ناموفق بود');
@@ -1410,44 +1531,73 @@ export default function AdminMusicCatalog() {
   const toIdx = Math.min((page + 1) * PAGE_SIZE, total);
 
   const tabs = [
-    { id: 'library' as const, label: 'کتابخانه و ویرایش' },
-    { id: 'genres' as const, label: 'سبک‌ها' },
-    { id: 'upload' as const, label: 'آپلود' },
+    { id: 'library' as const, label: 'کتابخانه و ویرایش سریع' },
+    { id: 'genres' as const, label: 'مدیریت سبک‌ها' },
+    { id: 'upload' as const, label: 'آپلود و پوشه‌بندی' },
   ];
 
   return (
-    <div className="space-y-4 max-w-[96rem] font-sans" dir="rtl">
-      {/* ── Header ── */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <h2 className="text-xl font-black text-white flex items-center gap-2">
-            <Music size={22} className="text-teal-400" /> مدیریت نوحه و مناجات
-          </h2>
+    <div className="max-w-[1440px] mx-auto space-y-5 font-sans" dir="rtl">
+      <audio
+        ref={audioRef}
+        onTimeUpdate={() => setAudioTime(audioRef.current?.currentTime || 0)}
+        onLoadedMetadata={() => setAudioDuration(audioRef.current?.duration || 0)}
+        onEnded={() => setAudioPaused(true)}
+        onPause={() => setAudioPaused(true)}
+        onPlay={() => setAudioPaused(false)}
+      />
+
+      {/* ── Studio Command Header ── */}
+      <div className="bg-[#111927] border border-white/[0.08] rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <Music size={20} className="text-teal-400 shrink-0" />
+            <h2 className="text-xl font-black text-white tracking-tight">استودیو مدیریت نوحه و مناجات</h2>
+          </div>
           {summary ? (
-            <span className="px-2.5 py-1 rounded-full bg-teal-600/20 text-teal-300 text-xs font-black tabular-nums">
-              {summary.trackCount.toLocaleString('fa-IR')} نوحه
-            </span>
-          ) : null}
+            <p className="text-xs text-slate-400 tabular-nums">
+              {summary.trackCount.toLocaleString('fa-IR')} نوا در کاتالوگ ·{' '}
+              {typeof summary.lyricsWithCount === 'number'
+                ? `${summary.lyricsWithCount.toLocaleString('fa-IR')} دارای متن · `
+                : ''}
+              {catalogGenres.length.toLocaleString('fa-IR')} سبک ·{' '}
+              نسخه {(summary.version ?? 1).toLocaleString('fa-IR')}
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500">در حال بارگذاری اطلاعات کاتالوگ…</p>
+          )}
         </div>
-        <div className="flex items-center gap-2">
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setTab('upload')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-bold text-slate-200"
+          >
+            <UploadCloud size={14} className="text-teal-400" />
+            آپلود نوا
+          </button>
+
           <button
             type="button"
             disabled={reindexing}
             onClick={() => void handleReindex()}
-            className="px-3 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-black disabled:opacity-50 flex items-center gap-1.5"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-bold text-slate-200 disabled:opacity-50"
           >
             <RefreshCw size={14} className={reindexing ? 'animate-spin' : ''} />
             بازسازی ایندکس
           </button>
+
           <button
             type="button"
             disabled={refreshingMeta}
             onClick={() => void handleRefreshMetadata()}
-            className="px-3 py-2 rounded-xl bg-amber-700/80 hover:bg-amber-600/80 text-white text-xs font-black disabled:opacity-50 flex items-center gap-1.5"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 text-xs font-bold text-amber-200 disabled:opacity-50"
           >
-            <RefreshCw size={14} className={refreshingMeta ? 'animate-spin' : ''} />
-            بروزرسانی + پاکسازی ارتیست‌ها
+            <Sparkles size={14} className={refreshingMeta ? 'animate-spin' : ''} />
+            پاکسازی مداحان خالی
           </button>
+
           <button
             type="button"
             disabled={publishing}
@@ -1465,22 +1615,91 @@ export default function AdminMusicCatalog() {
                 setPublishing(false);
               }
             }}
-            className="px-3 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-black disabled:opacity-50"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-black text-white disabled:opacity-50 shadow-lg shadow-teal-600/20"
           >
-            {publishing ? 'در حال ثبت…' : 'ثبت و به‌روزرسانی اپ'}
+            <Send size={14} />
+            {publishing ? 'در حال انتشار…' : 'انتشار تغییرات در اپ'}
           </button>
         </div>
       </div>
 
-      {/* ── Tabs ── */}
-      <div className="flex flex-wrap gap-2 border-b border-white/10 pb-2">
+      {/* ── Mini Audio Audition Player Bar ── */}
+      {playingTrack ? (
+        <div className="bg-[#111927] border border-teal-500/35 rounded-2xl px-4 py-3 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => togglePlayTrack(playingTrack)}
+            className="w-9 h-9 rounded-xl bg-teal-600 hover:bg-teal-500 text-white flex items-center justify-center shrink-0"
+          >
+            {audioPaused ? <Play size={15} /> : <Pause size={15} />}
+          </button>
+          <img
+            src={`/api/cover?file=${encodeURIComponent(playingTrack.path)}`}
+            alt=""
+            className="w-9 h-9 rounded-lg object-cover bg-slate-800 shrink-0"
+            onError={(e) => { e.currentTarget.style.opacity = '0.2'; }}
+          />
+          <div className="min-w-[8rem] max-w-[14rem]">
+            <p className="text-xs font-black text-white truncate">{playingTrack.title || playingTrack.name}</p>
+            <p className="text-[11px] text-slate-400 truncate">{artistsFromTrack(playingTrack) || '—'}</p>
+          </div>
+          <div className="flex-1 min-w-[10rem] flex items-center gap-2" dir="ltr">
+            <span className="text-[11px] text-slate-400 tabular-nums">{formatTimeSec(audioTime)}</span>
+            <input
+              type="range"
+              min={0}
+              max={audioDuration || 1}
+              value={Math.min(audioTime, audioDuration || 1)}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                if (audioRef.current) audioRef.current.currentTime = next;
+                setAudioTime(next);
+              }}
+              className="flex-1 accent-teal-500 h-1.5 cursor-pointer"
+            />
+            <span className="text-[11px] text-slate-500 tabular-nums">{formatTimeSec(audioDuration)}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setInspector({ track: playingTrack, section: 'meta' })}
+              className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] text-xs font-bold text-slate-200"
+            >
+              ویرایش
+            </button>
+            <button
+              type="button"
+              onClick={() => setInspector({ track: playingTrack, section: 'lyrics' })}
+              className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] text-xs font-bold text-violet-300"
+            >
+              متن شعر
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                audioRef.current?.pause();
+                setPlayingTrack(null);
+              }}
+              className="p-1.5 rounded-lg text-slate-500 hover:text-white"
+              aria-label="بستن پخش‌کننده"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ── Workspace Tabs ── */}
+      <div className="inline-flex flex-wrap rounded-xl bg-[#111927] border border-white/[0.08] p-1 gap-1">
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`px-4 py-2 rounded-xl text-sm font-bold transition-colors ${
-              tab === t.id ? 'bg-teal-600 text-white' : 'text-slate-400 hover:bg-white/5'
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
+              tab === t.id
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
             }`}
           >
             {t.label}
@@ -1492,70 +1711,157 @@ export default function AdminMusicCatalog() {
           Library Tab
       ══════════════════════════════════════════════════════════════ */}
       {tab === 'library' && (
-        <div className="space-y-3">
-          {/* Filter + Sort toolbar */}
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Search */}
-            <input
-              className="flex-1 min-w-48 bg-[#1e293b] border border-white/10 rounded-xl px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-teal-500/50"
-              placeholder="جستجوی نوحه، مداح، آلبوم…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+        <div className="space-y-4">
+          {/* Search + Filters + Audit Toolbar */}
+          <div className="bg-[#111927] border border-white/[0.08] rounded-2xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[14rem]">
+                <Search size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
+                <input
+                  className="w-full bg-[#0b1120] border border-white/[0.1] rounded-xl pr-9 pl-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-teal-500/60"
+                  placeholder="جستجوی عنوان نوا، مداح، آلبوم یا مسیر…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
 
-            {/* Genre tabs */}
-            <div className="flex flex-wrap gap-1">
-              <button
-                type="button"
-                onClick={() => setGenreFilter('')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                  !genreFilter ? 'bg-teal-600 text-white' : 'text-slate-400 hover:bg-white/5'
-                }`}
+              <select
+                className="bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                value={genreFilter}
+                onChange={(e) => setGenreFilter(e.target.value)}
               >
-                همه
-              </button>
-              {catalogGenres.slice(0, 6).map((g) => (
-                <button
-                  key={g.name}
-                  type="button"
-                  onClick={() => setGenreFilter(g.name === genreFilter ? '' : g.name)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-                    genreFilter === g.name ? 'bg-teal-600 text-white' : 'text-slate-400 hover:bg-white/5'
-                  }`}
-                >
-                  {g.name}
-                </button>
-              ))}
+                <option value="">همه سبک‌ها</option>
+                {catalogGenres.map((g) => (
+                  <option key={g.name} value={g.name}>
+                    {g.name} ({g.count.toLocaleString('fa-IR')})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                className="bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none max-w-[12rem]"
+                value={artistFilter}
+                onChange={(e) => setArtistFilter(e.target.value)}
+              >
+                <option value="">همه مداحان</option>
+                {artistOptions.map((a) => (
+                  <option key={a} value={a}>{a}</option>
+                ))}
+              </select>
+
+              <select
+                className="bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                value={sort}
+                onChange={(e) => setSort(e.target.value as SortKey)}
+              >
+                {SORT_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </select>
             </div>
 
-            {/* Sort */}
-            <select
-              className="bg-[#1e293b] border border-white/10 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-teal-500/50"
-              value={sort}
-              onChange={(e) => setSort(e.target.value as SortKey)}
-            >
-              {SORT_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
+            {/* Metadata Health Audit Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-[11px] font-bold text-slate-500 ml-2">فیلتر نقص اطلاعات:</span>
+                {HEALTH_FILTERS.map((hf) => {
+                  const active = healthFilter === hf.id;
+                  return (
+                    <button
+                      key={hf.id || 'all'}
+                      type="button"
+                      onClick={() => setHealthFilter(hf.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                        active
+                          ? 'bg-teal-600/25 text-teal-200 border border-teal-500/40'
+                          : 'text-slate-400 hover:bg-white/[0.04] border border-transparent'
+                      }`}
+                    >
+                      {hf.label}
+                    </button>
+                  );
+                })}
+              </div>
 
-            {/* Artist filter */}
-            <select
-              className="bg-[#1e293b] border border-white/10 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-teal-500/50"
-              value={artistFilter}
-              onChange={(e) => setArtistFilter(e.target.value)}
-            >
-              <option value="">همه مداحان</option>
-              {artistOptions.map((a) => (
-                <option key={a} value={a}>{a}</option>
-              ))}
-            </select>
+              {(search || genreFilter || artistFilter || healthFilter) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setGenreFilter('');
+                    setArtistFilter('');
+                    setHealthFilter('');
+                  }}
+                  className="text-xs font-bold text-slate-400 hover:text-white"
+                >
+                  پاک‌کردن فیلترها
+                </button>
+              ) : null}
+            </div>
           </div>
 
-          {/* Track list */}
-          <div className="bg-[#1e293b] rounded-2xl border border-white/5 overflow-hidden">
+          {/* Floating / Sticky Batch Action Bar */}
+          {selectedPaths.length > 0 ? (
+            <div className="bg-teal-600/15 border border-teal-500/35 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <CheckSquare size={16} className="text-teal-300" />
+                <span className="text-xs font-black text-teal-100 tabular-nums">
+                  {selectedPaths.length.toLocaleString('fa-IR')} نوا انتخاب شده
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPaths([])}
+                  className="text-[11px] font-bold text-slate-300 hover:text-white underline"
+                >
+                  لغو انتخاب
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBatchModal('genres')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111927] hover:bg-white/10 border border-white/10 text-xs font-bold text-violet-200"
+                >
+                  <Tags size={13} /> تغییر سبک گروهی
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchModal('metadata')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111927] hover:bg-white/10 border border-white/10 text-xs font-bold text-amber-200"
+                >
+                  <Users size={13} /> ویرایش مداح / آلبوم
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchModal('playlist')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111927] hover:bg-white/10 border border-white/10 text-xs font-bold text-teal-200"
+                >
+                  <ListMusic size={13} /> افزودن به پلی‌لیست
+                </button>
+                <button
+                  type="button"
+                  disabled={publishing}
+                  onClick={async () => {
+                    setPublishing(true);
+                    try {
+                      const r = await publishCatalogToApp(selectedPaths);
+                      toast.success(`انتشار ${r.tracks.toLocaleString('fa-IR')} نوا انجام شد`);
+                    } catch {
+                      toast.error('انتشار ناموفق بود');
+                    } finally {
+                      setPublishing(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-xs font-black text-white disabled:opacity-50"
+                >
+                  <Send size={13} /> انتشار انتخاب‌ها
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Track Data Table */}
+          <div className="bg-[#111927] rounded-2xl border border-white/[0.08] overflow-hidden">
             {tracksLoading ? (
               <div className="flex flex-col items-center justify-center py-20 gap-2 text-slate-400">
                 <RefreshCw size={22} className="animate-spin text-teal-400" />
@@ -1563,193 +1869,230 @@ export default function AdminMusicCatalog() {
               </div>
             ) : tracks.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 gap-2 text-slate-500">
-                <Music size={36} />
-                <p className="text-sm font-bold">نوحه‌ای یافت نشد</p>
+                <Music size={34} />
+                <p className="text-sm font-bold">نوحه‌ای با این مشخصات یافت نشد</p>
               </div>
             ) : (
-              <table className="admin-stack w-full text-sm">
-                <thead>
-                  <tr className="border-b border-white/5 text-[11px] text-slate-500 font-bold">
-                    <th className="px-4 py-2.5 text-right w-10"></th>
-                    <th className="px-4 py-2.5 text-right">نوحه / مداح</th>
-                    <th className="px-4 py-2.5 text-right hidden sm:table-cell" title="کلیک برای تغییر سبک">سبک ↓</th>
-                    <th className="px-4 py-2.5 text-right hidden md:table-cell" title="کلیک برای تغییر ارتیست">ارتیست ↓</th>
-                    <th className="px-4 py-2.5 text-right hidden lg:table-cell" title="کلیک برای تغییر پلی‌لیست">پلی‌لیست ↓</th>
-                    <th className="px-4 py-2.5 text-right hidden xl:table-cell" title="کلیک برای تغییر آلبوم">آلبوم ↓</th>
-                    <th className="px-4 py-2.5 text-right hidden lg:table-cell" title="تاریخ انتشار (سفید) یا تاریخ آپلود (خاکستری)">انتشار</th>
-                    <th className="px-4 py-2.5 text-right hidden lg:table-cell">پخش</th>
-                    <th className="px-4 py-2.5 text-left w-28"></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tracks.map((track) => {
-                    // Always attempt the cover endpoint (it serves embedded OR sidecar
-                    // covers) and fall back on error — same as the app. Gating on hasCover
-                    // hid covers that exist as sidecars or after a metadata edit.
-                    const coverUrl = `/api/cover?file=${encodeURIComponent(track.path)}${track.coverBust ? `&t=${track.coverBust}` : ''}`;
-                    const isUploadingThisCover = quickCoverUploading && quickCoverPath === track.path;
-                    return (
-                      <tr
-                        key={track.path}
-                        className="border-b border-white/5 hover:bg-white/[0.03] transition-colors cover-row"
-                      >
-                        {/* Cover — click to quick-upload */}
-                        <td className="px-3 py-2">
-                          <div
-                            className="relative w-10 h-10 rounded overflow-hidden cursor-pointer group"
-                            title="کلیک برای تغییر کاور"
-                            onClick={() => {
-                              if (isUploadingThisCover) return;
-                              setQuickCoverPath(track.path);
-                              quickCoverInputRef.current?.click();
-                            }}
-                          >
-                            <div className="w-full h-full bg-white/5 flex items-center justify-center absolute inset-0">
-                              <Music size={16} className="text-slate-600" />
-                            </div>
-                            <img
-                              src={coverUrl}
-                              alt=""
-                              className="w-full h-full object-cover bg-white/5 absolute inset-0 z-10"
-                              onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                              onLoad={(e) => { e.currentTarget.style.display = ''; }}
-                            />
-                            {isUploadingThisCover ? (
-                              <div className="absolute inset-0 bg-black/70 flex items-center justify-center">
-                                <Loader2 size={14} className="text-teal-400 animate-spin" />
-                              </div>
-                            ) : (
-                              <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                                <UploadCloud size={14} className="text-white" />
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                        {/* Title + Artist */}
-                        <td className="px-4 py-2 max-w-[14rem]">
-                          <p className="text-white font-bold truncate leading-tight flex items-center gap-1.5">
-                            <span className="truncate">{track.title || track.name || '—'}</span>
-                            {track.hasLyrics && (
-                              <span title="دارای متن شعر" className="shrink-0 inline-flex items-center justify-center w-4 h-4 rounded text-[9px] font-black bg-teal-600/30 text-teal-300 border border-teal-500/30 leading-none select-none">E</span>
-                            )}
-                          </p>
-                          <p className="text-slate-400 text-xs truncate mt-0.5">
-                            {artistsFromTrack(track) || '—'}
-                          </p>
-                        </td>
-                        {/* Genre — inline editable */}
-                        <td className="px-4 py-2 hidden sm:table-cell">
-                          <InlineGenreCell
-                            track={track}
-                            allGenres={catalogGenres}
-                            saving={inlineSaving.has(`${track.path}:genre`)}
-                            onSave={(genres) => void handleInlineGenreSave(track, genres)}
-                          />
-                        </td>
-                        {/* Artist — inline multi-select */}
-                        <td className="px-4 py-2 hidden md:table-cell">
-                          <InlineArtistCell
-                            track={track}
-                            allArtists={catalogArtists}
-                            saving={inlineSaving.has(`${track.path}:artist`)}
-                            onSave={(artists) => void handleInlineArtistSave(track, artists)}
-                          />
-                        </td>
-                        {/* Playlist — inline multi-select from suggestions config */}
-                        <td className="px-4 py-2 hidden lg:table-cell">
-                          <InlinePlaylistCell
-                            trackPath={track.path}
-                            adminPlaylists={adminPlaylists}
-                            saving={Array.from(playlistSaving).some((k) => String(k).startsWith(`${track.path}:pl:`))}
-                            onToggle={(plId, action) => void handlePlaylistToggle(track.path, plId, action)}
-                          />
-                        </td>
-                        {/* Album — inline editable */}
-                        <td className="px-4 py-2 hidden xl:table-cell">
-                          <InlineAlbumCell
-                            track={track}
-                            saving={inlineSaving.has(`${track.path}:album`)}
-                            onSave={(album) => void handleInlineAlbumSave(track, album)}
-                          />
-                        </td>
-                        {/* Created date — click to edit inline */}
-                        <td className="px-4 py-2 hidden lg:table-cell text-xs tabular-nums">
-                          {inlineSaving.has(`date:${track.path}`) ? (
-                            <Loader2 size={12} className="animate-spin text-teal-400" />
-                          ) : inlineDateEdit?.path === track.path ? (
+              <div className="overflow-x-auto">
+                <table className="admin-stack w-full text-sm">
+                  <thead>
+                    <tr className="bg-[#0b1120] border-b border-white/[0.07] text-[11px] text-slate-400 font-bold">
+                      <th className="px-3 py-3 text-center w-9">
+                        <input
+                          type="checkbox"
+                          checked={allOnPageSelected}
+                          onChange={toggleSelectAllOnPage}
+                          title="انتخاب همه این صفحه"
+                          className="rounded border-slate-600 text-teal-500 cursor-pointer"
+                        />
+                      </th>
+                      <th className="px-2 py-3 text-center w-10">پخش</th>
+                      <th className="px-2 py-3 text-right w-12">کاور</th>
+                      <th className="px-3 py-3 text-right">عنوان نوحه</th>
+                      <th className="px-3 py-3 text-right hidden sm:table-cell">سبک</th>
+                      <th className="px-3 py-3 text-right hidden md:table-cell">مداح</th>
+                      <th className="px-3 py-3 text-right hidden lg:table-cell">پلی‌لیست</th>
+                      <th className="px-3 py-3 text-right hidden xl:table-cell">آلبوم</th>
+                      <th className="px-3 py-3 text-right hidden lg:table-cell">انتشار</th>
+                      <th className="px-3 py-3 text-right hidden lg:table-cell">پخش</th>
+                      <th className="px-3 py-3 text-left w-28">ابزارها</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.05]">
+                    {tracks.map((track) => {
+                      const coverUrl = `/api/cover?file=${encodeURIComponent(track.path)}${track.coverBust ? `&t=${track.coverBust}` : ''}`;
+                      const isUploadingThisCover = quickCoverUploading && quickCoverPath === track.path;
+                      const isPlaying = playingTrack?.path === track.path && !audioPaused;
+                      const isChecked = selectedSet.has(track.path);
+                      return (
+                        <tr
+                          key={track.path}
+                          className={`hover:bg-white/[0.03] transition-colors ${isChecked ? 'bg-teal-500/[0.06]' : ''}`}
+                        >
+                          <td className="px-3 py-2.5 text-center">
                             <input
-                              type="date"
-                              autoFocus
-                              className="bg-black/50 border border-teal-500/50 rounded px-1 py-0.5 text-xs text-white w-32 focus:outline-none focus:ring-1 focus:ring-teal-500"
-                              value={inlineDateEdit.value}
-                              onChange={(e) => setInlineDateEdit({ path: track.path, value: e.target.value })}
-                              onBlur={(e) => void saveDateInline(track.path, e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') { e.currentTarget.blur(); }
-                                if (e.key === 'Escape') { setInlineDateEdit(null); }
-                              }}
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() =>
+                                setSelectedPaths((prev) =>
+                                  isChecked ? prev.filter((p) => p !== track.path) : [...prev, track.path],
+                                )
+                              }
+                              className="rounded border-slate-600 text-teal-500 cursor-pointer"
                             />
-                          ) : (
+                          </td>
+
+                          <td className="px-2 py-2.5 text-center">
                             <button
                               type="button"
-                              title="کلیک برای ویرایش تاریخ انتشار"
-                              onClick={() => setInlineDateEdit({ path: track.path, value: track.created_date || '' })}
-                              className="hover:text-teal-300 transition-colors text-right"
+                              onClick={() => togglePlayTrack(track)}
+                              title={isPlaying ? 'توقف' : 'شنیدن نمونه'}
+                              className={`p-1.5 rounded-lg transition-colors ${
+                                isPlaying
+                                  ? 'bg-teal-600 text-white'
+                                  : 'bg-white/[0.04] text-slate-300 hover:bg-teal-600/30 hover:text-white'
+                              }`}
                             >
-                              {track.created_date ? (
-                                <span className="text-slate-300">{formatJalali(track.created_date)}</span>
+                              {isPlaying ? <Pause size={13} /> : <Play size={13} />}
+                            </button>
+                          </td>
+
+                          <td className="px-2 py-2.5">
+                            <div
+                              className="relative w-10 h-10 rounded-lg overflow-hidden cursor-pointer group border border-white/[0.08]"
+                              title="کلیک برای تغییر کاور"
+                              onClick={() => {
+                                if (isUploadingThisCover) return;
+                                setQuickCoverPath(track.path);
+                                quickCoverInputRef.current?.click();
+                              }}
+                            >
+                              <div className="w-full h-full bg-[#0b1120] flex items-center justify-center absolute inset-0">
+                                <Music size={15} className="text-slate-600" />
+                              </div>
+                              <img
+                                key={coverUrl}
+                                src={coverUrl}
+                                alt=""
+                                className="w-full h-full object-cover absolute inset-0 z-10"
+                                onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                onLoad={(e) => { e.currentTarget.style.display = ''; }}
+                              />
+                              {isUploadingThisCover ? (
+                                <div className="absolute inset-0 bg-black/70 flex items-center justify-center z-20">
+                                  <Loader2 size={14} className="text-teal-400 animate-spin" />
+                                </div>
                               ) : (
-                                <span className="text-slate-600">{formatMtimeJalali(track.modified)}</span>
+                                <div className="absolute inset-0 bg-black/55 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-20">
+                                  <UploadCloud size={14} className="text-white" />
+                                </div>
                               )}
-                            </button>
-                          )}
-                        </td>
-                        {/* Play count */}
-                        <td className="px-4 py-2 hidden lg:table-cell text-slate-400 text-xs tabular-nums">
-                          {track.playCount != null
-                            ? track.playCount.toLocaleString('fa-IR')
-                            : '—'}
-                        </td>
-                        {/* Actions */}
-                        <td className="px-3 py-2">
-                          <div className="flex items-center gap-1 justify-end">
-                            <button
-                              type="button"
-                              title="ویرایش متادیتا"
-                              onClick={() => setEditTrack(track)}
-                              className="p-2 rounded-lg text-slate-400 hover:bg-teal-600/20 hover:text-teal-300"
-                            >
-                              <Pencil size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              title="ویرایش متن شعر"
-                              onClick={() => setLyricsTrack(track)}
-                              className="p-2 rounded-lg text-slate-400 hover:bg-violet-600/20 hover:text-violet-300"
-                            >
-                              <FileText size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              title="حذف نوحه"
-                              onClick={() => void handleDelete(track)}
-                              className="p-2 rounded-lg text-slate-400 hover:bg-red-500/20 hover:text-red-400"
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                            </div>
+                          </td>
+
+                          <td className="px-3 py-2.5 max-w-[15rem]">
+                            <p className="text-white font-bold truncate leading-snug text-[13px]">
+                              {track.title || track.name || '—'}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate mt-0.5 tabular-nums">
+                              {artistsFromTrack(track) || 'بدون مداح'}
+                              {track.hasLyrics ? ' · متن دارد' : ''}
+                            </p>
+                          </td>
+
+                          <td className="px-3 py-2.5 hidden sm:table-cell">
+                            <InlineGenreCell
+                              track={track}
+                              allGenres={catalogGenres}
+                              saving={inlineSaving.has(`${track.path}:genre`)}
+                              onSave={(genres) => void handleInlineGenreSave(track, genres)}
+                            />
+                          </td>
+
+                          <td className="px-3 py-2.5 hidden md:table-cell">
+                            <InlineArtistCell
+                              track={track}
+                              allArtists={catalogArtists}
+                              saving={inlineSaving.has(`${track.path}:artist`)}
+                              onSave={(artists) => void handleInlineArtistSave(track, artists)}
+                            />
+                          </td>
+
+                          <td className="px-3 py-2.5 hidden lg:table-cell">
+                            <InlinePlaylistCell
+                              trackPath={track.path}
+                              adminPlaylists={adminPlaylists}
+                              saving={Array.from(playlistSaving).some((k) => String(k).startsWith(`${track.path}:pl:`))}
+                              onToggle={(plId, action) => void handlePlaylistToggle(track.path, plId, action)}
+                            />
+                          </td>
+
+                          <td className="px-3 py-2.5 hidden xl:table-cell">
+                            <InlineAlbumCell
+                              track={track}
+                              saving={inlineSaving.has(`${track.path}:album`)}
+                              onSave={(album) => void handleInlineAlbumSave(track, album)}
+                            />
+                          </td>
+
+                          <td className="px-3 py-2.5 hidden lg:table-cell text-xs tabular-nums">
+                            {inlineSaving.has(`date:${track.path}`) ? (
+                              <Loader2 size={12} className="animate-spin text-teal-400" />
+                            ) : inlineDateEdit?.path === track.path ? (
+                              <input
+                                type="date"
+                                autoFocus
+                                className="bg-[#0b1120] border border-teal-500/50 rounded px-1.5 py-0.5 text-xs text-white w-32 outline-none"
+                                value={inlineDateEdit.value}
+                                onChange={(e) => setInlineDateEdit({ path: track.path, value: e.target.value })}
+                                onBlur={(e) => void saveDateInline(track.path, e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') e.currentTarget.blur();
+                                  if (e.key === 'Escape') setInlineDateEdit(null);
+                                }}
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                title="کلیک برای ویرایش تاریخ انتشار"
+                                onClick={() => setInlineDateEdit({ path: track.path, value: track.created_date || '' })}
+                                className="hover:text-teal-300 transition-colors text-right"
+                              >
+                                {track.created_date ? (
+                                  <span className="text-slate-300">{formatJalali(track.created_date)}</span>
+                                ) : (
+                                  <span className="text-slate-600">{formatMtimeJalali(track.modified)}</span>
+                                )}
+                              </button>
+                            )}
+                          </td>
+
+                          <td className="px-3 py-2.5 hidden lg:table-cell text-slate-400 text-xs tabular-nums">
+                            {track.playCount != null ? track.playCount.toLocaleString('fa-IR') : '—'}
+                          </td>
+
+                          <td className="px-3 py-2.5">
+                            <div className="flex items-center gap-1 justify-end">
+                              <button
+                                type="button"
+                                title="ویرایش متادیتا و کاور"
+                                onClick={() => setInspector({ track, section: 'meta' })}
+                                className="p-2 rounded-lg text-slate-400 hover:bg-teal-600/20 hover:text-teal-300"
+                              >
+                                <Pencil size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                title="متن شعر"
+                                onClick={() => setInspector({ track, section: 'lyrics' })}
+                                className={`p-2 rounded-lg hover:bg-violet-600/20 ${
+                                  track.hasLyrics ? 'text-violet-300' : 'text-slate-500 hover:text-violet-300'
+                                }`}
+                              >
+                                <FileText size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                title="حذف نوحه"
+                                onClick={() => void handleDelete(track)}
+                                className="p-2 rounded-lg text-slate-400 hover:bg-red-500/20 hover:text-red-400"
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
 
           {/* Pagination */}
           {!tracksLoading && total > 0 && (
-            <div className="flex items-center justify-between text-xs text-slate-400">
+            <div className="flex items-center justify-between text-xs text-slate-400 px-1">
               <span className="tabular-nums">
                 نمایش {fromIdx.toLocaleString('fa-IR')} تا {toIdx.toLocaleString('fa-IR')} از{' '}
                 {total.toLocaleString('fa-IR')} نوحه
@@ -1784,26 +2127,28 @@ export default function AdminMusicCatalog() {
           Genres Tab
       ══════════════════════════════════════════════════════════════ */}
       {tab === 'genres' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-5 bg-[#1e293b] rounded-2xl border border-white/5 p-4 space-y-3">
-            <p className="text-sm font-bold text-white">افزودن سبک جدید</p>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-5 bg-[#111927] rounded-2xl border border-white/[0.08] p-5 space-y-4">
+            <p className="text-sm font-black text-white">افزودن سبک جدید</p>
             <div className="flex gap-2">
               <input
                 value={newGenreName}
                 onChange={(e) => setNewGenreName(e.target.value)}
-                className="flex-1 bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                placeholder="نام سبک"
+                className="flex-1 bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-teal-500/60"
+                placeholder="نام سبک (مثلاً: زمینه، واحد، شور…)"
                 onKeyDown={(e) => e.key === 'Enter' && void handleAddGenre()}
               />
               <button
                 type="button"
                 onClick={() => void handleAddGenre()}
-                className="shrink-0 px-4 py-2 rounded-lg bg-violet-600 text-white font-bold text-sm inline-flex items-center gap-1"
+                className="shrink-0 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-black text-xs inline-flex items-center gap-1.5"
               >
-                <Plus size={16} /> افزودن
+                <Plus size={14} /> افزودن
               </button>
             </div>
-            <p className="text-xs text-slate-500">{catalogGenres.length.toLocaleString('fa-IR')} سبک</p>
+            <p className="text-xs text-slate-500 tabular-nums">
+              {catalogGenres.length.toLocaleString('fa-IR')} سبک ثبت‌شده
+            </p>
             <div className="max-h-[min(60vh,28rem)] overflow-y-auto custom-scrollbar">
               <AdminGenreSelect
                 genres={catalogGenres}
@@ -1814,50 +2159,52 @@ export default function AdminMusicCatalog() {
             </div>
           </div>
 
-          <div className="lg:col-span-7 bg-[#1e293b] rounded-2xl border border-white/5 p-5">
+          <div className="lg:col-span-7 bg-[#111927] rounded-2xl border border-white/[0.08] p-5">
             {mgmtSelected ? (
-              <div className="space-y-4">
-                <p className="text-lg font-black text-white">{mgmtSelected}</p>
-                <p className="text-sm text-slate-400">
-                  {(catalogGenres.find((g) => g.name === mgmtSelected)?.count ?? 0).toLocaleString('fa-IR')} نوحه
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => { setGenreFilter(mgmtSelected); setTab('library'); }}
-                    className="px-4 py-2 rounded-xl bg-teal-600 text-white text-sm font-bold"
-                  >
-                    نمایش در کتابخانه
-                  </button>
+              <div className="space-y-5">
+                <div>
+                  <p className="text-xl font-black text-white">{mgmtSelected}</p>
+                  <p className="text-xs text-slate-400 mt-1 tabular-nums">
+                    {(catalogGenres.find((g) => g.name === mgmtSelected)?.count ?? 0).toLocaleString('fa-IR')} نوحه با این سبک
+                  </p>
                 </div>
-                <div className="border-t border-white/10 pt-4 space-y-2">
-                  <p className="text-xs font-bold text-slate-500">تغییر نام</p>
+                <button
+                  type="button"
+                  onClick={() => { setGenreFilter(mgmtSelected); setTab('library'); }}
+                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black"
+                >
+                  مشاهده نواهای این سبک در کتابخانه
+                </button>
+                <div className="border-t border-white/[0.08] pt-4 space-y-2">
+                  <p className="text-xs font-bold text-slate-400">تغییر نام سبک</p>
                   <div className="flex gap-2">
                     <input
                       value={renameDraft}
                       onChange={(e) => setRenameDraft(e.target.value)}
                       placeholder="نام جدید"
-                      className="flex-1 bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                      className="flex-1 bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => void handleRenameGenre(mgmtSelected)}
-                      className="px-4 py-2 rounded-lg bg-white/10 text-white text-sm font-bold inline-flex items-center gap-1"
+                      className="px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.12] text-white text-xs font-bold inline-flex items-center gap-1.5"
                     >
-                      <Pencil size={14} /> ویرایش
+                      <Pencil size={13} /> ثبت نام جدید
                     </button>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteGenre(mgmtSelected)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-red-500/40 text-red-300 text-sm font-bold hover:bg-red-500/10"
-                >
-                  <Trash2 size={16} /> حذف سبک
-                </button>
+                <div className="border-t border-white/[0.08] pt-4">
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteGenre(mgmtSelected)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-rose-500/35 text-rose-300 text-xs font-bold hover:bg-rose-500/10"
+                  >
+                    <Trash2 size={14} /> حذف این سبک از تمام نواها
+                  </button>
+                </div>
               </div>
             ) : (
-              <p className="text-slate-500 text-sm py-16 text-center">یک سبک از فهرست انتخاب کنید</p>
+              <p className="text-slate-500 text-xs py-20 text-center">یک سبک را از فهرست انتخاب کنید</p>
             )}
           </div>
         </div>
@@ -1867,41 +2214,59 @@ export default function AdminMusicCatalog() {
           Upload Tab
       ══════════════════════════════════════════════════════════════ */}
       {tab === 'upload' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="bg-[#1e293b] rounded-2xl border border-white/5 p-5 space-y-4">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+          <div className="md:col-span-7 bg-[#111927] rounded-2xl border border-white/[0.08] p-5 space-y-4">
             <p className="text-sm font-black text-white flex items-center gap-2">
-              <UploadCloud size={18} className="text-teal-400" /> آپلود فایل
+              <UploadCloud size={18} className="text-teal-400" /> بارگذاری نواهای جدید
             </p>
-            <label className="block text-xs text-slate-400">
-              مقصد
-              <select
-                className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                value={uploadDest}
-                onChange={(e) => setUploadDest(e.target.value as typeof uploadDest)}
-              >
-                <option value="playlist">لیست‌پخش</option>
-                <option value="album">آلبوم</option>
-                <option value="users-musics">بارگذاری‌های کاربران</option>
-              </select>
-            </label>
-            {uploadDest !== 'users-musics' ? (
-              <label className="block text-xs text-slate-400">
-                نام پوشه
-                <input
-                  list="catalog-folder-names"
-                  className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                  value={uploadDestName}
-                  onChange={(e) => setUploadDestName(e.target.value)}
-                />
-                <datalist id="catalog-folder-names">
-                  {(uploadDest === 'playlist' ? summary?.playlists : summary?.albums)?.map((n) => (
-                    <option key={n} value={n} />
-                  ))}
-                </datalist>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="block text-xs font-bold text-slate-400">
+                پوشه مقصد
+                <select
+                  className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                  value={uploadDest}
+                  onChange={(e) => setUploadDest(e.target.value as typeof uploadDest)}
+                >
+                  <option value="playlist">لیست‌پخش (Playlists/)</option>
+                  <option value="album">آلبوم (Albums/)</option>
+                  <option value="users-musics">بارگذاری‌های کاربران</option>
+                </select>
               </label>
-            ) : null}
+
+              {uploadDest !== 'users-musics' ? (
+                <label className="block text-xs font-bold text-slate-400">
+                  نام پوشه
+                  <input
+                    list="catalog-folder-names"
+                    placeholder="انتخاب یا تایپ نام پوشه…"
+                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                    value={uploadDestName}
+                    onChange={(e) => setUploadDestName(e.target.value)}
+                  />
+                  <datalist id="catalog-folder-names">
+                    {(uploadDest === 'playlist' ? summary?.playlists : summary?.albums)?.map((n) => (
+                      <option key={n} value={n} />
+                    ))}
+                  </datalist>
+                </label>
+              ) : null}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {(['title', 'artist', 'album'] as const).map((field) => (
+                <label key={field} className="block text-xs font-bold text-slate-400">
+                  {field === 'title' ? 'عنوان (اختیاری)' : field === 'artist' ? 'مداح (اختیاری)' : 'آلبوم (اختیاری)'}
+                  <input
+                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                    value={uploadMeta[field]}
+                    onChange={(e) => setUploadMeta((m) => ({ ...m, [field]: e.target.value }))}
+                  />
+                </label>
+              ))}
+            </div>
+
             <div>
-              <p className="text-xs text-slate-400 mb-2">سبک‌ها (اختیاری)</p>
+              <p className="text-xs font-bold text-slate-400 mb-2">سبک‌ها (اختیاری)</p>
               <AdminGenreMultiSelect
                 compact
                 genres={catalogGenres}
@@ -1909,20 +2274,11 @@ export default function AdminMusicCatalog() {
                 onChange={setUploadGenres}
               />
             </div>
-            {(['title', 'artist', 'album'] as const).map((field) => (
-              <label key={field} className="block text-xs text-slate-400">
-                {field === 'title' ? 'عنوان' : field === 'artist' ? 'مداح' : 'آلبوم'}
-                <input
-                  className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                  value={uploadMeta[field]}
-                  onChange={(e) => setUploadMeta((m) => ({ ...m, [field]: e.target.value }))}
-                />
-              </label>
-            ))}
-            <label className="flex flex-col items-center justify-center border-2 border-dashed border-white/15 rounded-2xl p-10 cursor-pointer hover:border-teal-500/50">
-              <UploadCloud size={36} className="text-teal-400 mb-2" />
-              <span className="text-sm font-bold text-white">
-                {uploading ? 'در حال آپلود…' : 'انتخاب فایل صوتی'}
+
+            <label className="flex flex-col items-center justify-center border-2 border-dashed border-white/[0.15] rounded-2xl p-10 cursor-pointer hover:border-teal-500/50 bg-[#0b1120]/50">
+              <UploadCloud size={34} className="text-teal-400 mb-2" />
+              <span className="text-xs font-black text-white">
+                {uploading ? 'در حال آپلود و ثبت…' : 'برای انتخاب چند فایل صوتی کلیک کنید'}
               </span>
               <input
                 type="file"
@@ -1934,14 +2290,15 @@ export default function AdminMusicCatalog() {
               />
             </label>
           </div>
-          <div className="bg-[#1e293b] rounded-2xl border border-white/5 p-5 space-y-4">
+
+          <div className="md:col-span-5 bg-[#111927] rounded-2xl border border-white/[0.08] p-5 space-y-4">
             <p className="text-sm font-black text-white flex items-center gap-2">
-              <FolderPlus size={18} className="text-violet-400" /> ساخت پوشه
+              <FolderPlus size={18} className="text-violet-400" /> ساخت پوشه در کاتالوگ
             </p>
-            <label className="block text-xs text-slate-400">
-              نوع
+            <label className="block text-xs font-bold text-slate-400">
+              نوع پوشه
               <select
-                className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                 value={newFolderKind}
                 onChange={(e) => setNewFolderKind(e.target.value as 'playlist' | 'album')}
               >
@@ -1949,10 +2306,10 @@ export default function AdminMusicCatalog() {
                 <option value="album">آلبوم</option>
               </select>
             </label>
-            <label className="block text-xs text-slate-400">
-              نام
+            <label className="block text-xs font-bold text-slate-400">
+              نام پوشه
               <input
-                className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                 value={newFolderName}
                 onChange={(e) => setNewFolderName(e.target.value)}
               />
@@ -1960,7 +2317,7 @@ export default function AdminMusicCatalog() {
             <button
               type="button"
               onClick={() => void handleCreateFolder()}
-              className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold text-sm"
+              className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-black text-xs"
             >
               ایجاد پوشه
             </button>
@@ -1968,23 +2325,141 @@ export default function AdminMusicCatalog() {
         </div>
       )}
 
-      {/* ── Drawers ── */}
-      {editTrack ? (
-        <EditDrawer
-          track={editTrack}
+      {/* ── Batch Edit Modals ── */}
+      {batchModal ? (
+        <div
+          className="fixed inset-0 z-[270] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          dir="rtl"
+          onClick={() => setBatchModal(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#111927] border border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between">
+              <h3 className="text-sm font-black text-white">
+                {batchModal === 'genres'
+                  ? 'تغییر سبک گروهی'
+                  : batchModal === 'metadata'
+                    ? 'ویرایش گروهی مداح و آلبوم'
+                    : 'افزودن گروهی به پلی‌لیست'}
+              </h3>
+              <button type="button" onClick={() => setBatchModal(null)} className="p-1.5 rounded-lg text-slate-400 hover:bg-white/5">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-slate-400 tabular-nums">
+                اعمال روی {selectedPaths.length.toLocaleString('fa-IR')} نوا انتخاب‌شده
+              </p>
+
+              {batchModal === 'genres' ? (
+                <>
+                  <div className="inline-flex rounded-xl bg-[#0b1120] border border-white/[0.08] p-1 gap-1 w-full">
+                    {([
+                      { id: 'add', label: 'افزودن' },
+                      { id: 'replace', label: 'جایگزینی کامل' },
+                      { id: 'remove', label: 'حذف سبک' },
+                    ] as const).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setBatchGenreMode(m.id)}
+                        className={`flex-1 py-1.5 rounded-lg text-xs font-bold ${
+                          batchGenreMode === m.id ? 'bg-violet-600 text-white' : 'text-slate-400'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  <AdminGenreMultiSelect
+                    compact
+                    genres={catalogGenres}
+                    value={batchGenres}
+                    onChange={setBatchGenres}
+                  />
+                </>
+              ) : batchModal === 'metadata' ? (
+                <div className="space-y-3">
+                  <label className="block text-xs font-bold text-slate-400">
+                    نام مداح (خالی = بدون تغییر)
+                    <input
+                      list="catalog-artist-suggestions"
+                      value={batchMeta.artist}
+                      onChange={(e) => setBatchMeta((m) => ({ ...m, artist: e.target.value }))}
+                      className="mt-1 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold text-slate-400">
+                    نام آلبوم (خالی = بدون تغییر)
+                    <input
+                      value={batchMeta.album}
+                      onChange={(e) => setBatchMeta((m) => ({ ...m, album: e.target.value }))}
+                      className="mt-1 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                    />
+                  </label>
+                  <label className="block text-xs font-bold text-slate-400">
+                    تاریخ انتشار (خالی = بدون تغییر)
+                    <input
+                      type="date"
+                      dir="ltr"
+                      value={batchMeta.created_date}
+                      onChange={(e) => setBatchMeta((m) => ({ ...m, created_date: e.target.value }))}
+                      className="mt-1 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white text-left outline-none"
+                    />
+                  </label>
+                </div>
+              ) : (
+                <label className="block text-xs font-bold text-slate-400">
+                  پلی‌لیست مقصد
+                  <select
+                    value={batchPlaylistId}
+                    onChange={(e) => setBatchPlaylistId(e.target.value)}
+                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                  >
+                    {adminPlaylists.map((pl) => (
+                      <option key={pl.id} value={pl.id}>{pl.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-white/[0.08] flex justify-end gap-2">
+              <button type="button" onClick={() => setBatchModal(null)} className="px-4 py-2 rounded-xl bg-white/[0.05] text-xs font-bold text-slate-300">
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() => {
+                  if (batchModal === 'genres') void applyBatchGenres();
+                  else if (batchModal === 'metadata') void applyBatchMetadata();
+                  else void applyBatchPlaylist();
+                }}
+                className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-black text-white disabled:opacity-50"
+              >
+                {batchBusy ? 'در حال اعمال…' : 'اعمال تغییرات'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ── Unified Slide-Over Inspector Drawer ── */}
+      {inspector ? (
+        <TrackInspectorDrawer
+          track={inspector.track}
+          initialSection={inspector.section}
           catalogGenres={catalogGenres}
-          onClose={() => setEditTrack(null)}
+          catalogArtists={catalogArtists}
+          onClose={() => setInspector(null)}
           onSaved={refreshAll}
         />
       ) : null}
-      {lyricsTrack ? (
-        <LyricsDrawer
-          track={lyricsTrack}
-          onClose={() => setLyricsTrack(null)}
-          onSaved={refreshAll}
-        />
-      ) : null}
-      {/* Hidden input for quick cover upload */}
+
       <input
         ref={quickCoverInputRef}
         type="file"

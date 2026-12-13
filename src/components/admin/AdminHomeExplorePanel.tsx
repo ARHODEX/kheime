@@ -7,9 +7,14 @@ type Props = {
   adminFetch: (url: string, init?: RequestInit) => Promise<Response>;
 };
 
-type SearchArtistHit =
-  | { kind: 'username'; username: string; displayName: string; trackCount: number; image: string | null }
-  | { kind: 'catalog'; name: string; displayName: string; trackCount: number; image: string | null };
+type SearchArtistHit = {
+  kind: 'username';
+  username: string;
+  displayName: string;
+  trackCount: number;
+  image: string | null;
+  verified?: boolean;
+};
 
 export function AdminHomeExplorePanel({ adminFetch }: Props) {
   const [loading, setLoading] = useState(true);
@@ -47,23 +52,17 @@ export function AdminHomeExplorePanel({ adminFetch }: Props) {
         const res = await adminFetch(`/api/admin/home-explore/search-artists?${params}`);
         if (!res.ok) return;
         const data = await res.json();
-        const merged: SearchArtistHit[] = [
-          ...(data.verified || []).map((v: SearchArtistHit & { kind: 'username' }) => ({
+        const verifiedOnly: SearchArtistHit[] = (data.verified || []).map(
+          (v: SearchArtistHit) => ({
             kind: 'username' as const,
             username: v.username,
             displayName: v.displayName,
             trackCount: v.trackCount,
             image: v.image,
-          })),
-          ...(data.catalog || []).map((c: SearchArtistHit & { kind: 'catalog' }) => ({
-            kind: 'catalog' as const,
-            name: c.name,
-            displayName: c.displayName,
-            trackCount: c.trackCount,
-            image: c.image,
-          })),
-        ];
-        setArtistHits(merged.slice(0, 50));
+            verified: true,
+          }),
+        );
+        setArtistHits(verifiedOnly);
       } finally {
         setArtistSearching(false);
       }
@@ -97,12 +96,8 @@ export function AdminHomeExplorePanel({ adminFetch }: Props) {
   };
 
   const addFeatured = (hit: SearchArtistHit) => {
-    const ref: FeaturedArtistRef =
-      hit.kind === 'username'
-        ? { kind: 'username', username: hit.username }
-        : { kind: 'catalog', name: hit.name };
-    const key = ref.kind === 'username' ? `u:${ref.username}` : `c:${ref.name}`;
-    if (featured.some((f) => (f.kind === 'username' ? `u:${f.username}` : `c:${f.name}`) === key)) {
+    const ref: FeaturedArtistRef = { kind: 'username', username: hit.username };
+    if (featured.some((f) => f.kind === 'username' && f.username === hit.username)) {
       toast.message('این هنرمند قبلاً اضافه شده');
       return;
     }
@@ -123,7 +118,7 @@ export function AdminHomeExplorePanel({ adminFetch }: Props) {
         <div>
           <h2 className="text-xl font-black text-white">کاوش · صفحهٔ اصلی</h2>
           <p className="text-xs text-slate-400 mt-1">
-            هنرمندان پرطرفدار را دستی انتخاب کنید. بخش «انتشارهای جدید» خودکار از آخرین نواهای آپلودشده پر می‌شود.
+            تنها هنرمندان تأییدشدهٔ رسمی بدون تکرار در بخش «هنرمندان پرطرفدار» نمایش داده می‌شوند. بخش «انتشارهای جدید» خودکار از آخرین نواهای آپلودشده پر می‌شود.
           </p>
         </div>
         <button
@@ -138,22 +133,24 @@ export function AdminHomeExplorePanel({ adminFetch }: Props) {
       </div>
 
       <section className="bg-[#1e293b] rounded-2xl border border-white/10 p-4 space-y-3 max-w-2xl">
-        <h3 className="text-sm font-black text-violet-200">هنرمندان پرطرفدار</h3>
+        <h3 className="text-sm font-black text-violet-200">هنرمندان پرطرفدار (فقط تأییدشده رسمی)</h3>
         <div className="relative">
           <Search size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
           <input
             value={artistQ}
             onChange={(e) => setArtistQ(e.target.value)}
-            placeholder="جستجوی نام هنرمند یا کاربر…"
+            placeholder="جستجوی هنرمند تأییدشده…"
             className="w-full bg-[#0f172a] border border-slate-700 rounded-xl pr-10 pl-3 py-2 text-sm text-white"
           />
         </div>
         {artistSearching ? (
           <p className="text-xs text-slate-500 text-center py-2">در حال جستجو…</p>
+        ) : artistHits.length === 0 ? (
+          <p className="text-xs text-slate-500 text-center py-4">هنرمند تأییدشده‌ای با این جستجو یافت نشد</p>
         ) : (
-          <ul className="max-h-40 overflow-y-auto custom-scrollbar space-y-1">
+          <ul className="max-h-48 overflow-y-auto custom-scrollbar space-y-1">
             {artistHits.map((hit) => (
-              <li key={hit.kind === 'username' ? hit.username : hit.name}>
+              <li key={hit.username}>
                 <button
                   type="button"
                   onClick={() => addFeatured(hit)}
@@ -166,7 +163,10 @@ export function AdminHomeExplorePanel({ adminFetch }: Props) {
                       <User size={16} className="text-slate-500" />
                     )}
                   </div>
-                  <span className="flex-1 min-w-0 text-sm font-bold truncate">{hit.displayName}</span>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-bold truncate text-white">{hit.displayName}</div>
+                    <div className="text-[11px] text-slate-400 truncate" dir="ltr">@{hit.username} · {hit.trackCount} نوا</div>
+                  </div>
                   <Plus size={16} className="text-teal-400 shrink-0" />
                 </button>
               </li>

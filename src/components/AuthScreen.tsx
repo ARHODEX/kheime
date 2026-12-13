@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { AlertCircle, Loader2, Phone, Key, User } from 'lucide-react';
+import { AlertCircle, Loader2, Phone, Key, User, X } from 'lucide-react';
 import { APP_LOGO_URL, BRAND, BRAND_NAME } from '../lib/brand';
 import { BrandWordmark } from './BrandWordmark';
 import { isValidIranMobile, normalizePhone, toAsciiDigits } from '../shared/phoneNormalize';
@@ -17,6 +17,8 @@ type Props = {
   onLogin: (e: React.FormEvent<HTMLFormElement>) => void;
   onRegister: (e: React.FormEvent<HTMLFormElement>) => void;
   onTrustClick: () => void;
+  onAuthSuccess?: () => void;
+  onCloseModal?: () => void;
 };
 
 const OTP_SESSION_KEY = 'khime_otp_session';
@@ -65,7 +67,8 @@ const readOtpSession = (): { mobile: string; remainingSec: number } | null => {
   }
 };
 
-export function AuthScreen(_props: Props) {
+export function AuthScreen(props: Props) {
+  const { onAuthSuccess, onCloseModal } = props;
   const [step, setStep] = useState<'mobile' | 'code' | 'name'>('mobile');
   const [mobile, setMobile] = useState('');
   const [code, setCode] = useState('');
@@ -180,7 +183,12 @@ export function AuthScreen(_props: Props) {
           } else {
             toast.success('ورود با موفقیت انجام شد.');
           }
-          window.location.replace('/');
+          if (onAuthSuccess) {
+            onAuthSuccess();
+          } else {
+            const cur = window.location.pathname;
+            window.location.replace(cur === '/login' || cur === '/register' ? '/' : `${cur}${window.location.search}`);
+          }
         } else {
           setStep('name');
         }
@@ -245,7 +253,12 @@ export function AuthScreen(_props: Props) {
         clearOtpSession();
         if (data.accessToken) setStoredAccessToken(data.accessToken);
         toast.success('ثبت‌نام با موفقیت انجام شد.');
-        window.location.replace('/');
+        if (onAuthSuccess) {
+          onAuthSuccess();
+        } else {
+          const cur = window.location.pathname;
+          window.location.replace(cur === '/login' || cur === '/register' ? '/' : `${cur}${window.location.search}`);
+        }
       } else {
         setError(data.message || data.error || 'خطایی در ثبت‌نام رخ داد.');
       }
@@ -257,19 +270,38 @@ export function AuthScreen(_props: Props) {
   };
 
   return (
-    <div className="min-h-[100dvh] bg-background flex items-center justify-center p-4 sm:p-6 relative overflow-hidden" dir="rtl">
-      <div
-        aria-hidden
-        className="pointer-events-none absolute -top-32 -left-32 w-[55vw] h-[55vw] rounded-full blur-3xl opacity-20"
-        style={{ background: 'radial-gradient(circle at 30% 30%, hsl(var(--primary)), transparent 60%)' }}
-      />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute -bottom-40 -right-32 w-[60vw] h-[60vw] rounded-full blur-3xl opacity-15"
-        style={{ background: 'radial-gradient(circle at 70% 70%, hsl(var(--primary) / 0.8), transparent 60%)' }}
-      />
+    <div
+      className={`${
+        onCloseModal ? 'w-full max-w-md mx-auto relative' : 'min-h-[100dvh] bg-background flex items-center justify-center p-4 sm:p-6 relative overflow-hidden'
+      }`}
+      dir="rtl"
+    >
+      {!onCloseModal && (
+        <>
+          <div
+            aria-hidden
+            className="pointer-events-none absolute -top-32 -left-32 w-[55vw] h-[55vw] rounded-full blur-3xl opacity-20"
+            style={{ background: 'radial-gradient(circle at 30% 30%, hsl(var(--primary)), transparent 60%)' }}
+          />
+          <div
+            aria-hidden
+            className="pointer-events-none absolute -bottom-40 -right-32 w-[60vw] h-[60vw] rounded-full blur-3xl opacity-15"
+            style={{ background: 'radial-gradient(circle at 70% 70%, hsl(var(--primary) / 0.8), transparent 60%)' }}
+          />
+        </>
+      )}
 
-      <div className="relative w-full max-w-md bg-card/60 backdrop-blur-xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-white/5">
+      <div className="relative w-full max-w-md bg-card/90 backdrop-blur-xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-white/10">
+        {onCloseModal && (
+          <button
+            type="button"
+            onClick={onCloseModal}
+            aria-label="بستن"
+            className="absolute left-4 top-4 w-9 h-9 rounded-full bg-white/5 hover:bg-white/10 text-slate-300 flex items-center justify-center cursor-pointer transition"
+          >
+            <X size={18} />
+          </button>
+        )}
         <div className="flex justify-center mb-6">
           <img
             src={APP_LOGO_URL}

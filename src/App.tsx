@@ -115,6 +115,7 @@ export default function App() {
           <Route path="/files" element={<FileManager />} />
           <Route path="/files/*" element={<FileManager />} />
           <Route path="/admin" element={<AdminPanel />} />
+          <Route path="/admin/*" element={<AdminPanel />} />
           <Route path="/manager/login" element={<ManagerLogin />} />
           <Route path="/manager" element={<ManagerPanel />} />
           <Route path="/manager/*" element={<ManagerPanel />} />

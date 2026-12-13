@@ -6,6 +6,18 @@ import { catalogPathFromLyricsClientInput } from '../../src/shared/lyricsPath';
 import { applyAllOverridesToMusicIndex } from '../routes/registerCatalogAdminRoutes';
 import { loadMetadataOverrides, applyOverrideToTrack } from '../services/musicMetadataOverrides';
 
+const SIDECAR_COVER_EXTS = ['.cover.webp', '.cover.jpg', '.cover.jpeg', '.cover.png'];
+
+export function hasSidecarCoverFile(audioFullPath: string): boolean {
+  try {
+    const dir = path.dirname(audioFullPath);
+    const base = path.basename(audioFullPath, path.extname(audioFullPath));
+    return SIDECAR_COVER_EXTS.some((ext) => fs.existsSync(path.join(dir, `${base}${ext}`)));
+  } catch {
+    return false;
+  }
+}
+
 export interface MusicIndexCacheFile {
   version: 1;
   updatedAt: number;
@@ -103,6 +115,7 @@ export class MusicIndexer {
     // editing a file's metadata (which bumps mtime) doesn't reset the date.
     const initialCreatedDate = stats.birthtimeMs > 0 ? stats.birthtimeMs : stats.mtimeMs;
     const pathParts = relativePath.split('/');
+    const sidecarExists = hasSidecarCoverFile(fullPath);
     try {
       const m = await parseFile(fullPath);
       return {
@@ -116,7 +129,7 @@ export class MusicIndexer {
         album: m.common.album || 'Unknown Album',
         title: m.common.title || path.basename(fullPath),
         duration: m.format.duration,
-        hasCover: !!m.common.picture?.[0],
+        hasCover: !!m.common.picture?.[0] || sidecarExists,
         trackNo: m.common.track?.no ?? null,
         discNo: m.common.disk?.no ?? null,
         year: m.common.year || (m.common.date ? new Date(m.common.date).getFullYear() : null),
@@ -135,7 +148,7 @@ export class MusicIndexer {
         album: 'Unknown Album',
         title: path.basename(fullPath),
         duration: null,
-        hasCover: false,
+        hasCover: sidecarExists,
         trackNo: null,
         discNo: null,
         year: null,
@@ -213,6 +226,8 @@ export class MusicIndexer {
             !String(cached.track.title || '').trim() ||
             cached.track.title === cached.track.name);
 
+        const sidecarCover = hasSidecarCoverFile(file.fullPath);
+
         if (
           cached &&
           cached.size === file.stats.size &&
@@ -220,8 +235,13 @@ export class MusicIndexer {
           cached.track &&
           !cachedLooksBroken
         ) {
-          newIndex.push(cached.track);
-          nextCache.tracks[file.relativePath] = cached;
+          const reusedTrack =
+            sidecarCover && !cached.track.hasCover
+              ? { ...cached.track, hasCover: true }
+              : cached.track;
+          newIndex.push(reusedTrack);
+          nextCache.tracks[file.relativePath] =
+            reusedTrack === cached.track ? cached : { ...cached, track: reusedTrack };
           this.musicIndexStatus.reused += 1;
         } else {
           // Preserve existing createdDate — never overwrite with mtime on re-index.
@@ -244,7 +264,7 @@ export class MusicIndexer {
               album: m.common.album || 'Unknown Album',
               title: m.common.title || path.basename(file.fullPath),
               duration: m.format.duration,
-              hasCover: !!m.common.picture?.[0],
+              hasCover: !!m.common.picture?.[0] || sidecarCover,
               trackNo: m.common.track?.no ?? null,
               discNo: m.common.disk?.no ?? null,
               year: m.common.year || (m.common.date ? new Date(m.common.date).getFullYear() : null),
@@ -257,7 +277,13 @@ export class MusicIndexer {
             this.musicIndexStatus.parsed += 1;
           } catch {
             const fallbackTrack = cached?.track
-              ? { ...cached.track, size: file.stats.size, modified, createdDate: preservedCreatedDate }
+              ? {
+                  ...cached.track,
+                  size: file.stats.size,
+                  modified,
+                  createdDate: preservedCreatedDate,
+                  hasCover: Boolean(cached.track.hasCover || sidecarCover),
+                }
               : {
                   name: path.basename(file.fullPath),
                   path: file.relativePath,
@@ -269,7 +295,7 @@ export class MusicIndexer {
                   album: 'Unknown Album',
                   title: path.basename(file.fullPath),
                   duration: null,
-                  hasCover: false,
+                  hasCover: sidecarCover,
                   trackNo: null,
                   discNo: null,
                   year: null,
