@@ -66,6 +66,7 @@ import { AdminDonateLinkPanel } from './admin/AdminDonateLinkPanel';
 import { AdminSeoPanel } from './admin/AdminSeoPanel';
 import AdminPlaylistsWorkspace, { type DailyPlaylistEditorRow } from './admin/AdminPlaylistsWorkspace';
 import { stripPlaylistFlairFromName } from '../lib/suggestionLabels';
+import { getStoredAccessToken } from '../lib/accessToken';
 import {
   readinessLabelFa,
   readinessHintFa,
@@ -1302,31 +1303,44 @@ export default function AdminPanel() {
     if (!id) { toast.error('ابتدا شناسه ثابت لیست را وارد کنید'); return; }
     const form = new FormData();
     form.append('cover', file);
+    form.append('id', id);
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', `/api/admin/suggestions-config/playlist-cover/${encodeURIComponent(id)}`);
+    xhr.open('POST', `/api/admin/suggestions-config/playlist-cover?id=${encodeURIComponent(id)}`);
     xhr.withCredentials = true;
+    const token = getStoredAccessToken();
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.responseType = 'json';
     xhr.upload.addEventListener('progress', (e) => {
       if (e.lengthComputable) {
         const pct = Math.round((e.loaded / e.total) * 100);
-        toast.loading(`آپلود کاور… ${pct}%`, { id: `cover-upload-${rowIdx}` });
+        toast.loading(`آپلود کاور… ${pct}%`, { id: `cover-upload-${id}` });
       }
     });
     xhr.onload = () => {
-      toast.dismiss(`cover-upload-${rowIdx}`);
+      toast.dismiss(`cover-upload-${id}`);
       if (xhr.status >= 200 && xhr.status < 300) {
-        const data = xhr.response as Record<string, unknown>;
-        setDailyPlaylistRows((rows) => {
-          const next = rows.slice();
-          next[rowIdx] = { ...next[rowIdx], coverPath: (data?.coverPath as string) ?? null, coverBust: Date.now() };
-          return next;
-        });
-        toast.success('کاور آپلود شد');
+        const data = (xhr.response || {}) as Record<string, unknown>;
+        const nextCoverPath = (data?.coverPath as string) ?? null;
+        const bust = Date.now();
+        setDailyPlaylistRows((rows) =>
+          rows.map((r, i) =>
+            r.id.trim() === id || (i === rowIdx && r.id.trim() === id)
+              ? { ...r, coverPath: nextCoverPath, coverBust: bust }
+              : r,
+          ),
+        );
+        if (!data?.pendingSave) {
+          setSavedPlaylistRowsSnapshot((snap) =>
+            snap.map((r) => (r.id.trim() === id ? { ...r, coverPath: nextCoverPath, coverBust: bust } : r)),
+          );
+        }
+        toast.success(data?.pendingSave ? 'کاور بارگذاری شد — برای ثبت نهایی ذخیره کنید' : 'کاور آپلود و ذخیره شد');
       } else {
-        toast.error('آپلود کاور ناموفق بود');
+        const errMsg = String((xhr.response as Record<string, unknown>)?.error || '');
+        toast.error(errMsg ? `آپلود کاور ناموفق بود (${errMsg})` : 'آپلود کاور ناموفق بود');
       }
     };
-    xhr.onerror = () => { toast.dismiss(`cover-upload-${rowIdx}`); toast.error('آپلود کاور ناموفق بود'); };
+    xhr.onerror = () => { toast.dismiss(`cover-upload-${id}`); toast.error('آپلود کاور ناموفق بود'); };
     xhr.send(form);
   };
 
@@ -1335,15 +1349,16 @@ export default function AdminPanel() {
     const id = row?.id?.trim();
     if (!id) return;
     try {
-      const res = await adminFetch(`/api/admin/suggestions-config/playlist-cover/${encodeURIComponent(id)}`, {
+      const res = await adminFetch(`/api/admin/suggestions-config/playlist-cover?id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
       });
       if (!res.ok) throw new Error('delete_failed');
-      setDailyPlaylistRows((rows) => {
-        const next = rows.slice();
-        next[rowIdx] = { ...next[rowIdx], coverPath: null };
-        return next;
-      });
+      setDailyPlaylistRows((rows) =>
+        rows.map((r) => (r.id.trim() === id ? { ...r, coverPath: null, coverBust: Date.now() } : r)),
+      );
+      setSavedPlaylistRowsSnapshot((snap) =>
+        snap.map((r) => (r.id.trim() === id ? { ...r, coverPath: null } : r)),
+      );
       toast.success('کاور حذف شد');
     } catch {
       toast.error('حذف کاور ناموفق بود');

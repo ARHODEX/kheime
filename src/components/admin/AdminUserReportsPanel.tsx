@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Clapperboard, Loader2, Music, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  Clapperboard,
+  ExternalLink,
+  Eye,
+  Loader2,
+  MonitorSmartphone,
+  Music,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
 
 type ReportRow = {
@@ -12,6 +22,15 @@ type ReportRow = {
   username: string;
   reason: string;
   at: number;
+  device?: string;
+  platform?: string;
+  browser?: string;
+  os?: string;
+  userAgent?: string;
+  appVersion?: string;
+  sourceView?: string;
+  ipHash?: string;
+  reporterRole?: string;
 };
 
 function toContentUrl(kind: ReportRow['kind'], targetId: string): string {
@@ -40,11 +59,19 @@ const KIND_LABEL: Record<ReportRow['kind'], string> = {
   music: 'موزیک',
 };
 
+const DEVICE_LABEL: Record<string, string> = {
+  web: 'وب',
+  ios: 'iOS',
+  android: 'اندروید',
+  unknown: 'نامشخص',
+};
+
 export function AdminUserReportsPanel({ adminFetch }: Props) {
   const [filter, setFilter] = useState<'all' | 'namayeh' | 'music'>('all');
   const [reports, setReports] = useState<ReportRow[]>([]);
   const [counts, setCounts] = useState({ namayeh: 0, music: 0 });
   const [loading, setLoading] = useState(true);
+  const [selectedReport, setSelectedReport] = useState<ReportRow | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -75,7 +102,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
             <AlertTriangle size={22} className="text-amber-400" />
             گزارش‌های کاربران
           </h2>
-          <span className="text-xs font-bold text-amber-300/90 bg-amber-500/10 px-2.5 py-1 rounded-lg">
+          <span className="text-xs font-bold text-amber-300/90 bg-amber-500/10 px-2.5 py-1 rounded-lg tabular-nums">
             {reports.length.toLocaleString('fa-IR')} مورد
           </span>
           <button
@@ -100,7 +127,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition tabular-nums ${
                 filter === tab.id
                   ? 'bg-amber-500/25 text-amber-100 border border-amber-400/40'
                   : 'bg-white/5 text-slate-400 border border-transparent hover:text-white'
@@ -118,71 +145,101 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
         ) : reports.length === 0 ? (
           <p className="text-center text-slate-500 py-14 text-sm">گزارشی ثبت نشده است.</p>
         ) : (
-          <div className="overflow-x-auto max-h-[min(70vh,640px)] overflow-y-auto custom-scrollbar">
+          <div className="overflow-x-auto max-h-[min(70vh,680px)] overflow-y-auto custom-scrollbar">
             <table className="admin-stack w-full text-sm">
               <thead className="sticky top-0 bg-[#1e293b] z-10">
                 <tr className="text-slate-400 text-xs border-b border-white/5">
                   <th className="text-right p-3 font-bold">نوع</th>
-                  <th className="text-right p-3 font-bold">محتوا</th>
-                  <th className="text-right p-3 font-bold">هنرمند / جزئیات</th>
-                  <th className="text-right p-3 font-bold">گزارش‌دهنده</th>
-                  <th className="text-right p-3 font-bold">دلیل</th>
+                  <th className="text-right p-3 font-bold">محتوا و هنرمند</th>
+                  <th className="text-right p-3 font-bold">گزارش‌دهنده / دستگاه</th>
+                  <th className="text-right p-3 font-bold">شرح گزارش</th>
                   <th className="text-right p-3 font-bold">زمان</th>
+                  <th className="text-left p-3 font-bold">جزئیات</th>
                 </tr>
               </thead>
               <tbody>
-                {reports.map((r) => (
-                  <tr key={r.id} className="border-b border-white/5 hover:bg-white/[0.02]">
-                    <td className="p-3">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${
-                          r.kind === 'namayeh'
-                            ? 'bg-violet-500/15 text-violet-200'
-                            : 'bg-teal-500/15 text-teal-200'
-                        }`}
-                      >
-                        {r.kind === 'namayeh' ? <Clapperboard size={12} /> : <Music size={12} />}
-                        {KIND_LABEL[r.kind]}
-                      </span>
-                    </td>
-                    <td className="p-3 max-w-[160px] truncate">
-                      <a
-                        href={toContentUrl(r.kind, r.targetId)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-white font-bold hover:text-amber-300 underline underline-offset-2 decoration-white/20 hover:decoration-amber-300/60 transition-colors"
-                      >
-                        {r.targetTitle}
-                      </a>
-                    </td>
-                    <td className="p-3 max-w-[140px] truncate">
-                      {r.artistUsername ? (
+                {reports.map((r) => {
+                  const devLabel = DEVICE_LABEL[r.device || 'unknown'] || r.device || 'نامشخص';
+                  const sysParts = [devLabel, r.os, r.browser].filter(Boolean);
+                  return (
+                    <tr
+                      key={r.id}
+                      onClick={() => setSelectedReport(r)}
+                      className="border-b border-white/5 hover:bg-white/[0.03] cursor-pointer transition-colors align-top"
+                    >
+                      <td className="p-3 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${
+                            r.kind === 'namayeh'
+                              ? 'bg-violet-500/15 text-violet-200'
+                              : 'bg-teal-500/15 text-teal-200'
+                          }`}
+                        >
+                          {r.kind === 'namayeh' ? <Clapperboard size={12} /> : <Music size={12} />}
+                          {KIND_LABEL[r.kind]}
+                        </span>
+                      </td>
+                      <td className="p-3 min-w-[160px]" onClick={(e) => e.stopPropagation()}>
                         <a
-                          href={`/creator/${encodeURIComponent(r.artistUsername)}`}
+                          href={toContentUrl(r.kind, r.targetId)}
                           target="_blank"
                           rel="noreferrer"
-                          className="text-slate-300 hover:text-violet-300 underline underline-offset-2 decoration-slate-500/40 hover:decoration-violet-400/60 transition-colors"
+                          className="text-white font-bold hover:text-amber-300 underline underline-offset-2 decoration-white/20 hover:decoration-amber-300/60 transition-colors block break-words"
                         >
-                          {r.targetSubtitle}
+                          {r.targetTitle}
                         </a>
-                      ) : (
-                        <span className="text-slate-300">{r.targetSubtitle}</span>
-                      )}
-                    </td>
-                    <td className="p-3 text-xs" dir="ltr">
-                      <a
-                        href={`/user/${encodeURIComponent(r.username)}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-teal-300 font-mono hover:text-teal-100 underline underline-offset-2 decoration-teal-500/30 hover:decoration-teal-300/60 transition-colors"
-                      >
-                        {r.username}
-                      </a>
-                    </td>
-                    <td className="p-3 text-amber-200/90 max-w-[200px] truncate">{r.reason || '—'}</td>
-                    <td className="p-3 text-slate-500 text-xs whitespace-nowrap">{formatFaDate(r.at)}</td>
-                  </tr>
-                ))}
+                        <div className="text-xs text-slate-400 mt-1">
+                          {r.artistUsername ? (
+                            <a
+                              href={`/artist/${encodeURIComponent(r.artistUsername)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="hover:text-violet-300 underline underline-offset-2 decoration-slate-500/40"
+                            >
+                              {r.targetSubtitle}
+                            </a>
+                          ) : (
+                            <span>{r.targetSubtitle}</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="p-3 text-xs min-w-[150px]" onClick={(e) => e.stopPropagation()}>
+                        <a
+                          href={`/user/${encodeURIComponent(r.username)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          dir="ltr"
+                          className="text-teal-300 font-mono hover:text-teal-100 underline underline-offset-2 decoration-teal-500/30 block w-fit"
+                        >
+                          {r.username}
+                        </a>
+                        <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-1">
+                          <MonitorSmartphone size={12} className="text-slate-500 shrink-0" />
+                          <span>{sysParts.length ? sysParts.join(' · ') : 'نامشخص'}</span>
+                        </div>
+                      </td>
+                      <td className="p-3 text-amber-100/95 min-w-[220px] max-w-md whitespace-pre-wrap break-words leading-relaxed text-xs">
+                        {r.reason || '—'}
+                      </td>
+                      <td className="p-3 text-slate-400 text-xs whitespace-nowrap tabular-nums">
+                        {formatFaDate(r.at)}
+                      </td>
+                      <td className="p-3 text-left whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedReport(r);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-200"
+                        >
+                          <Eye size={13} />
+                          مشاهده
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -190,8 +247,135 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
       </div>
 
       <p className="text-xs text-slate-500 leading-6 px-1">
-        گزارش نمایه‌ها و موزیک از اپ کاربران اینجا جمع می‌شود. برای بازخورد متنی عمومی (feedback) تب «بازخوردها» را ببینید.
+        گزارش نمایه‌ها و موزیک از اپ کاربران همراه با جزئیات فنی دستگاه اینجا جمع می‌شود. برای بازخورد متنی عمومی (feedback) تب «بازخوردها» را ببینید.
       </p>
+
+      {selectedReport && (
+        <div
+          className="fixed inset-0 z-[260] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          dir="rtl"
+          onClick={() => setSelectedReport(null)}
+        >
+          <div
+            className="w-full max-w-2xl bg-[#111927] border border-white/12 rounded-2xl shadow-2xl overflow-hidden max-h-[88vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle size={18} className="text-amber-400 shrink-0" />
+                <h3 className="text-sm sm:text-base font-black text-white truncate">
+                  جزئیات کامل گزارش — {KIND_LABEL[selectedReport.kind]}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedReport(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-white/10 hover:text-white"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto custom-scrollbar text-sm">
+              <div className="rounded-xl bg-black/30 border border-white/8 p-4 space-y-2">
+                <div className="text-xs font-bold text-slate-400">متن کامل دلیل گزارش</div>
+                <p className="text-sm text-amber-100 leading-7 whitespace-pre-wrap break-words">
+                  {selectedReport.reason || 'دلیلی ثبت نشده است.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-1">
+                  <span className="text-slate-400 block">محتوای گزارش‌شده</span>
+                  <a
+                    href={toContentUrl(selectedReport.kind, selectedReport.targetId)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-bold text-white hover:text-amber-300 inline-flex items-center gap-1 break-words"
+                  >
+                    <span>{selectedReport.targetTitle}</span>
+                    <ExternalLink size={12} />
+                  </a>
+                  <p className="text-slate-400">{selectedReport.targetSubtitle}</p>
+                </div>
+
+                <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-1">
+                  <span className="text-slate-400 block">گزارش‌دهنده و زمان</span>
+                  <a
+                    href={`/user/${encodeURIComponent(selectedReport.username)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    dir="ltr"
+                    className="font-mono font-bold text-teal-300 hover:text-teal-200 inline-block"
+                  >
+                    @{selectedReport.username}
+                  </a>
+                  <p className="text-slate-400 tabular-nums">{formatFaDate(selectedReport.at)}</p>
+                </div>
+
+                <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-1.5 sm:col-span-2">
+                  <span className="text-slate-400 block font-bold">اطلاعات فنی دستگاه و نشست</span>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">دستگاه</span>
+                      <span className="text-slate-200 font-bold">
+                        {DEVICE_LABEL[selectedReport.device || 'unknown'] || selectedReport.device || 'نامشخص'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">سیستم‌عامل</span>
+                      <span className="text-slate-200 font-bold">{selectedReport.os || 'نامشخص'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">مرورگر / کلاینت</span>
+                      <span className="text-slate-200 font-bold">{selectedReport.browser || 'نامشخص'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">پلتفرم</span>
+                      <span className="text-slate-200 font-mono" dir="ltr">{selectedReport.platform || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">محل ارسال گزارش</span>
+                      <span className="text-slate-200 font-mono" dir="ltr">{selectedReport.sourceView || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">نسخه اپلیکیشن</span>
+                      <span className="text-slate-200 font-mono" dir="ltr">{selectedReport.appVersion || '—'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">نقش کاربر</span>
+                      <span className="text-slate-200 font-mono" dir="ltr">{selectedReport.reporterRole || 'user'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">شناسه نشست (IP Hash)</span>
+                      <span className="text-slate-300 font-mono" dir="ltr">{selectedReport.ipHash || '—'}</span>
+                    </div>
+                  </div>
+                  {selectedReport.userAgent ? (
+                    <div className="pt-2 border-t border-white/5">
+                      <span className="text-[11px] text-slate-500 block">User-Agent</span>
+                      <code className="text-[11px] font-mono text-slate-400 break-all block mt-0.5" dir="ltr">
+                        {selectedReport.userAgent}
+                      </code>
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-white/10 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSelectedReport(null)}
+                className="px-4 py-2 rounded-xl bg-white/8 hover:bg-white/12 text-xs font-bold text-slate-200"
+              >
+                بستن
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
+

@@ -52,6 +52,32 @@ import { enqueue, registerWorker } from '../queue/queue';
 import sharp from 'sharp';
 import { followArtist, followState, listFollowingArtists, unfollowArtist } from '../services/artistFollows';
 import { getRequestUser, optionalUserSession } from '../utils/auth';
+import { extractReportForensics } from '../utils/reportForensics';
+
+function moveFileSafe(src: string, dest: string): void {
+  try {
+    fs.renameSync(src, dest);
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'EXDEV') {
+      fs.copyFileSync(src, dest);
+      fs.unlinkSync(src);
+    } else {
+      throw err;
+    }
+  }
+}
+
+function resolveVideoExt(originalname: string, mimetype?: string): string {
+  const rawExt = path.extname(String(originalname || '')).toLowerCase();
+  if (rawExt && ['.mp4', '.webm', '.mov', '.m4v'].includes(rawExt)) return rawExt;
+  const mime = String(mimetype || '').toLowerCase();
+  if (mime.includes('webm')) return '.webm';
+  if (mime.includes('quicktime') || mime.includes('mov')) return '.mov';
+  if (mime.includes('x-m4v')) return '.m4v';
+  if (mime.includes('mp4') || mime.startsWith('video/')) return '.mp4';
+  return rawExt;
+}
 
 const MAX_NAMAYEH_BYTES = Number(process.env.NAMAYEH_MAX_BYTES || 80 * 1024 * 1024);
 const MAX_NAMAYEH_DURATION_SEC = Number(process.env.NAMAYEH_MAX_DURATION_SEC || 240);
@@ -247,7 +273,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     const doc = await loadNamayehCatalog(store);
     if (!doc.items.some((i) => i.id === id)) return res.status(404).json({ error: 'not_found' });
     try {
-      await reportNamayeh(store, id, username, String(req.body?.reason || 'other'));
+      const forensics = extractReportForensics(req);
+      await reportNamayeh(store, id, username, String(req.body?.reason || 'other'), forensics);
       res.json({ success: true });
     } catch (err) {
       console.error('[namayeh/report]', err);
@@ -437,24 +464,34 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       if (!file) return res.status(400).json({ error: 'no_file' });
 
       try {
-        const ext = path.extname(file.originalname).toLowerCase();
+        const ext = resolveVideoExt(file.originalname, file.mimetype);
         if (!VIDEO_EXTS.includes(ext)) {
           fs.existsSync(file.path) && fs.unlinkSync(file.path);
-          return res.status(400).json({ error: 'invalid_video_format', allowed: VIDEO_EXTS });
+          return res.status(400).json({
+            error: 'invalid_video_format',
+            message: 'فرمت ویدیو پشتیبانی نمی‌شود. از MP4، WebM یا MOV استفاده کنید.',
+            allowed: VIDEO_EXTS,
+          });
         }
 
         const title = String(req.body?.title || '').trim();
         const description = String(req.body?.description || '').trim().slice(0, 280);
         const linkedTrackPath = String(req.body?.linkedTrackPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
         if (!title || !linkedTrackPath) {
-          fs.unlinkSync(file.path);
-          return res.status(400).json({ error: 'title_and_track_required' });
+          fs.existsSync(file.path) && fs.unlinkSync(file.path);
+          return res.status(400).json({
+            error: 'title_and_track_required',
+            message: 'عنوان نمایه و انتخاب نوحه مرتبط الزامی است.',
+          });
         }
 
         const track = getMusicIndex().find((t) => String(t.path) === linkedTrackPath);
         if (!track) {
-          fs.unlinkSync(file.path);
-          return res.status(400).json({ error: 'track_not_found' });
+          fs.existsSync(file.path) && fs.unlinkSync(file.path);
+          return res.status(400).json({
+            error: 'track_not_found',
+            message: 'نوحه انتخاب‌شده در فهرست یافت نشد.',
+          });
         }
 
         const row = await store.getUserRow(username);
@@ -463,10 +500,12 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
         const trimStartRaw = Number(req.body?.trimStartSec);
         const trimEndRaw = Number(req.body?.trimEndSec);
-        const hasTrim =
+        const needsTrimFlag = String(req.body?.needsTrim ?? '').trim();
+        const hasValidRange =
           Number.isFinite(trimStartRaw) &&
           Number.isFinite(trimEndRaw) &&
           trimEndRaw > trimStartRaw + 0.4;
+        const shouldTrim = needsTrimFlag === '0' ? false : hasValidRange;
 
         const id = randomBytes(8).toString('hex');
         const userDir = path.join(namayehRoot, username);
@@ -474,32 +513,35 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
         const finalName = `${id}${ext}`;
         const destFull = path.join(userDir, finalName);
 
-        if (hasTrim) {
-          await setupFfmpeg();
-          if (!isFfmpegAvailable()) {
-            fs.unlinkSync(file.path);
-            return res.status(503).json({
-              error: 'ffmpeg_unavailable',
-              message:
-                '??? ????? ??? ???? ???? ????. ffmpeg ?? ??? ???? ?? FFMPEG_PATH ?? ????? ????? ?? ???? ??? ????? ????.',
-            });
-          }
+        if (shouldTrim) {
           const clipLen = trimEndRaw - trimStartRaw;
           if (clipLen > MAX_NAMAYEH_DURATION_SEC) {
-            fs.unlinkSync(file.path);
+            fs.existsSync(file.path) && fs.unlinkSync(file.path);
             return res.status(400).json({
               error: 'video_too_long',
+              message: `حداکثر مدت مجاز نمایه ${MAX_NAMAYEH_DURATION_SEC} ثانیه است.`,
               maxSec: MAX_NAMAYEH_DURATION_SEC,
             });
           }
-          await trimNamayehVideo(file.path, destFull, trimStartRaw, trimEndRaw);
-          try {
-            fs.unlinkSync(file.path);
-          } catch {
-            /* ignore */
+          await setupFfmpeg();
+          if (isFfmpegAvailable()) {
+            await trimNamayehVideo(file.path, destFull, trimStartRaw, trimEndRaw);
+            try {
+              if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+            } catch {
+              /* ignore */
+            }
+          } else if (trimStartRaw <= 0.35 && needsTrimFlag !== '1') {
+            moveFileSafe(file.path, destFull);
+          } else {
+            fs.existsSync(file.path) && fs.unlinkSync(file.path);
+            return res.status(503).json({
+              error: 'ffmpeg_unavailable',
+              message: 'سرویس برش ویدیو (ffmpeg) در دسترس نیست؛ لطفاً ویدیو را بدون برش یا کوتاه‌تر آپلود کنید.',
+            });
           }
         } else {
-          fs.renameSync(file.path, destFull);
+          moveFileSafe(file.path, destFull);
         }
 
         const videoRelPath = `Namayeh/${username}/${finalName}`;
@@ -509,9 +551,10 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
         try {
           durationSec = await probeVideoDurationSec(destFull);
           if (durationSec != null && durationSec > MAX_NAMAYEH_DURATION_SEC) {
-            fs.unlinkSync(destFull);
+            fs.existsSync(destFull) && fs.unlinkSync(destFull);
             return res.status(400).json({
               error: 'video_too_long',
+              message: `حداکثر مدت مجاز نمایه ${MAX_NAMAYEH_DURATION_SEC} ثانیه است.`,
               maxSec: MAX_NAMAYEH_DURATION_SEC,
             });
           }
@@ -524,7 +567,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
         const item: NamayehItem = {
           id,
-          artistId: row.id,
+          artistId: row?.id,
           artistUsername: username,
           artistDisplayName: displayName,
           title,
@@ -543,9 +586,6 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
         doc.items.unshift(item);
         await saveNamayehCatalog(store, doc);
 
-        // Fire-and-forget: pre-generate the thumbnail in the background. If the queue is
-        // off/down this returns false and we simply skip — the thumbnail endpoint still
-        // generates it lazily on first view (unchanged behaviour).
         void enqueue('namayeh-thumb', 'extract', { id, videoRelPath });
 
         res.json({ success: true, item: serializeItem(item) });
@@ -560,10 +600,10 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
         if (errMsg === 'ffmpeg_unavailable' || /cannot find ffmpeg/i.test(errMsg)) {
           return res.status(503).json({
             error: 'ffmpeg_unavailable',
-            message: 'ffmpeg ??? ???? ???? ???. ???? ffmpeg-static ?? ??? ???? ?? apt install ffmpeg',
+            message: 'سرویس برش ویدیو (ffmpeg) روی سرور نصب نیست.',
           });
         }
-        res.status(500).json({ error: 'upload_failed' });
+        res.status(500).json({ error: 'upload_failed', message: 'آپلود نمایه با خطا مواجه شد.' });
       }
     },
   );

@@ -214,6 +214,21 @@ import {
 import { applyCoverImageFallback } from '../../lib/coverFallback';
 import { HomePageSkeleton } from '../ui/Skeleton';
 import { PwaInstallSheet } from '../ui/PwaInstallSheet';
+import { SharedTrackView, type SharedTrackData } from './SharedTrackView';
+import { ReportDialogModal } from './components/namayeh/ReportDialogModal';
+
+const GUEST_PLAY_LIMIT = 4;
+const GUEST_PLAY_STORAGE_KEY = 'khime_guest_play_skips';
+function readGuestPlayCount(): number {
+  try {
+    if (typeof window === 'undefined') return 0;
+    const raw = window.localStorage.getItem(GUEST_PLAY_STORAGE_KEY);
+    const n = Number.parseInt(String(raw ?? '0'), 10);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
 
 /** Lyrics UI hidden on web/mobile until the feature is ready for release. */
 const LYRICS_UI_ENABLED = false;
@@ -314,12 +329,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [authFormError, setAuthFormError] = useState<string | null>(null);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [view, setView] = useState<'home' | 'playlist' | 'user' | 'favorites' | 'admin' | 'search' | 'stats' | 'genre' | 'artist' | 'category' | 'genres_list' | 'public_library' | 'trust' | 'namayeh' | 'artist_profile' | 'track'>(isAdminRoute ? 'admin' : 'home');
-  const [sharedTrack, setSharedTrack] = useState<{
-    track: Track;
-    slug: string;
-    artistUsername?: string | null;
-    artistStageName?: string | null;
-  } | null>(null);
+  const [sharedTrack, setSharedTrack] = useState<SharedTrackData | null>(null);
+  const [guestPlayCount, setGuestPlayCount] = useState<number>(() => readGuestPlayCount());
+  const [reportModalTrack, setReportModalTrack] = useState<Track | null>(null);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [userStats, setUserStats] = useState<any>(null);
   const [isStatsLoading, setIsStatsLoading] = useState(false);
@@ -1606,6 +1618,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 slug: canonicalSlug,
                 artistUsername: data.artistUsername || null,
                 artistStageName: data.artistStageName || null,
+                artistsMeta: Array.isArray(data.artistsMeta) ? data.artistsMeta : undefined,
+                lyricsSnippet: data.lyricsSnippet || null,
+                lyricsText: data.lyricsText || null,
+                hasLyrics: Boolean(data.hasLyrics),
+                relatedTracks: Array.isArray(data.relatedTracks) ? data.relatedTracks : undefined,
               });
               setView('track');
               if (path !== canonicalPath) {
@@ -1615,7 +1632,6 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 });
               } else {
                 const wantAuto = new URLSearchParams(location.search).get('autoplay') === '1';
-                setCurrentTrack((prev) => prev || data.track);
                 if (wantAuto) {
                   void playTrackRef.current(data.track, []);
                 }
@@ -3272,7 +3288,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       await navigator.clipboard.writeText(url);
       toast.success('لینک در کلیپ‌بورد کپی شد');
     } catch {
-      window.prompt('لینک اشتراک:', url);
+      toast.message('کپی خودکار انجام نشد — لینک از نوار آدرس قابل کپی است');
     }
   };
 
@@ -4341,6 +4357,23 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }
 
     const switchingTrack = currentTrack?.path !== track.path;
+    const isGuestUser = !sessionUserRef.current && !user?.username;
+    if (isGuestUser && switchingTrack) {
+      const currentCount = readGuestPlayCount();
+      if (currentCount >= GUEST_PLAY_LIMIT) {
+        toast.error('سهمیه ۴ پخش رایگان مهمان به پایان رسید — برای پخش نامحدود وارد شوید');
+        setGuestPlayCount(currentCount);
+        setIsAuthModalOpen(true);
+        return;
+      }
+      const nextCount = currentCount + 1;
+      try {
+        window.localStorage.setItem(GUEST_PLAY_STORAGE_KEY, String(nextCount));
+      } catch {
+        // Ignore localStorage write errors
+      }
+      setGuestPlayCount(nextCount);
+    }
     if (switchingTrack) {
       setPendingPlayPath(track.path);
       setIsBuffering(true);
@@ -4467,6 +4500,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }
 
     if (!isPlaying) {
+      if (audioRef.current && currentTrack) {
+        const expectedSrc = typeof window !== 'undefined' ? window.location.origin + trackStreamUrl(currentTrack.path) : trackStreamUrl(currentTrack.path);
+        if (!audioRef.current.src || audioRef.current.src !== expectedSrc) {
+          void playTrack(currentTrack, []);
+          return;
+        }
+      }
       if (audioRef.current) void audioRef.current.play().catch(() => {});
     } else {
       if (audioRef.current) audioRef.current.pause();
@@ -4587,11 +4627,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }
   }, [isMuted, volume]);
 
-  const handleReportCurrentTrack = async () => {
-    if (!currentTrack) return;
+  const handleReportCurrentTrack = (target?: Track) => {
+    const trackToReport = target || currentTrack;
+    if (!trackToReport) return;
     if (!requireAuth('برای گزارش باید وارد شوید')) return;
-    const reason = window.prompt('دلیل گزارش این نوحه (اختیاری):', '');
-    if (reason === null) return;
+    setReportModalTrack(trackToReport);
+  };
+
+  const submitTrackReport = async (reason: string) => {
+    if (!reportModalTrack) return;
     try {
       const init = authFetchInit();
       const res = await fetch('/api/music/report', {
@@ -4599,10 +4643,12 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         method: 'POST',
         headers: { ...(init.headers as Record<string, string>), 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          path: currentTrack.path,
-          title: currentTrack.title || currentTrack.name,
-          artist: currentTrack.artist || '',
+          path: reportModalTrack.path,
+          title: reportModalTrack.title || reportModalTrack.name,
+          artist: reportModalTrack.artist || '',
           reason: reason || 'other',
+          sourceView: view,
+          appVersion: (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_APP_VERSION || '',
         }),
       });
       if (!res.ok) throw new Error(String(res.status));
@@ -4757,29 +4803,31 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   if (!user && (location.pathname === '/login' || location.pathname === '/register')) {
     return (
-      <>
+      <div className="min-h-[100dvh] w-full bg-background flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
         <Toaster position="top-center" theme="dark" closeButton richColors />
-        <AuthScreen
-          authMode={location.pathname === '/register' ? 'register' : authMode}
-          authSubmitting={authSubmitting}
-          authFormError={authFormError}
-          showForgotPassword={showForgotPassword}
-          onToggleForgotPassword={() => setShowForgotPassword((v) => !v)}
-          onSwitchMode={() => {
-            setAuthMode(authMode === 'login' ? 'register' : 'login');
-            setAuthFormError(null);
-            setShowForgotPassword(false);
-          }}
-          onLogin={handleLogin}
-          onRegister={handleRegister}
-          onTrustClick={() => navigate('/trust')}
-          onAuthSuccess={() => {
-            void checkAuth();
-            navigate('/', { replace: true });
-          }}
-          onCloseModal={() => navigate('/', { replace: true })}
-        />
-      </>
+        <div className="w-full max-w-md m-auto">
+          <AuthScreen
+            authMode={location.pathname === '/register' ? 'register' : authMode}
+            authSubmitting={authSubmitting}
+            authFormError={authFormError}
+            showForgotPassword={showForgotPassword}
+            onToggleForgotPassword={() => setShowForgotPassword((v) => !v)}
+            onSwitchMode={() => {
+              setAuthMode(authMode === 'login' ? 'register' : 'login');
+              setAuthFormError(null);
+              setShowForgotPassword(false);
+            }}
+            onLogin={handleLogin}
+            onRegister={handleRegister}
+            onTrustClick={() => navigate('/trust')}
+            onAuthSuccess={() => {
+              void checkAuth();
+              navigate('/', { replace: true });
+            }}
+            onCloseModal={() => navigate('/', { replace: true })}
+          />
+        </div>
+      </div>
     );
   }
 
@@ -5880,7 +5928,28 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               <TrustPageBody loading={trustLoading} err={trustErr} doc={trustDoc} />
             </div>
           ) : view === 'stats' ? (
-            <StatsView stats={userStats} loading={isStatsLoading} user={user} />
+            <StatsView
+              stats={userStats}
+              loading={isStatsLoading}
+              user={user}
+              onPlayTrack={(entry) => {
+                const p = String(entry.path || entry.songId || '').trim();
+                if (!p) return;
+                const t: Track = {
+                  name: entry.songName || entry.title || p,
+                  path: p,
+                  title: entry.title || entry.songName,
+                  artist: entry.artist,
+                  artists: entry.artists,
+                  album: entry.album,
+                  duration: entry.duration,
+                  hasCover: entry.hasCover,
+                  size: 0,
+                  modified: 0,
+                };
+                void playTrack(t);
+              }}
+            />
           ) : view === 'genres_list' ? (
             <div className="px-4 py-5 sm:p-8 pb-32 animate-in fade-in duration-200 md:duration-300">
               <header className="mb-3 sm:mb-5">
@@ -6589,124 +6658,32 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               })()}
             </div>
           ) : view === 'track' && sharedTrack ? (
-            <div className="flex-1 animate-in fade-in duration-300 px-4 sm:px-8 pt-6 pb-36 max-w-4xl mx-auto w-full" dir="rtl">
-              <div className="mb-6 flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setView('home');
-                    navigate('/');
-                  }}
-                  className="inline-flex items-center gap-2 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 px-4 py-2 text-xs sm:text-sm font-bold text-gray-200 transition-colors"
-                >
-                  <ArrowLeft size={16} />
-                  <span>برگشت به خانه</span>
-                </button>
-                {!user ? (
-                  <button
-                    type="button"
-                    onClick={() => setIsAuthModalOpen(true)}
-                    className="inline-flex items-center gap-2 rounded-full bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/30 px-4 py-2 text-xs sm:text-sm font-bold text-teal-200 transition-colors"
-                  >
-                    <UserIcon size={15} />
-                    <span>ورود برای ذخیره در کتابخانه</span>
-                  </button>
-                ) : null}
-              </div>
-
-              <div className="rounded-3xl border border-white/10 bg-gradient-to-br from-[#162022] via-[#121417] to-[#0a0b0d] p-5 sm:p-8 shadow-2xl">
-                <div className="flex flex-col sm:flex-row items-center sm:items-end gap-6">
-                  <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-2xl overflow-hidden bg-black/50 border border-white/10 shadow-2xl shrink-0">
-                    <img
-                      src={`/api/thumbnail?file=${encodeURIComponent(sharedTrack.track.path)}`}
-                      alt={sharedTrack.track.title || sharedTrack.track.name}
-                      className="w-full h-full object-cover"
-                      onError={(e) => applyCoverImageFallback(e.currentTarget)}
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0 text-center sm:text-right">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-500/15 border border-teal-400/25 px-3 py-1 text-[11px] font-bold text-teal-300 mb-3">
-                      <Music size={12} />
-                      قطعه اشتراک‌گذاری شده
-                    </span>
-                    <h1 className="text-2xl sm:text-4xl font-black text-white leading-tight break-words">
-                      {sharedTrack.track.title || sharedTrack.track.name}
-                    </h1>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (sharedTrack.artistUsername) {
-                          openArtistProfile(sharedTrack.artistUsername);
-                        } else if (sharedTrack.track.artist) {
-                          goToArtistIfKnown(sharedTrack.track.artist, null);
-                        }
-                      }}
-                      className="mt-2 inline-flex items-center gap-1.5 text-sm sm:text-base font-bold text-teal-300 hover:text-teal-200 transition-colors"
-                    >
-                      <span>{sharedTrack.artistStageName || sharedTrack.track.artist || 'مداح ناشناس'}</span>
-                    </button>
-                    {sharedTrack.track.album ? (
-                      <p className="text-xs text-gray-400 mt-1">آلبوم: {sharedTrack.track.album}</p>
-                    ) : null}
-
-                    <div className="mt-6 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (currentTrack?.path === sharedTrack.track.path) {
-                            togglePlay();
-                          } else {
-                            void playTrack(sharedTrack.track, []);
-                          }
-                        }}
-                        className="inline-flex items-center gap-2 rounded-full bg-teal-500 hover:bg-teal-400 text-black font-black text-sm px-6 py-3 shadow-lg transition-transform active:scale-95"
-                      >
-                        {currentTrack?.path === sharedTrack.track.path && isPlaying ? (
-                          <>
-                            <Pause size={18} fill="black" />
-                            <span>توقف پخش</span>
-                          </>
-                        ) : (
-                          <>
-                            <Play size={18} fill="black" />
-                            <span>پخش نوا</span>
-                          </>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void toggleFavorite(sharedTrack.track)}
-                        className="inline-flex items-center gap-2 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs sm:text-sm px-4 py-3 transition-colors"
-                      >
-                        <Heart
-                          size={16}
-                          className={favorites.some((f) => f.path === sharedTrack.track.path) ? 'text-teal-400 fill-teal-400' : 'text-gray-300'}
-                        />
-                        <span>پسندیدن</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => shareTrack(sharedTrack.track)}
-                        className="inline-flex items-center gap-2 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs sm:text-sm px-4 py-3 transition-colors"
-                      >
-                        <Share2 size={16} />
-                        <span>اشتراک‌گذاری</span>
-                      </button>
-
-                      <a
-                        href={`/lyrics/${encodeURIComponent(sharedTrack.track.lyricsSlug || buildLyricsSeoSlug(sharedTrack.track))}`}
-                        className="inline-flex items-center gap-2 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 font-bold text-xs sm:text-sm px-4 py-3 transition-colors"
-                      >
-                        <FileText size={16} />
-                        <span>متن نوا</span>
-                      </a>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <SharedTrackView
+              data={sharedTrack}
+              currentTrack={currentTrack}
+              isPlaying={isPlaying}
+              isLiked={favorites.some((f) => f.path === sharedTrack.track.path)}
+              isLoggedIn={Boolean(user)}
+              guestRemainingPlays={!user ? Math.max(0, GUEST_PLAY_LIMIT - guestPlayCount) : null}
+              guestMaxPlays={GUEST_PLAY_LIMIT}
+              onBackHome={() => {
+                setView('home');
+                navigate('/');
+              }}
+              onOpenAuth={() => setIsAuthModalOpen(true)}
+              onPlayTrack={(t, q) => void playTrack(t, q)}
+              onTogglePlay={togglePlay}
+              onSeek={seekToTime}
+              onToggleLike={(t) => void toggleFavorite(t)}
+              onShare={shareTrack}
+              onReportTrack={(t) => handleReportCurrentTrack(t)}
+              onOpenArtistUsername={openArtistProfile}
+              onOpenArtistByName={(name) => goToArtistIfKnown(name, null)}
+              onOpenRelatedTrack={(rt) => {
+                void playTrack(rt, sharedTrack.relatedTracks);
+                navigate(`/track/${encodeURIComponent(rt.slug || buildTrackSeoSlug(rt))}`);
+              }}
+            />
           ) : view === 'user' && selectedUser ? (
             <PublicUserProfilePage
               username={selectedUser.username}
@@ -8482,12 +8459,19 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             onOpenArtist={openArtistProfile}
           />
         ) : null}
+        <ReportDialogModal
+          open={Boolean(reportModalTrack)}
+          targetTitle={reportModalTrack?.title || reportModalTrack?.name}
+          targetKindLabel="نوا"
+          onClose={() => setReportModalTrack(null)}
+          onSubmit={submitTrackReport}
+        />
         {isAuthModalOpen && !user ? (
           <div
-            className="fixed inset-0 z-[500] bg-black/85 backdrop-blur-md overflow-y-auto"
+            className="fixed inset-0 z-[500] bg-black/85 backdrop-blur-md overflow-y-auto flex items-center justify-center p-4"
             onClick={() => setIsAuthModalOpen(false)}
           >
-            <div className="min-h-full" onClick={(e) => e.stopPropagation()}>
+            <div className="w-full max-w-md m-auto" onClick={(e) => e.stopPropagation()}>
               <AuthScreen
                 authMode={authMode}
                 authSubmitting={authSubmitting}

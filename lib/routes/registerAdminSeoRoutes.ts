@@ -153,7 +153,10 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
         .map((t) => {
           const trackPath = String(t.path || '');
           const title = String(t.title || t.name || '').trim();
-          const artist = String(t.artist || '').trim();
+          const artists = Array.isArray(t.artists)
+            ? t.artists.map((a) => String(a || '').trim()).filter(Boolean)
+            : [];
+          const artist = artists.length ? artists.join('، ') : String(t.artist || '').trim();
           const e = entries[trackPath] || (t.id ? entries[String(t.id)] : undefined);
           const hasLyrics = Boolean(e?.text && String(e.text).trim());
           const effectiveSlug = buildTrackSeoSlug(t);
@@ -162,6 +165,7 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
             path: trackPath,
             title,
             artist,
+            artists,
             album: String(t.album || '').trim(),
             hasCover: Boolean(t.hasCover),
             hasLyrics,
@@ -181,6 +185,7 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
           return (
             row.title.toLowerCase().includes(q) ||
             row.artist.toLowerCase().includes(q) ||
+            row.artists.some((a) => a.toLowerCase().includes(q)) ||
             row.effectiveSlug.toLowerCase().includes(q) ||
             row.path.toLowerCase().includes(q)
           );

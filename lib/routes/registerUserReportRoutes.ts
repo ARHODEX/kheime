@@ -1,6 +1,7 @@
 import type { Express, Request, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { reportMusicTrack } from '../services/musicReports';
+import { extractReportForensics } from '../utils/reportForensics';
 
 export type UserReportRouteDeps = {
   store: MontiboxDataStore;
@@ -16,9 +17,11 @@ export function registerUserReportRoutes(app: Express, deps: UserReportRouteDeps
       if (!path) return res.status(400).json({ error: 'path_required' });
       const username = req.session.user?.username;
       if (!username) return res.status(401).json({ error: 'login_required' });
+      const forensics = extractReportForensics(req);
       await reportMusicTrack(store, path, username, String(req.body?.reason || 'other'), {
         title: String(req.body?.title || req.body?.name || ''),
         artist: String(req.body?.artist || ''),
+        ...forensics,
       });
       res.json({ success: true });
     } catch (err) {

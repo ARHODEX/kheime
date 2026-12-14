@@ -57,9 +57,15 @@ export function applyOverrideToTrack(
     next.title = String(override.title).trim();
     next.name = next.title;
   }
-  if (override.artist != null && String(override.artist).trim()) {
+  const overrideArtists = Array.isArray(override.artists)
+    ? override.artists.map((a) => String(a || '').trim()).filter(Boolean)
+    : [];
+  if (overrideArtists.length > 0) {
+    next.artists = overrideArtists;
+    next.artist = String(override.artist || '').trim() || overrideArtists[0];
+  } else if (override.artist != null && String(override.artist).trim()) {
     next.artist = String(override.artist).trim();
-    next.artists = override.artists?.length ? override.artists : [next.artist];
+    next.artists = [next.artist];
   }
   // An explicit empty-string album override means "album cleared/deleted" — it must be
   // honored (not skipped), otherwise the file's embedded album reappears on every reindex

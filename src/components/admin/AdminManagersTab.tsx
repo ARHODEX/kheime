@@ -34,9 +34,9 @@ function defaultAdminFetch(url: string, init?: RequestInit) {
 function PermBadges({ permissions }: { permissions: ManagerPermissions }) {
   const active = PERM_LABELS.filter((p) => permissions[p.key]);
   return (
-    <div className="flex flex-wrap gap-1">
+    <div className="flex flex-wrap gap-1.5">
       {active.map((p) => (
-        <span key={p.key} className="px-2 py-0.5 text-[10px] bg-teal-500/10 text-teal-400 border border-teal-500/20 rounded-full">{p.label}</span>
+        <span key={p.key} className="px-2 py-0.5 text-[10px] bg-teal-500/10 text-teal-400 border border-teal-500/20 rounded-md">{p.label}</span>
       ))}
     </div>
   );
@@ -116,19 +116,19 @@ export default function AdminManagersTab({
   const loadArtists = async () => {
     setArtistsLoading(true);
     try {
-      const r = await reqFetch('/api/admin/artists?filter=verified&limit=500');
+      const r = await reqFetch('/api/admin/artists?filter=official&limit=500');
       if (r.ok) {
         const d = await r.json();
         const mapped: CatalogArtist[] = (d.artists || [])
-          .filter((a: Record<string, unknown>) => Boolean(a.isArtist) || Boolean(a.artistVerification))
+          .filter((a: Record<string, unknown>) => Boolean(a.artistVerification))
           .map((a: Record<string, unknown>) => ({
             name: String(a.stageName || a.displayName || a.accountId || ''),
             displayName: String(a.stageName || a.displayName || a.accountId || ''),
             username: String(a.accountId || ''),
-            verified: Boolean(a.artistVerification),
+            verified: true,
             count: Number(a.trackCount || 0),
           }));
-        mapped.sort((x, y) => (Number(y.verified) - Number(x.verified)) || x.displayName.localeCompare(y.displayName, 'fa'));
+        mapped.sort((x, y) => x.displayName.localeCompare(y.displayName, 'fa'));
         setArtistOptions(mapped);
       }
     } finally { setArtistsLoading(false); }
@@ -142,11 +142,15 @@ export default function AdminManagersTab({
 
   useEffect(() => {
     if (!preselectArtist) return;
+    if (!preselectArtist.verified) {
+      setError('فقط هنرمندان تأییدشده (رسمی) مجاز به داشتن مدیر برنامه هستند.');
+      return;
+    }
     setSelectedArtist({
       name: preselectArtist.displayName,
       displayName: preselectArtist.displayName,
       username: preselectArtist.accountId,
-      verified: preselectArtist.verified,
+      verified: true,
       count: 0,
     });
     setFDisplay(`مدیر برنامه ${preselectArtist.displayName}`);
@@ -171,7 +175,7 @@ export default function AdminManagersTab({
       assigned: assignedSet.has(String(a.username || a.name || '').toLowerCase()),
     }))
     .filter((a) => {
-      if (a.verified && a.assigned) return false;
+      if (!a.verified) return false;
       const q = artistSearch.toLowerCase();
       return (
         a.displayName.toLowerCase().includes(q) ||
@@ -323,9 +327,10 @@ export default function AdminManagersTab({
                 <input value={fDisplay} onChange={(e) => setFDisplay(e.target.value)} placeholder="نام مدیر" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-teal-500/40" />
               </div>
               <div className="col-span-2">
-                <label className="block text-xs font-semibold text-gray-500 mb-1">آرتیست</label>
+                <label className="block text-xs font-semibold text-gray-500 mb-1">
+                  هنرمند تأییدشده (اختصاص یک‌به‌یک)
+                </label>
                 <div className="relative">
-                  {/* Selected pill or search input */}
                   {selectedArtist && !artistDropdownOpen ? (
                     <button
                       type="button"
@@ -334,11 +339,7 @@ export default function AdminManagersTab({
                     >
                       <span className="flex items-center gap-2">
                         <span>{selectedArtist.displayName}</span>
-                        {selectedArtist.verified ? (
-                          <span className="text-[10px] bg-teal-500/20 text-teal-400 border border-teal-500/30 rounded-full px-1.5 py-0.5">وریفای شده</span>
-                        ) : (
-                          <span className="text-[10px] bg-gray-500/20 text-gray-400 border border-gray-500/30 rounded-full px-1.5 py-0.5">تأیید نشده</span>
-                        )}
+                        <span className="text-[10px] bg-teal-500/20 text-teal-400 border border-teal-500/30 rounded-md px-1.5 py-0.5">تأیید شده</span>
                         {selectedArtist.username && <span className="text-xs text-gray-500 font-mono">@{selectedArtist.username}</span>}
                       </span>
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-gray-400 shrink-0"><path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6"/></svg>
@@ -350,18 +351,17 @@ export default function AdminManagersTab({
                       onChange={(e) => { setArtistSearch(e.target.value); setArtistDropdownOpen(true); }}
                       onFocus={() => setArtistDropdownOpen(true)}
                       onBlur={() => { setTimeout(() => setArtistDropdownOpen(false), 150); }}
-                      placeholder={artistsLoading ? 'در حال بارگذاری...' : 'جستجوی آرتیست...'}
+                      placeholder={artistsLoading ? 'در حال بارگذاری...' : 'جستجوی هنرمند تأییدشده...'}
                       className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-teal-500/40"
                       autoComplete="off"
                     />
                   )}
 
-                  {/* Dropdown */}
                   {artistDropdownOpen && (
                     <div className="absolute z-20 top-full mt-1 w-full bg-[#0d1a17] border border-white/12 rounded-xl shadow-2xl max-h-48 overflow-y-auto">
                       {filteredArtists.length === 0 ? (
                         <div className="px-4 py-3 text-sm text-gray-500 text-center">
-                          {artistsLoading ? 'در حال بارگذاری...' : 'آرتیستی یافت نشد'}
+                          {artistsLoading ? 'در حال بارگذاری...' : 'هنرمند تأییدشده‌ی بدون مدیر یافت نشد'}
                         </div>
                       ) : (
                         filteredArtists.slice(0, 80).map((a) => (
@@ -375,12 +375,8 @@ export default function AdminManagersTab({
                             <div className="flex-1 min-w-0">
                               <div className="text-sm text-white truncate flex items-center gap-1.5">
                                 {a.displayName}
-                                {a.verified ? (
-                                  <span className="text-[9px] bg-teal-500/15 text-teal-400 border border-teal-500/25 rounded-full px-1.5 shrink-0">وریفای شده</span>
-                                ) : (
-                                  <span className="text-[9px] bg-gray-500/15 text-gray-400 border border-gray-500/25 rounded-full px-1.5 shrink-0">تأیید نشده</span>
-                                )}
-                                {a.assigned && <span className="text-[9px] bg-orange-500/15 text-orange-400 border border-orange-500/25 rounded-full px-1.5 shrink-0">اختصاص‌داده‌شده</span>}
+                                <span className="text-[9px] bg-teal-500/15 text-teal-400 border border-teal-500/25 rounded-md px-1.5 shrink-0">رسمی</span>
+                                {a.assigned && <span className="text-[9px] bg-orange-500/15 text-orange-400 border border-orange-500/25 rounded-md px-1.5 shrink-0">دارای مدیر</span>}
                               </div>
                               {a.username && <div className="text-xs text-gray-600 font-mono">@{a.username}</div>}
                             </div>
@@ -390,6 +386,9 @@ export default function AdminManagersTab({
                     </div>
                   )}
                 </div>
+                <p className="text-[11px] text-gray-500 mt-1.5">
+                  تنها هنرمندان تأییدشدهٔ بدون مدیر در فهرست نمایش داده می‌شوند.
+                </p>
               </div>
             </div>
             <div>

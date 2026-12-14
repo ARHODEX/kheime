@@ -14,7 +14,7 @@ import {
   isProfilePublic,
   publicStageName,
 } from './namayehStore';
-import { resolveArtistUsername } from './artistIndex';
+import { resolveArtistUsername, splitArtistCredits } from './artistIndex';
 import { resolveUserRowByIdentifier, safePublicUsername } from './usernameService';
 import { resolvePlaylistShortLink } from './playlistShortLinks';
 
@@ -277,7 +277,14 @@ export async function resolveSsrSeoMeta(
     if (matched) {
       const slug = buildTrackSeoSlug(matched);
       const trackName = String(matched.title || matched.name || 'نوا').replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
-      const artistName = String(matched.artist || 'مداح').trim();
+      const rawArtistNames = [
+        ...(Array.isArray(matched.artists)
+          ? matched.artists.flatMap((a) => splitArtistCredits(String(a || '')))
+          : []),
+        ...splitArtistCredits(String(matched.artist || '')),
+      ].filter(Boolean);
+      const uniqueArtistNames = [...new Set(rawArtistNames)];
+      const artistName = uniqueArtistNames.length ? uniqueArtistNames.join('، ') : String(matched.artist || 'مداح').trim();
       const canonicalUrl = `${origin}/track/${encodeURIComponent(slug)}`;
       const coverUrl = matched.hasCover
         ? `${origin}/api/cover?file=${encodeURIComponent(String(matched.path))}`
@@ -290,13 +297,17 @@ export async function resolveSsrSeoMeta(
       const lyricsText = String(lyricsEntry?.text || '').trim();
       const snippet = buildLyricsSnippet(lyricsText, 140);
 
-      let artistHandle = '';
-      if (artistName) {
-        const resolvedArtist = await resolveArtistUsername(deps.store, artistName).catch(() => null);
-        if (resolvedArtist) {
-          const h = safeSeoHandle(resolvedArtist);
-          if (h) artistHandle = h;
+      const resolvedCredits: Array<{ name: string; url?: string }> = [];
+      for (const aName of uniqueArtistNames.length ? uniqueArtistNames : [artistName]) {
+        let aUrl: string | undefined;
+        if (aName) {
+          const resolvedArtist = await resolveArtistUsername(deps.store, aName).catch(() => null);
+          if (resolvedArtist) {
+            const h = safeSeoHandle(resolvedArtist);
+            if (h) aUrl = `${origin}/artist/${encodeURIComponent(h)}`;
+          }
         }
+        resolvedCredits.push({ name: aName, ...(aUrl ? { url: aUrl } : {}) });
       }
 
       const customDesc = typeof matched.seoDescription === 'string' ? matched.seoDescription.trim() : '';
@@ -314,18 +325,20 @@ export async function resolveSsrSeoMeta(
           snippet: snippet ? `بخشی از متن: ${snippet}` : '',
         });
 
-      const artistUrl = artistHandle ? `${origin}/artist/${encodeURIComponent(artistHandle)}` : undefined;
+      const primaryCredit = resolvedCredits[0];
+      const artistUrl = primaryCredit?.url;
+      const byArtistNodes = resolvedCredits.map((c) => ({
+        '@type': 'Person',
+        name: c.name,
+        ...(c.url ? { url: c.url } : {}),
+      }));
       const musicSchema: Record<string, unknown> = {
         '@context': 'https://schema.org',
         '@type': 'MusicRecording',
         name: trackName,
         url: canonicalUrl,
         image: coverUrl,
-        byArtist: {
-          '@type': 'Person',
-          name: artistName,
-          ...(artistUrl ? { url: artistUrl } : {}),
-        },
+        byArtist: byArtistNodes.length === 1 ? byArtistNodes[0] : byArtistNodes,
         ...(matched.album ? { inAlbum: { '@type': 'MusicAlbum', name: String(matched.album) } } : {}),
         ...(lyricsText
           ? {
@@ -343,7 +356,7 @@ export async function resolveSsrSeoMeta(
         itemListElement: [
           { '@type': 'ListItem', position: 1, name: siteName, item: origin },
           ...(artistUrl
-            ? [{ '@type': 'ListItem', position: 2, name: artistName, item: artistUrl }]
+            ? [{ '@type': 'ListItem', position: 2, name: primaryCredit.name, item: artistUrl }]
             : []),
           {
             '@type': 'ListItem',
@@ -357,7 +370,7 @@ export async function resolveSsrSeoMeta(
       return {
         title,
         description,
-        keywords: `${trackName}, ${artistName}, متن ${trackName}, دانلود ${trackName}, ${settings.defaultKeywords}`,
+        keywords: `${trackName}, ${uniqueArtistNames.join(', ') || artistName}, متن ${trackName}, دانلود ${trackName}, ${settings.defaultKeywords}`,
         canonicalUrl,
         robots: 'index, follow, max-image-preview:large',
         ogType: 'music.song',
@@ -402,9 +415,14 @@ export async function resolveSsrSeoMeta(
       const canonicalUrl = `${origin}/artist/${encodeURIComponent(safeHandle)}`;
 
       const tracks = deps.getMusicIndex() || [];
-      const artistTracks = tracks.filter(
-        (t) => String(t.artist || '').trim().toLowerCase() === stageName.trim().toLowerCase(),
-      );
+      const targetLower = stageName.trim().toLowerCase();
+      const artistTracks = tracks.filter((t) => {
+        if (String(t.artist || '').trim().toLowerCase() === targetLower) return true;
+        if (Array.isArray(t.artists)) {
+          return t.artists.some((a) => String(a || '').trim().toLowerCase() === targetLower);
+        }
+        return false;
+      });
       const trackCount = artistTracks.length;
       const picUrl =
         typeof profile.profilePic === 'string' && profile.profilePic
@@ -463,9 +481,14 @@ export async function resolveSsrSeoMeta(
     // Catalog-only artist label fallback
     if (candidate) {
       const tracks = deps.getMusicIndex() || [];
-      const matches = tracks.filter(
-        (t) => String(t.artist || '').trim().toLowerCase() === candidate.trim().toLowerCase(),
-      );
+      const candLower = candidate.trim().toLowerCase();
+      const matches = tracks.filter((t) => {
+        if (String(t.artist || '').trim().toLowerCase() === candLower) return true;
+        if (Array.isArray(t.artists)) {
+          return t.artists.some((a) => String(a || '').trim().toLowerCase() === candLower);
+        }
+        return false;
+      });
       if (matches.length > 0) {
         const canonicalUrl = `${origin}/artist/${encodeURIComponent(candidate)}`;
         return {

@@ -291,7 +291,7 @@ export function AuthScreen(props: Props) {
         </>
       )}
 
-      <div className="relative w-full max-w-md bg-card/90 backdrop-blur-xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-white/10">
+      <div className="relative w-full max-w-md mx-auto bg-card/90 backdrop-blur-xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-white/10">
         {onCloseModal && (
           <button
             type="button"

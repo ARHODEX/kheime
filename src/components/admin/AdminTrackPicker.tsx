@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Pencil, Search, FileText, ArrowUpDown } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Pencil, Search, FileText, ArrowUpDown, Play, Pause, Square, Volume2 } from 'lucide-react';
 import { searchCatalogTracks, type CatalogGenreRow, type CatalogTrack } from '../../lib/adminCatalogApi';
 import { AdminGenreBadges, AdminGenreSelect } from './AdminGenreSelect';
 
@@ -16,8 +16,6 @@ const SORT_OPTIONS: { value: SortBy; label: string }[] = [
   { value: 'artist', label: 'مداح' },
 ];
 
-// Direction label depends on the field: for dates/counts «نزولی» = biggest/newest first,
-// for text «صعودی» = الفبایی آ→ی. We spell it out so the current direction is always visible.
 function sortDirectionLabel(sortBy: SortBy, sortOrder: SortOrder): string {
   const isText = sortBy === 'title' || sortBy === 'artist';
   if (isText) {
@@ -30,6 +28,14 @@ function trackGenreLabels(t: CatalogTrack): string[] {
   return Array.isArray(t.genres) ? t.genres.map((g) => String(g).trim()).filter(Boolean) : [];
 }
 
+function trackArtistsText(t: CatalogTrack): string {
+  if (Array.isArray(t.artists) && t.artists.length > 0) {
+    const joined = t.artists.map((a) => String(a).trim()).filter(Boolean).join('، ');
+    if (joined) return joined;
+  }
+  return String(t.artist || '').trim() || 'مداح نامشخص';
+}
+
 function formatDate(dateStr: string | null | undefined): string {
   if (!dateStr) return '';
   try {
@@ -37,6 +43,14 @@ function formatDate(dateStr: string | null | undefined): string {
   } catch {
     return dateStr;
   }
+}
+
+function formatSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const s = Math.floor(sec);
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${r.toString().padStart(2, '0')}`;
 }
 
 type Props = {
@@ -71,6 +85,65 @@ export function AdminTrackPicker({
   const [loading, setLoading] = useState(false);
   const [sortBy, setSortBy] = useState<SortBy>(defaultSortBy);
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
+
+  // Inline audio preview player
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [playingTrack, setPlayingTrack] = useState<CatalogTrack | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [curTime, setCurTime] = useState(0);
+  const [durTime, setDurTime] = useState(0);
+
+  const stopPreview = useCallback(() => {
+    const a = audioRef.current;
+    if (a) {
+      a.pause();
+      a.removeAttribute('src');
+      a.load();
+    }
+    setIsPlaying(false);
+    setPlayingTrack(null);
+    setCurTime(0);
+    setDurTime(0);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      const a = audioRef.current;
+      if (a) {
+        a.pause();
+        a.removeAttribute('src');
+      }
+    };
+  }, []);
+
+  const togglePreviewTrack = (t: CatalogTrack) => {
+    if (!audioRef.current) {
+      const a = new Audio();
+      a.preload = 'metadata';
+      a.addEventListener('timeupdate', () => setCurTime(a.currentTime || 0));
+      a.addEventListener('loadedmetadata', () => setDurTime(Number.isFinite(a.duration) ? a.duration : 0));
+      a.addEventListener('durationchange', () => setDurTime(Number.isFinite(a.duration) ? a.duration : 0));
+      a.addEventListener('ended', () => setIsPlaying(false));
+      a.addEventListener('pause', () => setIsPlaying(false));
+      a.addEventListener('play', () => setIsPlaying(true));
+      audioRef.current = a;
+    }
+    const a = audioRef.current;
+    if (playingTrack?.path === t.path) {
+      if (a.paused) {
+        void a.play().catch(() => undefined);
+      } else {
+        a.pause();
+      }
+      return;
+    }
+    setPlayingTrack(t);
+    setCurTime(0);
+    setDurTime(t.duration || 0);
+    a.src = `/api/stream?file=${encodeURIComponent(t.path)}`;
+    a.currentTime = 0;
+    void a.play().catch(() => undefined);
+  };
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
@@ -135,6 +208,55 @@ export function AdminTrackPicker({
         </div>
       ) : null}
 
+      {playingTrack ? (
+        <div className="shrink-0 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-violet-600/15 border border-violet-500/35">
+          <button
+            type="button"
+            onClick={() => togglePreviewTrack(playingTrack)}
+            className="w-8 h-8 rounded-lg bg-violet-600 hover:bg-violet-500 text-white flex items-center justify-center shrink-0"
+            title={isPlaying ? 'توقف موقت' : 'ادامه پخش'}
+          >
+            {isPlaying ? <Pause size={14} /> : <Play size={14} />}
+          </button>
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-black text-white truncate flex items-center gap-1.5">
+                <Volume2 size={12} className="text-violet-300 shrink-0" />
+                <span className="truncate">{playingTrack.title || playingTrack.name}</span>
+                <span className="text-[11px] font-normal text-slate-400 truncate">
+                  — {trackArtistsText(playingTrack)}
+                </span>
+              </p>
+              <span className="text-[11px] font-mono text-slate-300 tabular-nums shrink-0" dir="ltr">
+                {formatSec(curTime)} / {formatSec(durTime || playingTrack.duration || 0)}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={Math.max(1, durTime || playingTrack.duration || 100)}
+              step={0.5}
+              value={Math.min(curTime, Math.max(1, durTime || playingTrack.duration || 100))}
+              onChange={(e) => {
+                const sec = Number(e.target.value);
+                if (audioRef.current) audioRef.current.currentTime = sec;
+                setCurTime(sec);
+              }}
+              dir="ltr"
+              className="w-full h-1.5 accent-violet-500 cursor-pointer"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={stopPreview}
+            className="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 shrink-0"
+            title="بستن پیش‌نمایش صوتی"
+          >
+            <Square size={12} />
+          </button>
+        </div>
+      ) : null}
+
       {/* Search + Sort bar */}
       <div className="flex flex-wrap gap-2 items-center shrink-0">
         <div className="relative flex-1 min-w-[120px]">
@@ -183,6 +305,7 @@ export function AdminTrackPicker({
             {tracks.map((t) => {
               const checked = selectedSet.has(t.path);
               const genres = trackGenreLabels(t);
+              const isRowPlaying = playingTrack?.path === t.path && isPlaying;
               return (
                 <div
                   key={t.path}
@@ -194,14 +317,30 @@ export function AdminTrackPicker({
                 >
                   {/* Action Buttons on the Left (RTL) */}
                   <div className="flex flex-col shrink-0 border-l border-white/5 bg-black/20 group-hover:bg-black/40 transition-colors">
+                    <button
+                      type="button"
+                      title={isRowPlaying ? 'توقف پیش‌نمایش' : 'پخش پیش‌نمایش'}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        togglePreviewTrack(t);
+                      }}
+                      className={`flex-1 flex items-center justify-center w-12 transition-all ${
+                        isRowPlaying
+                          ? 'bg-violet-600 text-white'
+                          : 'text-violet-300/80 hover:text-white hover:bg-violet-600/30'
+                      }`}
+                    >
+                      {isRowPlaying ? <Pause size={16} /> : <Play size={16} />}
+                    </button>
                     {onEditTrack ? (
                       <button
                         type="button"
                         title="ویرایش متادیتا"
                         onClick={() => onEditTrack(t)}
-                        className="flex-1 flex items-center justify-center w-12 text-teal-300/70 hover:text-teal-300 hover:bg-teal-600/20 transition-all"
+                        className="flex-1 flex items-center justify-center w-12 text-teal-300/70 hover:text-teal-300 hover:bg-teal-600/20 transition-all border-t border-white/5"
                       >
-                        <Pencil size={16} />
+                        <Pencil size={15} />
                       </button>
                     ) : null}
                     {onEditLyrics ? (
@@ -211,7 +350,7 @@ export function AdminTrackPicker({
                         onClick={() => onEditLyrics(t)}
                         className="flex-1 flex items-center justify-center w-12 text-violet-300/70 hover:text-violet-300 hover:bg-violet-600/20 transition-all border-t border-white/5"
                       >
-                        <FileText size={16} />
+                        <FileText size={15} />
                       </button>
                     ) : null}
                   </div>
@@ -228,18 +367,18 @@ export function AdminTrackPicker({
                         {checked && <svg className="w-3.5 h-3.5 text-black" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>}
                       </div>
                     </div>
-                    
+
                     <div className="w-12 h-12 rounded-lg shrink-0 overflow-hidden bg-slate-800 border border-white/10 shadow-md">
                       {t.hasCover ? (
-                        <img 
-                          src={`/api/cover?file=${encodeURIComponent(t.path)}`} 
-                          alt="" 
-                          className="w-full h-full object-cover" 
-                          loading="lazy" 
+                        <img
+                          src={`/api/cover?file=${encodeURIComponent(t.path)}`}
+                          alt=""
+                          className="w-full h-full object-cover"
+                          loading="lazy"
                         />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-600">
-                           <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3" /></svg>
+                          <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3" /></svg>
                         </div>
                       )}
                     </div>
@@ -249,22 +388,22 @@ export function AdminTrackPicker({
                         {t.title || t.name}
                       </p>
                       <div className="flex items-center gap-2 mt-1">
-                        <p className="text-[13px] text-slate-400 truncate">{t.artist || 'هنرمند نامشخص'}</p>
+                        <p className="text-[13px] text-slate-400 truncate">{trackArtistsText(t)}</p>
                         {genres.length > 0 ? (
-                           <div className="scale-90 origin-right flex items-center shrink-0">
-                             <AdminGenreBadges genres={genres} />
-                           </div>
+                          <div className="scale-90 origin-right flex items-center shrink-0">
+                            <AdminGenreBadges genres={genres} />
+                          </div>
                         ) : null}
                       </div>
                     </div>
-                    
+
                     {t.created_date ? (
                       <div className="shrink-0 flex flex-col items-end justify-center self-stretch border-r border-white/5 pr-3">
-                         <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">تاریخ انتشار</span>
-                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs font-bold tabular-nums shadow-[inset_0_0_8px_rgba(16,185,129,0.05)]">
-                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-                           {formatDate(t.created_date)}
-                         </span>
+                        <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">تاریخ انتشار</span>
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs font-bold tabular-nums shadow-[inset_0_0_8px_rgba(16,185,129,0.05)]">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+                          {formatDate(t.created_date)}
+                        </span>
                       </div>
                     ) : null}
                   </label>
@@ -299,3 +438,4 @@ export function AdminTrackPicker({
     </div>
   );
 }
+

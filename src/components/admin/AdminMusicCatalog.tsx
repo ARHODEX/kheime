@@ -363,21 +363,75 @@ function TrackInspectorDrawer({
                   />
                 </label>
 
-                <label className="block text-xs font-bold text-slate-400 sm:col-span-2">
-                  مداح / ذاکر (چند مداح را با «،» جدا کنید)
-                  <input
-                    list="catalog-artist-suggestions"
-                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
-                    value={form.artistsText}
-                    onChange={(e) => setForm((f) => ({ ...f, artistsText: e.target.value }))}
-                    placeholder="مداح ۱، مداح ۲"
-                  />
+                <div className="sm:col-span-2 space-y-2">
+                  <label className="block text-xs font-bold text-slate-400">
+                    مداحان / ذاکرین (چند مداح را با «،» جدا کنید یا دانه به دانه اضافه کنید)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {form.artistsText
+                      .split(/[،,]+/)
+                      .map((a) => a.trim())
+                      .filter(Boolean)
+                      .map((artistChip) => (
+                        <span
+                          key={artistChip}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-500/15 border border-teal-500/30 text-xs font-bold text-teal-200"
+                        >
+                          {artistChip}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = form.artistsText
+                                .split(/[،,]+/)
+                                .map((a) => a.trim())
+                                .filter((a) => a && a !== artistChip);
+                              setForm((f) => ({ ...f, artistsText: next.join('، ') }));
+                            }}
+                            className="text-teal-300/70 hover:text-rose-300"
+                            title={`حذف ${artistChip}`}
+                          >
+                            <X size={12} />
+                          </button>
+                        </span>
+                      ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      list="catalog-artist-suggestions"
+                      className="flex-1 bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
+                      value={form.artistsText}
+                      onChange={(e) => setForm((f) => ({ ...f, artistsText: e.target.value }))}
+                      placeholder="مثلاً: حاج مهدی رسولی، میثم مطیعی"
+                    />
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const chosen = e.target.value.trim();
+                        if (!chosen) return;
+                        const current = form.artistsText
+                          .split(/[،,]+/)
+                          .map((a) => a.trim())
+                          .filter(Boolean);
+                        if (!current.includes(chosen)) {
+                          setForm((f) => ({ ...f, artistsText: [...current, chosen].join('، ') }));
+                        }
+                      }}
+                      className="w-36 bg-[#0b1120] border border-white/[0.1] rounded-xl px-2.5 py-2 text-xs text-slate-200 outline-none focus:border-teal-500/60"
+                    >
+                      <option value="">+ افزودن از لیست…</option>
+                      {catalogArtists.map((a) => (
+                        <option key={a} value={a}>
+                          {a}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                   <datalist id="catalog-artist-suggestions">
                     {catalogArtists.map((a) => (
                       <option key={a} value={a} />
                     ))}
                   </datalist>
-                </label>
+                </div>
 
                 <label className="block text-xs font-bold text-slate-400">
                   آلبوم

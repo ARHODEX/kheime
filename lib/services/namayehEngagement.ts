@@ -6,7 +6,22 @@ const REPORTS_ID = 'namayeh_reports';
 
 type CountsDoc = { version: 1; updatedAt: number; counts: Record<string, number> };
 type SavesDoc = { version: 1; updatedAt: number; userVotes: Record<string, boolean> };
-type ReportsDoc = { version: 1; updatedAt: number; entries: { itemId: string; username: string; reason: string; at: number }[] };
+export type NamayehReportRow = {
+  itemId: string;
+  username: string;
+  reason: string;
+  at: number;
+  device?: string;
+  platform?: string;
+  browser?: string;
+  os?: string;
+  userAgent?: string;
+  appVersion?: string;
+  sourceView?: string;
+  ipHash?: string;
+  reporterRole?: string;
+};
+type ReportsDoc = { version: 1; updatedAt: number; entries: NamayehReportRow[] };
 
 async function loadCounts(store: MontiboxDataStore, id: string): Promise<CountsDoc> {
   const raw = await store.loadAppDocument<CountsDoc | null>(id);
@@ -97,6 +112,7 @@ export async function reportNamayeh(
   itemId: string,
   username: string,
   reason: string,
+  forensics?: Omit<NamayehReportRow, 'itemId' | 'username' | 'reason' | 'at'>,
 ): Promise<void> {
   const raw = await store.loadAppDocument<ReportsDoc | null>(REPORTS_ID);
   const doc: ReportsDoc =
@@ -106,20 +122,22 @@ export async function reportNamayeh(
   doc.entries.push({
     itemId,
     username,
-    reason: String(reason || 'other').trim().slice(0, 200),
+    reason: String(reason || 'other').trim().slice(0, 2000),
     at: Date.now(),
+    ...(forensics?.device ? { device: forensics.device } : {}),
+    ...(forensics?.platform ? { platform: forensics.platform } : {}),
+    ...(forensics?.browser ? { browser: forensics.browser } : {}),
+    ...(forensics?.os ? { os: forensics.os } : {}),
+    ...(forensics?.userAgent ? { userAgent: forensics.userAgent } : {}),
+    ...(forensics?.appVersion ? { appVersion: forensics.appVersion } : {}),
+    ...(forensics?.sourceView ? { sourceView: forensics.sourceView } : {}),
+    ...(forensics?.ipHash ? { ipHash: forensics.ipHash } : {}),
+    ...(forensics?.reporterRole ? { reporterRole: forensics.reporterRole } : {}),
   });
   if (doc.entries.length > 5000) doc.entries = doc.entries.slice(-4000);
   doc.updatedAt = Date.now();
   await store.saveAppDocument(REPORTS_ID, doc);
 }
-
-export type NamayehReportRow = {
-  itemId: string;
-  username: string;
-  reason: string;
-  at: number;
-};
 
 export async function listNamayehReports(
   store: MontiboxDataStore,

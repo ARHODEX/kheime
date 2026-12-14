@@ -4,6 +4,7 @@ export interface LyricsHtmlTemplateData {
   trackName: string;
   artistName: string;
   artistHandle?: string;
+  artistCredits?: Array<{ name: string; handle?: string }>;
   coverUrl: string;
   slug: string;
   trackSlug: string;
@@ -27,14 +28,26 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
   const canonicalUrl = `${siteOrigin}/lyrics/${encodeURIComponent(cleanSlug)}`;
   const listenHref = `/track/${encodeURIComponent(trackSlug)}?autoplay=1&source=lyrics`;
   const listenAbsolute = `${siteOrigin}/track/${encodeURIComponent(trackSlug)}`;
-  const artistHref = data.artistHandle ? `/artist/${encodeURIComponent(data.artistHandle)}` : '';
+  const credits =
+    Array.isArray(data.artistCredits) && data.artistCredits.length > 0
+      ? data.artistCredits
+      : [{ name: data.artistName, handle: data.artistHandle }];
+  const primaryCredit = credits[0];
+  const artistHref = primaryCredit?.handle ? `/artist/${encodeURIComponent(primaryCredit.handle)}` : '';
   const artistAbsolute = artistHref ? `${siteOrigin}${artistHref}` : '';
+  const artistDisplayText = credits.map((c) => c.name).filter(Boolean).join('، ') || data.artistName;
 
   const snippet = buildLyricsSnippet(data.text, 140);
-  const titleText = `متن نوحه ${data.trackName} — ${data.artistName} | ${siteName}`;
+  const titleText = `متن نوحه ${data.trackName} — ${artistDisplayText} | ${siteName}`;
   const descriptionText = snippet
-    ? `متن کامل و پخش آنلاین نوای «${data.trackName}» از ${data.artistName} در ${siteName}. ${snippet}`
-    : `متن کامل و پخش آنلاین نوای «${data.trackName}» با صدای ${data.artistName} در رسانه مذهبی ${siteName}.`;
+    ? `متن کامل و پخش آنلاین نوای «${data.trackName}» از ${artistDisplayText} در ${siteName}. ${snippet}`
+    : `متن کامل و پخش آنلاین نوای «${data.trackName}» با صدای ${artistDisplayText} در رسانه مذهبی ${siteName}.`;
+
+  const byArtistSchema = credits.map((c) => ({
+    '@type': 'Person',
+    name: c.name,
+    ...(c.handle ? { url: `${siteOrigin}/artist/${encodeURIComponent(c.handle)}` } : {}),
+  }));
 
   const musicJsonLd: Record<string, unknown> = {
     '@context': 'https://schema.org',
@@ -42,11 +55,7 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
     name: data.trackName,
     url: listenAbsolute,
     image: coverAbsolute,
-    byArtist: {
-      '@type': 'Person',
-      name: data.artistName,
-      ...(artistAbsolute ? { url: artistAbsolute } : {}),
-    },
+    byArtist: byArtistSchema.length === 1 ? byArtistSchema[0] : byArtistSchema,
     ...(data.albumName ? { inAlbum: { '@type': 'MusicAlbum', name: data.albumName } } : {}),
     lyrics: {
       '@type': 'CreativeWork',
@@ -59,9 +68,9 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
     '@context': 'https://schema.org',
     '@type': 'BreadcrumbList',
     itemListElement: [
-      { '@type': 'ListItem', position: 1, name: siteName, item: siteOrigin },
+      { '@type': 'ListItem', position: 1, name: siteName, item: originForBreadcrumb(siteOrigin) },
       ...(artistAbsolute
-        ? [{ '@type': 'ListItem', position: 2, name: data.artistName, item: artistAbsolute }]
+        ? [{ '@type': 'ListItem', position: 2, name: primaryCredit.name, item: artistAbsolute }]
         : []),
       {
         '@type': 'ListItem',
@@ -71,6 +80,10 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
       },
     ],
   };
+
+  function originForBreadcrumb(url: string): string {
+    return url;
+  }
 
   const paragraphs = String(data.text || '')
     .split(/\r?\n/)

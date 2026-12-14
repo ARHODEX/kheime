@@ -875,14 +875,14 @@ export function AdminArtistsPanel({
                     />
                   </label>
 
-                  {isOwner && a.isArtist && !assignedManager ? (
+                  {isOwner && a.isArtist && Boolean(a.artistVerification) && !assignedManager ? (
                     <button
                       type="button"
                       onClick={() => {
                         setPreselectArtistForManager({
                           accountId: a.accountId,
                           displayName: title,
-                          verified: Boolean(a.artistVerification),
+                          verified: true,
                         });
                         switchSubTab('managers');
                       }}

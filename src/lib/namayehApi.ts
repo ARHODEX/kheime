@@ -1,4 +1,4 @@
-import { authFetchInit } from './accessToken';
+import { authFetchInit, getStoredAccessToken } from './accessToken';
 
 export type PaginatedResponse<T> = {
   items?: T[];
@@ -145,12 +145,20 @@ export async function toggleNamayehSave(id: string) {
   return res.json() as Promise<{ saved: boolean }>;
 }
 
-export async function reportNamayehItem(id: string, reason: string) {
+export async function reportNamayehItem(
+  id: string,
+  reason: string,
+  meta?: { sourceView?: string; appVersion?: string },
+) {
   const res = await fetch(`/api/namayeh/items/${encodeURIComponent(id)}/report`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     ...authCred(),
-    body: JSON.stringify({ reason }),
+    body: JSON.stringify({
+      reason,
+      ...(meta?.sourceView ? { sourceView: meta.sourceView } : {}),
+      ...(meta?.appVersion ? { appVersion: meta.appVersion } : {}),
+    }),
   });
   if (!res.ok) throw new Error('report_failed');
   return res.json() as Promise<{ success: boolean }>;
@@ -349,8 +357,12 @@ export function formatNamayehFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const NAMAYEH_VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|3gp|mkv)$/i;
+
 export function validateNamayehVideoFile(file: File): string | null {
-  if (!file.type.startsWith('video/')) return 'فقط فایل ویدیو مجاز است';
+  const isVideoMime = Boolean(file.type && file.type.startsWith('video/'));
+  const isVideoExt = NAMAYEH_VIDEO_EXT_RE.test(file.name || '');
+  if (!isVideoMime && !isVideoExt) return 'فقط فایل ویدیو (mp4 / mov / webm) مجاز است';
   if (file.size > NAMAYEH_MAX_BYTES) {
     return `حجم ویدیو حداکثر ${formatNamayehFileSize(NAMAYEH_MAX_BYTES)} باشد`;
   }
@@ -368,12 +380,15 @@ export function uploadNamayehWithProgress(
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/namayeh/upload');
     xhr.withCredentials = true;
+    const token = getStoredAccessToken();
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.setRequestHeader('X-Khime-Client', 'web');
     xhr.upload.onprogress = (e) => {
       if (!e.lengthComputable) return;
       opts.onProgress(Math.min(100, Math.round((e.loaded / e.total) * 100)));
     };
     xhr.onload = () => {
-      let data: { error?: string } = {};
+      let data: { error?: string; message?: string } = {};
       try {
         data = JSON.parse(xhr.responseText || '{}');
       } catch {
@@ -381,11 +396,11 @@ export function uploadNamayehWithProgress(
       }
       if (xhr.status >= 200 && xhr.status < 300) resolve(data);
       else {
-        const err = (data as { error?: string; message?: string }).error || 'upload_failed';
+        const err = data.message || data.error || `upload_failed_${xhr.status}`;
         reject(new Error(err === 'ffmpeg_unavailable' ? 'ffmpeg_unavailable' : err));
       }
     };
-    xhr.onerror = () => reject(new Error('upload_network_error'));
+    xhr.onerror = () => reject(new Error('خطا در اتصال شبکه هنگام آپلود'));
     xhr.onabort = () => reject(new Error('upload_cancelled'));
     if (opts.signal) {
       if (opts.signal.aborted) {

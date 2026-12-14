@@ -39,6 +39,15 @@ export function registerAdminUserReportsRoutes(app: Express, deps: AdminUserRepo
           username: r.username,
           reason: r.reason,
           at: r.at,
+          device: r.device,
+          platform: r.platform,
+          browser: r.browser,
+          os: r.os,
+          userAgent: r.userAgent,
+          appVersion: r.appVersion,
+          sourceView: r.sourceView,
+          ipHash: r.ipHash,
+          reporterRole: r.reporterRole,
         };
       });
 
@@ -55,6 +64,15 @@ export function registerAdminUserReportsRoutes(app: Express, deps: AdminUserRepo
           username: r.username,
           reason: r.reason,
           at: r.at,
+          device: r.device,
+          platform: r.platform,
+          browser: r.browser,
+          os: r.os,
+          userAgent: r.userAgent,
+          appVersion: r.appVersion,
+          sourceView: r.sourceView,
+          ipHash: r.ipHash,
+          reporterRole: r.reporterRole,
         };
       });
 

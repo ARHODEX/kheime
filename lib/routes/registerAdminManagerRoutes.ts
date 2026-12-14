@@ -2,10 +2,10 @@ import bcrypt from 'bcryptjs';
 import type { Express, Request, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { sendApiError } from '../utils/http';
-import { loadArtistIndex, upsertArtistIndexEntry } from '../services/artistIndex';
+import { loadArtistIndex } from '../services/artistIndex';
 import { invalidateCachedManagerValid, type ManagerPermissions, type ManagerProfile } from '../utils/managerAuth';
+import { isArtistUser, isVerifiedArtist } from '../services/namayehStore';
 import {
-  generateUniqueUsernameFromName,
   isUsernameAvailable,
   resolveUserRowByIdentifier,
   safePublicUsername,
@@ -23,7 +23,7 @@ export type AdminManagerRouteDeps = {
 };
 
 export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRouteDeps): void {
-  const { store, adminAuthenticate, getMusicIndex, scheduleMusicIndexSoon } = deps;
+  const { store, adminAuthenticate, scheduleMusicIndexSoon } = deps;
 
   // ──────────────────────────────────────────────────────────
   // LIST
@@ -108,32 +108,37 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
     const avail = await isUsernameAvailable(store, cleanUsername);
     if (!avail) return sendApiError(res, 409, 'conflict', 'این نام کاربری قبلاً ثبت شده است.');
 
-    // Check artist exists: registered user (via identifier/alias) OR catalog name in music index OR artist index entry
+    // Strict 1-to-1 rule: managers may ONLY be assigned to existing, officially verified artists
     const cleanArtist = String(artistUsername).trim();
     let artistRow = await resolveUserRowByIdentifier(store, cleanArtist);
     if (!artistRow) {
-      const inMusicIndex = getMusicIndex().some(
-        (t) => String(t.artist || '').trim() === cleanArtist,
-      );
-      if (!inMusicIndex) {
-        const idx = await loadArtistIndex(store);
-        const mappedUname = idx.byName[cleanArtist.toLowerCase()];
-        if (mappedUname) {
-          artistRow = await resolveUserRowByIdentifier(store, mappedUname);
-        }
-        const inArtistIndex =
-          !!artistRow ||
-          Object.values(idx.byName).includes(cleanArtist) ||
-          Object.keys(idx.byName).some((k) => k === cleanArtist.toLowerCase());
-        if (!inArtistIndex) {
-          return sendApiError(res, 404, 'not_found', 'آرتیست مورد نظر یافت نشد. نام کاربری یا نام آرتیست را بررسی کنید.');
-        }
+      const idx = await loadArtistIndex(store);
+      const mappedUname = idx.byName[cleanArtist.toLowerCase()];
+      if (mappedUname) {
+        artistRow = await resolveUserRowByIdentifier(store, mappedUname);
       }
     }
 
-    const canonicalArtistUsername = artistRow
-      ? artistRow.username
-      : await generateUniqueUsernameFromName(store, cleanArtist, { fallbackPrefix: 'artist' });
+    if (!artistRow) {
+      return sendApiError(
+        res,
+        400,
+        'artist_not_verified',
+        'مدیر برنامه فقط برای آرتیست‌های تأیید رسمی‌شده قابل تعریف است؛ ابتدا آرتیست را از بخش مداحان تأیید رسمی کنید.',
+      );
+    }
+
+    const artistProfile = (artistRow.profile || {}) as Record<string, unknown>;
+    if (!isArtistUser(artistProfile) || !isVerifiedArtist(artistProfile, artistRow.username)) {
+      return sendApiError(
+        res,
+        400,
+        'artist_not_verified',
+        'این آرتیست هنوز تأیید رسمی نشده است. ابتدا در بخش مداحان آرتیست را تأیید رسمی کنید و سپس مدیر برنامه تعریف نمایید.',
+      );
+    }
+
+    const canonicalArtistUsername = artistRow.username;
 
     // Check no other manager already assigned to this artist
     const allUsernames = await store.listUsernames();
@@ -189,43 +194,6 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
     };
 
     await store.saveUserRow(newRow);
-
-    // Auto-verify the artist: ensures clicking their name opens the full profile page.
-    const artistVerification = {
-      verifiedAt: Date.now(),
-      verifiedBy: adminUsername,
-      note: 'auto-verified via manager assignment',
-    };
-    const existingArtistRow = artistRow ?? await store.getUserRow(canonicalArtistUsername);
-    if (existingArtistRow) {
-      const artistProfile = existingArtistRow.profile as Record<string, unknown>;
-      artistProfile.role = 'artist';
-      artistProfile.isArtist = true;
-      artistProfile.artistVerification = artistVerification;
-      existingArtistRow.profile = artistProfile;
-      await store.saveUserRow(existingArtistRow);
-      await upsertArtistIndexEntry(store, existingArtistRow.username, artistProfile);
-    } else {
-      // Artist is catalog-only — create a minimal UserRow so the manager panel can manage their profile.
-      const stubProfile: Record<string, unknown> = {
-        username: canonicalArtistUsername,
-        displayName: cleanArtist,
-        role: 'artist',
-        isArtist: true,
-        artistVerification,
-        createdAt: Date.now(),
-      };
-      await store.saveUserRow({
-        username: canonicalArtistUsername,
-        profile: stubProfile,
-        playlists: [],
-        favorites: [],
-        favoritePlaylists: [],
-        listeningHistory: [],
-        listeningStats: {},
-      });
-      await upsertArtistIndexEntry(store, canonicalArtistUsername, stubProfile);
-    }
     scheduleMusicIndexSoon();
 
     await store.appendActivity({

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, Loader2, Search, Upload, Video, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { authFetchInit } from '../../../../lib/accessToken';
 import {
   formatNamayehFileSize,
   uploadNamayehWithProgress,
@@ -105,7 +106,8 @@ export function NamayehUploadModal({ open, onClose, onUploaded, artistStudio = f
         const url = artistStudio
           ? `/api/studio/track-options?q=${encodeURIComponent(q)}&offset=${offset}&limit=24`
           : `/api/search?q=${encodeURIComponent(q)}&offset=${offset}&limit=24`;
-        const res = await fetch(url, { credentials: 'include', signal: ac.signal });
+        const res = await fetch(url, { ...authFetchInit(), signal: ac.signal });
+        if (!res.ok) throw new Error(String(res.status));
         const data = await res.json();
         const tracks = (artistStudio ? data.items || [] : data.tracks || []) as SearchTrack[];
         setTrackHasMore(Boolean(data.hasMore));
@@ -255,6 +257,8 @@ export function NamayehUploadModal({ open, onClose, onUploaded, artistStudio = f
       form.append('title', title.trim());
       form.append('description', description.trim().slice(0, MAX_DESC));
       form.append('linkedTrackPath', selectedTrack.path);
+      const didCustomTrim = trimConfirmed && (trimStartSec > 0.35 || (trimEndSec > trimStartSec + 0.4 && trimEndSec < MAX_VIDEO_SEC));
+      form.append('needsTrim', trimStartSec > 0.35 || didCustomTrim ? '1' : '0');
       if (trimConfirmed && trimEndSec > trimStartSec + 0.4) {
         form.append('trimStartSec', String(trimStartSec));
         form.append('trimEndSec', String(trimEndSec));
@@ -345,7 +349,7 @@ export function NamayehUploadModal({ open, onClose, onUploaded, artistStudio = f
                   </div>
                   <input
                     type="file"
-                    accept="video/mp4,video/webm,video/quicktime"
+                    accept="video/mp4,video/webm,video/quicktime,.mp4,.mov,.m4v,.webm"
                     className="absolute inset-0 opacity-0 cursor-pointer"
                     onChange={(e) => {
                       const f = e.target.files?.[0];

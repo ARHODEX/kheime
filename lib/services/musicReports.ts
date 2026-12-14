@@ -8,6 +8,18 @@ type ReportsDoc = {
   entries: MusicReportEntry[];
 };
 
+export type MusicReportForensics = {
+  device?: string;
+  platform?: string;
+  browser?: string;
+  os?: string;
+  userAgent?: string;
+  appVersion?: string;
+  sourceView?: string;
+  ipHash?: string;
+  reporterRole?: string;
+};
+
 export type MusicReportEntry = {
   trackPath: string;
   trackTitle: string;
@@ -15,7 +27,7 @@ export type MusicReportEntry = {
   username: string;
   reason: string;
   at: number;
-};
+} & MusicReportForensics;
 
 export type UnifiedUserReportRow = {
   id: string;
@@ -27,14 +39,14 @@ export type UnifiedUserReportRow = {
   username: string;
   reason: string;
   at: number;
-};
+} & MusicReportForensics;
 
 export async function reportMusicTrack(
   store: MontiboxDataStore,
   trackPath: string,
   username: string,
   reason: string,
-  meta: { title?: string; artist?: string },
+  meta: { title?: string; artist?: string } & MusicReportForensics,
 ): Promise<void> {
   const raw = await store.loadAppDocument<ReportsDoc | null>(MUSIC_REPORTS_ID);
   const doc: ReportsDoc =
@@ -46,8 +58,17 @@ export async function reportMusicTrack(
     trackTitle: String(meta.title || '').trim().slice(0, 200),
     trackArtist: String(meta.artist || '').trim().slice(0, 200),
     username,
-    reason: String(reason || 'other').trim().slice(0, 200),
+    reason: String(reason || 'other').trim().slice(0, 2000),
     at: Date.now(),
+    ...(meta.device ? { device: meta.device } : {}),
+    ...(meta.platform ? { platform: meta.platform } : {}),
+    ...(meta.browser ? { browser: meta.browser } : {}),
+    ...(meta.os ? { os: meta.os } : {}),
+    ...(meta.userAgent ? { userAgent: meta.userAgent } : {}),
+    ...(meta.appVersion ? { appVersion: meta.appVersion } : {}),
+    ...(meta.sourceView ? { sourceView: meta.sourceView } : {}),
+    ...(meta.ipHash ? { ipHash: meta.ipHash } : {}),
+    ...(meta.reporterRole ? { reporterRole: meta.reporterRole } : {}),
   });
   if (doc.entries.length > 5000) doc.entries = doc.entries.slice(-4000);
   doc.updatedAt = Date.now();

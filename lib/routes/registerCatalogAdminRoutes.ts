@@ -27,7 +27,7 @@ import {
   normalizeCatalogArtistKey,
   saveHomeExploreCuration,
 } from '../services/homeExploreCuration';
-import { loadArtistIndex, cleanupEmptyArtistsFromIndex } from '../services/artistIndex';
+import { loadArtistIndex, cleanupEmptyArtistsFromIndex, splitArtistCredits } from '../services/artistIndex';
 import { getArtistVerification, isArtistUser, isVerifiedArtist, publicStageName } from '../services/namayehStore';
 import {
   canEmbedMetadataInFile,
@@ -277,7 +277,16 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     }
     if (q) {
       tracks = tracks.filter((t) => {
-        const hay = [t.title, t.name, t.artist, t.album, t.path, t.category, ...(Array.isArray(t.genres) ? t.genres : [])]
+        const hay = [
+          t.title,
+          t.name,
+          t.artist,
+          ...(Array.isArray(t.artists) ? t.artists : []),
+          t.album,
+          t.path,
+          t.category,
+          ...(Array.isArray(t.genres) ? t.genres : []),
+        ]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -365,19 +374,24 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
         overridePatch.title = val;
       }
     }
-    if (patch.artist !== undefined) {
-      const val = String(patch.artist ?? '').trim();
-      filePatch.artist = val;
-      overridePatch.artist = val;
-    }
-    if (Array.isArray(patch.artists)) {
-      const cleanArtists = patch.artists.map((a) => String(a ?? '').trim()).filter(Boolean);
-      filePatch.artists = cleanArtists;
-      overridePatch.artists = cleanArtists;
-      if (!overridePatch.artist && cleanArtists[0]) {
-        overridePatch.artist = cleanArtists[0];
-        filePatch.artist = cleanArtists[0];
-      }
+    const explicitArtists = Array.isArray(patch.artists)
+      ? patch.artists.flatMap((a) => splitArtistCredits(String(a ?? ''))).filter(Boolean)
+      : [];
+    const rawSingleArtist = patch.artist !== undefined ? String(patch.artist ?? '').trim() : '';
+    const splitSingle = rawSingleArtist ? splitArtistCredits(rawSingleArtist) : [];
+    const normalizedArtists = [
+      ...new Set(explicitArtists.length > 0 ? explicitArtists : splitSingle),
+    ];
+
+    if (normalizedArtists.length > 0) {
+      filePatch.artists = normalizedArtists;
+      filePatch.artist = normalizedArtists[0];
+      overridePatch.artists = normalizedArtists;
+      overridePatch.artist = normalizedArtists[0];
+    } else if (patch.artist !== undefined) {
+      filePatch.artist = rawSingleArtist;
+      overridePatch.artist = rawSingleArtist;
+      overridePatch.artists = rawSingleArtist ? [rawSingleArtist] : [];
     }
     if (patch.album !== undefined) {
       const val = String(patch.album ?? '').trim();
@@ -1043,7 +1057,14 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
       patch.title = String(req.body.title).trim();
     }
     if (req.body?.artist !== undefined && String(req.body.artist).trim()) {
-      patch.artist = String(req.body.artist).trim();
+      const split = splitArtistCredits(String(req.body.artist).trim());
+      if (split.length > 0) {
+        patch.artists = [...new Set(split)];
+        patch.artist = patch.artists[0];
+      } else {
+        patch.artist = String(req.body.artist).trim();
+        patch.artists = [patch.artist];
+      }
     }
     if (req.body?.album !== undefined && String(req.body.album).trim()) {
       patch.album = String(req.body.album).trim();

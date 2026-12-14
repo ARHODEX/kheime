@@ -3,7 +3,13 @@ import path from 'path';
 import { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { buildLyricsHtml } from '../utils/lyricsHtmlTemplate';
 import { buildLyricsSeoSlug, buildTrackSeoSlug, safeSeoHandle } from '../../src/shared/seoSlug';
-import { resolveArtistUsername } from './artistIndex';
+import {
+  artistCandidateKeys,
+  loadArtistIndex,
+  resolveArtistUsername,
+  splitArtistCredits,
+  type ArtistIndexDoc,
+} from './artistIndex';
 import { loadSeoSettings, resolveSiteOrigin } from './seoService';
 import { invalidateSitemapCache } from '../routes/registerSitemapRoutes';
 
@@ -13,6 +19,38 @@ export interface GenerateLyricsPageOpts {
   siteOrigin?: string;
   siteName?: string;
   artistHandle?: string;
+  artistIndexDoc?: ArtistIndexDoc;
+}
+
+function resolveArtistsFromTrack(
+  track: Record<string, unknown>,
+): string[] {
+  const fromArray = Array.isArray(track.artists)
+    ? track.artists.flatMap((a) => splitArtistCredits(String(a || '')))
+    : [];
+  const fromSingle = splitArtistCredits(String(track.artist || ''));
+  const combined = [...fromArray, ...fromSingle];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const name of combined) {
+    const clean = name.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+function lookupArtistHandleInDoc(doc: ArtistIndexDoc | undefined, name: string): string {
+  if (!doc?.byName || !name) return '';
+  const { exactKey, baseKey, stemKey } = artistCandidateKeys(name);
+  const uname =
+    (exactKey ? doc.byName[exactKey] : '') ||
+    (baseKey ? doc.byName[baseKey] : '') ||
+    (stemKey ? doc.byName[stemKey] : '');
+  return uname ? safeSeoHandle(uname) : '';
 }
 
 export async function renderLyricsHtmlForTrack(
@@ -21,7 +59,9 @@ export async function renderLyricsHtmlForTrack(
   lyricsText: string,
   opts?: GenerateLyricsPageOpts,
 ): Promise<{ slug: string; trackSlug: string; html: string; filePath: string }> {
-  const settings = await loadSeoSettings(store).catch(() => null);
+  const settings = opts?.siteOrigin && opts?.siteName
+    ? null
+    : await loadSeoSettings(store).catch(() => null);
   const siteOrigin = opts?.siteOrigin || resolveSiteOrigin(null, settings);
   const siteName = opts?.siteName || settings?.siteName || 'خیمه';
 
@@ -29,7 +69,8 @@ export async function renderLyricsHtmlForTrack(
   const trackName = String(track.title || track.name || trackPath.split('/').pop() || 'نوا')
     .replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '')
     .trim();
-  const artistName = String(track.artist || 'مداح').trim();
+  const artistsList = resolveArtistsFromTrack(track);
+  const artistName = artistsList.length ? artistsList.join('، ') : String(track.artist || 'مداح').trim();
   const coverUrl = track.hasCover ? `/api/cover?file=${encodeURIComponent(trackPath)}` : '';
   const trackSlug = buildTrackSeoSlug({
     path: trackPath,
@@ -47,15 +88,33 @@ export async function renderLyricsHtmlForTrack(
   });
 
   let artistHandle = opts?.artistHandle || '';
-  if (!artistHandle && artistName) {
-    const uname = await resolveArtistUsername(store, artistName).catch(() => null);
-    if (uname) artistHandle = safeSeoHandle(uname);
+  const artistCredits: Array<{ name: string; handle?: string }> = [];
+
+  if (opts?.artistIndexDoc) {
+    for (const aName of artistsList.length ? artistsList : [artistName]) {
+      const h = lookupArtistHandleInDoc(opts.artistIndexDoc, aName);
+      if (!artistHandle && h) artistHandle = h;
+      artistCredits.push({ name: aName, ...(h ? { handle: h } : {}) });
+    }
+  } else {
+    for (const aName of artistsList.length ? artistsList : [artistName]) {
+      let h = '';
+      if (!artistHandle && aName === (artistsList[0] || artistName) && opts?.artistHandle) {
+        h = opts.artistHandle;
+      } else if (aName) {
+        const uname = await resolveArtistUsername(store, aName).catch(() => null);
+        if (uname) h = safeSeoHandle(uname);
+      }
+      if (!artistHandle && h) artistHandle = h;
+      artistCredits.push({ name: aName, ...(h ? { handle: h } : {}) });
+    }
   }
 
   const html = buildLyricsHtml({
     trackName,
     artistName,
     artistHandle: artistHandle || undefined,
+    artistCredits: artistCredits.length ? artistCredits : undefined,
     coverUrl,
     slug,
     trackSlug,
@@ -106,11 +165,14 @@ export async function regenerateAllLyricsPages(
   tracks: Array<Record<string, unknown>>,
   opts?: { siteOrigin?: string; siteName?: string },
 ): Promise<{ generated: number; skipped: number }> {
-  const settings = await loadSeoSettings(store).catch(() => null);
+  const [settings, artistIndexDoc, doc] = await Promise.all([
+    loadSeoSettings(store).catch(() => null),
+    loadArtistIndex(store).catch(() => undefined),
+    store.loadAppDocument<{ entries: Record<string, { text?: string }> }>('lyrics'),
+  ]);
   const siteOrigin = opts?.siteOrigin || resolveSiteOrigin(null, settings);
   const siteName = opts?.siteName || settings?.siteName || 'خیمه';
 
-  const doc = await store.loadAppDocument<{ entries: Record<string, { text?: string }> }>('lyrics');
   const entries = doc?.entries || {};
   const byPath = new Map<string, Record<string, unknown>>();
   for (const t of tracks) {
@@ -123,19 +185,31 @@ export async function regenerateAllLyricsPages(
   let generated = 0;
   let skipped = 0;
 
+  const workItems: Array<{ trackPath: string; text: string }> = [];
   for (const [trackPath, entry] of Object.entries(entries)) {
     const text = String(entry?.text || '').trim();
     if (!text) {
       skipped += 1;
       continue;
     }
-    const track = byPath.get(trackPath) || { path: trackPath, name: trackPath.split('/').pop() };
-    const { html, filePath } = await renderLyricsHtmlForTrack(store, track, text, {
-      siteOrigin,
-      siteName,
-    });
-    await fs.writeFile(filePath, html, 'utf-8');
-    generated += 1;
+    workItems.push({ trackPath, text });
+  }
+
+  const BATCH_SIZE = 25;
+  for (let i = 0; i < workItems.length; i += BATCH_SIZE) {
+    const batch = workItems.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async ({ trackPath, text }) => {
+        const track = byPath.get(trackPath) || { path: trackPath, name: trackPath.split('/').pop() };
+        const { html, filePath } = await renderLyricsHtmlForTrack(store, track, text, {
+          siteOrigin,
+          siteName,
+          artistIndexDoc,
+        });
+        await fs.writeFile(filePath, html, 'utf-8');
+      }),
+    );
+    generated += batch.length;
   }
 
   invalidateSitemapCache();

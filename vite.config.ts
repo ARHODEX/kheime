@@ -39,11 +39,20 @@ export default defineConfig(({ mode }) => {
       VitePWA({
         registerType: 'autoUpdate',
         workbox: {
+          clientsClaim: true,
+          skipWaiting: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           importScripts: ['/push-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/admin/],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/admin/,
+            /^\/sitemap.*\.xml$/i,
+            /^\/robots\.txt$/i,
+            /^\/lyrics\//i,
+            /^\/ads\.txt$/i,
+          ],
           runtimeCaching: [
             {
               urlPattern: /\/api\/(browse|music|playlists|suggestions)/,

@@ -15,6 +15,7 @@ import { VerifiedBadge } from '../../../VerifiedBadge';
 import { UserAvatar } from '../../../../features/khime/components/UserAvatar';
 import { NamayehFloatingPlayer } from './NamayehFloatingPlayer';
 import { NamayehProgressBar } from './NamayehProgressBar';
+import { ReportDialogModal } from './ReportDialogModal';
 
 const MAX_CLIENT_DURATION_SEC = 240;
 const VIDEO_PRELOAD_RADIUS = 1;
@@ -94,6 +95,7 @@ export function NamayehFeed({
   const [likeBusy, setLikeBusy] = useState<string | null>(null);
   const [videoLoading, setVideoLoading] = useState(true);
   const [videoLoadFailed, setVideoLoadFailed] = useState(false);
+  const [reportModalItem, setReportModalItem] = useState<NamayehFeedItem | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const videoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
   const activeVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -331,11 +333,17 @@ export function NamayehFeed({
     }
   };
 
-  const handleReport = async (item: NamayehFeedItem) => {
-    const reason = window.prompt('دلیل گزارش (اختیاری):', '');
-    if (reason === null) return;
+  const handleReport = (item: NamayehFeedItem) => {
+    setReportModalItem(item);
+  };
+
+  const submitNamayehReport = async (reason: string) => {
+    if (!reportModalItem) return;
     try {
-      await reportNamayehItem(item.id, reason || 'other');
+      await reportNamayehItem(reportModalItem.id, reason || 'other', {
+        sourceView: artistId ? 'artist_namayeh' : 'namayeh_feed',
+        appVersion: (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_APP_VERSION,
+      });
       toast.success('گزارش ثبت شد — بررسی می‌شود');
     } catch {
       toast.error('ثبت گزارش ناموفق بود');
@@ -353,11 +361,7 @@ export function NamayehFeed({
       toast.success('لینک نمایه کپی شد');
     } catch (e) {
       if ((e as Error)?.name === 'AbortError') return;
-      try {
-        window.prompt('لینک نمایه:', url);
-      } catch {
-        toast.error('اشتراک‌گذاری ناموفق بود');
-      }
+      toast.message(`لینک نمایه: ${url}`);
     }
   };
 
@@ -700,6 +704,13 @@ export function NamayehFeed({
         </div>
       )}
 
+      <ReportDialogModal
+        open={Boolean(reportModalItem)}
+        targetTitle={reportModalItem?.title}
+        targetKindLabel="نمایه"
+        onClose={() => setReportModalItem(null)}
+        onSubmit={submitNamayehReport}
+      />
     </div>
   );
 

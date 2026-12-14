@@ -12,7 +12,8 @@ export type ApiErrorCode =
   | 'conflict'
   | 'rate_limited'
   | 'internal'
-  | 'scope_disabled';
+  | 'scope_disabled'
+  | 'artist_not_verified';
 
 export type ApiErrorBody = {
   error: {

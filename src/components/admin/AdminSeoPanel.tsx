@@ -11,6 +11,8 @@ import {
   Link2,
   Edit3,
   X,
+  Eye,
+  Copy,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -40,6 +42,7 @@ interface SeoOverviewItem {
   path: string;
   title: string;
   artist: string;
+  artists?: string[];
   album: string;
   hasCover: boolean;
   hasLyrics: boolean;
@@ -82,6 +85,26 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
   const [draftSlug, setDraftSlug] = useState('');
   const [draftDesc, setDraftDesc] = useState('');
   const [savingRow, setSavingRow] = useState(false);
+
+  const [previewDoc, setPreviewDoc] = useState<{ path: string; title: string; content: string } | null>(null);
+  const [previewLoading, setPreviewLoading] = useState<string | null>(null);
+
+  const openSeoFilePreview = async (filePath: string, title: string) => {
+    setPreviewLoading(filePath);
+    try {
+      const res = await fetch(`${filePath}?_=${Date.now()}`, { cache: 'no-store' });
+      const text = await res.text();
+      if (!res.ok) {
+        toast.error(`خطا در خواندن ${title} (HTTP ${res.status})`);
+        return;
+      }
+      setPreviewDoc({ path: filePath, title, content: text });
+    } catch {
+      toast.error(`دریافت ${title} ناموفق بود`);
+    } finally {
+      setPreviewLoading(null);
+    }
+  };
 
   const loadSettings = useCallback(async () => {
     try {
@@ -173,11 +196,13 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
       const res = await adminFetch('/api/admin/seo/regenerate-lyrics', { method: 'POST' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error('خطا در بازتولید صفحات متن نواها');
+        toast.error(String(data?.message || data?.error || 'خطا در بازتولید صفحات متن نواها'));
         return;
       }
-      toast.success(`${Number(data.generated || 0)} صفحه سئوشده متن نواها بازتولید شد`);
+      toast.success(`${Number(data.generated || 0).toLocaleString('fa-IR')} صفحه سئوشده متن نواها بازتولید شد`);
       void loadOverview(page);
+    } catch {
+      toast.error('ارتباط با سرور هنگام بازتولید برقرار نشد');
     } finally {
       setRegenerating(false);
     }
@@ -231,33 +256,33 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <a
-            href="/sitemap.xml"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-zinc-200 flex items-center gap-1.5"
-          >
-            <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
-            sitemap.xml
-          </a>
-          <a
-            href="/sitemap-lyrics.xml"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-zinc-200 flex items-center gap-1.5"
-          >
-            <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
-            sitemap-lyrics.xml
-          </a>
-          <a
-            href="/robots.txt"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-zinc-200 flex items-center gap-1.5"
-          >
-            <ExternalLink className="w-3.5 h-3.5 text-emerald-400" />
-            robots.txt
-          </a>
+          {[
+            { path: '/sitemap.xml', label: 'sitemap.xml' },
+            { path: '/sitemap-lyrics.xml', label: 'sitemap-lyrics.xml' },
+            { path: '/robots.txt', label: 'robots.txt' },
+          ].map((doc) => (
+            <div key={doc.path} className="inline-flex items-center rounded-xl bg-white/5 border border-white/10 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => void openSeoFilePreview(doc.path, doc.label)}
+                disabled={previewLoading === doc.path}
+                className="px-3 py-2 hover:bg-white/10 text-xs text-zinc-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                title={`پیش‌نمایش ${doc.label}`}
+              >
+                <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                <span>{doc.label}</span>
+              </button>
+              <a
+                href={doc.path}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2 py-2 border-r border-white/10 hover:bg-white/10 text-zinc-400 hover:text-white"
+                title={`باز کردن مستقیم ${doc.label}`}
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          ))}
           <button
             type="button"
             onClick={handleRegenerateAllLyrics}
@@ -517,7 +542,11 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
                   <tr key={row.path} className="hover:bg-white/5">
                     <td className="py-2.5 px-3">
                       <div className="font-semibold text-white">{row.title}</div>
-                      <div className="text-[11px] text-zinc-400 mt-0.5">{row.artist || 'نامشخص'}</div>
+                      <div className="text-[11px] text-zinc-400 mt-0.5">
+                        {Array.isArray(row.artists) && row.artists.length > 0
+                          ? row.artists.join('، ')
+                          : row.artist || 'نامشخص'}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 text-left" dir="ltr">
                       <a
@@ -643,6 +672,62 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
                 {savingRow ? 'در حال ذخیره...' : 'ذخیره تغییرات'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {previewDoc && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewDoc(null)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[85vh] bg-[#14171c] border border-white/12 rounded-2xl flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Globe className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="text-sm font-bold text-white font-mono" dir="ltr">
+                  {previewDoc.title}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(previewDoc.content);
+                    toast.success('محتوا کپی شد');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-zinc-200 inline-flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  کپی
+                </button>
+                <a
+                  href={previewDoc.path}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-xs text-emerald-300 inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  تب جدید
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDoc(null)}
+                  className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <pre
+              dir="ltr"
+              className="flex-1 overflow-auto p-4 text-xs font-mono text-emerald-100/90 bg-[#0b0e12] leading-relaxed whitespace-pre-wrap break-all custom-scrollbar"
+            >
+              {previewDoc.content}
+            </pre>
           </div>
         </div>
       )}

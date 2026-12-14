@@ -23,7 +23,12 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { createCatalogFolder, searchCatalogTracks, type CatalogTrack } from '../../lib/adminCatalogApi';
+import {
+  createCatalogFolder,
+  fetchCatalogGenres,
+  searchCatalogTracks,
+  type CatalogTrack,
+} from '../../lib/adminCatalogApi';
 import { AdminTrackPicker } from './AdminTrackPicker';
 
 export type PlaylistSortMode = 'manual' | 'newest' | 'oldest' | 'title';
@@ -142,6 +147,41 @@ export default function AdminPlaylistsWorkspace({
   const [playingPath, setPlayingPath] = useState<string | null>(null);
   const [audioPaused, setAudioPaused] = useState(true);
 
+  // Instant cover blob preview + genre fallback
+  const [localPreviewMap, setLocalPreviewMap] = useState<Record<string, string>>({});
+  const localPreviewRef = useRef<Record<string, string>>({});
+  const [coverBrokenId, setCoverBrokenId] = useState<string | null>(null);
+  const [fallbackGenres, setFallbackGenres] = useState<{ genre: string; count: number }[]>([]);
+  const [customGenreDraft, setCustomGenreDraft] = useState('');
+
+  useEffect(() => {
+    localPreviewRef.current = localPreviewMap;
+  }, [localPreviewMap]);
+
+  useEffect(() => {
+    return () => {
+      for (const k of Object.keys(localPreviewRef.current)) {
+        const u = localPreviewRef.current[k];
+        if (typeof u === 'string') {
+          try { URL.revokeObjectURL(u); } catch { /* ignore */ }
+        }
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (catalogGenres.length > 0 || fallbackGenres.length > 0) return;
+    let alive = true;
+    void fetchCatalogGenres()
+      .then((res) => {
+        if (!alive) return;
+        const rows = (res.genres || []).map((g) => ({ genre: g.name, count: g.count }));
+        if (rows.length > 0) setFallbackGenres(rows);
+      })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [catalogGenres.length, fallbackGenres.length, createModalOpen]);
+
   useEffect(() => {
     if (!rows.length) {
       setSelectedId(null);
@@ -154,6 +194,27 @@ export default function AdminPlaylistsWorkspace({
 
   const activeIdx = useMemo(() => rows.findIndex((r) => r.id === selectedId), [rows, selectedId]);
   const activeRow = activeIdx >= 0 ? rows[activeIdx] : null;
+
+  const effectiveGenres = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const cg of catalogGenres) {
+      if (cg.genre?.trim()) map.set(cg.genre.trim(), cg.count);
+    }
+    for (const fg of fallbackGenres) {
+      if (fg.genre?.trim() && !map.has(fg.genre.trim())) map.set(fg.genre.trim(), fg.count);
+    }
+    for (const g of createGenres) {
+      if (g.trim() && !map.has(g.trim())) map.set(g.trim(), 0);
+    }
+    if (activeRow) {
+      for (const g of activeRow.genres) {
+        if (g.trim() && !map.has(g.trim())) map.set(g.trim(), 0);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([genre, count]) => ({ genre, count }))
+      .sort((a, b) => b.count - a.count || a.genre.localeCompare(b.genre, 'fa'));
+  }, [catalogGenres, fallbackGenres, createGenres, activeRow]);
 
   // Hydrate metadata for paths of currently selected playlist
   useEffect(() => {
@@ -733,40 +794,93 @@ export default function AdminPlaylistsWorkspace({
               {/* Playlist Header + Cover + Status Actions */}
               <div className="p-5 flex flex-col sm:flex-row items-start gap-4">
                 {/* Cover Uploader */}
-                <div className="relative group w-24 h-24 rounded-xl overflow-hidden bg-[#0b1120] border border-white/[0.1] shrink-0">
-                  <img
-                    src={
-                      activeRow.coverPath
-                        ? `/api/cover?file=${encodeURIComponent(activeRow.coverPath)}${activeRow.coverBust ? `&t=${activeRow.coverBust}` : ''}`
-                        : '/playlist.png'
-                    }
-                    alt=""
-                    className="w-full h-full object-cover"
-                  />
-                  <label className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1 cursor-pointer text-[10px] font-bold text-white">
-                    <UploadCloud size={16} />
-                    <span>تغییر کاور</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) onUploadCover(activeIdx, f);
-                        e.target.value = '';
-                      }}
+                <div className="flex flex-col items-center gap-2 shrink-0">
+                  <div className="relative group w-28 h-28 rounded-xl overflow-hidden bg-[#0b1120] border border-white/[0.12] shadow-lg">
+                    <img
+                      src={
+                        localPreviewMap[activeRow.id]
+                          ? localPreviewMap[activeRow.id]
+                          : activeRow.coverPath && coverBrokenId !== `${activeRow.id}:${activeRow.coverBust || 0}`
+                            ? `/api/cover?file=${encodeURIComponent(activeRow.coverPath)}${activeRow.coverBust ? `&t=${activeRow.coverBust}` : ''}`
+                            : '/playlist.png'
+                      }
+                      alt={activeRow.name || 'کاور پلی‌لیست'}
+                      onError={() => setCoverBrokenId(`${activeRow.id}:${activeRow.coverBust || 0}`)}
+                      className="w-full h-full object-cover"
                     />
-                  </label>
-                  {activeRow.coverPath ? (
-                    <button
-                      type="button"
-                      onClick={() => void onRemoveCover(activeIdx)}
-                      title="حذف کاور سفارشی"
-                      className="absolute top-1 left-1 p-1 rounded-md bg-black/70 text-rose-300 hover:bg-rose-600 hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
-                    >
-                      <X size={12} />
-                    </button>
-                  ) : null}
+                    <label className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1 cursor-pointer text-[10px] font-bold text-white">
+                      <UploadCloud size={16} />
+                      <span>تغییر کاور</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) {
+                            const blobUrl = URL.createObjectURL(f);
+                            setLocalPreviewMap((prev) => {
+                              const old = prev[activeRow.id];
+                              if (old) {
+                                try { URL.revokeObjectURL(old); } catch { /* ignore */ }
+                              }
+                              return { ...prev, [activeRow.id]: blobUrl };
+                            });
+                            setCoverBrokenId(null);
+                            onUploadCover(activeIdx, f);
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <label className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-violet-600/30 border border-white/[0.1] text-[11px] font-bold text-slate-200 cursor-pointer inline-flex items-center gap-1">
+                      <UploadCloud size={12} />
+                      <span>تغییر کاور</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) {
+                            const blobUrl = URL.createObjectURL(f);
+                            setLocalPreviewMap((prev) => {
+                              const old = prev[activeRow.id];
+                              if (old) {
+                                try { URL.revokeObjectURL(old); } catch { /* ignore */ }
+                              }
+                              return { ...prev, [activeRow.id]: blobUrl };
+                            });
+                            setCoverBrokenId(null);
+                            onUploadCover(activeIdx, f);
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
+                    {(activeRow.coverPath || localPreviewMap[activeRow.id]) ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLocalPreviewMap((prev) => {
+                            const next = { ...prev };
+                            if (next[activeRow.id]) {
+                              try { URL.revokeObjectURL(next[activeRow.id]); } catch { /* ignore */ }
+                              delete next[activeRow.id];
+                            }
+                            return next;
+                          });
+                          void onRemoveCover(activeIdx);
+                        }}
+                        title="حذف کاور سفارشی"
+                        className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 border border-rose-500/25 text-rose-300"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
 
                 {/* Title + ID + Quick Actions */}
@@ -887,7 +1001,7 @@ export default function AdminPlaylistsWorkspace({
                       className="bg-[#0b1120] border border-white/[0.1] rounded-lg px-2.5 py-1 text-xs text-slate-200 outline-none"
                     >
                       <option value="">+ افزودن سبک…</option>
-                      {catalogGenres.map((cg) => (
+                      {effectiveGenres.map((cg) => (
                         <option key={cg.genre} value={cg.genre}>
                           {cg.genre} ({cg.count.toLocaleString('fa-IR')})
                         </option>
@@ -1219,7 +1333,7 @@ export default function AdminPlaylistsWorkspace({
                   }))
                 }
                 filterGenre={activeRow.genres[0]}
-                catalogGenres={catalogGenres.map((cg) => ({ name: cg.genre, count: cg.count }))}
+                catalogGenres={effectiveGenres.map((cg) => ({ name: cg.genre, count: cg.count }))}
                 maxHeightClass="flex-1 min-h-0"
               />
             </div>
@@ -1327,32 +1441,74 @@ export default function AdminPlaylistsWorkspace({
               )}
 
               {createMode !== 'folder' ? (
-                <div>
-                  <p className="text-xs font-bold text-slate-300 mb-2">
-                    سبک‌ها {createMode === 'genre' ? '(الزامی)' : '(اختیاری)'}
-                  </p>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-slate-300">
+                      سبک‌ها {createMode === 'genre' ? '(الزامی)' : '(اختیاری)'}
+                    </p>
+                    {createGenres.length > 0 ? (
+                      <span className="text-[11px] font-bold text-violet-300 tabular-nums">
+                        {createGenres.length.toLocaleString('fa-IR')} انتخاب‌شده
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      value={customGenreDraft}
+                      onChange={(e) => setCustomGenreDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const g = customGenreDraft.trim();
+                          if (!g) return;
+                          setCreateGenres((prev) => (prev.includes(g) ? prev : [...prev, g]));
+                          setCustomGenreDraft('');
+                        }
+                      }}
+                      placeholder="نام سبک را تایپ کنید (مثلاً: شور، زمینه، واحد)…"
+                      className="flex-1 bg-[#0b1120] border border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-violet-500/60"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const g = customGenreDraft.trim();
+                        if (!g) return;
+                        setCreateGenres((prev) => (prev.includes(g) ? prev : [...prev, g]));
+                        setCustomGenreDraft('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-violet-600/25 hover:bg-violet-600/40 text-violet-200 text-xs font-bold shrink-0"
+                    >
+                      + افزودن
+                    </button>
+                  </div>
                   <div className="max-h-32 overflow-y-auto custom-scrollbar flex flex-wrap gap-1.5 p-2 rounded-xl bg-[#0b1120] border border-white/[0.08]">
-                    {catalogGenres.map((cg) => {
-                      const active = createGenres.includes(cg.genre);
-                      return (
-                        <button
-                          key={cg.genre}
-                          type="button"
-                          onClick={() =>
-                            setCreateGenres((prev) =>
-                              active ? prev.filter((x) => x !== cg.genre) : [...prev, cg.genre],
-                            )
-                          }
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
-                            active
-                              ? 'bg-violet-600 text-white'
-                              : 'bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]'
-                          }`}
-                        >
-                          {cg.genre} ({cg.count.toLocaleString('fa-IR')})
-                        </button>
-                      );
-                    })}
+                    {effectiveGenres.length === 0 ? (
+                      <p className="text-[11px] text-slate-500 px-1">
+                        هنوز سبکی در کاتالوگ ثبت نشده است؛ از کادر بالا نام سبک را وارد و اضافه کنید.
+                      </p>
+                    ) : (
+                      effectiveGenres.map((cg) => {
+                        const active = createGenres.includes(cg.genre);
+                        return (
+                          <button
+                            key={cg.genre}
+                            type="button"
+                            onClick={() =>
+                              setCreateGenres((prev) =>
+                                active ? prev.filter((x) => x !== cg.genre) : [...prev, cg.genre],
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                              active
+                                ? 'bg-violet-600 text-white'
+                                : 'bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]'
+                            }`}
+                          >
+                            {cg.genre} {cg.count > 0 ? `(${cg.count.toLocaleString('fa-IR')})` : ''}
+                          </button>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
               ) : null}

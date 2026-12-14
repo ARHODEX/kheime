@@ -84,8 +84,9 @@ export default function NamayehTab() {
       } else {
         toast.error(`✗ ${res.error || 'خطا در آپلود'}`);
       }
-    } catch {
-      toast.error('✗ خطا در آپلود — دوباره تلاش کنید');
+    } catch (err: unknown) {
+      const msg = err instanceof Error && err.message ? err.message : 'خطا در آپلود — دوباره تلاش کنید';
+      toast.error(`✗ ${msg}`);
     } finally { setUploading(false); setUploadProgress(0); }
   };
 
@@ -265,10 +266,15 @@ export default function NamayehTab() {
                   />
                   {trackSearch.trim() && (
                     <div className="bg-[#0d0d0d] border border-white/10 rounded-xl overflow-hidden max-h-36 overflow-y-auto">
-                      {allTracks
-                        .filter((t) => (t.title || t.name || '').toLowerCase().includes(trackSearch.toLowerCase()))
-                        .slice(0, 8)
-                        .map((t) => (
+                      {(() => {
+                        const ql = trackSearch.trim().toLowerCase();
+                        const matched = allTracks.filter((t) =>
+                          `${t.title || ''} ${t.name || ''} ${t.artist || ''} ${t.album || ''}`.toLowerCase().includes(ql),
+                        );
+                        if (matched.length === 0) {
+                          return <p className="text-xs text-gray-500 px-3 py-2">نتیجه‌ای یافت نشد</p>;
+                        }
+                        return matched.slice(0, 12).map((t) => (
                           <button
                             key={t.path}
                             type="button"
@@ -283,13 +289,15 @@ export default function NamayehTab() {
                             />
                             <div className="min-w-0 flex-1">
                               <p className="text-xs text-white truncate">{t.title || t.name}</p>
-                              {t.album && <p className="text-[10px] text-gray-500 truncate">{t.album}</p>}
+                              {(t.artist || t.album) && (
+                                <p className="text-[10px] text-gray-500 truncate">
+                                  {[t.artist, t.album].filter(Boolean).join(' · ')}
+                                </p>
+                              )}
                             </div>
                           </button>
-                        ))}
-                      {allTracks.filter((t) => (t.title || t.name || '').toLowerCase().includes(trackSearch.toLowerCase())).length === 0 && (
-                        <p className="text-xs text-gray-500 px-3 py-2">نتیجه‌ای یافت نشد</p>
-                      )}
+                        ));
+                      })()}
                     </div>
                   )}
                 </>
