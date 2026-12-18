@@ -5321,32 +5321,6 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           }`}
           dir="ltr"
         >
-          {/* چپ: لوگو + نام (تنها برندینگ هدر) */}
-          <motion.div className="flex items-center gap-2 shrink-0 min-w-0">
-            <button
-              type="button"
-              onClick={() => { setView('home'); navigate('/'); }}
-              className={`${view !== 'home' ? 'hidden md:flex' : 'hidden'} w-8 h-8 rounded-full bg-black/40 items-center justify-center hover:bg-black/60 transition-colors shrink-0`}
-              aria-label="بازگشت به خانه"
-            >
-              <ArrowLeft size={20} />
-            </button>
-            <button
-              type="button"
-              onClick={() => { setView('home'); navigate('/'); }}
-              className="flex items-center gap-2 min-w-0 hover:opacity-90"
-            >
-              <img
-                src={APP_LOGO_URL}
-                alt={BRAND_NAME}
-                width={32}
-                height={32}
-                className="w-8 h-8 rounded-lg object-cover shrink-0 ring-1 ring-white/10"
-                decoding="async"
-              />
-              <BrandWordmark as="span" className="text-lg sm:text-xl truncate" />
-            </button>
-          </motion.div>
           {view === 'search' ? (
             <div className="pointer-events-none absolute left-1/2 top-1/2 z-10 hidden md:flex w-full max-w-xl -translate-x-1/2 -translate-y-1/2 px-4">
               <div className="pointer-events-auto relative w-full flex flex-col gap-1">
@@ -5382,8 +5356,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               </div>
             </div>
           ) : null}
-          {/* راست: اعلان (چپِ پروفایل) + منوی پروفایل */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0 ml-auto">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {user ? (
               <>
                 {/* Notifications Icon */}
@@ -5541,6 +5514,31 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 <span>ورود / ثبت‌نام</span>
               </button>
             )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0 min-w-0 ml-auto">
+            <button
+              type="button"
+              onClick={() => { setView('home'); navigate('/'); }}
+              className={`${view !== 'home' ? 'hidden md:flex' : 'hidden'} w-8 h-8 rounded-full bg-black/40 items-center justify-center hover:bg-black/60 transition-colors shrink-0`}
+              aria-label="بازگشت به خانه"
+            >
+              <ArrowLeft size={20} />
+            </button>
+            <button
+              type="button"
+              onClick={() => { setView('home'); navigate('/'); }}
+              className="flex items-center gap-2.5 min-w-0 hover:opacity-90"
+            >
+              <img
+                src={APP_LOGO_URL}
+                alt={BRAND_NAME}
+                width={48}
+                height={48}
+                className="h-12 w-12 object-contain shrink-0"
+                decoding="async"
+              />
+              <BrandWordmark as="span" className="text-xl sm:text-2xl truncate" />
+            </button>
           </div>
         </header>
         ) : null}
