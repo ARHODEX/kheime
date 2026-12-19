@@ -258,7 +258,7 @@ function TrackInspectorDrawer({
       onClick={onClose}
     >
       <div
-        className="relative w-full sm:max-w-lg h-full bg-[#111927] border-l border-white/[0.1] shadow-2xl flex flex-col overflow-hidden"
+        className="relative w-full sm:max-w-lg h-full bg-[var(--kh-bg-elevated)] border-l border-white/[0.1] shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -281,13 +281,13 @@ function TrackInspectorDrawer({
         </div>
 
         {/* Section Switcher */}
-        <div className="px-5 py-2.5 border-b border-white/[0.06] bg-[#0b1120] flex items-center gap-2 shrink-0">
+        <div className="px-5 py-2.5 border-b border-white/[0.06] bg-[var(--kh-bg-canvas)] flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setSection('meta')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
               section === 'meta'
-                ? 'bg-teal-600 text-white'
+                ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]'
                 : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
             }`}
           >
@@ -298,7 +298,7 @@ function TrackInspectorDrawer({
             onClick={() => setSection('lyrics')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
               section === 'lyrics'
-                ? 'bg-violet-600 text-white'
+                ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]'
                 : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
             }`}
           >
@@ -310,12 +310,12 @@ function TrackInspectorDrawer({
         <div className="flex-1 overflow-y-auto custom-scrollbar p-5 space-y-4">
           {section === 'meta' ? (
             <>
-              <div className="flex items-center gap-4 p-3.5 rounded-xl bg-[#0b1120] border border-white/[0.08]">
+              <div className="flex items-center gap-4 p-3.5 rounded-xl bg-[var(--kh-bg-canvas)] border border-white/[0.08]">
                 <img
                   key={`${track.path}-${coverBust}`}
                   src={`/api/cover?file=${encodeURIComponent(track.path)}${coverBust ? `&t=${coverBust}` : ''}`}
                   alt=""
-                  className="w-20 h-20 rounded-xl object-cover bg-slate-800 border border-white/10 shrink-0"
+                  className="w-20 h-20 rounded-xl object-cover bg-[var(--adm-bg-surface-2)] border border-white/10 shrink-0"
                   onError={(e) => { e.currentTarget.style.opacity = '0.25'; }}
                   onLoad={(e) => { e.currentTarget.style.opacity = '1'; }}
                 />
@@ -324,7 +324,7 @@ function TrackInspectorDrawer({
                   <p className="text-[11px] text-slate-500 leading-relaxed">
                     در خود فایل صوتی و کش کاورها ثبت می‌شود.
                   </p>
-                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/30 text-xs font-bold text-teal-200 cursor-pointer">
+                  <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-teal-600/20 hover:bg-teal-600/30 border border-[var(--kh-border-accent)] text-xs font-bold text-teal-200 cursor-pointer">
                     {coverUploading ? <Loader2 size={13} className="animate-spin" /> : <UploadCloud size={13} />}
                     {coverUploading ? 'در حال آپلود…' : 'انتخاب و جایگزینی کاور'}
                     <input
@@ -357,7 +357,7 @@ function TrackInspectorDrawer({
                 <label className="block text-xs font-bold text-slate-400 sm:col-span-2">
                   عنوان نوا
                   <input
-                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
+                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
                     value={form.title}
                     onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
                   />
@@ -375,7 +375,7 @@ function TrackInspectorDrawer({
                       .map((artistChip) => (
                         <span
                           key={artistChip}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-500/15 border border-teal-500/30 text-xs font-bold text-teal-200"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] text-xs font-bold text-teal-200"
                         >
                           {artistChip}
                           <button
@@ -398,7 +398,7 @@ function TrackInspectorDrawer({
                   <div className="flex gap-2">
                     <input
                       list="catalog-artist-suggestions"
-                      className="flex-1 bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
+                      className="flex-1 bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
                       value={form.artistsText}
                       onChange={(e) => setForm((f) => ({ ...f, artistsText: e.target.value }))}
                       placeholder="مثلاً: حاج مهدی رسولی، میثم مطیعی"
@@ -416,7 +416,7 @@ function TrackInspectorDrawer({
                           setForm((f) => ({ ...f, artistsText: [...current, chosen].join('، ') }));
                         }
                       }}
-                      className="w-36 bg-[#0b1120] border border-white/[0.1] rounded-xl px-2.5 py-2 text-xs text-slate-200 outline-none focus:border-teal-500/60"
+                      className="w-36 bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-2.5 py-2 text-xs text-slate-200 outline-none focus:border-teal-500/60"
                     >
                       <option value="">+ افزودن از لیست…</option>
                       {catalogArtists.map((a) => (
@@ -436,7 +436,7 @@ function TrackInspectorDrawer({
                 <label className="block text-xs font-bold text-slate-400">
                   آلبوم
                   <input
-                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
+                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
                     value={form.album}
                     onChange={(e) => setForm((f) => ({ ...f, album: e.target.value }))}
                   />
@@ -446,7 +446,7 @@ function TrackInspectorDrawer({
                   تاریخ انتشار
                   <input
                     type="date"
-                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white text-left outline-none focus:border-teal-500/60"
+                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white text-left outline-none focus:border-teal-500/60"
                     dir="ltr"
                     value={form.created_date}
                     onChange={(e) => setForm((f) => ({ ...f, created_date: e.target.value }))}
@@ -456,14 +456,14 @@ function TrackInspectorDrawer({
 
               <div>
                 <p className="text-xs font-bold text-slate-400 mb-2 flex items-center gap-1.5">
-                  <Tags size={14} className="text-violet-400" /> سبک‌های نوا
+                  <Tags size={14} className="text-[var(--kh-accent-hover)]" /> سبک‌های نوا
                 </p>
                 <AdminGenreMultiSelect compact genres={catalogGenres} value={genres} onChange={setGenres} />
               </div>
             </>
           ) : lyricsLoading ? (
             <div className="flex items-center justify-center py-20">
-              <Loader2 className="w-7 h-7 animate-spin text-violet-400" />
+              <Loader2 className="w-7 h-7 animate-spin text-[var(--kh-accent-hover)]" />
             </div>
           ) : (
             <div className="space-y-2 h-full flex flex-col">
@@ -471,7 +471,7 @@ function TrackInspectorDrawer({
                 متن واردشده در صفحات اختصاصی نوا و نتایج جستجوی گوگل ایندکس می‌شود.
               </p>
               <textarea
-                className="w-full flex-1 min-h-[22rem] bg-[#0b1120] border border-white/[0.1] rounded-xl p-3.5 text-sm text-white resize-none leading-8 outline-none focus:border-violet-500/60"
+                className="w-full flex-1 min-h-[22rem] bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl p-3.5 text-sm text-white resize-none leading-8 outline-none focus:border-[var(--kh-border-accent)]"
                 dir="rtl"
                 value={lyricsText}
                 onChange={(e) => setLyricsText(e.target.value)}
@@ -482,7 +482,7 @@ function TrackInspectorDrawer({
         </div>
 
         {/* Footer */}
-        <div className="shrink-0 px-5 py-3.5 border-t border-white/[0.08] bg-[#0b1120] flex items-center gap-2">
+        <div className="shrink-0 px-5 py-3.5 border-t border-white/[0.08] bg-[var(--kh-bg-canvas)] flex items-center gap-2">
           <button
             type="button"
             onClick={onClose}
@@ -496,7 +496,7 @@ function TrackInspectorDrawer({
                 type="button"
                 disabled={publishing || saving}
                 onClick={() => void publishApp()}
-                className="px-4 py-2.5 rounded-xl bg-violet-600/80 hover:bg-violet-600 text-white text-xs font-black disabled:opacity-50"
+                className="px-4 py-2.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50"
               >
                 {publishing ? 'در حال ثبت…' : 'انتشار در اپ'}
               </button>
@@ -504,7 +504,7 @@ function TrackInspectorDrawer({
                 type="button"
                 disabled={saving || publishing}
                 onClick={() => void saveMetadata()}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black disabled:opacity-50"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50"
               >
                 {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} ذخیره مشخصات
               </button>
@@ -514,7 +514,7 @@ function TrackInspectorDrawer({
               type="button"
               disabled={lyricsLoading || lyricsSaving}
               onClick={() => void saveLyrics()}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-black disabled:opacity-50"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50"
             >
               {lyricsSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} ذخیره متن شعر
             </button>
@@ -628,7 +628,7 @@ function InlineArtistCell({
           ref={dropRef}
           dir="rtl"
           style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 9999 }}
-          className="w-56 bg-[#0b1120] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
+          className="w-56 bg-[var(--kh-bg-canvas)] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="px-2.5 py-2 border-b border-white/10">
@@ -794,7 +794,7 @@ function InlineAlbumCell({
           ref={dropRef}
           dir="rtl"
           style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 9999 }}
-          className="w-56 bg-[#0b1120] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
+          className="w-56 bg-[var(--kh-bg-canvas)] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="max-h-44 overflow-y-auto py-1 custom-scrollbar">
@@ -942,7 +942,7 @@ function InlineGenreCell({
       >
         {saving && <Loader2 size={11} className="animate-spin text-teal-400 shrink-0" />}
         {local.length > 0 ? (
-          <span className="text-violet-300 text-xs font-medium hover:text-violet-200 transition-colors truncate">
+          <span className="text-[var(--kh-accent-hover)] text-xs font-medium hover:text-[var(--kh-accent-hover)] transition-colors truncate">
             {local.join(' · ')}
           </span>
         ) : (
@@ -954,7 +954,7 @@ function InlineGenreCell({
           ref={dropRef}
           dir="rtl"
           style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 9999 }}
-          className="w-48 bg-[#0b1120] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
+          className="w-48 bg-[var(--kh-bg-canvas)] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="max-h-52 overflow-y-auto py-1 custom-scrollbar">
@@ -967,9 +967,9 @@ function InlineGenreCell({
                   key={g.name}
                   type="button"
                   onClick={() => toggle(g.name)}
-                  className={`w-full text-right px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-white/5 ${checked ? 'text-violet-300 font-bold' : 'text-slate-300'}`}
+                  className={`w-full text-right px-3 py-1.5 text-xs flex items-center gap-2 hover:bg-white/5 ${checked ? 'text-[var(--kh-accent-hover)] font-bold' : 'text-slate-300'}`}
                 >
-                  <span className={`w-3.5 h-3.5 rounded border shrink-0 flex items-center justify-center text-[8px] font-black ${checked ? 'bg-violet-600 border-violet-500 text-white' : 'border-slate-600'}`}>
+                  <span className={`w-3.5 h-3.5 rounded border shrink-0 flex items-center justify-center text-[8px] font-black ${checked ? 'bg-[var(--kh-accent)] border-[var(--kh-accent)] text-[var(--kh-accent-ink)]' : 'border-slate-600'}`}>
                     {checked && '✓'}
                   </span>
                   {g.name}
@@ -1066,7 +1066,7 @@ function InlinePlaylistCell({
           ref={dropRef}
           dir="rtl"
           style={{ position: 'fixed', top: pos.top, right: pos.right, zIndex: 9999 }}
-          className="w-52 bg-[#0b1120] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
+          className="w-52 bg-[var(--kh-bg-canvas)] border border-white/15 rounded-xl shadow-2xl overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="max-h-56 overflow-y-auto py-1 custom-scrollbar">
@@ -1602,7 +1602,7 @@ export default function AdminMusicCatalog() {
       />
 
       {/* ── Studio Command Header ── */}
-      <div className="bg-[#111927] border border-white/[0.08] rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-[var(--kh-bg-elevated)] border border-white/[0.08] rounded-[var(--kh-radius-lg)] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-3">
             <Music size={20} className="text-teal-400 shrink-0" />
@@ -1610,7 +1610,7 @@ export default function AdminMusicCatalog() {
           </div>
           {summary ? (
             <p className="text-xs text-slate-400 tabular-nums">
-              {summary.trackCount.toLocaleString('fa-IR')} نوا در کاتالوگ ·{' '}
+              {(summary.trackCount ?? 0).toLocaleString('fa-IR')} نوا در کاتالوگ ·{' '}
               {typeof summary.lyricsWithCount === 'number'
                 ? `${summary.lyricsWithCount.toLocaleString('fa-IR')} دارای متن · `
                 : ''}
@@ -1669,7 +1669,7 @@ export default function AdminMusicCatalog() {
                 setPublishing(false);
               }
             }}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-black text-white disabled:opacity-50 shadow-lg shadow-teal-600/20"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-xs font-black text-[var(--kh-accent-ink)] disabled:opacity-50 "
           >
             <Send size={14} />
             {publishing ? 'در حال انتشار…' : 'انتشار تغییرات در اپ'}
@@ -1679,18 +1679,18 @@ export default function AdminMusicCatalog() {
 
       {/* ── Mini Audio Audition Player Bar ── */}
       {playingTrack ? (
-        <div className="bg-[#111927] border border-teal-500/35 rounded-2xl px-4 py-3 flex flex-wrap items-center gap-3">
+        <div className="bg-[var(--kh-bg-elevated)] border border-[var(--kh-border-accent)] rounded-[var(--kh-radius-lg)] px-4 py-3 flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={() => togglePlayTrack(playingTrack)}
-            className="w-9 h-9 rounded-xl bg-teal-600 hover:bg-teal-500 text-white flex items-center justify-center shrink-0"
+            className="w-9 h-9 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] flex items-center justify-center shrink-0"
           >
             {audioPaused ? <Play size={15} /> : <Pause size={15} />}
           </button>
           <img
             src={`/api/cover?file=${encodeURIComponent(playingTrack.path)}`}
             alt=""
-            className="w-9 h-9 rounded-lg object-cover bg-slate-800 shrink-0"
+            className="w-9 h-9 rounded-lg object-cover bg-[var(--adm-bg-surface-2)] shrink-0"
             onError={(e) => { e.currentTarget.style.opacity = '0.2'; }}
           />
           <div className="min-w-[8rem] max-w-[14rem]">
@@ -1724,7 +1724,7 @@ export default function AdminMusicCatalog() {
             <button
               type="button"
               onClick={() => setInspector({ track: playingTrack, section: 'lyrics' })}
-              className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] text-xs font-bold text-violet-300"
+              className="px-2.5 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.08] text-xs font-bold text-[var(--kh-accent-hover)]"
             >
               متن شعر
             </button>
@@ -1744,7 +1744,7 @@ export default function AdminMusicCatalog() {
       ) : null}
 
       {/* ── Workspace Tabs ── */}
-      <div className="inline-flex flex-wrap rounded-xl bg-[#111927] border border-white/[0.08] p-1 gap-1">
+      <div className="inline-flex flex-wrap rounded-xl bg-[var(--kh-bg-elevated)] border border-white/[0.08] p-1 gap-1">
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -1752,7 +1752,7 @@ export default function AdminMusicCatalog() {
             onClick={() => setTab(t.id)}
             className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
               tab === t.id
-                ? 'bg-teal-600 text-white'
+                ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]'
                 : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
             }`}
           >
@@ -1767,12 +1767,12 @@ export default function AdminMusicCatalog() {
       {tab === 'library' && (
         <div className="space-y-4">
           {/* Search + Filters + Audit Toolbar */}
-          <div className="bg-[#111927] border border-white/[0.08] rounded-2xl p-4 space-y-3">
+          <div className="bg-[var(--kh-bg-elevated)] border border-white/[0.08] rounded-[var(--kh-radius-lg)] p-4 space-y-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <div className="relative flex-1 min-w-[14rem]">
                 <Search size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
                 <input
-                  className="w-full bg-[#0b1120] border border-white/[0.1] rounded-xl pr-9 pl-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-teal-500/60"
+                  className="w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl pr-9 pl-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-teal-500/60"
                   placeholder="جستجوی عنوان نوا، مداح، آلبوم یا مسیر…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
@@ -1780,7 +1780,7 @@ export default function AdminMusicCatalog() {
               </div>
 
               <select
-                className="bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                className="bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                 value={genreFilter}
                 onChange={(e) => setGenreFilter(e.target.value)}
               >
@@ -1793,7 +1793,7 @@ export default function AdminMusicCatalog() {
               </select>
 
               <select
-                className="bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none max-w-[12rem]"
+                className="bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none max-w-[12rem]"
                 value={artistFilter}
                 onChange={(e) => setArtistFilter(e.target.value)}
               >
@@ -1804,7 +1804,7 @@ export default function AdminMusicCatalog() {
               </select>
 
               <select
-                className="bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                className="bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                 value={sort}
                 onChange={(e) => setSort(e.target.value as SortKey)}
               >
@@ -1827,7 +1827,7 @@ export default function AdminMusicCatalog() {
                       onClick={() => setHealthFilter(hf.id)}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
                         active
-                          ? 'bg-teal-600/25 text-teal-200 border border-teal-500/40'
+                          ? 'bg-teal-600/25 text-teal-200 border border-[var(--kh-border-accent)]'
                           : 'text-slate-400 hover:bg-white/[0.04] border border-transparent'
                       }`}
                     >
@@ -1856,7 +1856,7 @@ export default function AdminMusicCatalog() {
 
           {/* Floating / Sticky Batch Action Bar */}
           {selectedPaths.length > 0 ? (
-            <div className="bg-teal-600/15 border border-teal-500/35 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="bg-teal-600/15 border border-[var(--kh-border-accent)] rounded-[var(--kh-radius-lg)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <CheckSquare size={16} className="text-teal-300" />
                 <span className="text-xs font-black text-teal-100 tabular-nums">
@@ -1874,21 +1874,21 @@ export default function AdminMusicCatalog() {
                 <button
                   type="button"
                   onClick={() => setBatchModal('genres')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111927] hover:bg-white/10 border border-white/10 text-xs font-bold text-violet-200"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--kh-bg-elevated)] hover:bg-white/10 border border-white/10 text-xs font-bold text-[var(--kh-accent-hover)]"
                 >
                   <Tags size={13} /> تغییر سبک گروهی
                 </button>
                 <button
                   type="button"
                   onClick={() => setBatchModal('metadata')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111927] hover:bg-white/10 border border-white/10 text-xs font-bold text-amber-200"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--kh-bg-elevated)] hover:bg-white/10 border border-white/10 text-xs font-bold text-amber-200"
                 >
                   <Users size={13} /> ویرایش مداح / آلبوم
                 </button>
                 <button
                   type="button"
                   onClick={() => setBatchModal('playlist')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111927] hover:bg-white/10 border border-white/10 text-xs font-bold text-teal-200"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--kh-bg-elevated)] hover:bg-white/10 border border-white/10 text-xs font-bold text-teal-200"
                 >
                   <ListMusic size={13} /> افزودن به پلی‌لیست
                 </button>
@@ -1906,7 +1906,7 @@ export default function AdminMusicCatalog() {
                       setPublishing(false);
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-xs font-black text-white disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-xs font-black text-[var(--kh-accent-ink)] disabled:opacity-50"
                 >
                   <Send size={13} /> انتشار انتخاب‌ها
                 </button>
@@ -1915,7 +1915,7 @@ export default function AdminMusicCatalog() {
           ) : null}
 
           {/* Track Data Table */}
-          <div className="bg-[#111927] rounded-2xl border border-white/[0.08] overflow-hidden">
+          <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/[0.08] overflow-hidden">
             {tracksLoading ? (
               <div className="flex flex-col items-center justify-center py-20 gap-2 text-slate-400">
                 <RefreshCw size={22} className="animate-spin text-teal-400" />
@@ -1930,7 +1930,7 @@ export default function AdminMusicCatalog() {
               <div className="overflow-x-auto">
                 <table className="admin-stack w-full text-sm">
                   <thead>
-                    <tr className="bg-[#0b1120] border-b border-white/[0.07] text-[11px] text-slate-400 font-bold">
+                    <tr className="bg-[var(--kh-bg-canvas)] border-b border-white/[0.07] text-[11px] text-slate-400 font-bold">
                       <th className="px-3 py-3 text-center w-9">
                         <input
                           type="checkbox"
@@ -1983,7 +1983,7 @@ export default function AdminMusicCatalog() {
                               title={isPlaying ? 'توقف' : 'شنیدن نمونه'}
                               className={`p-1.5 rounded-lg transition-colors ${
                                 isPlaying
-                                  ? 'bg-teal-600 text-white'
+                                  ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]'
                                   : 'bg-white/[0.04] text-slate-300 hover:bg-teal-600/30 hover:text-white'
                               }`}
                             >
@@ -2001,7 +2001,7 @@ export default function AdminMusicCatalog() {
                                 quickCoverInputRef.current?.click();
                               }}
                             >
-                              <div className="w-full h-full bg-[#0b1120] flex items-center justify-center absolute inset-0">
+                              <div className="w-full h-full bg-[var(--kh-bg-canvas)] flex items-center justify-center absolute inset-0">
                                 <Music size={15} className="text-slate-600" />
                               </div>
                               <img
@@ -2076,7 +2076,7 @@ export default function AdminMusicCatalog() {
                               <input
                                 type="date"
                                 autoFocus
-                                className="bg-[#0b1120] border border-teal-500/50 rounded px-1.5 py-0.5 text-xs text-white w-32 outline-none"
+                                className="bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-accent)] rounded px-1.5 py-0.5 text-xs text-white w-32 outline-none"
                                 value={inlineDateEdit.value}
                                 onChange={(e) => setInlineDateEdit({ path: track.path, value: e.target.value })}
                                 onBlur={(e) => void saveDateInline(track.path, e.target.value)}
@@ -2119,8 +2119,8 @@ export default function AdminMusicCatalog() {
                                 type="button"
                                 title="متن شعر"
                                 onClick={() => setInspector({ track, section: 'lyrics' })}
-                                className={`p-2 rounded-lg hover:bg-violet-600/20 ${
-                                  track.hasLyrics ? 'text-violet-300' : 'text-slate-500 hover:text-violet-300'
+                                className={`p-2 rounded-lg hover:bg-[var(--kh-accent-soft)] ${
+                                  track.hasLyrics ? 'text-[var(--kh-accent-hover)]' : 'text-slate-500 hover:text-[var(--kh-accent-hover)]'
                                 }`}
                               >
                                 <FileText size={15} />
@@ -2182,20 +2182,20 @@ export default function AdminMusicCatalog() {
       ══════════════════════════════════════════════════════════════ */}
       {tab === 'genres' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-5 bg-[#111927] rounded-2xl border border-white/[0.08] p-5 space-y-4">
+          <div className="lg:col-span-5 bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/[0.08] p-5 space-y-4">
             <p className="text-sm font-black text-white">افزودن سبک جدید</p>
             <div className="flex gap-2">
               <input
                 value={newGenreName}
                 onChange={(e) => setNewGenreName(e.target.value)}
-                className="flex-1 bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-teal-500/60"
+                className="flex-1 bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-teal-500/60"
                 placeholder="نام سبک (مثلاً: زمینه، واحد، شور…)"
                 onKeyDown={(e) => e.key === 'Enter' && void handleAddGenre()}
               />
               <button
                 type="button"
                 onClick={() => void handleAddGenre()}
-                className="shrink-0 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-black text-xs inline-flex items-center gap-1.5"
+                className="shrink-0 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] font-black text-xs inline-flex items-center gap-1.5"
               >
                 <Plus size={14} /> افزودن
               </button>
@@ -2213,7 +2213,7 @@ export default function AdminMusicCatalog() {
             </div>
           </div>
 
-          <div className="lg:col-span-7 bg-[#111927] rounded-2xl border border-white/[0.08] p-5">
+          <div className="lg:col-span-7 bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/[0.08] p-5">
             {mgmtSelected ? (
               <div className="space-y-5">
                 <div>
@@ -2225,7 +2225,7 @@ export default function AdminMusicCatalog() {
                 <button
                   type="button"
                   onClick={() => { setGenreFilter(mgmtSelected); setTab('library'); }}
-                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black"
+                  className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black"
                 >
                   مشاهده نواهای این سبک در کتابخانه
                 </button>
@@ -2236,12 +2236,12 @@ export default function AdminMusicCatalog() {
                       value={renameDraft}
                       onChange={(e) => setRenameDraft(e.target.value)}
                       placeholder="نام جدید"
-                      className="flex-1 bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                      className="flex-1 bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => void handleRenameGenre(mgmtSelected)}
-                      className="px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.12] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                      className="px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/[0.12] text-[var(--kh-accent-ink)] text-xs font-bold inline-flex items-center gap-1.5"
                     >
                       <Pencil size={13} /> ثبت نام جدید
                     </button>
@@ -2269,7 +2269,7 @@ export default function AdminMusicCatalog() {
       ══════════════════════════════════════════════════════════════ */}
       {tab === 'upload' && (
         <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
-          <div className="md:col-span-7 bg-[#111927] rounded-2xl border border-white/[0.08] p-5 space-y-4">
+          <div className="md:col-span-7 bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/[0.08] p-5 space-y-4">
             <p className="text-sm font-black text-white flex items-center gap-2">
               <UploadCloud size={18} className="text-teal-400" /> بارگذاری نواهای جدید
             </p>
@@ -2277,7 +2277,7 @@ export default function AdminMusicCatalog() {
               <label className="block text-xs font-bold text-slate-400">
                 پوشه مقصد
                 <select
-                  className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                  className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                   value={uploadDest}
                   onChange={(e) => setUploadDest(e.target.value as typeof uploadDest)}
                 >
@@ -2293,7 +2293,7 @@ export default function AdminMusicCatalog() {
                   <input
                     list="catalog-folder-names"
                     placeholder="انتخاب یا تایپ نام پوشه…"
-                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                     value={uploadDestName}
                     onChange={(e) => setUploadDestName(e.target.value)}
                   />
@@ -2311,7 +2311,7 @@ export default function AdminMusicCatalog() {
                 <label key={field} className="block text-xs font-bold text-slate-400">
                   {field === 'title' ? 'عنوان (اختیاری)' : field === 'artist' ? 'مداح (اختیاری)' : 'آلبوم (اختیاری)'}
                   <input
-                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                     value={uploadMeta[field]}
                     onChange={(e) => setUploadMeta((m) => ({ ...m, [field]: e.target.value }))}
                   />
@@ -2329,7 +2329,7 @@ export default function AdminMusicCatalog() {
               />
             </div>
 
-            <label className="flex flex-col items-center justify-center border-2 border-dashed border-white/[0.15] rounded-2xl p-10 cursor-pointer hover:border-teal-500/50 bg-[#0b1120]/50">
+            <label className="flex flex-col items-center justify-center border-2 border-dashed border-white/[0.15] rounded-[var(--kh-radius-lg)] p-10 cursor-pointer hover:border-[var(--kh-border-accent)] bg-[var(--kh-bg-canvas)]/50">
               <UploadCloud size={34} className="text-teal-400 mb-2" />
               <span className="text-xs font-black text-white">
                 {uploading ? 'در حال آپلود و ثبت…' : 'برای انتخاب چند فایل صوتی کلیک کنید'}
@@ -2345,14 +2345,14 @@ export default function AdminMusicCatalog() {
             </label>
           </div>
 
-          <div className="md:col-span-5 bg-[#111927] rounded-2xl border border-white/[0.08] p-5 space-y-4">
+          <div className="md:col-span-5 bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/[0.08] p-5 space-y-4">
             <p className="text-sm font-black text-white flex items-center gap-2">
-              <FolderPlus size={18} className="text-violet-400" /> ساخت پوشه در کاتالوگ
+              <FolderPlus size={18} className="text-[var(--kh-accent-hover)]" /> ساخت پوشه در کاتالوگ
             </p>
             <label className="block text-xs font-bold text-slate-400">
               نوع پوشه
               <select
-                className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                 value={newFolderKind}
                 onChange={(e) => setNewFolderKind(e.target.value as 'playlist' | 'album')}
               >
@@ -2363,7 +2363,7 @@ export default function AdminMusicCatalog() {
             <label className="block text-xs font-bold text-slate-400">
               نام پوشه
               <input
-                className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                 value={newFolderName}
                 onChange={(e) => setNewFolderName(e.target.value)}
               />
@@ -2371,7 +2371,7 @@ export default function AdminMusicCatalog() {
             <button
               type="button"
               onClick={() => void handleCreateFolder()}
-              className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-black text-xs"
+              className="w-full py-2.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] font-black text-xs"
             >
               ایجاد پوشه
             </button>
@@ -2388,10 +2388,10 @@ export default function AdminMusicCatalog() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md bg-[#111927] border border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden"
+            className="w-full max-w-md bg-[var(--kh-bg-elevated)] border border-white/[0.1] rounded-[var(--kh-radius-lg)] shadow-2xl overflow-hidden"
           >
             <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between">
-              <h3 className="text-sm font-black text-white">
+              <h3 className="text-sm font-black text-[var(--kh-accent-ink)]">
                 {batchModal === 'genres'
                   ? 'تغییر سبک گروهی'
                   : batchModal === 'metadata'
@@ -2410,7 +2410,7 @@ export default function AdminMusicCatalog() {
 
               {batchModal === 'genres' ? (
                 <>
-                  <div className="inline-flex rounded-xl bg-[#0b1120] border border-white/[0.08] p-1 gap-1 w-full">
+                  <div className="inline-flex rounded-xl bg-[var(--kh-bg-canvas)] border border-white/[0.08] p-1 gap-1 w-full">
                     {([
                       { id: 'add', label: 'افزودن' },
                       { id: 'replace', label: 'جایگزینی کامل' },
@@ -2421,7 +2421,7 @@ export default function AdminMusicCatalog() {
                         type="button"
                         onClick={() => setBatchGenreMode(m.id)}
                         className={`flex-1 py-1.5 rounded-lg text-xs font-bold ${
-                          batchGenreMode === m.id ? 'bg-violet-600 text-white' : 'text-slate-400'
+                          batchGenreMode === m.id ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]' : 'text-slate-400'
                         }`}
                       >
                         {m.label}
@@ -2443,7 +2443,7 @@ export default function AdminMusicCatalog() {
                       list="catalog-artist-suggestions"
                       value={batchMeta.artist}
                       onChange={(e) => setBatchMeta((m) => ({ ...m, artist: e.target.value }))}
-                      className="mt-1 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                      className="mt-1 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                     />
                   </label>
                   <label className="block text-xs font-bold text-slate-400">
@@ -2451,7 +2451,7 @@ export default function AdminMusicCatalog() {
                     <input
                       value={batchMeta.album}
                       onChange={(e) => setBatchMeta((m) => ({ ...m, album: e.target.value }))}
-                      className="mt-1 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                      className="mt-1 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                     />
                   </label>
                   <label className="block text-xs font-bold text-slate-400">
@@ -2461,7 +2461,7 @@ export default function AdminMusicCatalog() {
                       dir="ltr"
                       value={batchMeta.created_date}
                       onChange={(e) => setBatchMeta((m) => ({ ...m, created_date: e.target.value }))}
-                      className="mt-1 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white text-left outline-none"
+                      className="mt-1 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white text-left outline-none"
                     />
                   </label>
                 </div>
@@ -2471,7 +2471,7 @@ export default function AdminMusicCatalog() {
                   <select
                     value={batchPlaylistId}
                     onChange={(e) => setBatchPlaylistId(e.target.value)}
-                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
+                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs text-white outline-none"
                   >
                     {adminPlaylists.map((pl) => (
                       <option key={pl.id} value={pl.id}>{pl.name}</option>
@@ -2493,7 +2493,7 @@ export default function AdminMusicCatalog() {
                   else if (batchModal === 'metadata') void applyBatchMetadata();
                   else void applyBatchPlaylist();
                 }}
-                className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-black text-white disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-xs font-black text-[var(--kh-accent-ink)] disabled:opacity-50"
               >
                 {batchBusy ? 'در حال اعمال…' : 'اعمال تغییرات'}
               </button>

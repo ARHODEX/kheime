@@ -457,6 +457,9 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
             return res.status(404).send('File not found');
         }
+        if (typeof req.headers.cookie === 'string' && req.headers.cookie.includes('khime_gpb=')) {
+            res.setHeader('Set-Cookie', 'khime_gpb=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
+        }
         serveStorageFileStream(req, res, fullPath);
     });
 

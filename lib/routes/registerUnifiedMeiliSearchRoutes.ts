@@ -1,6 +1,8 @@
 import type { Express } from 'express';
 import { meili, LYRICS_INDEX, ARTISTS_INDEX } from '../services/meiliClient';
 import { sanitizeHighlightHtml } from '../../src/shared/highlightHtml';
+import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { recordProductEvent } from '../services/productAnalytics';
 
 function sanitizeSearchHit(hit: unknown): unknown {
   if (!hit || typeof hit !== 'object') return hit;
@@ -29,7 +31,7 @@ function setCached(key: string, data: unknown) {
   searchCache.set(key, { data, ts: Date.now() });
 }
 
-export function registerUnifiedMeiliSearchRoutes(app: Express) {
+export function registerUnifiedMeiliSearchRoutes(app: Express, store?: MontiboxDataStore) {
   // Primary unified endpoint
   app.get('/api/search/meili', async (req, res) => {
     const q = String(req.query.q || '').trim();
@@ -71,6 +73,19 @@ export function registerUnifiedMeiliSearchRoutes(app: Express) {
         query: q,
       };
       setCached(cacheKey, result);
+      if (store) {
+        const hitCount =
+          (Array.isArray(result.tracks) ? result.tracks.length : 0) +
+          (Array.isArray(result.artists) ? result.artists.length : 0);
+        void recordProductEvent(store, {
+          event: 'search_performed',
+          req,
+          username: req.session?.user?.username || null,
+          query: q,
+          resultCount: hitCount,
+          path: '/search',
+        }).catch(() => undefined);
+      }
       res.json(result);
     } catch (err) {
       console.error('[search/meili]', err);

@@ -735,14 +735,14 @@ export function AdminArtistDetailView({
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-xl bg-[#0f172a] border border-white/10 p-1">
+          <div className="inline-flex rounded-xl bg-[var(--kh-bg-canvas)] border border-white/10 p-1">
             {([7, 30, 90] as const).map((r) => (
               <button
                 key={r}
                 type="button"
                 onClick={() => setRange(r)}
                 className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
-                  range === r ? 'bg-teal-500 text-black' : 'text-slate-400 hover:text-white'
+                  range === r ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 {fmtNum(r)} روز
@@ -753,7 +753,7 @@ export function AdminArtistDetailView({
           <select
             value={device}
             onChange={(e) => setDevice(e.target.value as typeof device)}
-            className="bg-[#0f172a] border border-white/10 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-200 outline-none"
+            className="bg-[var(--kh-bg-canvas)] border border-white/10 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-200 outline-none"
           >
             <option value="all">همه دستگاه‌ها</option>
             <option value="web">وب</option>
@@ -773,9 +773,9 @@ export function AdminArtistDetailView({
       </div>
 
       {/* Artist Profile Hero */}
-      <div className="rounded-2xl bg-[#1e293b] border border-white/10 overflow-hidden shadow-lg">
+      <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/10 overflow-hidden ">
         {artist.bannerUrl ? (
-          <div className="h-32 sm:h-40 w-full bg-[#0f172a] overflow-hidden relative">
+          <div className="h-32 sm:h-40 w-full bg-[var(--kh-bg-canvas)] overflow-hidden relative">
             <img
               src={artist.bannerUrl}
               alt={artist.stageName}
@@ -791,11 +791,11 @@ export function AdminArtistDetailView({
               <UserAvatar
                 profilePic={artist.profilePic}
                 className="w-20 h-20 ring-2 ring-white/10"
-                roundedClassName="rounded-2xl"
+                roundedClassName="rounded-[var(--kh-radius-lg)]"
                 iconClassName="w-[46%] h-[46%]"
               />
               <label
-                className="absolute -bottom-1.5 -left-1.5 w-8 h-8 rounded-xl bg-teal-500 hover:bg-teal-400 text-black flex items-center justify-center cursor-pointer shadow-md transition-colors"
+                className="absolute -bottom-1.5 -left-1.5 w-8 h-8 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-black flex items-center justify-center cursor-pointer shadow-md transition-colors"
                 title="تغییر تصویر پروفایل"
               >
                 {uploadingPhoto ? <Loader2 size={14} className="animate-spin" /> : <ImagePlus size={14} />}
@@ -839,7 +839,7 @@ export function AdminArtistDetailView({
                 {artist.manager ? (
                   <>
                     <span>·</span>
-                    <span className="text-violet-300">
+                    <span className="text-[var(--kh-accent-hover)]">
                       مدیر برنامه: {artist.manager.displayName} (@{artist.manager.username})
                     </span>
                   </>
@@ -870,7 +870,7 @@ export function AdminArtistDetailView({
             <button
               type="button"
               onClick={() => void openManagerModal()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-violet-200 bg-violet-500/15 border border-violet-500/30 hover:bg-violet-500/25"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-[var(--kh-accent-hover)] bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] hover:bg-[var(--kh-accent-soft)]"
             >
               <ShieldCheck size={14} />
               {artist.manager ? 'مدیریت مدیر برنامه' : 'افزودن مدیر برنامه'}
@@ -881,7 +881,7 @@ export function AdminArtistDetailView({
               className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border ${
                 artist.artistVerification
                   ? 'text-red-300 bg-red-500/10 border-red-500/25 hover:bg-red-500/20'
-                  : 'text-teal-300 bg-teal-500/10 border-teal-500/25 hover:bg-teal-500/20'
+                  : 'text-teal-300 bg-[var(--kh-accent-soft)] border-[var(--kh-border-accent)] hover:bg-[var(--kh-accent-soft)]'
               }`}
             >
               {artist.artistVerification ? <UserMinus size={14} /> : <UserCheck size={14} />}
@@ -918,7 +918,7 @@ export function AdminArtistDetailView({
             value: fmtNum(summary.totalPlays),
             sub: device === 'all' ? 'در تمام دستگاه‌ها' : `فیلتر: ${device}`,
             icon: Play,
-            accent: 'text-violet-400',
+            accent: 'text-[var(--kh-accent-hover)]',
           },
           {
             label: 'شنوندگان یکتا',
@@ -953,7 +953,7 @@ export function AdminArtistDetailView({
           return (
             <div
               key={kpi.label}
-              className="rounded-2xl bg-[#1e293b] border border-white/10 p-4 flex flex-col justify-between gap-2"
+              className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/10 p-4 flex flex-col justify-between gap-2"
             >
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span className="font-semibold">{kpi.label}</span>
@@ -968,7 +968,7 @@ export function AdminArtistDetailView({
 
       {/* Analytics Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="lg:col-span-2 rounded-2xl bg-[#1e293b] border border-white/10 p-5">
+        <div className="lg:col-span-2 rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/10 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
               <h2 className="text-sm font-black text-white">روند شنیده شدن ({fmtNum(range)} روز اخیر)</h2>
@@ -1020,7 +1020,7 @@ export function AdminArtistDetailView({
         </div>
 
         {/* Device Breakdown & Quality */}
-        <div className="rounded-2xl bg-[#1e293b] border border-white/10 p-5 space-y-5">
+        <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/10 p-5 space-y-5">
           <div>
             <h2 className="text-sm font-black text-white flex items-center gap-2">
               <Smartphone size={15} className="text-teal-400" />
@@ -1030,7 +1030,7 @@ export function AdminArtistDetailView({
               {[
                 { label: 'وب (Web)', count: summary.playsByDevice.web, color: 'bg-teal-400' },
                 { label: 'اندروید', count: summary.playsByDevice.android, color: 'bg-emerald-400' },
-                { label: 'iOS', count: summary.playsByDevice.ios, color: 'bg-violet-400' },
+                { label: 'iOS', count: summary.playsByDevice.ios, color: 'bg-sky-400' },
                 { label: 'سایر / نامشخص', count: summary.playsByDevice.unknown, color: 'bg-slate-400' },
               ].map((d) => {
                 const pct = totalDevicePlays > 0 ? Math.round((d.count / totalDevicePlays) * 100) : 0;
@@ -1042,7 +1042,7 @@ export function AdminArtistDetailView({
                         {fmtNum(d.count)} ({fmtNum(pct)}٪)
                       </span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-[#0f172a] overflow-hidden">
+                    <div className="h-1.5 rounded-full bg-[var(--kh-bg-canvas)] overflow-hidden">
                       <div className={`h-full rounded-full ${d.color}`} style={{ width: `${pct}%` }} />
                     </div>
                   </div>
@@ -1074,7 +1074,7 @@ export function AdminArtistDetailView({
       </div>
 
       {/* Tracks Management */}
-      <div className="rounded-2xl bg-[#1e293b] border border-white/10 p-5 space-y-4">
+      <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/10 p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-black text-white flex items-center gap-2">
@@ -1090,7 +1090,7 @@ export function AdminArtistDetailView({
             <button
               type="button"
               onClick={() => setUploadOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-500 hover:bg-teal-400 text-black text-xs font-black transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-black text-xs font-black transition-colors"
             >
               <Upload size={14} /> آپلود نوای جدید برای آرتیست
             </button>
@@ -1100,7 +1100,7 @@ export function AdminArtistDetailView({
                 setAssignQ('');
                 setAssignOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-violet-200 text-xs font-bold transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--kh-accent-soft)] hover:bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] text-[var(--kh-accent-hover)] text-xs font-bold transition-colors"
             >
               <Plus size={14} /> افزودن نوا از کاتالوگ
             </button>
@@ -1113,7 +1113,7 @@ export function AdminArtistDetailView({
             value={trackQ}
             onChange={(e) => setTrackQ(e.target.value)}
             placeholder="جستجو در نام نوا، آلبوم یا سبک..."
-            className="w-full bg-[#0f172a] border border-white/10 rounded-xl py-2 pr-9 pl-8 text-xs text-white outline-none focus:border-teal-500/50"
+            className="w-full bg-[var(--kh-bg-canvas)] border border-white/10 rounded-xl py-2 pr-9 pl-8 text-xs text-white outline-none focus:border-[var(--kh-border-accent)]"
           />
           {trackQ ? (
             <button
@@ -1154,7 +1154,7 @@ export function AdminArtistDetailView({
                     <tr key={t.path} className="hover:bg-white/[0.03] transition-colors">
                       <td className="py-3 px-3">
                         <div className="flex items-center gap-3 min-w-[210px]">
-                          <div className="relative w-11 h-11 rounded-xl bg-[#0f172a] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                          <div className="relative w-11 h-11 rounded-xl bg-[var(--kh-bg-canvas)] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
                             {t.coverUrl ? (
                               <img src={t.coverUrl} alt={t.title} className="w-full h-full object-cover" />
                             ) : (
@@ -1211,7 +1211,7 @@ export function AdminArtistDetailView({
                             <Edit3 size={14} />
                           </button>
                           <label
-                            className="p-2 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 cursor-pointer"
+                            className="p-2 rounded-lg bg-[var(--kh-accent-soft)] hover:bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)] cursor-pointer"
                             title="آپلود/تغییر کاور"
                           >
                             {uploadingCoverPath === t.path ? (
@@ -1260,9 +1260,9 @@ export function AdminArtistDetailView({
 
       {/* Albums & Namayehs */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded-2xl bg-[#1e293b] border border-white/10 p-5 space-y-3">
+        <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/10 p-5 space-y-3">
           <h3 className="text-sm font-black text-white flex items-center gap-2">
-            <Disc3 size={16} className="text-violet-400" />
+            <Disc3 size={16} className="text-[var(--kh-accent-hover)]" />
             آلبوم‌ها و مجموعه‌ها ({fmtNum(albums.length)})
           </h3>
           {albums.length === 0 ? (
@@ -1272,7 +1272,7 @@ export function AdminArtistDetailView({
               {albums.map((alb) => (
                 <div
                   key={alb.name}
-                  className="flex items-center justify-between p-3 rounded-xl bg-[#0f172a] border border-white/5 text-xs"
+                  className="flex items-center justify-between p-3 rounded-xl bg-[var(--kh-bg-canvas)] border border-white/5 text-xs"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {alb.coverUrl ? (
@@ -1297,7 +1297,7 @@ export function AdminArtistDetailView({
           )}
         </div>
 
-        <div className="rounded-2xl bg-[#1e293b] border border-white/10 p-5 space-y-3">
+        <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/10 p-5 space-y-3">
           <h3 className="text-sm font-black text-white flex items-center gap-2">
             <Film size={16} className="text-amber-400" />
             نمایه‌ها ({fmtNum(namayehs.length)})
@@ -1309,7 +1309,7 @@ export function AdminArtistDetailView({
               {namayehs.map((nm) => (
                 <div
                   key={nm.id}
-                  className="flex items-center justify-between p-3 rounded-xl bg-[#0f172a] border border-white/5 text-xs"
+                  className="flex items-center justify-between p-3 rounded-xl bg-[var(--kh-bg-canvas)] border border-white/5 text-xs"
                 >
                   <div className="min-w-0">
                     <p className="font-bold text-white truncate">{nm.title || 'بدون عنوان'}</p>
@@ -1335,7 +1335,7 @@ export function AdminArtistDetailView({
       {/* Edit Profile Modal */}
       {editProfileOpen ? (
         <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
-          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-lg rounded-[var(--kh-radius-lg)] border border-white/10 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden">
             <div className="p-5 border-b border-white/10 flex items-center justify-between">
               <div>
                 <p className="text-[11px] font-bold text-teal-400">ویرایش پروفایل آرتیست</p>
@@ -1413,7 +1413,7 @@ export function AdminArtistDetailView({
                 type="button"
                 disabled={profSaving}
                 onClick={() => void saveProfile()}
-                className="px-4 py-2 rounded-xl bg-teal-500 text-black text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
               >
                 {profSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                 ذخیره تغییرات
@@ -1428,7 +1428,7 @@ export function AdminArtistDetailView({
         <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
           <form
             onSubmit={handleUploadTrack}
-            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden"
+            className="w-full max-w-md rounded-[var(--kh-radius-lg)] border border-white/10 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden"
           >
             <div className="p-5 border-b border-white/10 flex items-center justify-between">
               <div>
@@ -1451,7 +1451,7 @@ export function AdminArtistDetailView({
                   accept="audio/*"
                   required
                   onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-                  className="mt-1.5 w-full text-xs text-slate-300 file:ml-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-teal-500/20 file:text-teal-300 file:font-bold"
+                  className="mt-1.5 w-full text-xs text-slate-300 file:ml-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-[var(--kh-accent-soft)] file:text-teal-300 file:font-bold"
                 />
               </label>
               <label className="block text-xs font-bold text-slate-400">
@@ -1491,7 +1491,7 @@ export function AdminArtistDetailView({
               <button
                 type="submit"
                 disabled={uploadingTrack || !uploadFile}
-                className="px-4 py-2 rounded-xl bg-teal-500 text-black text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
               >
                 {uploadingTrack ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
                 آپلود و ثبت نوا
@@ -1504,10 +1504,10 @@ export function AdminArtistDetailView({
       {/* Assign Existing Catalog Track Modal */}
       {assignOpen ? (
         <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
-          <div className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-xl rounded-[var(--kh-radius-lg)] border border-white/10 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden">
             <div className="p-5 border-b border-white/10 flex items-center justify-between">
               <div>
-                <p className="text-[11px] font-bold text-violet-400">انتساب نوای موجود</p>
+                <p className="text-[11px] font-bold text-[var(--kh-accent-hover)]">انتساب نوای موجود</p>
                 <p className="text-white font-black">اتصال نواهای کاتالوگ به {artist.stageName}</p>
               </div>
               <button
@@ -1525,14 +1525,14 @@ export function AdminArtistDetailView({
                   value={assignQ}
                   onChange={(e) => setAssignQ(e.target.value)}
                   placeholder="جستجوی عنوان نوا، آرتیست فعلی یا مسیر..."
-                  className="w-full bg-black/30 border border-white/10 rounded-xl py-2.5 pr-9 pl-3 text-sm text-white outline-none focus:border-violet-500/50"
+                  className="w-full bg-black/30 border border-white/10 rounded-xl py-2.5 pr-9 pl-3 text-sm text-white outline-none focus:border-[var(--kh-border-accent)]"
                 />
               </div>
 
               <div className="max-h-80 overflow-y-auto space-y-2">
                 {assignSearching ? (
                   <div className="py-10 flex justify-center">
-                    <Loader2 size={22} className="animate-spin text-violet-400" />
+                    <Loader2 size={22} className="animate-spin text-[var(--kh-accent-hover)]" />
                   </div>
                 ) : assignResults.length === 0 ? (
                   <p className="text-center text-xs text-slate-500 py-8">موردی یافت نشد.</p>
@@ -1540,10 +1540,10 @@ export function AdminArtistDetailView({
                   assignResults.map((item) => (
                     <div
                       key={item.path}
-                      className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#11192a] border border-white/5 text-xs"
+                      className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[var(--adm-bg-surface)] border border-white/5 text-xs"
                     >
                       <div className="min-w-0">
-                        <p className="font-bold text-white truncate">{item.title}</p>
+                        <p className="font-bold text-[var(--kh-accent-ink)] truncate">{item.title}</p>
                         <p className="text-[11px] text-slate-400 truncate">
                           {item.artist} · {item.album || 'بدون آلبوم'} · {fmtNum(item.playCount)} پخش
                         </p>
@@ -1552,7 +1552,7 @@ export function AdminArtistDetailView({
                         type="button"
                         disabled={assigningPath === item.path}
                         onClick={() => void assignTrackToArtist(item.path)}
-                        className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold disabled:opacity-50"
+                        className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] font-bold disabled:opacity-50"
                       >
                         {assigningPath === item.path ? (
                           <Loader2 size={13} className="animate-spin" />
@@ -1573,7 +1573,7 @@ export function AdminArtistDetailView({
       {/* Edit Track Modal */}
       {editingTrack ? (
         <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
-          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-lg rounded-[var(--kh-radius-lg)] border border-white/10 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden">
             <div className="p-5 border-b border-white/10 flex items-center justify-between">
               <div>
                 <p className="text-[11px] font-bold text-amber-400">ویرایش متادیتای نوا</p>
@@ -1643,7 +1643,7 @@ export function AdminArtistDetailView({
                 type="button"
                 disabled={tSaving}
                 onClick={() => void saveEditTrack()}
-                className="px-4 py-2 rounded-xl bg-teal-500 text-black text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
               >
                 {tSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                 ذخیره
@@ -1656,10 +1656,10 @@ export function AdminArtistDetailView({
       {/* Merge Artist Modal */}
       {mergeOpen ? (
         <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
-          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-md rounded-[var(--kh-radius-lg)] border border-white/10 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden">
             <div className="p-5 border-b border-white/10 flex items-center justify-between">
               <div>
-                <p className="text-[11px] font-bold text-violet-400">ادغام پروفایل</p>
+                <p className="text-[11px] font-bold text-[var(--kh-accent-hover)]">ادغام پروفایل</p>
                 <p className="text-white font-black">انتقال «{artist.stageName}» به آرتیست دیگر</p>
               </div>
               <button
@@ -1701,7 +1701,7 @@ export function AdminArtistDetailView({
                 type="button"
                 disabled={merging || !mergeTarget}
                 onClick={() => void handleMergeArtist()}
-                className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
               >
                 {merging ? <Loader2 size={14} className="animate-spin" /> : <GitMerge size={14} />}
                 تأیید ادغام
@@ -1714,10 +1714,10 @@ export function AdminArtistDetailView({
       {/* Program Manager Modal (unified with verified artists) */}
       {mgrModalOpen ? (
         <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
-          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-md rounded-[var(--kh-radius-lg)] border border-white/10 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden">
             <div className="p-5 border-b border-white/10 flex items-center justify-between">
               <div>
-                <p className="text-[11px] font-bold text-violet-400">مدیر برنامه آرتیست</p>
+                <p className="text-[11px] font-bold text-[var(--kh-accent-hover)]">مدیر برنامه آرتیست</p>
                 <p className="text-white font-black">{artist.stageName || artist.displayName}</p>
               </div>
               <button
@@ -1730,7 +1730,7 @@ export function AdminArtistDetailView({
             </div>
             {mgrLoading ? (
               <div className="p-8 flex justify-center">
-                <Loader2 className="animate-spin text-violet-400" size={24} />
+                <Loader2 className="animate-spin text-[var(--kh-accent-hover)]" size={24} />
               </div>
             ) : (
               <div className="p-5 space-y-3 max-h-[70vh] overflow-y-auto">
@@ -1747,7 +1747,7 @@ export function AdminArtistDetailView({
                 <label className="block text-xs font-bold text-slate-400">
                   نام نمایشی مدیر
                   <input
-                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-[var(--kh-accent-ink)] text-sm"
                     value={mgrDisplayName}
                     onChange={(e) => setMgrDisplayName(e.target.value)}
                   />
@@ -1816,7 +1816,7 @@ export function AdminArtistDetailView({
                   type="button"
                   disabled={mgrSaving || mgrLoading}
                   onClick={() => void saveManager()}
-                  className="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
                 >
                   {mgrSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                   ذخیره

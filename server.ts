@@ -39,6 +39,8 @@ import {
 } from './lib/services/campaignAnalytics';
 import { detectClientDevice } from './lib/services/analyticsDevice';
 import { registerAdminAnalyticsRoutes } from './lib/routes/registerAdminAnalyticsRoutes';
+import { registerProductAnalyticsRoutes } from './lib/routes/registerProductAnalyticsRoutes';
+import { recordProductEvent } from './lib/services/productAnalytics';
 import { createRequestMetricsMiddleware, summarizeRequestMetrics } from './lib/services/requestMetrics';
 import { appendShellVisitLog, listShellVisitLog } from './lib/services/shellVisitLog';
 import { catalogPathFromLyricsClientInput, findLyricsEntry } from './src/shared/lyricsPath';
@@ -83,6 +85,11 @@ import { buildTrackSeoSlug, matchTrackBySlugOrRef, safeSeoHandle } from './src/s
 import { registerUnifiedMeiliSearchRoutes } from './lib/routes/registerUnifiedMeiliSearchRoutes';
 import { registerAdminUserReportsRoutes } from './lib/routes/registerAdminUserReportsRoutes';
 import { registerAdminBackupRoutes, startMongoBackupScheduler } from './lib/routes/registerAdminBackupRoutes';
+import { Server as SocketIOServer } from 'socket.io';
+import { initTelpatStore, closeTelpatStore } from './lib/persistence/telpatStore';
+import { buildSocketServerOptions } from './lib/realtime/socketConfig';
+import { registerSocketHandlers } from './lib/realtime/socketHandlers';
+import { registerTelpatRoutes } from './lib/routes/registerTelpatRoutes';
 import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoutes';
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { registerPlaylistPlayRoutes } from './lib/routes/registerPlaylistPlayRoutes';
@@ -465,7 +472,7 @@ async function startServer() {
                     defaultSrc: ["'self'"],
                     scriptSrc: ["'self'"],
                     styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-                    imgSrc: ["'self'", 'data:', 'blob:', 'https://picsum.photos'],
+                    imgSrc: ["'self'", 'data:', 'blob:'],
                     mediaSrc: ["'self'", 'blob:'],
                     connectSrc: ["'self'"],
                     fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
@@ -581,6 +588,7 @@ async function startServer() {
     // Boot the optional BullMQ job queue (no-op unless QUEUE_ENABLED=1 + Redis reachable).
     // Awaited so workers registered during route setup see a ready connection. Never throws.
     await initQueueInfra();
+    await initTelpatStore();
 
     // Auto-migration: Assign userIds to all existing users and update Namayeh artistIds
     console.log('[Migration] Checking for missing user IDs...');
@@ -1829,6 +1837,24 @@ async function startServer() {
             playlistsDir,
             excludeUsername,
         });
+        const q = String(req.query.q || '').trim();
+        if (q.length >= 2) {
+            const p = payload as { tracks?: unknown[]; artists?: unknown[]; playlists?: unknown[]; albums?: unknown[]; users?: unknown[] };
+            const totalHits =
+                (Array.isArray(p.tracks) ? p.tracks.length : 0) +
+                (Array.isArray(p.artists) ? p.artists.length : 0) +
+                (Array.isArray(p.playlists) ? p.playlists.length : 0) +
+                (Array.isArray(p.albums) ? p.albums.length : 0) +
+                (Array.isArray(p.users) ? p.users.length : 0);
+            void recordProductEvent(store, {
+                event: 'search_performed',
+                req,
+                username: excludeUsername || null,
+                query: q,
+                resultCount: totalHits,
+                path: '/search',
+            }).catch(() => undefined);
+        }
         res.json(payload);
     });
 
@@ -3287,7 +3313,7 @@ async function startServer() {
     // Content-Disposition header was being silently dropped and browsers fell
     // back to the URL path basename ("download"), saving the response as
     // "download.html" because the SPA fallback was the last responder.
-    app.get('/api/music/download', (req, res) => {
+    app.get('/api/music/download', authenticate, (req, res) => {
         const requested = String(req.query.file || '');
         if (!requested) return res.status(400).json({ error: 'file parameter is required' });
 
@@ -3557,9 +3583,9 @@ async function startServer() {
         }
     });
 
-    app.put('/api/lyrics', authenticate, async (req, res) => {
+    app.put('/api/lyrics', requireAdminSession, async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-        const username = req.session.user.username;
+        const username = req.session.user!.username;
         const rawPath = String(req.body?.path || '');
         const text = String(req.body?.text ?? '').trim();
         const bodyKeys = req.body && typeof req.body === 'object' ? Object.keys(req.body as object) : [];
@@ -3615,9 +3641,9 @@ async function startServer() {
         }
     });
 
-    app.post('/api/lyrics/sync', express.json(), authenticate, async (req, res) => {
+    app.post('/api/lyrics/sync', express.json(), requireAdminSession, async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store');
-        const username = req.session.user.username;
+        const username = req.session.user!.username;
         const rawPath = String(req.body?.path || '');
         const storageKey = catalogPathFromLyricsClientInput(rawPath);
         if (!storageKey) {
@@ -5442,6 +5468,23 @@ async function startServer() {
         uploadsDir,
     });
 
+    const io = new SocketIOServer(server, buildSocketServerOptions(ALLOWED_HOSTS));
+    io.engine.use((req: any, res: any, next: any) => sessionMiddleware(req, res, next));
+    io.engine.use((req: any, res: any, next: any) => attachAuthUser(req, res, next));
+    const telpat = registerSocketHandlers(io, {
+        store,
+        getMusicIndex: () => musicIndex,
+        getLoadingProgress: () => ({ progress: loadingProgress, stage: loadingStage }),
+    });
+    registerTelpatRoutes(app, {
+        store,
+        adminAuthenticate,
+        telpat,
+        logActivity: (req, action, details) => {
+            void logActivity(req, action, details);
+        },
+    });
+
     registerHomeExploreAdminRoutes(app, {
         store,
         adminAuthenticate,
@@ -5469,11 +5512,18 @@ async function startServer() {
         getMusicIndex: () => musicIndex,
     });
 
+    registerProductAnalyticsRoutes(app, {
+        store,
+        adminAuthenticate,
+        getMusicIndex: () => musicIndex,
+        loadLyricsDoc: loadLyricsDoc as any,
+    });
+
     registerPlaylistPlayRoutes(app, { store, authenticate });
 
     registerPlaylistShortLinkRoutes(app, { store, authenticate });
 
-    registerUnifiedMeiliSearchRoutes(app);
+    registerUnifiedMeiliSearchRoutes(app, store);
 
     registerPreRegistrationRoutes(app, {
         store,
@@ -8460,6 +8510,9 @@ async function startServer() {
 
     process.on('SIGTERM', () => {
         console.log('[server] SIGTERM received — closing gracefully');
+        telpat.cleanupTimers();
+        io.close();
+        void closeTelpatStore();
         server.close(() => {
             console.log('[server] All connections closed');
             process.exit(0);

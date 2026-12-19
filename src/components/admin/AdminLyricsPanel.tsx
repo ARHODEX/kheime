@@ -54,13 +54,13 @@ export default function AdminLyricsPanel() {
         <button
           onClick={handleSyncMeili}
           disabled={isSyncing}
-          className="flex items-center gap-2 bg-teal-500 hover:bg-teal-400 text-white font-bold py-2 px-4 rounded-xl disabled:opacity-50 transition-colors"
+          className="flex items-center gap-2 bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] font-bold py-2 px-4 rounded-xl disabled:opacity-50 transition-colors"
         >
           {isSyncing ? <Loader2 size={18} className="animate-spin" /> : null}
           {isSyncing ? 'در حال همگام‌سازی...' : 'همگام‌سازی لیریک‌ها با موتور جستجو'}
         </button>
         {syncStatus && (
-          <div className={`mt-3 p-3 rounded-xl text-sm font-bold ${syncStatus.type === 'success' ? 'bg-teal-500/10 text-teal-400' : 'bg-red-500/10 text-red-400'}`}>
+          <div className={`mt-3 p-3 rounded-xl text-sm font-bold ${syncStatus.type === 'success' ? 'bg-[var(--kh-accent-soft)] text-teal-400' : 'bg-red-500/10 text-red-400'}`}>
             {syncStatus.message}
           </div>
         )}

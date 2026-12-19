@@ -3,10 +3,8 @@ import os from 'os';
 import crypto from 'crypto';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { bumpPlatformMetric } from '../services/platformAnalytics';
-import { tryIncrementTrackPlayCount } from '../services/trackPlayStats';
 import { createSocketRateLimiter } from './socketConfig';
 import {
-  redisClient,
   saveJamSession,
   getJamSession,
   deleteJamSession,
@@ -26,31 +24,195 @@ import {
   setOnlineUser,
   getOnlineUser,
   removeOnlineUser,
-  getOnlineUsers,
-  getOnlineUsersCount,
-} from '../persistence/redisClient';
+  pushJamAudit,
+  getJamAudit,
+  getTelpatStorageMode,
+  getTelpatStoreHealth,
+  type TelpatStorageMode,
+  type TelpatStoreHealth,
+} from '../persistence/telpatStore';
 
 export type SocketHandlerDeps = {
   store: MontiboxDataStore;
-  getMusicIndex: () => Record<string, any>[];
-  getLoadingProgress: () => { progress: number; stage: string };
+  getMusicIndex?: () => Record<string, any>[];
+  getLoadingProgress?: () => { progress: number; stage: string };
+  allowUnverifiedSessionForTests?: boolean;
 };
 
-export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
-  const { store, getMusicIndex, getLoadingProgress } = deps;
-  
-  const allowSocketEvent = createSocketRateLimiter(Number(process.env.SOCKET_RATE_LIMIT_MS || 800));
+export type TelpatVerifiedUser = {
+  username: string;
+  displayName: string;
+  profilePic: string | null;
+  role: string;
+  isAdmin: boolean;
+};
+
+export type TelpatController = {
+  getSpotifyJamSummaries: () => Promise<any[]>;
+  getPublicJamList: () => Promise<any[]>;
+  getPublicRoomPreview: (jamId: string, viewerIsAdmin?: boolean) => Promise<any | null>;
+  finalizeJamClose: (jamId: string, reason: string, auditAction?: string) => Promise<boolean>;
+  notifyJamRoom: (jamId: string, message: string, actorUsername?: string) => Promise<{ ok: boolean; error?: string }>;
+  setJamClosing: (
+    jamId: string,
+    opts: { reason?: string; closingInSeconds?: number; actorUsername?: string },
+  ) => Promise<{ ok: boolean; error?: string; closingAt?: number }>;
+  emitSpotifyJamAdminUpdate: () => Promise<void>;
+  broadcastPublicJamList: () => Promise<void>;
+  getTelpatMaxOpenRooms: () => number;
+  countOpenJamRooms: () => Promise<number>;
+  getAuditLogs: (limit?: number) => Promise<Record<string, any>[]>;
+  getStorageMode: () => TelpatStorageMode;
+  getStoreHealth: () => TelpatStoreHealth;
+  cleanupTimers: () => void;
+};
+
+const MAX_QUEUE_LENGTH = 100;
+const MAX_HISTORY_LENGTH = 50;
+const MAX_CONTROLLERS = 50;
+const MAX_TRACK_STR_LEN = 300;
+const MAX_PATH_LEN = 800;
+
+function trimStr(value: unknown, maxLen: number): string {
+  return String(value ?? '').trim().slice(0, maxLen);
+}
+
+/**
+ * Derive verified identity strictly from the Express session / auth middleware attached to socket.request.
+ * Never trusts client-supplied username, displayName, or admin flags.
+ */
+export function resolveVerifiedSocketUser(socket: Socket): TelpatVerifiedUser | null {
+  const req = socket.request as any;
+  const session = req?.session;
+  const userObj = req?.user || session?.user;
+  if (!userObj || typeof userObj !== 'object') {
+    if (session?.admin === true) {
+      const adminName = trimStr(session.adminUsername || 'admin', 64) || 'admin';
+      return {
+        username: adminName,
+        displayName: trimStr(session.adminDisplayName || 'مدیر خیمه', 80) || 'مدیر خیمه',
+        profilePic: null,
+        role: trimStr(session.adminRole || 'admin', 32) || 'admin',
+        isAdmin: true,
+      };
+    }
+    return null;
+  }
+  const username = trimStr(userObj.username, 64);
+  if (!username) return null;
+  const role = trimStr(userObj.role || session?.adminRole || 'user', 32).toLowerCase();
+  const isAdmin =
+    session?.admin === true ||
+    userObj.isAdmin === true ||
+    role === 'admin' ||
+    role === 'owner' ||
+    username.toLowerCase() === 'admin';
+  return {
+    username,
+    displayName: trimStr(userObj.displayName || username, 80) || username,
+    profilePic: typeof userObj.profilePic === 'string' && userObj.profilePic.trim()
+      ? userObj.profilePic.trim().slice(0, 500)
+      : null,
+    role,
+    isAdmin,
+  };
+}
+
+export function isVerifiedSocketAdmin(socket: Socket): boolean {
+  const u = resolveVerifiedSocketUser(socket);
+  return Boolean(u?.isAdmin);
+}
+
+function generateJamCode(): string {
+  // 12-char uppercase hex room code (48-bit entropy) from cryptographically secure RNG.
+  return crypto.randomBytes(6).toString('hex').toUpperCase();
+}
+
+export function sanitizeTelpatTrack(track: any): Record<string, any> | null {
+  if (!track || typeof track !== 'object') return null;
+  const rawPath = trimStr(track.path, MAX_PATH_LEN);
+  const rawName = trimStr(track.name || track.title, MAX_TRACK_STR_LEN);
+  if (!rawPath || !rawName) return null;
+  // Disallow control characters and obvious path-traversal attempts.
+  if (rawPath.includes('\0') || rawPath.includes('..')) return null;
+
+  const durationRaw = Number(track.duration);
+  const duration = Number.isFinite(durationRaw) && durationRaw >= 0 && durationRaw <= 24 * 3600
+    ? durationRaw
+    : undefined;
+  const sizeRaw = Number(track.size);
+  const modifiedRaw = Number(track.modified);
+
+  return {
+    path: rawPath,
+    name: rawName,
+    title: trimStr(track.title || rawName, MAX_TRACK_STR_LEN) || rawName,
+    artist: trimStr(track.artist, MAX_TRACK_STR_LEN) || undefined,
+    album: trimStr(track.album, MAX_TRACK_STR_LEN) || undefined,
+    duration,
+    hasCover: Boolean(track.hasCover),
+    size: Number.isFinite(sizeRaw) && sizeRaw >= 0 ? sizeRaw : 0,
+    modified: Number.isFinite(modifiedRaw) && modifiedRaw >= 0 ? modifiedRaw : 0,
+  };
+}
+
+export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): TelpatController {
+  const { store, getLoadingProgress } = deps;
+
+  const allowSocketEvent = createSocketRateLimiter(Number(process.env.SOCKET_RATE_LIMIT_MS || 250));
   const JAM_SYNC_MIN_MS = Number(process.env.JAM_SYNC_MIN_MS || 5000);
   const JAM_PROGRESS_MIN_MS = Number(process.env.JAM_PROGRESS_MIN_MS || 12000);
-  const JAM_DISCONNECT_GRACE_MS = 60_000;
+  const JAM_DISCONNECT_GRACE_MS = Math.max(100, Number(process.env.JAM_DISCONNECT_GRACE_MS || 60_000));
   const JAM_CHAT_HISTORY_LIMIT = Math.max(50, Number(process.env.JAM_CHAT_HISTORY_LIMIT || 200));
   const JAM_CHAT_BODY_MAX_LEN = Math.max(200, Number(process.env.JAM_CHAT_BODY_MAX_LEN || 700));
+
   const jamDisconnectTimers = new Map<string, NodeJS.Timeout>();
+  const jamClosingTimers = new Map<string, NodeJS.Timeout>();
+  const failedJoinAttempts = new Map<string, number[]>();
+  const JOIN_FAIL_WINDOW_MS = 60_000;
+  const JOIN_FAIL_MAX = Math.max(3, Number(process.env.TELPAT_JOIN_FAIL_MAX || 10));
+  let createLock: Promise<void> = Promise.resolve();
+
+  const isJoinRateLimited = (socketId: string): boolean => {
+    const now = Date.now();
+    const list = (failedJoinAttempts.get(socketId) || []).filter((ts) => now - ts < JOIN_FAIL_WINDOW_MS);
+    if (list.length === 0) {
+      failedJoinAttempts.delete(socketId);
+      return false;
+    }
+    failedJoinAttempts.set(socketId, list);
+    return list.length >= JOIN_FAIL_MAX;
+  };
+
+  const recordFailedJoin = (socketId: string): void => {
+    const now = Date.now();
+    const list = (failedJoinAttempts.get(socketId) || []).filter((ts) => now - ts < JOIN_FAIL_WINDOW_MS);
+    list.push(now);
+    failedJoinAttempts.set(socketId, list);
+  };
+
+  const withCreateLock = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const prev = createLock;
+    let release!: () => void;
+    createLock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
 
   const getSocketIp = (socket: Socket) => {
     const forwarded = socket.handshake.headers['x-forwarded-for'];
     if (forwarded) {
-      const ips = Array.isArray(forwarded) ? forwarded : (typeof forwarded === 'string' ? forwarded.split(',') : [forwarded]);
+      const ips = Array.isArray(forwarded)
+        ? forwarded
+        : typeof forwarded === 'string'
+          ? forwarded.split(',')
+          : [forwarded];
       return ips[0].trim();
     }
     return socket.handshake.address || '127.0.0.1';
@@ -69,14 +231,12 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
   };
 
   const pushSpotifyJamAudit = async (action: string, metadata: Record<string, any> = {}) => {
-    const auditObj = {
+    await pushJamAudit({
       id: crypto.randomUUID(),
       action,
       metadata,
-      createdAt: Date.now()
-    };
-    await redisClient.lpush('khime:spotify_jam_audit', JSON.stringify(auditObj));
-    await redisClient.ltrim('khime:spotify_jam_audit', 0, 299);
+      createdAt: Date.now(),
+    });
   };
 
   const getSpotifyJamSummaries = async () => {
@@ -87,7 +247,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
       const hostSock = io.sockets.sockets.get(session.hostId);
       const hostConnected = Boolean(hostSock && hostSock.connected);
       const members = [];
-      for (const m of session.members) {
+      for (const m of session.members || []) {
         const sock = io.sockets.sockets.get(m.socketId);
         const connected = Boolean(sock && sock.connected);
         const grace = !connected && m.disconnectGraceUntil != null && Date.now() < m.disconnectGraceUntil;
@@ -98,28 +258,29 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
           reconnecting: grace,
         });
       }
-      const track = session.playbackState.track;
+      const track = session.playbackState?.track;
       summaries.push({
         id: session.id,
         leader: session.hostName,
         leaderUserId: session.hostUsername,
-        participantCount: session.members.length,
+        participantCount: (session.members || []).length,
         connectedCount: members.filter((m) => m.connected).length,
         createdAt: session.createdAt,
         lastActiveAt: session.lastActivityAt,
-        idleTimeMs: Math.max(0, Date.now() - session.lastActivityAt),
+        idleTimeMs: Math.max(0, Date.now() - (session.lastActivityAt || session.createdAt || Date.now())),
         status: session.status,
-        isPublic: session.isPublic,
+        isPublic: Boolean(session.isPublic),
         controlPolicy: session.controlPolicy || 'everyone',
         currentTrack: track?.title || track?.name || null,
         currentArtist: track?.artist || null,
-        isPlaying: Boolean(session.playbackState.isPlaying),
-        queueLength: session.queue.length,
+        isPlaying: Boolean(session.playbackState?.isPlaying),
+        queueLength: (session.queue || []).length,
         hostConnected,
         members,
         chatActive: Boolean(session.lastChatAt && Date.now() - session.lastChatAt < 10 * 60 * 1000),
         lastChatAt: session.lastChatAt || null,
         closingReason: session.closingReason || null,
+        closingAt: session.closingAt || null,
       });
     }
     return summaries;
@@ -136,32 +297,18 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
         activeRooms,
         openSlots: Math.max(0, maxRooms - activeRooms),
       },
-      ts: Date.now()
+      storageMode: getTelpatStorageMode(),
+      storeHealth: getTelpatStoreHealth(),
+      ts: Date.now(),
     });
   };
 
-  const finalizeJamClose = async (jamId: string, reason: string, auditAction = 'spotify_jam.closed') => {
-    const session = await getJamSession(jamId);
-    if (session) {
-      session.status = 'closed';
-      session.closingReason = reason;
-      for (const member of session.members) {
-        await deleteSocketJamRoom(member.socketId);
-        io.sockets.sockets.get(member.socketId)?.leave(roomName(jamId));
-      }
-      await deleteJamSession(jamId);
-    } else {
-      await deleteSocketJamRoom(jamId);
+  const clearJamClosingTimer = (jamId: string) => {
+    const timer = jamClosingTimers.get(jamId);
+    if (timer) {
+      clearTimeout(timer);
+      jamClosingTimers.delete(jamId);
     }
-    await deleteJamChatHistory(jamId);
-    await deleteJamPlaybackReports(jamId);
-    await removePublicJam(jamId);
-    io.to(roomName(jamId)).emit('jam:notification', { message: reason });
-    io.to(roomName(jamId)).emit('jam:closed', { jamId, reason });
-    await broadcastPublicJamList();
-    await pushSpotifyJamAudit(auditAction, { jamId, reason });
-    await emitSpotifyJamAdminUpdate();
-    return Boolean(session);
   };
 
   const clearJamDisconnectTimer = (socketId: string) => {
@@ -170,58 +317,6 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
       clearTimeout(timer);
       jamDisconnectTimers.delete(socketId);
     }
-  };
-
-  const scheduleJamMemberDisconnect = async (socketId: string) => {
-    clearJamDisconnectTimer(socketId);
-    const jamId = await getSocketJamRoom(socketId);
-    if (!jamId) return;
-    const session = await getJamSession(jamId);
-    const member = session?.members.find((m: any) => m.socketId === socketId);
-    if (member) {
-      member.disconnectGraceUntil = Date.now() + JAM_DISCONNECT_GRACE_MS;
-      await saveJamSession(session);
-    }
-    await deleteSocketJamRoom(socketId);
-    const timer = setTimeout(async () => {
-      jamDisconnectTimers.delete(socketId);
-      const sess = await getJamSession(jamId);
-      const mem = sess?.members.find((m: any) => m.socketId === socketId);
-      if (!mem) return;
-      if (mem.disconnectGraceUntil && Date.now() < mem.disconnectGraceUntil) return;
-      await leaveJamSession(socketId, 'disconnect');
-    }, JAM_DISCONNECT_GRACE_MS);
-    jamDisconnectTimers.set(socketId, timer);
-  };
-
-  const pruneDisconnectedJamMembers = async (session: any) => {
-    const before = session.members.length;
-    const nextMembers = [];
-    for (const member of session.members) {
-      const sock = io.sockets.sockets.get(member.socketId);
-      const live = Boolean(sock && sock.connected);
-      if (live) {
-        member.disconnectGraceUntil = undefined;
-        nextMembers.push(member);
-      } else if (member.disconnectGraceUntil && Date.now() < member.disconnectGraceUntil) {
-        nextMembers.push(member);
-      } else {
-        clearJamDisconnectTimer(member.socketId);
-        await deleteSocketJamRoom(member.socketId);
-      }
-    }
-    session.members = nextMembers;
-    if (session.members.length !== before) {
-      session.updatedAt = Date.now();
-      session.lastActivityAt = session.updatedAt;
-    }
-    return before !== session.members.length;
-  };
-
-  const sanitizeTrack = (track: any) => {
-    if (!track || typeof track !== 'object') return null;
-    if (!track.path || !track.name) return null;
-    return track;
   };
 
   const getPlaybackProgress = (state: any) => {
@@ -233,13 +328,13 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
 
   const buildJamSnapshot = (session: any) => ({
     ...session,
-    queue: [...session.queue],
-    history: [...session.history],
-    members: session.members.map((member: any) => ({ ...member })),
+    queue: [...(session.queue || [])],
+    history: [...(session.history || [])],
+    members: (session.members || []).map((member: any) => ({ ...member })),
     playbackState: {
       ...session.playbackState,
-      progress: getPlaybackProgress(session.playbackState)
-    }
+      progress: getPlaybackProgress(session.playbackState),
+    },
   });
 
   const getPublicJamList = async () => {
@@ -250,7 +345,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
     const list = [];
     for (const id of publicIds) {
       const session = await getJamSession(id);
-      if (!session) {
+      if (!session || session.status === 'closed' || !session.isPublic) {
         await removePublicJam(id);
         continue;
       }
@@ -261,10 +356,34 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
         membersCount: snapshot.members.length,
         memberPreview: snapshot.members.slice(0, 8).map((m: any) => m.displayName || m.username),
         currentTrack: snapshot.playbackState.track?.title || snapshot.playbackState.track?.name || null,
-        isPublic: true
+        currentArtist: snapshot.playbackState.track?.artist || null,
+        isPlaying: Boolean(snapshot.playbackState.isPlaying),
+        status: snapshot.status,
+        isPublic: true,
       });
     }
     return list;
+  };
+
+  const getPublicRoomPreview = async (rawJamId: string, viewerIsAdmin = false) => {
+    const jamId = trimStr(rawJamId, 24).toUpperCase();
+    if (!jamId) return null;
+    const session = await getJamSession(jamId);
+    if (!session || session.status === 'closed') return null;
+    const isPublic = Boolean(session.isPublic);
+    const showDetails = isPublic || viewerIsAdmin;
+    return {
+      id: session.id,
+      hostName: showDetails ? session.hostName : 'میزبان خصوصی',
+      membersCount: (session.members || []).length,
+      isPublic,
+      status: session.status,
+      currentTrack: showDetails ? session.playbackState?.track?.title || session.playbackState?.track?.name || null : null,
+      currentArtist: showDetails ? session.playbackState?.track?.artist || null : null,
+      isPlaying: showDetails ? Boolean(session.playbackState?.isPlaying) : false,
+      closingReason: session.closingReason || null,
+      closingAt: session.closingAt || null,
+    };
   };
 
   const broadcastPublicJamList = async () => {
@@ -295,75 +414,6 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
     await emitSpotifyJamAdminUpdate();
   };
 
-  const getRecoveredUser = async (socket: Socket, userData?: any) => {
-    let user = await getOnlineUser(socket.id);
-    if (!user && userData?.username && userData?.displayName) {
-      user = {
-        username: userData.username,
-        displayName: userData.displayName,
-        profilePic: userData.profilePic || null,
-        status: 'idle',
-        song: null,
-        ip: getSocketIp(socket),
-        socketId: socket.id,
-        lastSeen: Date.now()
-      };
-      await setOnlineUser(socket.id, user);
-    }
-    return user;
-  };
-
-  const trackToHistory = (session: any, track: any) => {
-    const cleanTrack = sanitizeTrack(track);
-    if (!cleanTrack) return;
-    if (session.history[0]?.path === cleanTrack.path) return;
-    session.history.unshift(cleanTrack);
-    session.history = session.history.slice(0, 50);
-  };
-
-  const updatePlaybackState = (session: any, patch: Partial<any>) => {
-    session.playbackState = {
-      ...session.playbackState,
-      ...patch,
-      progress: Math.max(0, Number(patch.progress ?? session.playbackState.progress ?? 0)),
-      isPlaying: typeof patch.isPlaying === 'boolean' ? patch.isPlaying : session.playbackState.isPlaying,
-      updatedAt: Date.now()
-    };
-    session.lastActivityAt = Date.now();
-    session.updatedAt = session.lastActivityAt;
-    if (session.status === 'idle') {
-      session.status = 'active';
-    }
-  };
-
-  const switchJamTrack = (session: any, track: any, opts: { queue?: any[], progress?: number, isPlaying?: boolean } = {}) => {
-    const cleanTrack = sanitizeTrack(track);
-    if (!cleanTrack) return false;
-    if (session.playbackState.track?.path && session.playbackState.track.path !== cleanTrack.path) {
-      trackToHistory(session, session.playbackState.track);
-    }
-    if (Array.isArray(opts.queue)) {
-      session.queue = opts.queue.map(sanitizeTrack).filter(Boolean);
-    }
-    updatePlaybackState(session, {
-      track: cleanTrack,
-      progress: Math.max(0, Number(opts.progress ?? 0)),
-      isPlaying: typeof opts.isPlaying === 'boolean' ? opts.isPlaying : true
-    });
-    return true;
-  };
-
-  const userCanControlJam = (session: any, username: string | undefined) => {
-    if (!username) return false;
-    const policy = session.controlPolicy || 'everyone';
-    if (policy === 'everyone') return true;
-    if (username === session.hostUsername) return true;
-    if (policy === 'invited' && Array.isArray(session.controllerUsernames)) {
-      return session.controllerUsernames.includes(username);
-    }
-    return false;
-  };
-
   const emitJamSystemMessage = async (
     session: any,
     body: string,
@@ -374,7 +424,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
       id: crypto.randomUUID(),
       jamId: session.id,
       authorUsername: '__system__',
-      authorDisplayName: 'Telpat',
+      authorDisplayName: 'تِلپَت',
       body,
       createdAt: Date.now(),
       kind: 'system',
@@ -391,6 +441,166 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
       lastMessageAt: message.createdAt,
     });
   };
+
+  const finalizeJamClose = async (
+    rawJamId: string,
+    reason: string,
+    auditAction = 'spotify_jam.closed',
+  ) => {
+    const jamId = trimStr(rawJamId, 24).toUpperCase();
+    clearJamClosingTimer(jamId);
+    const session = await getJamSession(jamId);
+    // Notify room members BEFORE removing their sockets from the Socket.IO room.
+    io.to(roomName(jamId)).emit('jam:notification', { message: reason });
+    io.to(roomName(jamId)).emit('jam:closed', { jamId, reason });
+    if (session) {
+      session.status = 'closed';
+      session.closingReason = reason;
+      for (const member of session.members || []) {
+        clearJamDisconnectTimer(member.socketId);
+        await deleteSocketJamRoom(member.socketId);
+        io.sockets.sockets.get(member.socketId)?.leave(roomName(jamId));
+      }
+      await deleteJamSession(jamId);
+    }
+    await deleteJamChatHistory(jamId);
+    await deleteJamPlaybackReports(jamId);
+    await removePublicJam(jamId);
+    await broadcastPublicJamList();
+    await pushSpotifyJamAudit(auditAction, { jamId, reason });
+    await emitSpotifyJamAdminUpdate();
+    return Boolean(session);
+  };
+
+  const notifyJamRoom = async (rawJamId: string, message: string, actorUsername = 'admin') => {
+    const jamId = trimStr(rawJamId, 24).toUpperCase();
+    const cleanMsg = trimStr(message, 400);
+    if (!jamId || !cleanMsg) return { ok: false, error: 'شناسه اتاق و متن پیام الزامی است.' };
+    const session = await getJamSession(jamId);
+    if (!session || session.status === 'closed') {
+      return { ok: false, error: 'اتاق تِلپَت یافت نشد.' };
+    }
+    emitJamNotification(jamId, cleanMsg);
+    await emitJamSystemMessage(session, cleanMsg, { fromAdmin: true });
+    await pushSpotifyJamAudit('spotify_jam.admin_notify', { jamId, actorUsername, message: cleanMsg });
+    await emitSpotifyJamAdminUpdate();
+    return { ok: true };
+  };
+
+  const setJamClosing = async (
+    rawJamId: string,
+    opts: { reason?: string; closingInSeconds?: number; actorUsername?: string },
+  ) => {
+    const jamId = trimStr(rawJamId, 24).toUpperCase();
+    const session = await getJamSession(jamId);
+    if (!session || session.status === 'closed') {
+      return { ok: false, error: 'اتاق تِلپَت یافت نشد.' };
+    }
+    const secondsRaw = Number(opts.closingInSeconds);
+    const hasCountdown = Number.isFinite(secondsRaw) && secondsRaw > 0;
+    const seconds = hasCountdown ? Math.max(5, Math.min(3600, Math.floor(secondsRaw))) : 0;
+    const reason = trimStr(
+      opts.reason || (hasCountdown ? `اتاق تا ${seconds} ثانیه دیگر بسته می‌شود.` : 'این اتاق در حال بسته شدن است.'),
+      300,
+    );
+
+    session.status = 'closing';
+    session.closingReason = reason;
+    session.closingAt = hasCountdown ? Date.now() + seconds * 1000 : null;
+    session.updatedAt = Date.now();
+    await saveJamSession(session);
+    await removePublicJam(jamId);
+
+    clearJamClosingTimer(jamId);
+    if (hasCountdown) {
+      const timer = setTimeout(() => {
+        jamClosingTimers.delete(jamId);
+        void finalizeJamClose(jamId, reason, 'spotify_jam.admin_closing_elapsed');
+      }, seconds * 1000);
+      timer.unref?.();
+      jamClosingTimers.set(jamId, timer);
+    }
+
+    io.to(roomName(jamId)).emit('jam:closing', {
+      jamId,
+      reason,
+      closingAt: session.closingAt,
+      closingInSeconds: hasCountdown ? seconds : null,
+    });
+    emitJamNotification(jamId, reason);
+    await emitJamSystemMessage(session, reason, { fromAdmin: true });
+    await emitJamSession(jamId);
+    await broadcastPublicJamList();
+    await pushSpotifyJamAudit('spotify_jam.admin_set_closing', {
+      jamId,
+      actorUsername: opts.actorUsername || 'admin',
+      reason,
+      closingInSeconds: hasCountdown ? seconds : null,
+    });
+    return { ok: true, closingAt: session.closingAt || undefined };
+  };
+
+  const trackToHistory = (session: any, track: any) => {
+    const cleanTrack = sanitizeTelpatTrack(track);
+    if (!cleanTrack) return;
+    if (session.history[0]?.path === cleanTrack.path) return;
+    session.history.unshift(cleanTrack);
+    session.history = session.history.slice(0, MAX_HISTORY_LENGTH);
+  };
+
+  const updatePlaybackState = (session: any, patch: Partial<any>) => {
+    session.playbackState = {
+      ...session.playbackState,
+      ...patch,
+      progress: Math.max(0, Number(patch.progress ?? session.playbackState.progress ?? 0)),
+      isPlaying: typeof patch.isPlaying === 'boolean' ? patch.isPlaying : session.playbackState.isPlaying,
+      updatedAt: Date.now(),
+    };
+    session.lastActivityAt = Date.now();
+    session.updatedAt = session.lastActivityAt;
+    if (session.status === 'idle') {
+      session.status = 'active';
+    }
+  };
+
+  const switchJamTrack = (
+    session: any,
+    track: any,
+    opts: { queue?: any[]; progress?: number; isPlaying?: boolean } = {},
+  ) => {
+    const cleanTrack = sanitizeTelpatTrack(track);
+    if (!cleanTrack) return false;
+    if (session.playbackState.track?.path && session.playbackState.track.path !== cleanTrack.path) {
+      trackToHistory(session, session.playbackState.track);
+    }
+    if (Array.isArray(opts.queue)) {
+      session.queue = opts.queue.map(sanitizeTelpatTrack).filter(Boolean).slice(0, MAX_QUEUE_LENGTH);
+    }
+    updatePlaybackState(session, {
+      track: cleanTrack,
+      progress: Math.max(0, Number(opts.progress ?? 0)),
+      isPlaying: typeof opts.isPlaying === 'boolean' ? opts.isPlaying : true,
+    });
+    return true;
+  };
+
+  const userCanControlJam = (session: any, username: string | undefined) => {
+    if (!username) return false;
+    const policy = session.controlPolicy || 'everyone';
+    if (policy === 'everyone') return true;
+    if (username === session.hostUsername) return true;
+    if (policy === 'invited' && Array.isArray(session.controllerUsernames)) {
+      return session.controllerUsernames.includes(username);
+    }
+    return false;
+  };
+
+  const isSessionMember = (session: any, socketId: string, username: string) =>
+    Boolean(
+      session &&
+        Array.isArray(session.members) &&
+        session.members.some((m: any) => m.socketId === socketId || m.username === username),
+    );
 
   const applyJamCommand = (session: any, command: string, payload: any = {}) => {
     const effectiveProgress = getPlaybackProgress(session.playbackState);
@@ -411,8 +621,8 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
       case 'seek':
         if (!session.playbackState.track) return false;
         updatePlaybackState(session, {
-          progress: Math.max(0, Number(payload?.time || 0)),
-          isPlaying: session.playbackState.isPlaying
+          progress: Math.max(0, Math.min(24 * 3600, Number(payload?.time || 0))),
+          isPlaying: session.playbackState.isPlaying,
         });
         return true;
       case 'play_track':
@@ -420,7 +630,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
         return switchJamTrack(session, payload?.track, {
           queue: Array.isArray(payload?.queue) ? payload.queue : undefined,
           progress: Number(payload?.progress || 0),
-          isPlaying: payload?.isPlaying !== false
+          isPlaying: payload?.isPlaying !== false,
         });
       case 'next': {
         const nextTrack = session.queue.shift();
@@ -436,14 +646,14 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
           updatePlaybackState(session, { progress: 0, isPlaying: false });
           return true;
         }
-        const currentTrack = sanitizeTrack(session.playbackState.track);
-        if (currentTrack) {
+        const currentTrack = sanitizeTelpatTrack(session.playbackState.track);
+        if (currentTrack && session.queue.length < MAX_QUEUE_LENGTH) {
           session.queue.unshift(currentTrack);
         }
         updatePlaybackState(session, {
           track: previousTrack,
           progress: 0,
-          isPlaying: true
+          isPlaying: true,
         });
         return true;
       }
@@ -452,7 +662,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
     }
   };
 
-  const addMemberToJam = async (session: any, socket: Socket, user: any) => {
+  const addMemberToJam = async (session: any, socket: Socket, user: TelpatVerifiedUser) => {
     const existingBySocket = session.members.find((member: any) => member.socketId === socket.id);
     if (existingBySocket) {
       existingBySocket.displayName = user.displayName;
@@ -482,7 +692,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
       username: user.username,
       displayName: user.displayName,
       profilePic: user.profilePic || null,
-      joinedAt: Date.now()
+      joinedAt: Date.now(),
     };
     session.members.push(member);
     await setSocketJamRoom(socket.id, session.id);
@@ -490,11 +700,37 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
     return member;
   };
 
+  const pruneDisconnectedJamMembers = async (session: any) => {
+    const before = session.members.length;
+    const nextMembers = [];
+    for (const member of session.members) {
+      const sock = io.sockets.sockets.get(member.socketId);
+      const live = Boolean(sock && sock.connected);
+      if (live) {
+        member.disconnectGraceUntil = undefined;
+        nextMembers.push(member);
+      } else if (member.disconnectGraceUntil && Date.now() < member.disconnectGraceUntil) {
+        nextMembers.push(member);
+      } else {
+        clearJamDisconnectTimer(member.socketId);
+        await deleteSocketJamRoom(member.socketId);
+      }
+    }
+    session.members = nextMembers;
+    if (session.members.length !== before) {
+      session.updatedAt = Date.now();
+      session.lastActivityAt = session.updatedAt;
+    }
+    return before !== session.members.length;
+  };
+
   const leaveJamSession = async (socketId: string, reason: 'left' | 'disconnect' = 'left') => {
     clearJamDisconnectTimer(socketId);
     const jamId = await getSocketJamRoom(socketId);
     await deleteSocketJamRoom(socketId);
-    io.sockets.sockets.get(socketId)?.leave(roomName(jamId || ''));
+    if (jamId) {
+      io.sockets.sockets.get(socketId)?.leave(roomName(jamId));
+    }
 
     if (!jamId) {
       const allSessions = await getAllJamSessions();
@@ -502,11 +738,26 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
         if (session.status === 'closed') continue;
         const idx = session.members.findIndex((m: any) => m.socketId === socketId);
         if (idx === -1) continue;
+        const leaving = session.members[idx];
         session.members.splice(idx, 1);
         await pruneDisconnectedJamMembers(session);
         if (session.members.length === 0) {
-          await finalizeJamClose(session.id, 'Telpat closed — everyone left', 'spotify_jam.closed_empty');
+          await finalizeJamClose(session.id, 'اتاق تِلپَت بسته شد — همه اعضا خارج شدند.', 'spotify_jam.closed_empty');
         } else {
+          if (session.hostId === socketId) {
+            const nextHost =
+              session.members.find((m: any) => io.sockets.sockets.get(m.socketId)?.connected) || session.members[0];
+            session.hostId = nextHost.socketId;
+            session.hostUsername = nextHost.username;
+            session.hostName = nextHost.displayName;
+            emitJamNotification(session.id, `${nextHost.displayName} میزبان جدید اتاق شد.`);
+          }
+          if (leaving) {
+            emitJamNotification(
+              session.id,
+              `${leaving.displayName} ${reason === 'disconnect' ? 'از اتاق قطع شد' : 'اتاق را ترک کرد'}.`,
+            );
+          }
           await saveJamSession(session);
           await emitJamSession(session.id);
           await emitSpotifyJamAdminUpdate();
@@ -537,26 +788,25 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
     if (session.members.length === 0) {
       await finalizeJamClose(
         jamId,
-        reason === 'disconnect' ? 'Telpat closed — everyone disconnected' : 'Telpat closed — everyone left',
+        reason === 'disconnect' ? 'اتاق تِلپَت بسته شد — اتصال همه قطع شد.' : 'اتاق تِلپَت بسته شد — همه اعضا خارج شدند.',
         'spotify_jam.closed_empty',
       );
-      console.log(`[Jam] Session ${jamId} closed (no members)`);
       return;
     }
 
     if (session.hostId === socketId) {
-      const nextHost = session.members[0];
+      const nextHost =
+        session.members.find((m: any) => io.sockets.sockets.get(m.socketId)?.connected) || session.members[0];
       session.hostId = nextHost.socketId;
       session.hostUsername = nextHost.username;
       session.hostName = nextHost.displayName;
-      emitJamNotification(jamId, `${nextHost.displayName} is now the host`);
-      console.log(`[Jam] Session ${jamId} host transferred to ${nextHost.displayName}`);
+      emitJamNotification(jamId, `${nextHost.displayName} میزبان جدید اتاق شد.`);
     }
 
     if (leavingMember) {
       emitJamNotification(
         jamId,
-        `${leavingMember.displayName} ${reason === 'disconnect' ? 'disconnected from' : 'left'} the jam`,
+        `${leavingMember.displayName} ${reason === 'disconnect' ? 'از اتاق قطع شد' : 'اتاق را ترک کرد'}.`,
       );
     }
     await saveJamSession(session);
@@ -564,15 +814,58 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
     await emitSpotifyJamAdminUpdate();
   };
 
+  const scheduleJamMemberDisconnect = async (socketId: string) => {
+    clearJamDisconnectTimer(socketId);
+    const jamId = await getSocketJamRoom(socketId);
+    if (!jamId) return;
+    const session = await getJamSession(jamId);
+    const member = session?.members.find((m: any) => m.socketId === socketId);
+    if (member) {
+      member.disconnectGraceUntil = Date.now() + JAM_DISCONNECT_GRACE_MS;
+      await saveJamSession(session);
+    }
+    const timer = setTimeout(() => {
+      jamDisconnectTimers.delete(socketId);
+      void (async () => {
+        const sess = await getJamSession(jamId);
+        const mem = sess?.members.find((m: any) => m.socketId === socketId);
+        if (!mem) return;
+        if (mem.disconnectGraceUntil && Date.now() < mem.disconnectGraceUntil) return;
+        await leaveJamSession(socketId, 'disconnect');
+      })();
+    }, JAM_DISCONNECT_GRACE_MS);
+    timer.unref?.();
+    jamDisconnectTimers.set(socketId, timer);
+  };
+
+  const getVerifiedOnlineUser = async (socket: Socket): Promise<TelpatVerifiedUser | null> => {
+    const verified = resolveVerifiedSocketUser(socket);
+    if (!verified) return null;
+    const existing = await getOnlineUser(socket.id);
+    if (!existing || existing.username !== verified.username) {
+      await setOnlineUser(socket.id, {
+        username: verified.username,
+        displayName: verified.displayName,
+        profilePic: verified.profilePic,
+        status: 'idle',
+        song: null,
+        ip: getSocketIp(socket),
+        socketId: socket.id,
+        lastSeen: Date.now(),
+      });
+    }
+    return verified;
+  };
+
   const updateListeningDuration = async (username: string, songId: string, duration: number) => {
     const d = Number(duration);
-    if (isNaN(d) || d <= 0) return;
-    await store.incrementListeningDuration(username, songId, d);
+    if (!Number.isFinite(d) || d <= 0) return;
+    await store.incrementListeningDuration(username, songId, Math.min(3600, d));
     void bumpPlatformMetric(store, 'listenSeconds', Math.min(3600, Math.floor(d))).catch(() => undefined);
   };
 
-  // Reject connections exceeding memory limits (Phase 5)
-  io.use((socket, next) => {
+  // Reject connections exceeding memory limits
+  io.use((_socket, next) => {
     const rss = process.memoryUsage().rss;
     const totalMem = os.totalmem();
     const ratio = rss / totalMem;
@@ -587,144 +880,183 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
 
   io.on('connection', (socket) => {
     const ip = getSocketIp(socket);
-    console.log(`[Socket] New connection from ${ip} (ID: ${socket.id})`);
+    if (getLoadingProgress) {
+      const lp = getLoadingProgress();
+      socket.emit('system:loading', { progress: lp.progress, stage: lp.stage });
+    }
 
-    const lp = getLoadingProgress();
-    socket.emit('system:loading', { progress: lp.progress, stage: lp.stage });
-
-    // Rate Limiting Middleware on incoming packets (Phase 5)
-    socket.use(([event, ...args], next) => {
-      const limitMs = Number(process.env.SOCKET_RATE_LIMIT_MS || 800);
-      if (event !== 'disconnect' && !allowSocketEvent(socket.id, event, limitMs)) {
-        socket.emit('error:rate_limit', { event, message: 'Too many requests. Please slow down.' });
+    // Per-socket rate limiting
+    socket.use((packet, next) => {
+      const event = packet[0];
+      const limitMs = Number(process.env.SOCKET_RATE_LIMIT_MS || 250);
+      const bypass = event === 'disconnect' || event === 'jam:progress_report' || event === 'jam:sync';
+      if (!bypass && !allowSocketEvent(socket.id, event, limitMs)) {
+        const msg = 'درخواست‌های زیاد. لطفاً کمی صبر کنید.';
+        socket.emit('error:rate_limit', { event, message: msg });
+        const lastArg = packet[packet.length - 1];
+        if (typeof lastArg === 'function') {
+          lastArg({ ok: false, error: msg, message: msg, code: 'RATE_LIMITED' });
+        }
         return;
       }
       next();
     });
 
-    socket.on('user:online', async (data) => {
-      const { username, displayName, profilePic } = data;
-      if (username) socket.join(`user-playback:${username}`);
-      const user = {
-        username,
-        displayName,
-        profilePic,
-        status: 'idle',
-        song: null,
-        ip,
-        socketId: socket.id,
-        lastSeen: Date.now()
-      };
-      await setOnlineUser(socket.id, user);
+    // Register verified user presence (ignores client-supplied username/displayName/profilePic!)
+    socket.on('user:online', async () => {
+      const verified = await getVerifiedOnlineUser(socket);
+      if (verified) {
+        socket.join(`user-playback:${verified.username}`);
+      }
       socket.emit('jam:public_list', await getPublicJamList());
     });
 
-    socket.on('playback:register', (data: { username?: string; deviceId?: string }) => {
-      const username = String(data?.username || '').trim();
-      if (username) socket.join(`user-playback:${username}`);
+    socket.on('playback:register', () => {
+      const verified = resolveVerifiedSocketUser(socket);
+      if (verified) {
+        socket.join(`user-playback:${verified.username}`);
+      }
     });
 
-    socket.on('user:status', async (data) => {
+    socket.on('user:status', async (data: { status?: string; song?: string | null }) => {
+      const verified = resolveVerifiedSocketUser(socket);
+      if (!verified) return;
       const user = await getOnlineUser(socket.id);
       if (user) {
-        user.status = data.status;
-        user.song = data.song;
+        user.status = trimStr(data?.status || 'idle', 32);
+        user.song = data?.song ? trimStr(data.song, MAX_TRACK_STR_LEN) : null;
         user.lastSeen = Date.now();
         await setOnlineUser(socket.id, user);
       }
     });
 
-    socket.on('jam:create', async (data: { isPublic?: boolean, user?: any } = {}, ack?: (response: any) => void) => {
+    socket.on('jam:create', async (data: { isPublic?: boolean } = {}, ack?: (response: any) => void) => {
       try {
-        const user = await getRecoveredUser(socket, data.user);
+        const user = await getVerifiedOnlineUser(socket);
         if (!user) {
-          socket.emit('jam:error', { message: 'Please wait a moment and try again (Socket initializing)' });
-          socket.emit('user:reannounce');
-          ack?.({ ok: false, message: 'Socket initializing' });
+          socket.emit('jam:error', { message: 'برای ساخت اتاق تِلپَت ابتدا وارد حساب کاربری شوید.', code: 'AUTH_REQUIRED' });
+          ack?.({ ok: false, message: 'برای ساخت اتاق تِلپَت ابتدا وارد حساب کاربری شوید.', code: 'AUTH_REQUIRED' });
           return;
         }
 
-        await leaveJamSession(socket.id);
-        const openRooms = await countOpenJamRooms();
-        if (openRooms >= getTelpatMaxOpenRooms()) {
-          socket.emit('jam:error', { message: 'Telpat capacity is full right now. Try again in a moment.' });
-          ack?.({ ok: false, message: 'Telpat capacity is full right now', code: 'ROOM_CAPACITY_REACHED' });
+        const result = await withCreateLock(async () => {
+          await leaveJamSession(socket.id);
+          const openRooms = await countOpenJamRooms();
+          if (openRooms >= getTelpatMaxOpenRooms()) {
+            return { ok: false as const, code: 'ROOM_CAPACITY_REACHED', message: 'ظرفیت اتاق‌های تِلپَت فعلاً پر است. کمی بعد دوباره تلاش کنید.' };
+          }
+
+          let jamId = generateJamCode();
+          while (await getJamSession(jamId)) {
+            jamId = generateJamCode();
+          }
+
+          const now = Date.now();
+          const session = {
+            id: jamId,
+            hostId: socket.id,
+            hostUsername: user.username,
+            hostName: user.displayName,
+            members: [
+              {
+                socketId: socket.id,
+                username: user.username,
+                displayName: user.displayName,
+                profilePic: user.profilePic || null,
+                joinedAt: now,
+              },
+            ],
+            playbackState: {
+              track: null,
+              progress: 0,
+              isPlaying: false,
+              updatedAt: now,
+              updatedBy: user.username,
+            },
+            queue: [],
+            history: [],
+            isPublic: Boolean(data?.isPublic),
+            status: 'active',
+            lastActivityAt: now,
+            closingReason: null,
+            closingAt: null,
+            lastChatAt: null,
+            createdAt: now,
+            updatedAt: now,
+            controlPolicy: 'everyone',
+            controllerUsernames: [user.username],
+          };
+
+          await saveJamSession(session);
+          await setSocketJamRoom(socket.id, jamId);
+          if (session.isPublic) await addPublicJam(jamId);
+          return { ok: true as const, session };
+        });
+
+        if (!result.ok) {
+          socket.emit('jam:error', { message: result.message, code: result.code });
+          ack?.({ ok: false, message: result.message, code: result.code });
           return;
         }
 
-        const jamId = Math.random().toString(36).substring(2, 9).toUpperCase();
-        const session = {
-          id: jamId,
-          hostId: socket.id,
-          hostUsername: user.username,
-          hostName: user.displayName,
-          members: [{
-            socketId: socket.id,
-            username: user.username,
-            displayName: user.displayName,
-            profilePic: user.profilePic || null,
-            joinedAt: Date.now()
-          }],
-          playbackState: {
-            track: null,
-            progress: 0,
-            isPlaying: false,
-            updatedAt: Date.now(),
-            updatedBy: user.username
-          },
-          queue: [],
-          history: [],
-          isPublic: !!data.isPublic,
-          status: 'active',
-          lastActivityAt: Date.now(),
-          closingReason: null,
-          lastChatAt: null,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-          controlPolicy: 'everyone',
-          controllerUsernames: [user.username],
-        };
-
-        await saveJamSession(session);
-        await setSocketJamRoom(socket.id, jamId);
-        if (session.isPublic) await addPublicJam(jamId);
-
-        socket.join(roomName(jamId));
+        const { session } = result;
+        socket.join(roomName(session.id));
         const snapshot = buildJamSnapshot(session);
         socket.emit('jam:created', snapshot);
         socket.emit('jam:session', snapshot);
         ack?.({ ok: true, session: snapshot });
         if (session.isPublic) await broadcastPublicJamList();
         await emitSpotifyJamAdminUpdate();
-        await pushSpotifyJamAudit('spotify_jam.create', { jamId, hostUsername: user.username });
+        await pushSpotifyJamAudit('spotify_jam.create', {
+          jamId: session.id,
+          hostUsername: user.username,
+          isPublic: session.isPublic,
+        });
         void bumpPlatformMetric(store, 'telpatCreates', 1).catch(() => undefined);
       } catch (error) {
-        console.error('[Jam] jam:create crashed', error);
-        socket.emit('jam:error', { message: 'Server failed to create jam' });
-        ack?.({ ok: false, message: 'Server failed to create jam' });
+        console.error('[Telpat] jam:create failed', error);
+        socket.emit('jam:error', { message: 'خطا در ساخت اتاق تِلپَت.' });
+        ack?.({ ok: false, message: 'خطا در ساخت اتاق تِلپَت.' });
       }
     });
 
-    socket.on('jam:join', async (data, ack?: (response: any) => void) => {
+    socket.on('jam:join', async (data: any, ack?: (response: any) => void) => {
       try {
-        const jamId = String(typeof data === 'string' ? data : data?.jamId || '').toUpperCase().trim();
-        const user = await getRecoveredUser(socket, typeof data === 'object' ? data.user : null);
-
+        const jamId = trimStr(typeof data === 'string' ? data : data?.jamId, 24).toUpperCase();
+        const user = await getVerifiedOnlineUser(socket);
         if (!user) {
-          socket.emit('jam:error', { message: 'Unable to identify user for jam session' });
-          ack?.({ ok: false, message: 'Unable to identify user' });
+          socket.emit('jam:error', { message: 'برای ورود به اتاق تِلپَت ابتدا وارد حساب کاربری شوید.', code: 'AUTH_REQUIRED' });
+          ack?.({ ok: false, message: 'برای ورود به اتاق تِلپَت ابتدا وارد حساب کاربری شوید.', code: 'AUTH_REQUIRED' });
+          return;
+        }
+        if (!jamId) {
+          ack?.({ ok: false, message: 'کد اتاق نامعتبر است.', code: 'INVALID_CODE' });
+          return;
+        }
+        if (isJoinRateLimited(socket.id)) {
+          socket.emit('jam:error', {
+            message: 'تعداد تلاش‌های ناموفق برای ورود به اتاق زیاد است. کمی بعد دوباره تلاش کنید.',
+            code: 'RATE_LIMITED',
+          });
+          ack?.({
+            ok: false,
+            message: 'تعداد تلاش‌های ناموفق برای ورود به اتاق زیاد است. کمی بعد دوباره تلاش کنید.',
+            code: 'RATE_LIMITED',
+          });
           return;
         }
 
         const session = await getJamSession(jamId);
         if (!session) {
-          socket.emit('jam:error', 'Session not found');
-          ack?.({ ok: false, message: 'Session not found' });
+          recordFailedJoin(socket.id);
+          socket.emit('jam:error', { message: 'اتاق تِلپَت یافت نشد.', code: 'NOT_FOUND' });
+          ack?.({ ok: false, message: 'اتاق تِلپَت یافت نشد.', code: 'NOT_FOUND' });
           return;
         }
         if (session.status === 'closed' || session.status === 'closing') {
-          socket.emit('jam:error', { message: session.closingReason || 'Session is closing' });
-          ack?.({ ok: false, message: session.closingReason || 'Session is closing', code: 'ROOM_CLOSED' });
+          const msg = session.closingReason || 'این اتاق در حال بسته شدن است.';
+          socket.emit('jam:error', { message: msg, code: 'ROOM_CLOSED' });
+          ack?.({ ok: false, message: msg, code: 'ROOM_CLOSED' });
           return;
         }
 
@@ -734,96 +1066,118 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
         }
 
         await addMemberToJam(session, socket, user);
-        updatePlaybackState(session, {});
+        session.lastActivityAt = Date.now();
+        session.updatedAt = session.lastActivityAt;
         await saveJamSession(session);
         socket.join(roomName(jamId));
 
         const snapshot = buildJamSnapshot(session);
         socket.emit('jam:joined', snapshot);
         ack?.({ ok: true, session: snapshot });
-        emitJamNotification(jamId, `${user.displayName} joined the jam`, socket.id);
+        emitJamNotification(jamId, `${user.displayName} وارد اتاق شد.`, socket.id);
         await emitJamSession(jamId);
         await emitSpotifyJamAdminUpdate();
         await pushSpotifyJamAudit('spotify_jam.join', { jamId, username: user.username });
         void bumpPlatformMetric(store, 'telpatJoins', 1).catch(() => undefined);
       } catch (error) {
-        console.error('[Jam] jam:join crashed', error);
-        socket.emit('jam:error', { message: 'Server failed to join jam' });
-        ack?.({ ok: false, message: 'Server failed to join jam' });
+        console.error('[Telpat] jam:join failed', error);
+        socket.emit('jam:error', { message: 'خطا در ورود به اتاق تِلپَت.' });
+        ack?.({ ok: false, message: 'خطا در ورود به اتاق تِلپَت.' });
       }
     });
 
-    socket.on('jam:fetch_public', async () => {
-      socket.emit('jam:public_list', await getPublicJamList());
+    socket.on('jam:fetch_public', async (ack?: (response: any) => void) => {
+      const rooms = await getPublicJamList();
+      socket.emit('jam:public_list', rooms);
+      if (typeof ack === 'function') {
+        ack({ ok: true, rooms, discoveryEnabled: store.appConfig.publicTelpatDiscoveryEnabled !== false });
+      }
     });
 
-    socket.on('jam:sync', async (data) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
+    socket.on('jam:sync', async (data: any) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
       if (!allowSocketEvent(socket.id, `jam:sync:${jamId}`, JAM_SYNC_MIN_MS)) return;
       const session = await getJamSession(jamId);
-      const user = await getOnlineUser(socket.id);
-      if (!session || !user) return;
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user || session.status === 'closed') return;
       if (session.hostUsername !== user.username) return;
 
       const playbackState = data?.playbackState || {};
-      const nextTrack = sanitizeTrack(playbackState.track) || session.playbackState.track;
+      const nextTrack = sanitizeTelpatTrack(playbackState.track) || session.playbackState.track;
       updatePlaybackState(session, {
         track: nextTrack,
-        progress: Number(playbackState.progress ?? getPlaybackProgress(session.playbackState)),
+        progress: Math.max(0, Math.min(24 * 3600, Number(playbackState.progress ?? getPlaybackProgress(session.playbackState)))),
         isPlaying: typeof playbackState.isPlaying === 'boolean' ? playbackState.isPlaying : session.playbackState.isPlaying,
-        updatedBy: user.username
+        updatedBy: user.username,
       });
 
       await saveJamSession(session);
       await emitJamSession(jamId);
     });
 
-    socket.on('jam:progress_report', async (data) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
+    socket.on('jam:progress_report', async (data: any) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
       if (!allowSocketEvent(socket.id, `jam:progress:${jamId}`, JAM_PROGRESS_MIN_MS)) return;
       const session = await getJamSession(jamId);
-      const user = await getOnlineUser(socket.id);
-      if (!session || !user) return;
-      if (!session.members.some((m: any) => m.socketId === socket.id || m.username === user.username)) return;
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user || session.status === 'closed') return;
+      if (!isSessionMember(session, socket.id, user.username)) return;
       const progress = Number(data?.progress);
-      if (Number.isNaN(progress) || progress < 0) return;
+      if (!Number.isFinite(progress) || progress < 0 || progress > 24 * 3600) return;
       await saveJamPlaybackReport(jamId, user.username, progress, Date.now());
     });
 
-    socket.on('jam:offsets_poll', async (data) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
+    socket.on('jam:offsets_poll', async (data: any) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
       const session = await getJamSession(jamId);
-      const user = await getOnlineUser(socket.id);
-      if (!session || !user) return;
-      if (!session.members.some((m: any) => m.socketId === socket.id || m.username === user.username)) return;
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user || session.status === 'closed') return;
+      if (!isSessionMember(session, socket.id, user.username)) return;
       const hostProg = getPlaybackProgress(session.playbackState);
       const now = Date.now();
       const rep = await getJamPlaybackReports(jamId);
       const members = session.members.map((m: any) => {
         const e = rep[m.username];
-        const fresh = e && now - e.at < 15000;
+        const fresh = e && now - e.at < 20_000;
         const deltaSec = fresh && session.playbackState.track ? Math.round((e!.progress - hostProg) * 10) / 10 : null;
         return { username: m.username, displayName: m.displayName, deltaSec };
       });
       io.to(roomName(jamId)).emit('jam:sync_offsets', { jamId, hostProgress: hostProg, members });
     });
 
-    socket.on('jam:sync_room', async (data, ack?: (response: any) => void) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
-      const mode = String(data?.mode || 'host').toLowerCase();
+    socket.on('jam:sync_room', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
+      const mode = trimStr(data?.mode || 'host', 24).toLowerCase();
       const session = await getJamSession(jamId);
-      const user = await getOnlineUser(socket.id);
-      if (!session || !user) { ack?.({ ok: false, error: 'No session' }); return; }
-      if (!session.members.some((m: any) => m.socketId === socket.id || m.username === user.username)) { ack?.({ ok: false, error: 'Not in room' }); return; }
-      if (!session.playbackState.track) { ack?.({ ok: false, error: 'Nothing playing' }); return; }
-      
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user) {
+        ack?.({ ok: false, error: 'اتاق در دسترس نیست.' });
+        return;
+      }
+      if (session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق در حال بسته شدن است.' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
+        return;
+      }
+      if (!userCanControlJam(session, user.username)) {
+        ack?.({ ok: false, error: 'اجازه همگام‌سازی پخش برای شما فعال نیست.' });
+        return;
+      }
+      if (!session.playbackState.track) {
+        ack?.({ ok: false, error: 'قطعه‌ای در حال پخش نیست.' });
+        return;
+      }
+
       const hostProg = getPlaybackProgress(session.playbackState);
       const now = Date.now();
       const rep = await getJamPlaybackReports(jamId);
       const progs: number[] = [hostProg];
       for (const m of session.members) {
         const e = rep[m.username];
-        if (e && now - e.at < 15000) progs.push(e.progress);
+        if (e && now - e.at < 20_000) progs.push(e.progress);
       }
       let target = hostProg;
       if (mode === 'slowest' || mode === 'match_slowest') {
@@ -835,119 +1189,183 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
       updatePlaybackState(session, {
         progress: target,
         isPlaying: session.playbackState.isPlaying,
+        updatedBy: user.username,
       });
-      session.playbackState.updatedBy = user.username;
       await saveJamSession(session);
       await emitJamSession(jamId);
       ack?.({ ok: true, target });
     });
 
-    socket.on('jam:control', async (data, ack?: (response: any) => void) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
+    socket.on('jam:control', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
       const session = await getJamSession(jamId);
-      const user = await getOnlineUser(socket.id);
-      if (!session || !user) { ack?.({ ok: false, error: 'No session' }); return; }
-      if (!session.members.some((member: any) => member.socketId === socket.id || member.username === user.username)) { ack?.({ ok: false, error: 'Not in room' }); return; }
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user) {
+        ack?.({ ok: false, error: 'اتاق در دسترس نیست.' });
+        return;
+      }
+      if (session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق در حال بسته شدن است.', code: 'ROOM_CLOSED' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
+        return;
+      }
       if (!userCanControlJam(session, user.username)) {
-        ack?.({ ok: false, error: 'Only the host can control playback right now.' });
+        ack?.({ ok: false, error: 'در حال حاضر فقط میزبان اجازه کنترل پخش را دارد.' });
         return;
       }
 
       const trackBefore = session.playbackState.track;
       const wasPlayingBefore = session.playbackState.isPlaying;
-      const applied = applyJamCommand(session, data?.command, data?.payload);
-      if (!applied) { ack?.({ ok: false, error: 'Bad command' }); return; }
+      const applied = applyJamCommand(session, trimStr(data?.command, 32), data?.payload);
+      if (!applied) {
+        ack?.({ ok: false, error: 'فرمان پخش نامعتبر است.' });
+        return;
+      }
 
       session.playbackState.updatedBy = user.username;
       await saveJamSession(session);
       await emitJamSession(jamId);
 
-      const command = String(data?.command || '');
+      const command = trimStr(data?.command, 32);
       const trackAfter = session.playbackState.track;
-      const trackLabel = (t: any) => t ? `${t.title || t.name}${t.artist ? ' — ' + t.artist : ''}` : '';
-      const who = `${user.displayName} (@${user.username})`;
+      const trackLabel = (t: any) => (t ? `${t.title || t.name}${t.artist ? ' — ' + t.artist : ''}` : '');
       if (command === 'play_track' || command === 'track_change') {
-        await emitJamSystemMessage(session, `${who} is playing ${trackLabel(trackAfter) || 'a track'}`, {}, user.username);
+        await emitJamSystemMessage(session, `${user.displayName} پخش «${trackLabel(trackAfter) || 'قطعه'}» را شروع کرد.`, {}, user.username);
       } else if (command === 'next' || command === 'prev') {
-        await emitJamSystemMessage(session, `${who} skipped to ${trackLabel(trackAfter) || 'the next track'}`, {}, user.username);
+        await emitJamSystemMessage(session, `${user.displayName} به «${trackLabel(trackAfter) || 'قطعه بعدی'}» رفت.`, {}, user.username);
       } else if (command === 'play' && !wasPlayingBefore && session.playbackState.isPlaying) {
-        await emitJamSystemMessage(session, `${who} resumed playback`, {}, user.username);
+        await emitJamSystemMessage(session, `${user.displayName} پخش را ادامه داد.`, {}, user.username);
       } else if (command === 'pause' && wasPlayingBefore && !session.playbackState.isPlaying) {
-        await emitJamSystemMessage(session, `${who} paused playback`, {}, user.username);
+        await emitJamSystemMessage(session, `${user.displayName} پخش را متوقف کرد.`, {}, user.username);
       }
       if (!trackBefore && trackAfter && (command === 'play' || command === 'play_track')) {
-        await emitJamSystemMessage(session, `Now playing: ${trackLabel(trackAfter)}`);
+        await emitJamSystemMessage(session, `در حال پخش: ${trackLabel(trackAfter)}`);
       }
       ack?.({ ok: true });
     });
 
-    socket.on('jam:control_policy:set', async (data, ack?: (response: any) => void) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
+    socket.on('jam:control_policy:set', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
       const session = await getJamSession(jamId);
-      const user = await getOnlineUser(socket.id);
-      if (!session || !user) { ack?.({ ok: false, error: 'No session' }); return; }
-      if (user.username !== session.hostUsername) {
-        ack?.({ ok: false, error: 'Only the host can change the control policy' });
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user || session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق در دسترس نیست.' });
         return;
       }
-      const next = String(data?.policy || '');
+      if (user.username !== session.hostUsername) {
+        ack?.({ ok: false, error: 'فقط میزبان می‌تواند مجوز کنترل پخش را تغییر دهد.' });
+        return;
+      }
+      const next = trimStr(data?.policy, 16);
       if (!['everyone', 'host', 'invited'].includes(next)) {
-        ack?.({ ok: false, error: 'Unknown policy' });
+        ack?.({ ok: false, error: 'سیاست دسترسی نامعتبر است.' });
         return;
       }
       session.controlPolicy = next as 'everyone' | 'host' | 'invited';
-      const list = Array.isArray(data?.controllerUsernames)
-        ? data.controllerUsernames.filter((u: any) => typeof u === 'string')
-        : (session.controllerUsernames || []);
-      if (!list.includes(session.hostUsername)) list.push(session.hostUsername);
-      session.controllerUsernames = list;
+      const rawList = Array.isArray(data?.controllerUsernames)
+        ? data.controllerUsernames
+        : session.controllerUsernames || [];
+      const unique = new Set<string>();
+      unique.add(session.hostUsername);
+      for (const item of rawList) {
+        if (unique.size >= MAX_CONTROLLERS) break;
+        if (typeof item === 'string') {
+          const cleaned = trimStr(item, 64);
+          if (cleaned) unique.add(cleaned);
+        }
+      }
+      session.controllerUsernames = Array.from(unique);
       session.updatedAt = Date.now();
       await saveJamSession(session);
       await emitJamSession(jamId);
       await emitJamSystemMessage(
         session,
         next === 'everyone'
-          ? `${user.displayName} unlocked playback — everyone can drive now`
+          ? `${user.displayName} کنترل پخش را برای همه آزاد کرد.`
           : next === 'host'
-            ? `${user.displayName} locked playback to host only`
-            : `${user.displayName} restricted playback to invited controllers (${list.length})`,
+            ? `${user.displayName} کنترل پخش را فقط به میزبان محدود کرد.`
+            : `${user.displayName} کنترل پخش را به ${session.controllerUsernames.length} نفر محدود کرد.`,
         {},
         user.username,
       );
       ack?.({ ok: true });
     });
 
-    socket.on('jam:queue_update', async (data) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
+    socket.on('jam:queue_update', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
       const session = await getJamSession(jamId);
-      const user = await getOnlineUser(socket.id);
-      if (!session || !user) return;
-      if (!session.members.some((member: any) => member.socketId === socket.id || member.username === user.username)) return;
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user || session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق در دسترس نیست.' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
+        return;
+      }
+      if (!userCanControlJam(session, user.username)) {
+        ack?.({ ok: false, error: 'اجازه ویرایش صف برای شما فعال نیست.' });
+        return;
+      }
+
+      const existingByPath = new Map<string, { username: string; displayName: string; addedAt?: number }>();
+      for (const item of session.queue || []) {
+        if (item?.path && !existingByPath.has(item.path)) {
+          existingByPath.set(item.path, {
+            username: trimStr(item.addedByUsername || session.hostUsername || user.username, 64),
+            displayName: trimStr(item.addedByDisplayName || session.hostName || user.displayName, 80),
+            addedAt: typeof item.addedAt === 'number' ? item.addedAt : undefined,
+          });
+        }
+      }
 
       session.queue = Array.isArray(data?.queue)
-        ? data.queue.map((t: any) => {
-          const s = sanitizeTrack(t);
-          if (!s) return null;
-          return {
-            ...s,
-            addedByUsername: t?.addedByUsername || user.username,
-            addedByDisplayName: t?.addedByDisplayName || user.displayName,
-          };
-        }).filter(Boolean)
+        ? data.queue
+            .slice(0, MAX_QUEUE_LENGTH)
+            .map((t: any) => {
+              const s = sanitizeTelpatTrack(t);
+              if (!s) return null;
+              const prev = existingByPath.get(s.path);
+              return {
+                ...s,
+                addedByUsername: prev ? prev.username : user.username,
+                addedByDisplayName: prev ? prev.displayName : user.displayName,
+                ...(prev?.addedAt ? { addedAt: prev.addedAt } : { addedAt: Date.now() }),
+              };
+            })
+            .filter(Boolean)
         : [];
       session.updatedAt = Date.now();
       await saveJamSession(session);
       await emitJamSession(jamId);
+      ack?.({ ok: true, queueLength: session.queue.length });
     });
 
-    socket.on('jam:add_to_queue', async (data) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
+    socket.on('jam:add_to_queue', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
       const session = await getJamSession(jamId);
-      const user = await getOnlineUser(socket.id);
-      const sanitized = sanitizeTrack(data?.track);
-      if (!session || !user || !sanitized) return;
-      if (!session.members.some((member: any) => member.socketId === socket.id || member.username === user.username)) return;
-      const track = {
+      const user = resolveVerifiedSocketUser(socket);
+      const sanitized = sanitizeTelpatTrack(data?.track);
+      if (!session || !user || !sanitized) {
+        ack?.({ ok: false, error: 'اطلاعات قطعه یا اتاق نامعتبر است.' });
+        return;
+      }
+      if (session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق در حال بسته شدن است.', code: 'ROOM_CLOSED' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
+        return;
+      }
+      if (session.queue.length >= MAX_QUEUE_LENGTH) {
+        ack?.({ ok: false, error: `صف اتاق پر است (حداکثر ${MAX_QUEUE_LENGTH} قطعه).`, code: 'QUEUE_FULL' });
+        return;
+      }
+      const track: Record<string, any> = {
         ...sanitized,
         addedByUsername: user.username,
         addedByDisplayName: user.displayName,
@@ -960,72 +1378,113 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
         session.queue.push(track);
       }
       session.updatedAt = Date.now();
-      const where = data?.position === 'next' ? 'play next' : 'the queue';
-      await emitJamSystemMessage(session, `${user.displayName} added ${track.title || track.name} to ${where}`, {}, user.username);
+      const where = data?.position === 'next' ? 'پخش بعدی' : 'صف پخش';
       await saveJamSession(session);
+      await emitJamSystemMessage(session, `${user.displayName} «${track.title || track.name}» را به ${where} افزود.`, {}, user.username);
       await emitJamSession(jamId);
+      ack?.({ ok: true, queueLength: session.queue.length });
     });
 
-    socket.on('jam:remove_from_queue', async (data) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
+    socket.on('jam:remove_from_queue', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
       const session = await getJamSession(jamId);
-      const user = await getOnlineUser(socket.id);
+      const user = resolveVerifiedSocketUser(socket);
       const index = Number(data?.index);
-      if (!session || !user || Number.isNaN(index)) return;
-      if (!session.members.some((member: any) => member.socketId === socket.id || member.username === user.username)) return;
+      if (!session || !user || !Number.isInteger(index) || index < 0) {
+        ack?.({ ok: false, error: 'درخواست نامعتبر است.' });
+        return;
+      }
+      if (session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق در حال بسته شدن است.' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
+        return;
+      }
+      if (!userCanControlJam(session, user.username)) {
+        ack?.({ ok: false, error: 'اجازه حذف از صف برای شما فعال نیست.' });
+        return;
+      }
       const removed = session.queue[index];
-      if (!removed) return;
+      if (!removed) {
+        ack?.({ ok: false, error: 'مورد در صف یافت نشد.' });
+        return;
+      }
 
       session.queue.splice(index, 1);
       session.updatedAt = Date.now();
-      await emitJamSystemMessage(session, `${user.displayName} removed ${removed.title || removed.name} from the queue`, {}, user.username);
       await saveJamSession(session);
+      await emitJamSystemMessage(session, `${user.displayName} «${removed.title || removed.name}» را از صف حذف کرد.`, {}, user.username);
       await emitJamSession(jamId);
+      ack?.({ ok: true, queueLength: session.queue.length });
     });
 
-    socket.on('jam:leave', async () => {
+    socket.on('jam:leave', async (dataOrAck?: any, maybeAck?: (response: any) => void) => {
+      const ack = typeof dataOrAck === 'function' ? dataOrAck : maybeAck;
       await leaveJamSession(socket.id);
+      if (typeof ack === 'function') ack({ ok: true });
     });
 
-    socket.on('jam:chat:history', async (data, ack?: (response: any) => void) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
+    socket.on('jam:chat:history', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
+      const user = resolveVerifiedSocketUser(socket);
+      if (!user) {
+        ack?.({ ok: false, error: 'ابتدا وارد حساب کاربری شوید.', code: 'AUTH_REQUIRED' });
+        return;
+      }
       const session = await getJamSession(jamId);
       if (!session) {
-        ack?.({ ok: false, error: 'Telpat room not found' });
+        ack?.({ ok: false, error: 'اتاق تِلپَت یافت نشد.' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username) && !user.isAdmin) {
+        ack?.({ ok: false, error: 'فقط اعضای اتاق به گفتگو دسترسی دارند.', code: 'FORBIDDEN' });
         return;
       }
       const history = await getJamChatHistory(jamId, JAM_CHAT_HISTORY_LIMIT);
       ack?.({ ok: true, messages: history, chatCount: history.length, chatBodyMaxLen: JAM_CHAT_BODY_MAX_LEN });
     });
 
-    socket.on('jam:chat:send', async (data, ack?: (response: any) => void) => {
-      const jamId = String(data?.jamId || '').toUpperCase().trim();
-      const body = String(data?.body || '').trim();
-      const clientMessageId = String(data?.clientMessageId || '').slice(0, 80);
+    socket.on('jam:chat:send', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
+      const body = trimStr(data?.body, JAM_CHAT_BODY_MAX_LEN + 10);
+      const clientMessageId = trimStr(data?.clientMessageId, 80);
       const session = await getJamSession(jamId);
-      const user = await getOnlineUser(socket.id);
-      if (!session || !user) {
-        ack?.({ ok: false, error: 'Telpat session is not available' });
+      const user = resolveVerifiedSocketUser(socket);
+      if (!user) {
+        ack?.({ ok: false, error: 'ابتدا وارد حساب کاربری شوید.', code: 'AUTH_REQUIRED' });
+        return;
+      }
+      if (!session || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق تِلپَت در دسترس نیست.' });
+        return;
+      }
+      if (session.status === 'closing') {
+        ack?.({ ok: false, error: 'اتاق در حال بسته شدن است.', code: 'ROOM_CLOSED' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'برای ارسال پیام ابتدا وارد اتاق شوید.', code: 'FORBIDDEN' });
         return;
       }
       if (!body) {
-        ack?.({ ok: false, error: 'Message is empty' });
+        ack?.({ ok: false, error: 'متن پیام خالی است.' });
         return;
       }
       if (body.length > JAM_CHAT_BODY_MAX_LEN) {
-        ack?.({ ok: false, error: `Message is too long (max ${JAM_CHAT_BODY_MAX_LEN} chars)` });
+        ack?.({ ok: false, error: `متن پیام بیش از حد طولانی است (حداکثر ${JAM_CHAT_BODY_MAX_LEN} نویسه).` });
         return;
       }
 
       let replyTo: any;
       const rt = data?.replyTo;
-      if (rt && typeof rt === 'object' && typeof (rt as any).id === 'string' && String((rt as any).id).trim()) {
+      if (rt && typeof rt === 'object' && typeof rt.id === 'string' && rt.id.trim()) {
         replyTo = {
-          id: String((rt as any).id).trim().slice(0, 80),
-          body: String((rt as any).body ?? '').trim().slice(0, 200),
-          authorDisplayName: String((rt as any).authorDisplayName ?? '').trim().slice(0, 80),
+          id: trimStr(rt.id, 80),
+          body: trimStr(rt.body, 200),
+          authorDisplayName: trimStr(rt.authorDisplayName, 80) || 'کاربر',
         };
-        if (!replyTo.authorDisplayName) replyTo.authorDisplayName = 'Member';
       }
 
       const existingHistory = await getJamChatHistory(jamId, JAM_CHAT_HISTORY_LIMIT);
@@ -1049,9 +1508,10 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
         ...(replyTo ? { replyTo } : {}),
         ...(clientMessageId ? { clientMessageId } : {}),
       };
-      
+
       const cappedLen = await saveJamChatMessage(jamId, message, JAM_CHAT_HISTORY_LIMIT);
-      session.lastChatAt = Date.now();
+      session.lastChatAt = message.createdAt;
+      session.lastActivityAt = message.createdAt;
       await saveJamSession(session);
       io.to(roomName(jamId)).emit('jam:chat:message', message);
       io.to(roomName(jamId)).emit('jam:chat:meta', {
@@ -1064,8 +1524,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
     });
 
     socket.on('admin:spotify_jams:subscribe', async (_payload, ack?: (response: any) => void) => {
-      const socketUser = (socket.request as any).session?.user?.username;
-      if (socketUser !== 'admin') {
+      if (!isVerifiedSocketAdmin(socket)) {
         ack?.({ error: 'Forbidden' });
         return;
       }
@@ -1078,38 +1537,66 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps) {
         capacity: {
           maxRooms,
           activeRooms: summaries.length,
-          openSlots: Math.max(0, maxRooms - summaries.length)
-        }
+          openSlots: Math.max(0, maxRooms - summaries.length),
+        },
+        storageMode: getTelpatStorageMode(),
+        storeHealth: getTelpatStoreHealth(),
       });
     });
 
     socket.on('admin:spotify_jams:close', async (payload: { jamId?: string; reason?: string } = {}, ack?: (response: any) => void) => {
-      const socketUser = (socket.request as any).session?.user?.username;
-      if (socketUser !== 'admin') {
+      if (!isVerifiedSocketAdmin(socket)) {
         ack?.({ error: 'Forbidden' });
         return;
       }
-      const jamId = String(payload?.jamId || '').toUpperCase().trim();
+      const jamId = trimStr(payload?.jamId, 24).toUpperCase();
       if (!jamId) {
         ack?.({ error: 'jamId is required' });
         return;
       }
-      const reason = String(payload?.reason || 'Telpat closed by admin').trim();
+      const reason = trimStr(payload?.reason || 'اتاق تِلپَت توسط مدیر بسته شد.', 300);
       const session = await getJamSession(jamId);
       await finalizeJamClose(jamId, reason, session ? 'spotify_jam.admin_close' : 'spotify_jam.admin_close_stale');
       ack?.({ success: true, alreadyClosed: !session });
     });
 
     socket.on('disconnect', async () => {
+      failedJoinAttempts.delete(socket.id);
       await removeOnlineUser(socket.id);
       await scheduleJamMemberDisconnect(socket.id);
     });
 
-    socket.on('listen:duration', (data) => {
-      const { username, songId, duration } = data;
-      if (!username || !songId) return;
-      console.log(`[Socket] listen:duration from ${username} for ${songId}: ${duration}s`);
-      updateListeningDuration(username, songId, duration);
+    socket.on('listen:duration', (data: { songId?: string; duration?: number }) => {
+      const verified = resolveVerifiedSocketUser(socket);
+      if (!verified) return;
+      const songId = trimStr(data?.songId, MAX_PATH_LEN);
+      if (!songId) return;
+      void updateListeningDuration(verified.username, songId, Number(data?.duration));
     });
   });
+
+  const cleanupTimers = () => {
+    for (const timer of jamDisconnectTimers.values()) clearTimeout(timer);
+    jamDisconnectTimers.clear();
+    for (const timer of jamClosingTimers.values()) clearTimeout(timer);
+    jamClosingTimers.clear();
+    failedJoinAttempts.clear();
+  };
+
+  return {
+    getSpotifyJamSummaries,
+    getPublicJamList,
+    getPublicRoomPreview,
+    finalizeJamClose,
+    notifyJamRoom,
+    setJamClosing,
+    emitSpotifyJamAdminUpdate,
+    broadcastPublicJamList,
+    getTelpatMaxOpenRooms,
+    countOpenJamRooms,
+    getAuditLogs: getJamAudit,
+    getStorageMode: getTelpatStorageMode,
+    getStoreHealth: getTelpatStoreHealth,
+    cleanupTimers,
+  };
 }

@@ -7,6 +7,7 @@ import {
   suggestionDisplayDescription,
   suggestionDisplayName,
 } from '../../../../lib/suggestionLabels';
+import { openSafeExternalUrl } from '../../../../lib/safeUrl';
 
 const SLIDE_SHELL =
   'w-full aspect-[3/1] md:aspect-auto md:h-[188px] rounded-2xl overflow-hidden';
@@ -69,20 +70,21 @@ function PromoBannerSlide({
     // handler resolves it) — window.open('_blank') would spawn a new tab or, in the mobile
     // webview, fail to load the playlist at all.
     if (onNavigateInternal && onNavigateInternal(url)) return;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    openSafeExternalUrl(url);
   };
 
   return (
     <button
       type="button"
       onClick={open}
-      className={`${SLIDE_SHELL} group relative border border-white/10 bg-[#181818] text-right block`}
+      className={`${SLIDE_SHELL} group relative border border-white/10 bg-[#121717] text-right block focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400`}
     >
       <img
         src={slide.imageUrl}
-        alt={slide.title || 'تبلیغات'}
+        alt={slide.title || 'پیشنهاد ویژه'}
         className="absolute inset-0 w-full h-full object-cover"
         loading="lazy"
+        referrerPolicy="no-referrer"
       />
       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
       <div className="relative z-10 h-full flex flex-col justify-end px-3 py-2 sm:px-3.5 sm:py-2.5">
@@ -277,7 +279,11 @@ function ForYouPromoSlider({
     const items: React.ReactNode[] = [];
     if (forYouSlide) items.push(forYouSlide);
     for (const slide of promoSlides) {
-      items.push(<PromoBannerSlide key={slide.id} slide={slide} onNavigateInternal={onNavigateInternal} />);
+      items.push(
+        <div key={slide.id} className="w-full h-full">
+          <PromoBannerSlide slide={slide} onNavigateInternal={onNavigateInternal} />
+        </div>,
+      );
     }
     return items;
   }, [forYouSlide, promoSlides, onNavigateInternal]);

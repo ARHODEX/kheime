@@ -132,16 +132,16 @@ export function AdminLyricsBulkPanel({
 
   return (
     <section
-      className="relative overflow-hidden rounded-3xl border border-teal-500/25 bg-gradient-to-br from-[#0c1929] via-[#121f33] to-[#0f172a] shadow-2xl shadow-teal-900/20"
+      className="relative overflow-hidden rounded-[var(--kh-radius-xl)] border border-[var(--kh-border-accent)] bg-[var(--adm-bg-surface)] "
       dir="rtl"
     >
       <div
         aria-hidden
-        className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-teal-500/15 blur-3xl"
+        className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-[var(--kh-accent-soft)] blur-3xl"
       />
       <div
         aria-hidden
-        className="pointer-events-none absolute -bottom-20 -right-16 h-56 w-56 rounded-full bg-violet-600/15 blur-3xl"
+        className="pointer-events-none absolute -bottom-20 -right-16 h-56 w-56 rounded-full bg-[var(--kh-accent-soft)] blur-3xl"
       />
 
       <div className="relative p-6 sm:p-8 space-y-6">
@@ -178,7 +178,7 @@ export function AdminLyricsBulkPanel({
 }`}</pre>
             </details>
           </div>
-          <div className="text-left shrink-0 px-4 py-3 rounded-2xl bg-black/30 border border-white/10">
+          <div className="text-left shrink-0 px-4 py-3 rounded-[var(--kh-radius-lg)] bg-black/30 border border-white/10">
             <p className="text-[10px] text-slate-500 font-bold uppercase tracking-widest">ذخیره‌شده</p>
             <p className="text-2xl font-black text-teal-300 tabular-nums">
               {storedCount.toLocaleString('fa-IR')}
@@ -187,17 +187,17 @@ export function AdminLyricsBulkPanel({
         </div>
 
         <div className="grid md:grid-cols-2 gap-4">
-          <div className="rounded-2xl border border-white/10 bg-black/25 p-5 space-y-4">
+          <div className="rounded-[var(--kh-radius-lg)] border border-white/10 bg-black/25 p-5 space-y-4">
             <div className="flex items-center gap-2 text-white font-black">
               <Upload size={18} className="text-teal-400" />
               ایمپورت
             </div>
 
             <label
-              className={`flex flex-col items-center justify-center gap-3 min-h-[140px] rounded-2xl border-2 border-dashed transition-colors cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-3 min-h-[140px] rounded-[var(--kh-radius-lg)] border-2 border-dashed transition-colors cursor-pointer ${
                 fileName
-                  ? 'border-teal-500/50 bg-teal-500/5'
-                  : 'border-white/15 hover:border-teal-500/40 hover:bg-white/[0.02]'
+                  ? 'border-[var(--kh-border-accent)] bg-teal-500/5'
+                  : 'border-white/15 hover:border-[var(--kh-border-accent)] hover:bg-white/[0.02]'
               }`}
             >
               <input
@@ -228,7 +228,7 @@ export function AdminLyricsBulkPanel({
               type="button"
               disabled={importing || !fileName}
               onClick={() => void runImport()}
-              className="w-full py-3 rounded-xl bg-gradient-to-l from-teal-600 to-cyan-600 text-white font-black text-sm shadow-lg shadow-teal-600/25 disabled:opacity-50 inline-flex items-center justify-center gap-2"
+              className="w-full py-3 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] font-black text-sm  disabled:opacity-50 inline-flex items-center justify-center gap-2"
             >
               {importing ? <Loader2 size={18} className="animate-spin" /> : <Upload size={18} />}
               شروع ایمپورت و مچ با کاتالوگ
@@ -238,7 +238,7 @@ export function AdminLyricsBulkPanel({
               <div className="space-y-2">
                 <div className="h-2 rounded-full bg-white/10 overflow-hidden">
                   <div
-                    className="h-full bg-gradient-to-l from-teal-500 to-cyan-400 transition-all duration-500"
+                    className="h-full bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] transition-all duration-500"
                     style={{ width: `${progress}%` }}
                   />
                 </div>
@@ -249,9 +249,9 @@ export function AdminLyricsBulkPanel({
             ) : null}
           </div>
 
-          <div className="rounded-2xl border border-white/10 bg-black/25 p-5 space-y-4">
+          <div className="rounded-[var(--kh-radius-lg)] border border-white/10 bg-black/25 p-5 space-y-4">
             <div className="flex items-center gap-2 text-white font-black">
-              <Download size={18} className="text-violet-400" />
+              <Download size={18} className="text-[var(--kh-accent-hover)]" />
               اکسپورت
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
@@ -262,7 +262,7 @@ export function AdminLyricsBulkPanel({
                 type="button"
                 disabled={!!exporting}
                 onClick={() => void runExport('gzip')}
-                className="w-full py-3 rounded-xl bg-violet-600/90 hover:bg-violet-600 text-white font-black text-sm inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                className="w-full py-3 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] font-black text-sm inline-flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {exporting === 'gzip' ? (
                   <Loader2 size={18} className="animate-spin" />
@@ -289,7 +289,7 @@ export function AdminLyricsBulkPanel({
         </div>
 
         {stats ? (
-          <div className="rounded-2xl border border-teal-500/20 bg-teal-500/5 p-5 space-y-4 animate-in fade-in duration-300">
+          <div className="rounded-[var(--kh-radius-lg)] border border-[var(--kh-border-accent)] bg-teal-500/5 p-5 space-y-4 animate-in fade-in duration-300">
             <div className="flex items-center gap-2 text-teal-300 font-black">
               <CheckCircle2 size={20} />
               نتیجهٔ ایمپورت
@@ -310,7 +310,7 @@ export function AdminLyricsBulkPanel({
                 { label: 'مچ با کاتالوگ', value: stats.matched, tone: 'text-teal-300' },
                 { label: 'ذخیره شد', value: stats.saved, tone: 'text-emerald-300' },
                 { label: 'مچ نشد', value: stats.unmatched, tone: 'text-amber-300' },
-                { label: 'کل در DB', value: result?.storedTotal ?? 0, tone: 'text-violet-300' },
+                { label: 'کل در DB', value: result?.storedTotal ?? 0, tone: 'text-[var(--kh-accent-hover)]' },
               ].map((c) => (
                 <div key={c.label} className="rounded-xl bg-black/30 border border-white/5 p-3 text-center">
                   <p className={`text-xl font-black tabular-nums ${c.tone}`}>

@@ -208,7 +208,7 @@ export default function AlbumsTab() {
       {/* Create modal */}
       {showCreate && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#111916] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4">
+          <div className="bg-[var(--kh-bg-elevated)] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4">
             <h3 className="text-base font-black text-white">آلبوم جدید</h3>
             <input
               value={newName}
@@ -229,7 +229,7 @@ export default function AlbumsTab() {
       {/* Confirm delete */}
       {confirmDelete && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#111916] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4 text-center">
+          <div className="bg-[var(--kh-bg-elevated)] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4 text-center">
             <div className="text-base font-black text-white">حذف آلبوم "{confirmDelete}"؟</div>
             <div className="text-sm text-gray-400">
               {albums.find((a) => a.name === confirmDelete)?.source === 'metadata'

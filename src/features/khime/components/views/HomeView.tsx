@@ -23,16 +23,16 @@ import {
   ChevronRight,
   ChevronDown,
   ListMusic,
+  Repeat,
 } from 'lucide-react';
 import { PlaylistCoverThumb } from '../../../../components/khime/components/PlaylistCoverThumb';
 import { motion, AnimatePresence } from 'motion/react';
-import { FixedSizeList as List } from 'react-window';
 import { toast } from 'sonner';
 
 import type { Track, Playlist, KhimeUser, DailyPlaylist, ForYouResponse, PublicTrustDoc } from '../../types';
 import { DailyPlaylistsAllModal } from '../../../../components/khime/components/home/DailyPlaylistsAllModal';
 import { CoverMosaic } from '../tracks/CoverMosaic';
-import ForYouPromoSlider from '../../../components/khime/components/home/ForYouPromoSlider';
+import ForYouPromoSlider from '../../../../components/khime/components/home/ForYouPromoSlider';
 import { UserAvatar } from '../UserAvatar';
 import { TrustPageBody } from './TrustPageBody';
 import { StatsView } from './StatsView';
@@ -139,7 +139,57 @@ type HomeViewProps = {
   showPlaylistLibraryActions: (pl: Playlist) => boolean;
   isShareablePlaylist: (pl: Playlist) => boolean;
   sharePlaylist: (pl: Playlist) => void;
+  selectedUser?: KhimeUser | null;
 };
+
+/** Zero-dependency fixed-row virtualized list compatible with React 19. */
+function List({
+  height,
+  itemCount,
+  itemSize,
+  width,
+  children,
+}: {
+  height: number;
+  itemCount: number;
+  itemSize: number;
+  width: number | string;
+  children: (props: { index: number; style: React.CSSProperties }) => React.ReactNode;
+}) {
+  const [scrollTop, setScrollTop] = useState(0);
+  const totalHeight = itemCount * itemSize;
+  const overscan = 4;
+  const startIndex = Math.max(0, Math.floor(scrollTop / itemSize) - overscan);
+  const visibleCount = Math.ceil(height / itemSize) + overscan * 2;
+  const endIndex = Math.min(itemCount - 1, startIndex + visibleCount);
+
+  const items: React.ReactNode[] = [];
+  for (let i = startIndex; i <= endIndex; i++) {
+    items.push(
+      children({
+        index: i,
+        style: {
+          position: 'absolute',
+          top: i * itemSize,
+          left: 0,
+          right: 0,
+          height: itemSize,
+        },
+      }),
+    );
+  }
+
+  return (
+    <div
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      style={{ height, width, overflowY: 'auto', position: 'relative' }}
+    >
+      <div style={{ height: totalHeight, position: 'relative', width: '100%' }}>
+        {items}
+      </div>
+    </div>
+  );
+}
 
 // Virtualized Track Table
 function VirtualizedTrackTable({
@@ -316,7 +366,6 @@ function VirtualizedTrackTable({
 
     return (
       <div
-        style={style}
         key={track.path}
         role="row"
         onClick={() => onPlay(track)}
@@ -510,6 +559,7 @@ export default function HomeView({
   showPlaylistLibraryActions,
   isShareablePlaylist,
   sharePlaylist,
+  selectedUser,
 }: HomeViewProps) {
   
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -1012,7 +1062,7 @@ export default function HomeView({
                 <div className="space-y-7" dir="rtl">
                   <section>
                     <h3 className="text-[11px] uppercase tracking-[0.2em] font-black text-gray-400 mb-3 text-right">گشت و گذار</h3>
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                       {([
                         { label: 'سبک‌ها', icon: <Music size={20} />, color: 'from-purple-600 to-indigo-700', onClick: () => { setActiveExploreSection('genres'); setView('genres_list'); } },
                         { label: 'هنرمندان', icon: <Users size={20} />, color: 'from-blue-600 to-cyan-700', onClick: () => { setActiveExploreSection('artists'); setView('genres_list'); } },

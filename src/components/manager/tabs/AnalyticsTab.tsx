@@ -128,7 +128,7 @@ const Panel: React.FC<{
   action?: React.ReactNode;
   className?: string;
 }> = ({ children, title, subtitle, action, className = '' }) => (
-  <section className={`rounded-xl border border-white/[0.07] bg-[#131b29] ${className}`}>
+  <section className={`rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] ${className}`}>
     {(title || action) && (
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3">
         <div className="min-w-0">
@@ -159,7 +159,7 @@ const MetricCard: React.FC<{
             ? 'text-slate-100'
             : 'text-teal-300';
   return (
-    <div className="rounded-xl border border-white/[0.07] bg-[#131b29] px-3.5 py-3">
+    <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] px-3.5 py-3">
       <p className="truncate text-[11px] font-medium text-slate-400">{label}</p>
       <p className={`mt-1.5 text-xl font-bold tabular-nums tracking-tight ${toneCls}`}>{value}</p>
       {sub ? <p className="mt-1 truncate text-[10px] text-slate-500">{sub}</p> : null}
@@ -564,7 +564,7 @@ export default function AnalyticsTab({ artistUsername }: { artistUsername: strin
   return (
     <div className="space-y-4" dir="rtl">
       {/* Control Header */}
-      <div className="rounded-xl border border-white/[0.07] bg-[#131b29] p-4">
+      <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-white">آنالیز عملکرد آرتیست</h2>

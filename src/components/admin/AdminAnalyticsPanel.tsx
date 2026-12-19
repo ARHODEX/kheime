@@ -30,6 +30,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import {
+  ANALYTICS_SUB_TABS,
+  AdminAnalyticsExpansionView,
+  ProductAnalyticsOverviewStrip,
+  type AnalyticsSubTab,
+} from './AdminAnalyticsExpansionTabs';
+import type { ProductAnalyticsOverviewReport } from '../../shared/analyticsEvents';
 
 type Props = { adminFetch: (url: string, init?: RequestInit) => Promise<Response> };
 type DeviceFilter = 'all' | 'web' | 'ios' | 'android' | 'unknown';
@@ -366,7 +373,7 @@ const Segmented: React.FC<{
   value: string;
   onChange: (id: string) => void;
 }> = ({ options, value, onChange }) => (
-  <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-white/[0.08] bg-slate-950/60 p-0.5">
+  <div className="inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[var(--adm-bg-input)] p-0.5">
     {options.map((o) => {
       const active = value === o.id;
       return (
@@ -376,7 +383,7 @@ const Segmented: React.FC<{
           onClick={() => onChange(o.id)}
           className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
             active
-              ? 'bg-[#d4af78]/15 text-[#f0d9a8] ring-1 ring-inset ring-[#d4af78]/35'
+              ? 'bg-[var(--kh-accent)]/15 text-[var(--kh-accent-hover)] ring-1 ring-inset ring-[var(--kh-accent)]/35'
               : 'text-slate-400 hover:text-slate-200'
           }`}
         >
@@ -395,7 +402,7 @@ const Panel: React.FC<{
   action?: React.ReactNode;
 }> = ({ children, className = '', title, subtitle, action }) => (
   <section
-    className={`rounded-xl border border-white/[0.07] bg-[#131b29] ${className}`}
+    className={`rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] ${className}`}
   >
     {(title || action) && (
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3.5">
@@ -419,7 +426,7 @@ const HeroMetric: React.FC<{
 }> = ({ label, value, hint, delta, tone = 'teal' }) => {
   const toneCls =
     tone === 'gold'
-      ? 'text-[#e8c99a]'
+      ? 'text-[var(--kh-accent-hover)]'
       : tone === 'sky'
         ? 'text-sky-300'
         : tone === 'rose'
@@ -429,7 +436,7 @@ const HeroMetric: React.FC<{
             : 'text-teal-300';
 
   return (
-    <div className="min-w-0 rounded-xl border border-white/[0.07] bg-[#131b29] px-4 py-3.5">
+    <div className="min-w-0 rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] px-4 py-3.5">
       <div className="flex items-center justify-between gap-2">
         <p className="truncate text-[11px] font-medium text-slate-400">{label}</p>
         {delta !== null && delta !== undefined ? (
@@ -520,7 +527,7 @@ const RankRow: React.FC<RankRowProps> = ({ rank, title, subtitle, value, barPct,
 );
 
 const SkeletonBlock: React.FC<{ className?: string }> = ({ className = '' }) => (
-  <div className={`animate-pulse rounded-xl border border-white/[0.05] bg-slate-800/40 ${className}`} />
+  <div className={`animate-pulse rounded-xl border border-white/[0.05] bg-[var(--adm-bg-surface-2)]/40 ${className}`} />
 );
 
 export function AdminAnalyticsPanel({ adminFetch }: Props) {
@@ -553,6 +560,9 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
 
   const [trackSearch, setTrackSearch] = useState('');
   const [namayehSearch, setNamayehSearch] = useState('');
+  const [subTab, setSubTab] = useState<AnalyticsSubTab>('overview');
+  const [productReport, setProductReport] = useState<ProductAnalyticsOverviewReport | null>(null);
+  const [productLoading, setProductLoading] = useState(false);
 
   const buildRangeParams = useCallback(
     (extra?: Record<string, string>) => {
@@ -575,7 +585,11 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
       const params = buildRangeParams({ device, window: windowId });
       const res = await adminFetch(`/api/admin/analytics/overview?${params}`);
       if (!res.ok) throw new Error('load_failed');
-      setData(await res.json());
+      const payload = await res.json();
+      if (!payload?.range || !payload?.period || !payload?.live || !payload?.users) {
+        throw new Error('پاسخ نامعتبر از سرور آمار');
+      }
+      setData(payload);
     } catch {
       setError('بارگذاری داده‌های آنالیز انجام نشد');
       setData(null);
@@ -617,11 +631,53 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
     }
   }, [adminFetch, buildRangeParams, device, granularity]);
 
+  const loadProduct = useCallback(async () => {
+    setProductLoading(true);
+    try {
+      const params = buildRangeParams();
+      const res = await adminFetch(`/api/admin/analytics/product?${params}`);
+      if (res.ok) {
+        const payload = await res.json();
+        setProductReport(payload?.overview?.uniqueVisitors ? payload : null);
+      }
+    } catch {
+      setProductReport(null);
+    } finally {
+      setProductLoading(false);
+    }
+  }, [adminFetch, buildRangeParams]);
+
+  const downloadExport = useCallback(
+    async (kind: 'product' | 'search' | 'content', format: 'csv' | 'json' = 'csv') => {
+      try {
+        const params = buildRangeParams({ kind, format });
+        const res = await adminFetch(`/api/admin/analytics/export?${params}`);
+        if (!res.ok) return;
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `khime-${kind}.${format}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch {
+        // non-blocking
+      }
+    },
+    [adminFetch, buildRangeParams],
+  );
+
   useEffect(() => {
     void load();
     const t = window.setInterval(() => void load(), 45_000);
     return () => window.clearInterval(t);
   }, [load]);
+
+  useEffect(() => {
+    void loadProduct();
+  }, [loadProduct]);
 
   useEffect(() => {
     void loadSignups();
@@ -847,7 +903,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
   return (
     <div className="space-y-5" dir="rtl">
       {/* Control Header */}
-      <div className="rounded-xl border border-white/[0.07] bg-[#131b29] p-5">
+      <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
@@ -895,7 +951,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                 void loadSignups();
                 void loadSeriesGranularity();
               }}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[#d4af78]/30 bg-[#d4af78]/10 px-3.5 py-2 text-[11px] font-semibold text-[#f0d9a8] transition-colors hover:bg-[#d4af78]/20"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-[var(--kh-border-accent)] bg-[var(--kh-accent)]/10 px-3.5 py-2 text-[11px] font-semibold text-[var(--kh-accent-hover)] transition-colors hover:bg-[var(--kh-accent)]/20"
             >
               <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
               بازخوانی
@@ -919,7 +975,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
               onClick={() => setUseCustom(true)}
               className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                 useCustom
-                  ? 'bg-[#d4af78]/15 text-[#f0d9a8] ring-1 ring-inset ring-[#d4af78]/35'
+                  ? 'bg-[var(--kh-accent)]/15 text-[var(--kh-accent-hover)] ring-1 ring-inset ring-[var(--kh-accent)]/35'
                   : 'border border-white/[0.08] text-slate-400 hover:text-slate-200'
               }`}
             >
@@ -931,14 +987,14 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                   type="date"
                   value={customFrom}
                   onChange={(e) => setCustomFrom(e.target.value)}
-                  className="rounded-md border border-white/10 bg-slate-950/70 px-2.5 py-1 text-slate-200 outline-none focus:border-[#d4af78]/40"
+                  className="rounded-md border border-white/10 bg-[var(--adm-bg-input)] px-2.5 py-1 text-slate-200 outline-none focus:border-[var(--kh-border-accent)]"
                 />
                 <span className="text-slate-500">تا</span>
                 <input
                   type="date"
                   value={customTo}
                   onChange={(e) => setCustomTo(e.target.value)}
-                  className="rounded-md border border-white/10 bg-slate-950/70 px-2.5 py-1 text-slate-200 outline-none focus:border-[#d4af78]/40"
+                  className="rounded-md border border-white/10 bg-[var(--adm-bg-input)] px-2.5 py-1 text-slate-200 outline-none focus:border-[var(--kh-border-accent)]"
                 />
                 <button
                   type="button"
@@ -946,7 +1002,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                     void load();
                     void loadSignups();
                   }}
-                  className="whitespace-nowrap shrink-0 rounded-md bg-[#d4af78] px-3 py-1 font-semibold text-slate-950 hover:bg-[#e3c492]"
+                  className="whitespace-nowrap shrink-0 rounded-md bg-[var(--kh-accent)] px-3 py-1 font-semibold text-slate-950 hover:bg-[var(--kh-accent-hover)]"
                 >
                   اعمال
                 </button>
@@ -972,9 +1028,48 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             </div>
           </div>
         </div>
+
+        {/* Sub-navigation extending the existing Analyze tab */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
+          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="بخش‌های آنالیز">
+            {ANALYTICS_SUB_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={subTab === t.id}
+                onClick={() => setSubTab(t.id)}
+                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors min-h-[36px] ${
+                  subTab === t.id
+                    ? 'bg-[var(--kh-accent)]/20 text-[var(--kh-accent-hover)] ring-1 ring-inset ring-[var(--kh-accent)]/40'
+                    : 'text-slate-400 hover:bg-white/[0.05] hover:text-slate-100'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => void downloadExport('product', 'csv')}
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 text-[11px] font-semibold text-slate-300 hover:border-white/20 hover:text-white"
+          >
+            <Download size={12} />
+            خروجی CSV
+          </button>
+        </div>
       </div>
 
-      {loading && !data ? (
+      {subTab !== 'overview' ? (
+        <AdminAnalyticsExpansionView
+          tab={subTab}
+          adminFetch={adminFetch}
+          rangeQueryString={buildRangeParams().toString()}
+          productReport={productReport}
+          productLoading={productLoading}
+          onDownloadExport={downloadExport}
+        />
+      ) : loading && !data ? (
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
             {[0, 1, 2, 3, 4, 5].map((n) => (
@@ -1001,6 +1096,8 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
         </div>
       ) : data ? (
         <>
+          <ProductAnalyticsOverviewStrip report={productReport} onNavigate={setSubTab} />
+
           {/* Primary KPI Row */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
             <HeroMetric
@@ -1055,7 +1152,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
 
           {/* Derived Period Insights Bar */}
           {insights ? (
-            <div className="grid grid-cols-2 gap-3 rounded-xl border border-white/[0.07] bg-[#131b29] p-4 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] p-4 sm:grid-cols-4">
               <div className="border-white/[0.06] sm:border-l sm:pl-3">
                 <p className="text-[11px] text-slate-500">اوج پخش روزانه</p>
                 <p className="mt-1 text-sm font-bold tabular-nums text-white">
@@ -1120,7 +1217,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
           >
             {granLoading ? (
               <div className="flex h-[300px] items-center justify-center gap-2 text-xs text-slate-400">
-                <Loader2 size={15} className="animate-spin text-[#d4af78]" />
+                <Loader2 size={15} className="animate-spin text-[var(--kh-accent-hover)]" />
                 در حال محاسبه سری زمانی…
               </div>
             ) : activeSeries.length === 0 ? (
@@ -1361,7 +1458,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             <Panel className="lg:col-span-3" title="شاخص‌های کل پلتفرم و کاتالوگ" subtitle="آمار تجمعی از زمان راه‌اندازی">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 {[
-                  { label: 'کل کاربران', val: faNum(data.users.totalUsers), tone: 'text-[#e8c99a]' },
+                  { label: 'کل کاربران', val: faNum(data.users.totalUsers), tone: 'text-[var(--kh-accent-hover)]' },
                   { label: 'آرتیست‌ها', val: faNum(data.users.totalArtists), tone: 'text-white' },
                   { label: 'تعداد ترک‌ها', val: faNum(data.catalog.totalTracks), tone: 'text-white' },
                   { label: 'پخش کاتالوگ', val: faNum(data.catalog.totalCatalogPlays), tone: 'text-teal-300' },
@@ -1427,7 +1524,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                     {faNum(data.live.activeNow)}
                   </span>
                 </div>
-                <div className="flex items-center justify-between rounded-lg border border-teal-500/20 bg-teal-500/[0.06] px-3.5 py-2.5">
+                <div className="flex items-center justify-between rounded-lg border border-[var(--kh-border-accent)] bg-teal-500/[0.06] px-3.5 py-2.5">
                   <div className="flex items-center gap-2 text-xs text-teal-300">
                     <Headphones size={14} /> در حال پخش
                   </div>
@@ -1445,7 +1542,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                     value={liveSearch}
                     onChange={(e) => setLiveSearch(e.target.value)}
                     placeholder="جستجو در کاربران آنلاین یا نام ترک…"
-                    className="w-full rounded-lg border border-white/10 bg-slate-950/60 py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[#d4af78]/40"
+                    className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[var(--kh-border-accent)]"
                   />
                 </div>
                 <div className="flex gap-2.5 text-[10px] tabular-nums text-slate-500">
@@ -1541,7 +1638,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                     value={activitySearch}
                     onChange={(e) => setActivitySearch(e.target.value)}
                     placeholder="فیلتر کاربر یا آخرین ترک…"
-                    className="w-full rounded-lg border border-white/10 bg-slate-950/60 py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[#d4af78]/40"
+                    className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[var(--kh-border-accent)]"
                   />
                 </div>
                 <div className="flex gap-2.5 text-[10px] tabular-nums text-slate-500">
@@ -1594,7 +1691,9 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             title="ثبت‌نام‌ها در بازه انتخابی"
             subtitle={
               signups
-                ? `${faNum(signups.total)} ثبت‌نام از ${formatFaDate(signups.range.from)} تا ${formatFaDate(signups.range.to)}`
+                ? signups.range
+                  ? `${faNum(signups.total)} ثبت‌نام از ${formatFaDate(signups.range.from)} تا ${formatFaDate(signups.range.to)}`
+                  : `${faNum(signups.total)} ثبت‌نام`
                 : 'فهرست حساب‌های ایجادشده در بازه'
             }
             action={
@@ -1626,7 +1725,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                       value={signupSearch}
                       onChange={(e) => setSignupSearch(e.target.value)}
                       placeholder="جستجو نام یا شناسه کاربری…"
-                      className="w-full rounded-lg border border-white/10 bg-slate-950/60 py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[#d4af78]/40"
+                      className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[var(--kh-border-accent)]"
                     />
                   </div>
                   <Segmented
@@ -1641,27 +1740,27 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                   />
                 </div>
 
-                {signups.byDay.length > 1 ? (
+                {(signups.byDay || []).length > 1 ? (
                   <div className="flex gap-1.5 overflow-x-auto pb-1">
                     <button
                       type="button"
                       onClick={() => setSignupDay('')}
                       className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                         signupDay === ''
-                          ? 'bg-[#d4af78]/15 text-[#f0d9a8] ring-1 ring-inset ring-[#d4af78]/35'
+                          ? 'bg-[var(--kh-accent)]/15 text-[var(--kh-accent-hover)] ring-1 ring-inset ring-[var(--kh-accent)]/35'
                           : 'border border-white/[0.07] text-slate-400 hover:text-slate-200'
                       }`}
                     >
                       همه روزها ({faNum(signups.total)})
                     </button>
-                    {signups.byDay.map((day) => (
+                    {(signups.byDay || []).map((day) => (
                       <button
                         key={day.date}
                         type="button"
                         onClick={() => setSignupDay(day.date)}
                         className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-colors ${
                           signupDay === day.date
-                            ? 'bg-[#d4af78]/15 text-[#f0d9a8] ring-1 ring-inset ring-[#d4af78]/35'
+                            ? 'bg-[var(--kh-accent)]/15 text-[var(--kh-accent-hover)] ring-1 ring-inset ring-[var(--kh-accent)]/35'
                             : 'border border-white/[0.07] text-slate-400 hover:text-slate-200'
                         }`}
                       >
@@ -1679,7 +1778,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
 
                 <div className="max-h-80 overflow-y-auto overflow-x-auto rounded-lg border border-white/[0.06]">
                   <table className="w-full text-right text-xs">
-                    <thead className="sticky top-0 bg-[#101724] text-[11px] text-slate-400 border-b border-white/[0.06]">
+                    <thead className="sticky top-0 bg-[var(--adm-bg-surface)] text-[11px] text-slate-400 border-b border-white/[0.06]">
                       <tr>
                         <th className="whitespace-nowrap px-4 py-2.5 font-semibold">کاربر</th>
                         <th className="whitespace-nowrap px-4 py-2.5 font-semibold">نوع حساب</th>
@@ -1737,7 +1836,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             <div className="grid gap-8 lg:grid-cols-2">
               <div>
                 <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-slate-200">
-                  <Activity size={14} className="text-[#d4af78]" />
+                  <Activity size={14} className="text-[var(--kh-accent-hover)]" />
                   بیشترین زمان شنیدن
                 </div>
                 {listenBoard.length === 0 ? (
@@ -1813,7 +1912,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                   value={trackSearch}
                   onChange={(e) => setTrackSearch(e.target.value)}
                   placeholder="جستجو عنوان نوا یا نام مداح…"
-                  className="w-full rounded-lg border border-white/10 bg-slate-950/60 py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[#d4af78]/40"
+                  className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[var(--kh-border-accent)]"
                 />
               </div>
               <div className="max-h-[26rem] space-y-1 overflow-y-auto pe-1">
@@ -1851,7 +1950,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                   value={namayehSearch}
                   onChange={(e) => setNamayehSearch(e.target.value)}
                   placeholder="جستجو عنوان نمایه یا آرتیست…"
-                  className="w-full rounded-lg border border-white/10 bg-slate-950/60 py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[#d4af78]/40"
+                  className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] py-1.5 pr-8 pl-3 text-xs text-slate-200 placeholder:text-slate-600 outline-none focus:border-[var(--kh-border-accent)]"
                 />
               </div>
               <div className="max-h-[26rem] space-y-1 overflow-y-auto pe-1">
@@ -1887,7 +1986,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
 
           {/* Technical Notes */}
           {data.notes?.length ? (
-            <div className="rounded-xl border border-white/[0.06] bg-[#101724] px-5 py-3.5">
+            <div className="rounded-xl border border-white/[0.06] bg-[var(--adm-bg-surface)] px-5 py-3.5">
               <p className="mb-1.5 text-[11px] font-semibold text-slate-400">توضیحات فنی اندازه‌گیری</p>
               <ul className="space-y-1 text-[11px] leading-relaxed text-slate-500">
                 {data.notes.map((n) => (

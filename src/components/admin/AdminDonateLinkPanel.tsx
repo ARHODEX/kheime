@@ -86,7 +86,7 @@ export function AdminDonateLinkPanel({ adminFetch }: Props) {
         </p>
       </div>
 
-      <div className="bg-[#1e293b] rounded-2xl border border-white/5 p-6 space-y-5">
+      <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 p-6 space-y-5">
         <label className="flex items-center gap-3 cursor-pointer">
           <input
             type="checkbox"
@@ -105,7 +105,7 @@ export function AdminDonateLinkPanel({ adminFetch }: Props) {
             onChange={(e) => setConfig((c) => ({ ...c, label: e.target.value }))}
             placeholder="حمایت مالی"
             maxLength={80}
-            className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white outline-none focus:border-teal-500/50"
+            className="w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-xl px-4 py-2.5 text-sm text-white outline-none focus:border-[var(--kh-border-accent)]"
           />
         </div>
 
@@ -117,7 +117,7 @@ export function AdminDonateLinkPanel({ adminFetch }: Props) {
             value={config.url}
             onChange={(e) => setConfig((c) => ({ ...c, url: e.target.value }))}
             placeholder="https://example.com/donate"
-            className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white outline-none focus:border-teal-500/50 font-mono"
+            className="w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-xl px-4 py-2.5 text-sm text-white outline-none focus:border-[var(--kh-border-accent)] font-mono"
           />
           <p className="text-[11px] text-slate-500">فقط http یا https — در تب جدید باز می‌شود.</p>
         </div>
@@ -138,7 +138,7 @@ export function AdminDonateLinkPanel({ adminFetch }: Props) {
           type="button"
           disabled={saving}
           onClick={() => void save()}
-          className="inline-flex items-center gap-2 bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white px-5 py-2.5 rounded-xl text-sm font-bold transition"
+          className="inline-flex items-center gap-2 bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] disabled:opacity-50 text-[var(--kh-accent-ink)] px-5 py-2.5 rounded-xl text-sm font-bold transition"
         >
           {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
           ذخیره

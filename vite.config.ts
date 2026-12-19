@@ -41,6 +41,7 @@ export default defineConfig(({ mode }) => {
         workbox: {
           clientsClaim: true,
           skipWaiting: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           importScripts: ['/push-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
@@ -48,6 +49,10 @@ export default defineConfig(({ mode }) => {
           navigateFallbackDenylist: [
             /^\/api\//,
             /^\/admin/,
+            /^\/manager/,
+            /^\/files/,
+            /^\/login/,
+            /^\/register/,
             /^\/sitemap.*\.xml$/i,
             /^\/robots\.txt$/i,
             /^\/lyrics\//i,
@@ -55,16 +60,22 @@ export default defineConfig(({ mode }) => {
           ],
           runtimeCaching: [
             {
-              urlPattern: /\/api\/(browse|music|playlists|suggestions)/,
-              handler: 'StaleWhileRevalidate',
-              options: {
-                cacheName: 'khime-api-cache',
-                expiration: { maxEntries: 50, maxAgeSeconds: 300 },
-              },
+              // Never cache authenticated, personal, or mutating API responses in SW storage.
+              urlPattern: /\/api\/(playlists|music|user|users|admin|manager|auth|analytics|notifications|offline|favorites|file-manager|download|upload|lyrics|reports)/,
+              handler: 'NetworkOnly',
             },
             {
               urlPattern: /\/api\/stream/,
               handler: 'NetworkOnly',
+            },
+            {
+              // Public read-only catalog discovery shell only.
+              urlPattern: /\/api\/browse\/init/,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'khime-public-browse',
+                expiration: { maxEntries: 10, maxAgeSeconds: 180 },
+              },
             },
             {
               // StaleWhileRevalidate (not CacheFirst): covers are mutable — a re-uploaded
@@ -92,11 +103,12 @@ export default defineConfig(({ mode }) => {
           enabled: true,
         },
         manifest: {
+          id: '/',
           name: 'خیمه',
           short_name: 'خیمه',
-          description: 'پلتفرم نوا و نوحه',
-          theme_color: '#0f0f0f',
-          background_color: '#0f0f0f',
+          description: 'آرشیو جامع نوحه، مداحی، مناجات و متن نواها',
+          theme_color: '#0b0f0f',
+          background_color: '#0b0f0f',
           display: 'standalone',
           orientation: 'portrait',
           dir: 'rtl',
@@ -105,13 +117,14 @@ export default defineConfig(({ mode }) => {
           scope: '/',
           icons: [
             { src: '/pwa.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-            { src: '/pwa.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+            { src: '/pwa.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+            { src: '/pwa-maskable-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+            { src: '/pwa-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
           ],
         },
       }),
     ],
     define: {
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
       'import.meta.env.VITE_APP_VERSION': JSON.stringify(pkg.version || '0.0.0'),
     },
     resolve: {

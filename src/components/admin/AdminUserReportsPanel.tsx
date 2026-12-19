@@ -96,7 +96,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
 
   return (
     <div className="space-y-6 max-w-6xl font-sans" dir="rtl">
-      <div className="bg-[#1e293b] rounded-2xl border border-amber-500/20 overflow-hidden shadow-xl">
+      <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-amber-500/20 overflow-hidden shadow-xl">
         <div className="p-5 border-b border-white/5 flex flex-wrap items-center gap-3">
           <h2 className="text-xl font-black text-white flex items-center gap-2">
             <AlertTriangle size={22} className="text-amber-400" />
@@ -147,7 +147,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
         ) : (
           <div className="overflow-x-auto max-h-[min(70vh,680px)] overflow-y-auto custom-scrollbar">
             <table className="admin-stack w-full text-sm">
-              <thead className="sticky top-0 bg-[#1e293b] z-10">
+              <thead className="sticky top-0 bg-[var(--kh-bg-elevated)] z-10">
                 <tr className="text-slate-400 text-xs border-b border-white/5">
                   <th className="text-right p-3 font-bold">نوع</th>
                   <th className="text-right p-3 font-bold">محتوا و هنرمند</th>
@@ -171,8 +171,8 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${
                             r.kind === 'namayeh'
-                              ? 'bg-violet-500/15 text-violet-200'
-                              : 'bg-teal-500/15 text-teal-200'
+                              ? 'bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)]'
+                              : 'bg-[var(--kh-accent-soft)] text-teal-200'
                           }`}
                         >
                           {r.kind === 'namayeh' ? <Clapperboard size={12} /> : <Music size={12} />}
@@ -183,7 +183,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
                         <a
                           href={toContentUrl(r.kind, r.targetId)}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="text-white font-bold hover:text-amber-300 underline underline-offset-2 decoration-white/20 hover:decoration-amber-300/60 transition-colors block break-words"
                         >
                           {r.targetTitle}
@@ -193,8 +193,8 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
                             <a
                               href={`/artist/${encodeURIComponent(r.artistUsername)}`}
                               target="_blank"
-                              rel="noreferrer"
-                              className="hover:text-violet-300 underline underline-offset-2 decoration-slate-500/40"
+                              rel="noopener noreferrer"
+                              className="hover:text-[var(--kh-accent-hover)] underline underline-offset-2 decoration-slate-500/40"
                             >
                               {r.targetSubtitle}
                             </a>
@@ -207,7 +207,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
                         <a
                           href={`/user/${encodeURIComponent(r.username)}`}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           dir="ltr"
                           className="text-teal-300 font-mono hover:text-teal-100 underline underline-offset-2 decoration-teal-500/30 block w-fit"
                         >
@@ -257,7 +257,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
           onClick={() => setSelectedReport(null)}
         >
           <div
-            className="w-full max-w-2xl bg-[#111927] border border-white/12 rounded-2xl shadow-2xl overflow-hidden max-h-[88vh] flex flex-col"
+            className="w-full max-w-2xl bg-[var(--kh-bg-elevated)] border border-white/12 rounded-[var(--kh-radius-lg)] shadow-2xl overflow-hidden max-h-[88vh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-3">
@@ -290,7 +290,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
                   <a
                     href={toContentUrl(selectedReport.kind, selectedReport.targetId)}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="font-bold text-white hover:text-amber-300 inline-flex items-center gap-1 break-words"
                   >
                     <span>{selectedReport.targetTitle}</span>
@@ -304,7 +304,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
                   <a
                     href={`/user/${encodeURIComponent(selectedReport.username)}`}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     dir="ltr"
                     className="font-mono font-bold text-teal-300 hover:text-teal-200 inline-block"
                   >

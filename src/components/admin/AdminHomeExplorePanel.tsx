@@ -125,22 +125,22 @@ export function AdminHomeExplorePanel({ adminFetch }: Props) {
           type="button"
           disabled={saving}
           onClick={() => void save()}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 text-white font-bold text-sm disabled:opacity-50"
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] font-bold text-sm disabled:opacity-50"
         >
           {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
           ذخیره
         </button>
       </div>
 
-      <section className="bg-[#1e293b] rounded-2xl border border-white/10 p-4 space-y-3 max-w-2xl">
-        <h3 className="text-sm font-black text-violet-200">هنرمندان پرطرفدار (فقط تأییدشده رسمی)</h3>
+      <section className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/10 p-4 space-y-3 max-w-2xl">
+        <h3 className="text-sm font-black text-[var(--kh-accent-hover)]">هنرمندان پرطرفدار (فقط تأییدشده رسمی)</h3>
         <div className="relative">
           <Search size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
           <input
             value={artistQ}
             onChange={(e) => setArtistQ(e.target.value)}
             placeholder="جستجوی هنرمند تأییدشده…"
-            className="w-full bg-[#0f172a] border border-slate-700 rounded-xl pr-10 pl-3 py-2 text-sm text-white"
+            className="w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-xl pr-10 pl-3 py-2 text-sm text-white"
           />
         </div>
         {artistSearching ? (
@@ -156,7 +156,7 @@ export function AdminHomeExplorePanel({ adminFetch }: Props) {
                   onClick={() => addFeatured(hit)}
                   className="w-full flex items-center gap-2 p-2 rounded-lg hover:bg-white/5 text-right"
                 >
-                  <div className="w-9 h-9 rounded-full bg-[#333] overflow-hidden shrink-0 flex items-center justify-center">
+                  <div className="w-9 h-9 rounded-full bg-[var(--adm-bg-surface-2)] overflow-hidden shrink-0 flex items-center justify-center">
                     {hit.image ? (
                       <img src={hit.image} alt="" className="w-full h-full object-cover" />
                     ) : (
@@ -164,7 +164,7 @@ export function AdminHomeExplorePanel({ adminFetch }: Props) {
                     )}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="text-sm font-bold truncate text-white">{hit.displayName}</div>
+                    <div className="text-sm font-bold truncate text-[var(--kh-accent-ink)]">{hit.displayName}</div>
                     <div className="text-[11px] text-slate-400 truncate" dir="ltr">@{hit.username} · {hit.trackCount} نوا</div>
                   </div>
                   <Plus size={16} className="text-teal-400 shrink-0" />
@@ -198,7 +198,7 @@ export function AdminHomeExplorePanel({ adminFetch }: Props) {
         </ul>
       </section>
 
-      <section className="rounded-2xl border border-teal-500/20 bg-teal-500/5 p-4 text-sm text-slate-300 max-w-2xl">
+      <section className="rounded-[var(--kh-radius-lg)] border border-[var(--kh-border-accent)] bg-teal-500/5 p-4 text-sm text-slate-300 max-w-2xl">
         <p className="font-bold text-teal-200 mb-1">انتشارهای جدید (خودکار)</p>
         <p className="text-xs leading-relaxed text-slate-400">
           ۲۰ نوای آخر در کاوش به‌صورت اسکرول افقی و با زدن «همه» لیست سیستمی «۵۰ نوا جدید آپلود شده» باز می‌شود.

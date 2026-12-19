@@ -83,6 +83,20 @@ import { publicUserLabel } from '../../lib/publicUser';
 import { PlaybackDeviceGateModal } from './components/playback/PlaybackDeviceGateModal';
 import { VerifiedBadge } from '../VerifiedBadge';
 import { BrandWordmark } from '../BrandWordmark';
+import JamView from '../../features/khime/components/views/JamView';
+import { TelpatLobbyModal } from '../../features/khime/components/jam/TelpatLobbyModal';
+import { copyTelpatCode, copyTelpatInviteLink } from '../../features/khime/utils/telpat';
+import {
+  createTelpatSocket,
+  emitTelpatAck,
+  type TelpatConnectionState,
+} from '../../lib/telpatClient';
+import {
+  fetchPublicTelpats,
+  type TelpatCapacitySnapshot,
+  type TelpatPublicRoomSummary,
+} from '../../lib/adminTelpatJamApi';
+import type { JamChatMessage, JamSession } from '../../features/khime/types';
 import {
   canSavePlaylistToLibrary,
   CURATED_DAILY_PREFIX,
@@ -216,22 +230,17 @@ import { HomePageSkeleton } from '../ui/Skeleton';
 import { PwaInstallSheet } from '../ui/PwaInstallSheet';
 import { SharedTrackView, type SharedTrackData } from './SharedTrackView';
 import { ReportDialogModal } from './components/namayeh/ReportDialogModal';
+import {
+  consumeRecentSearchQuery,
+  markLandingPlayConversion,
+  rememberSearchQuery,
+  trackAnalyticsEvent,
+  trackPageView,
+} from '../../lib/analyticsClient';
+import { openSafeExternalUrl } from '../../lib/safeUrl';
 
-const GUEST_PLAY_LIMIT = 4;
-const GUEST_PLAY_STORAGE_KEY = 'khime_guest_play_skips';
-function readGuestPlayCount(): number {
-  try {
-    if (typeof window === 'undefined') return 0;
-    const raw = window.localStorage.getItem(GUEST_PLAY_STORAGE_KEY);
-    const n = Number.parseInt(String(raw ?? '0'), 10);
-    return Number.isFinite(n) && n >= 0 ? n : 0;
-  } catch {
-    return 0;
-  }
-}
-
-/** Lyrics UI hidden on web/mobile until the feature is ready for release. */
-const LYRICS_UI_ENABLED = false;
+/** Lyrics viewer enabled in player; editing/syncing remains strictly admin-only. */
+const LYRICS_UI_ENABLED = true;
 
 const formatNotificationRelativeTime = formatNotificationRelativeTimeFa;
 const KHIME_USER_CACHE_KEY = 'khime:userCache';
@@ -328,10 +337,43 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authFormError, setAuthFormError] = useState<string | null>(null);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
-  const [view, setView] = useState<'home' | 'playlist' | 'user' | 'favorites' | 'admin' | 'search' | 'stats' | 'genre' | 'artist' | 'category' | 'genres_list' | 'public_library' | 'trust' | 'namayeh' | 'artist_profile' | 'track'>(isAdminRoute ? 'admin' : 'home');
+  const [view, setView] = useState<'home' | 'playlist' | 'user' | 'favorites' | 'admin' | 'search' | 'stats' | 'genre' | 'artist' | 'category' | 'genres_list' | 'public_library' | 'trust' | 'namayeh' | 'artist_profile' | 'track' | 'jam'>(isAdminRoute ? 'admin' : 'home');
+  // --- Telpat (real-time collaborative listening room) ---
+  const telpatSocketRef = useRef<ReturnType<typeof createTelpatSocket> | null>(null);
+  const [telpatConnState, setTelpatConnState] = useState<TelpatConnectionState>('disconnected');
+  const [jamSession, setJamSession] = useState<JamSession | null>(null);
+  const jamSessionRef = useRef<JamSession | null>(null);
+  jamSessionRef.current = jamSession;
+  const [jamChatMessages, setJamChatMessages] = useState<JamChatMessage[]>([]);
+  const [jamChatUnreadCount, setJamChatUnreadCount] = useState(0);
+  const [isJamChatOpen, setIsJamChatOpen] = useState(false);
+  const isJamChatOpenRef = useRef(false);
+  isJamChatOpenRef.current = isJamChatOpen;
+  const [jamSyncBarOpen, setJamSyncBarOpen] = useState(false);
+  const [jamOffsetSnapshot, setJamOffsetSnapshot] = useState<any>(null);
+  const [jamMobileTab, setJamMobileTab] = useState<'now' | 'members' | 'queue'>('now');
+  const [jamChatMobileExpanded, setJamChatMobileExpanded] = useState(false);
+  const [jamChatDraft, setJamChatDraft] = useState('');
+  const [jamChatSending, setJamChatSending] = useState(false);
+  const [jamReplyingTo, setJamReplyingTo] = useState<JamChatMessage | null>(null);
+  const [jamChatShowJumpFab, setJamChatShowJumpFab] = useState(false);
+  const jamChatListRef = useRef<HTMLDivElement | null>(null);
+  const jamChatDragStartY = useRef<number | null>(null);
+  const [isAvailableTelpatOpen, setIsAvailableTelpatOpen] = useState(false);
+  const [publicTelpats, setPublicTelpats] = useState<TelpatPublicRoomSummary[]>([]);
+  const [telpatDiscoveryEnabled, setTelpatDiscoveryEnabled] = useState(true);
+  const [telpatCapacity, setTelpatCapacity] = useState<TelpatCapacitySnapshot | null>(null);
+  const [telpatLobbyLoading, setTelpatLobbyLoading] = useState(false);
+  const [telpatLobbyError, setTelpatLobbyError] = useState<string | null>(null);
+  const [telpatCreating, setTelpatCreating] = useState(false);
+  const [telpatJoiningId, setTelpatJoiningId] = useState<string | null>(null);
+  const applyingRemoteJamRef = useRef(false);
+  const pendingInviteCodeRef = useRef<string | null>(null);
   const [sharedTrack, setSharedTrack] = useState<SharedTrackData | null>(null);
-  const [guestPlayCount, setGuestPlayCount] = useState<number>(() => readGuestPlayCount());
   const [reportModalTrack, setReportModalTrack] = useState<Track | null>(null);
+  const [adminPasswordTarget, setAdminPasswordTarget] = useState<string | null>(null);
+  const [adminPasswordDraft, setAdminPasswordDraft] = useState('');
+  const [adminPasswordBusy, setAdminPasswordBusy] = useState(false);
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
   const [userStats, setUserStats] = useState<any>(null);
   const [isStatsLoading, setIsStatsLoading] = useState(false);
@@ -652,6 +694,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       document.title = `جستجو | ${BRAND_NAME}`;
     } else if (view === 'namayeh') {
       document.title = `نمایه‌ها | ${BRAND_NAME}`;
+    } else if (view === 'jam') {
+      document.title = jamSession ? `تِلپَت (${jamSession.id}) | ${BRAND_NAME}` : `تِلپَت | ${BRAND_NAME}`;
     } else if (currentTrack && view === 'home') {
       document.title = `${currentTrack.title || currentTrack.name} · ${currentTrack.artist || BRAND_NAME} | ${BRAND_NAME}`;
     } else {
@@ -799,6 +843,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   }
 
   function handleTrackEnded() {
+    const tr = trackingTrackRef.current;
+    if (tr?.path) {
+      trackAnalyticsEvent({
+        event: 'playback_completed',
+        entityId: tr.path,
+        entityTitle: tr.title || tr.name,
+        artist: tr.artist,
+      });
+    }
     nextTrack();
   }
 
@@ -1679,6 +1732,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }
 
     if (path.startsWith('/playlist/')) {
+      return;
+    }
+
+    if (path === '/telpat' || path === '/jam') {
+      setView('jam');
       return;
     }
 
@@ -3214,6 +3272,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   const handleLogout = async () => {
     try {
+      telpatSocketRef.current?.emit('jam:leave');
+      telpatSocketRef.current?.disconnect();
+    } catch {}
+    setJamSession(null);
+    setJamChatMessages([]);
+    setJamChatUnreadCount(0);
+    try {
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.removeAttribute('src');
@@ -3594,6 +3659,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   const openLyricsEditor = async (track: Track) => {
     if (!requireAuth('برای ویرایش متن نوا وارد شوید.')) return;
+    if (!user?.isAdmin) {
+      toast.error('ویرایش متن نوا فقط برای مدیران مجاز است.');
+      return;
+    }
     lyricsAbortRef.current?.abort();
     const ac = new AbortController();
     lyricsAbortRef.current = ac;
@@ -3647,6 +3716,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   const syncLyricsForTrack = async (track: Track) => {
     if (!requireAuth('برای همگام‌سازی شعر وارد شوید.')) return;
+    if (!user?.isAdmin) {
+      toast.error('همگام‌سازی متن نوا فقط برای مدیران مجاز است.');
+      return;
+    }
     setLyricsSyncing(true);
     setLyricsSyncPhase('Starting…');
     try {
@@ -3738,6 +3811,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   const saveLyrics = async () => {
     if (!requireAuth('برای ذخیره متن نوا وارد شوید.')) return;
+    if (!user?.isAdmin) {
+      toast.error('ویرایش متن نوا فقط برای مدیران مجاز است.');
+      return;
+    }
     if (!lyricsTarget) return;
     lyricsAbortRef.current?.abort();
     const ac = new AbortController();
@@ -4098,6 +4175,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       const ac = new AbortController();
       searchAbortRef.current = ac;
       try {
+        rememberSearchQuery(query.trim());
         await fetchSearchResults(query.trim(), ac);
       } catch (err: unknown) {
         if ((err as Error)?.name === 'AbortError') return;
@@ -4153,22 +4231,37 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }
   };
 
-  const handleAdminPasswordChange = async (username: string) => {
-    const newPassword = window.prompt(`رمز جدید برای ${username}:`)?.trim();
-    if (!newPassword) return;
+  const handleAdminPasswordChange = (username: string) => {
+    setAdminPasswordTarget(username);
+    setAdminPasswordDraft('');
+  };
+
+  const submitAdminPasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const username = adminPasswordTarget;
+    const newPassword = adminPasswordDraft.trim();
+    if (!username || !newPassword) return;
+    setAdminPasswordBusy(true);
     try {
-      const res = await fetch(`/api/admin/users/${username}/password`, {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(username)}/password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         cache: 'no-store',
-        body: JSON.stringify({ newPassword })
+        body: JSON.stringify({ newPassword }),
       });
-      if (res.ok) toast.success('رمز کاربر به‌روز شد');
-      else toast.error('تغییر رمز ناموفق بود');
+      if (res.ok) {
+        toast.success('رمز کاربر به‌روز شد');
+        setAdminPasswordTarget(null);
+        setAdminPasswordDraft('');
+      } else {
+        toast.error('تغییر رمز ناموفق بود');
+      }
     } catch (err) {
       console.error('Admin password change failed:', err);
       toast.error('خطای شبکه هنگام تغییر رمز');
+    } finally {
+      setAdminPasswordBusy(false);
     }
   };
 
@@ -4212,10 +4305,20 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   const flushDuration = (isUnloading = false) => {
     const trackToFlush = trackingTrackRef.current;
-    if (audioRef.current && user && trackToFlush) {
+    if (audioRef.current && trackToFlush) {
       const currentTime = Math.floor(audioRef.current.currentTime);
       const diff = currentTime - lastEmittedTimeRef.current;
-      
+      if (diff > 0 && diff < 3600) {
+        trackAnalyticsEvent({
+          event: 'playback_progress',
+          entityId: trackToFlush.path,
+          durationSeconds: Math.min(120, diff),
+        });
+      }
+      if (!user) {
+        if (diff > 0 && diff < 3600) lastEmittedTimeRef.current = currentTime;
+        return;
+      }
       if (diff > 0 && diff < 3600) { // sanity check
         console.log(`[Khime] Flushing duration: ${diff}s for ${trackToFlush.path} (Unloading: ${isUnloading})`);
         
@@ -4357,23 +4460,6 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }
 
     const switchingTrack = currentTrack?.path !== track.path;
-    const isGuestUser = !sessionUserRef.current && !user?.username;
-    if (isGuestUser && switchingTrack) {
-      const currentCount = readGuestPlayCount();
-      if (currentCount >= GUEST_PLAY_LIMIT) {
-        toast.error('سهمیه ۴ پخش رایگان مهمان به پایان رسید — برای پخش نامحدود وارد شوید');
-        setGuestPlayCount(currentCount);
-        setIsAuthModalOpen(true);
-        return;
-      }
-      const nextCount = currentCount + 1;
-      try {
-        window.localStorage.setItem(GUEST_PLAY_STORAGE_KEY, String(nextCount));
-      } catch {
-        // Ignore localStorage write errors
-      }
-      setGuestPlayCount(nextCount);
-    }
     if (switchingTrack) {
       setPendingPlayPath(track.path);
       setIsBuffering(true);
@@ -4419,8 +4505,27 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     setIsPlaying(true);
     lastEmittedTimeRef.current = 0;
 
+    const recentQ = consumeRecentSearchQuery();
+    const isFromSearch = view === 'search' && Boolean(recentQ);
+    const isFromLanding = markLandingPlayConversion();
+    trackAnalyticsEvent({
+      event: 'track_play_requested',
+      entityId: track.path,
+      entityTitle: track.title || track.name,
+      artist: track.artist,
+      query: isFromSearch && recentQ ? recentQ : undefined,
+      fromSearch: isFromSearch,
+      fromLanding: isFromLanding,
+    });
     void logTrackPlay(track);
     if (sessionUserRef.current) void logPlaylistPlay(track);
+    if (!applyingRemoteJamRef.current && jamSessionRef.current && telpatSocketRef.current?.connected) {
+      telpatSocketRef.current.emit('jam:control', {
+        jamId: jamSessionRef.current.id,
+        command: 'play_track',
+        payload: { track, progress: 0, isPlaying: true },
+      });
+    }
   };
 
   playTrackRef.current = playTrack;
@@ -4442,6 +4547,41 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   useEffect(() => {
     if (!user?.username) playbackRestoredRef.current = false;
   }, [user?.username]);
+
+  // Clear deprecated guest playback quota key if present from an older build.
+  useEffect(() => {
+    try {
+      window.localStorage.removeItem('khime_guest_play_skips');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  // Sync canonical link and record privacy-safe view analytics (guest + authenticated).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (view === 'admin') return;
+    const p = window.location.pathname || '/';
+    const canonicalHref = `${window.location.origin}${p}`;
+    let link = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'canonical';
+      document.head.appendChild(link);
+    }
+    link.href = canonicalHref;
+
+    trackPageView(p);
+    if (view === 'artist' && selectedArtist) {
+      trackAnalyticsEvent({ event: 'artist_viewed', entityId: selectedArtist, entityTitle: selectedArtist, path: p });
+    } else if (view === 'artist_profile' && artistProfileId) {
+      trackAnalyticsEvent({ event: 'artist_viewed', entityId: artistProfileId, entityTitle: artistProfileId, path: p });
+    } else if (view === 'genre' && selectedGenre) {
+      trackAnalyticsEvent({ event: 'occasion_viewed', entityId: selectedGenre, entityTitle: selectedGenre, path: p });
+    } else if (view === 'category' && selectedCategory) {
+      trackAnalyticsEvent({ event: 'occasion_viewed', entityId: selectedCategory, entityTitle: selectedCategory, path: p });
+    }
+  }, [view, selectedArtist, selectedGenre, selectedCategory, artistProfileId, sharedTrack?.track?.path]);
 
   useEffect(() => {
     if (view !== 'playlist' || !currentPlaylist?.owner) {
@@ -4512,7 +4652,14 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       if (audioRef.current) audioRef.current.pause();
     }
 
-    setIsPlaying(!isPlaying);
+    const nextPlaying = !isPlaying;
+    setIsPlaying(nextPlaying);
+    if (!applyingRemoteJamRef.current && jamSessionRef.current && telpatSocketRef.current?.connected) {
+      telpatSocketRef.current.emit('jam:control', {
+        jamId: jamSessionRef.current.id,
+        command: nextPlaying ? 'play' : 'pause',
+      });
+    }
   };
   togglePlayRef.current = togglePlay;
 
@@ -4797,6 +4944,453 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     playTrack(tracks[prevIndex]);
   };
 
+  // --- Telpat lifecycle, helpers & event bindings ---
+  const isJamHost = Boolean(jamSession && user && jamSession.hostUsername === user.username);
+  const canControlJam = Boolean(
+    jamSession &&
+      user &&
+      ((jamSession.controlPolicy || 'everyone') === 'everyone' ||
+        jamSession.hostUsername === user.username ||
+        (jamSession.controlPolicy === 'invited' &&
+          (jamSession.controllerUsernames || []).includes(user.username))),
+  );
+
+  const loadPublicTelpatsRest = useCallback(async () => {
+    setTelpatLobbyLoading(true);
+    setTelpatLobbyError(null);
+    try {
+      const res = await fetchPublicTelpats();
+      setPublicTelpats(res.rooms || []);
+      setTelpatDiscoveryEnabled(res.discoveryEnabled !== false);
+      setTelpatCapacity(res.capacity || null);
+    } catch (err: any) {
+      setTelpatLobbyError(err?.message || 'دریافت فهرست اتاق‌ها ناموفق بود.');
+    } finally {
+      setTelpatLobbyLoading(false);
+    }
+  }, []);
+
+  const ensureTelpatSocket = useCallback(() => {
+    if (!telpatSocketRef.current) {
+      telpatSocketRef.current = createTelpatSocket();
+    }
+    return telpatSocketRef.current;
+  }, []);
+
+  const scrollJamChatToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = jamChatListRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, []);
+
+  const handleJamChatScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setJamChatShowJumpFab(distance > 96);
+  }, []);
+
+  const loadJamChatHistory = useCallback(
+    async (jamId: string) => {
+      const sock = telpatSocketRef.current;
+      if (!sock?.connected) return;
+      try {
+        const res = await emitTelpatAck<{ messages?: JamChatMessage[] }>(sock, 'jam:chat:history', {
+          jamId,
+        });
+        if (res.ok && Array.isArray(res.messages)) {
+          setJamChatMessages(res.messages);
+          window.setTimeout(() => scrollJamChatToBottom('auto'), 40);
+        }
+      } catch {
+        // ignore transient chat fetch errors
+      }
+    },
+    [scrollJamChatToBottom],
+  );
+
+  const leaveActiveTelpat = useCallback((opts?: { silent?: boolean }) => {
+    const sock = telpatSocketRef.current;
+    if (sock?.connected && jamSessionRef.current) {
+      sock.emit('jam:leave');
+    }
+    setJamSession(null);
+    setJamChatMessages([]);
+    setJamChatUnreadCount(0);
+    setIsJamChatOpen(false);
+    setJamSyncBarOpen(false);
+    setJamOffsetSnapshot(null);
+    if (!opts?.silent) {
+      toast.info('از اتاق تِلپَت خارج شدید.');
+    }
+  }, []);
+
+  const handleCreateTelpat = useCallback(
+    async (isPublic: boolean) => {
+      if (!user) {
+        setIsAuthModalOpen(true);
+        return;
+      }
+      const sock = ensureTelpatSocket();
+      setTelpatCreating(true);
+      try {
+        if (!sock.connected) {
+          sock.connect();
+          await new Promise<void>((resolve, reject) => {
+            const onConn = () => {
+              cleanup();
+              resolve();
+            };
+            const onErr = () => {
+              cleanup();
+              reject(new Error('اتصال زنده به سرور برقرار نشد.'));
+            };
+            const t = window.setTimeout(() => {
+              cleanup();
+              reject(new Error('زمان اتصال به سرور به پایان رسید.'));
+            }, 8_000);
+            const cleanup = () => {
+              window.clearTimeout(t);
+              sock.off('connect', onConn);
+              sock.off('connect_error', onErr);
+            };
+            sock.once('connect', onConn);
+            sock.once('connect_error', onErr);
+          });
+        }
+        const res = await emitTelpatAck<{ session?: JamSession }>(sock, 'jam:create', { isPublic });
+        if (!res.ok || !res.session) {
+          toast.error(res.message || res.error || 'ساخت اتاق ناموفق بود.');
+          return;
+        }
+        setJamSession(res.session);
+        setJamChatMessages([]);
+        setJamChatUnreadCount(0);
+        setIsAvailableTelpatOpen(false);
+        setView('jam');
+        navigate('/telpat');
+        void loadJamChatHistory(res.session.id);
+        toast.success(`اتاق تِلپَت ${res.session.id} ساخته شد.`);
+      } catch (err: any) {
+        toast.error(err?.message || 'خطا در ساخت اتاق تِلپَت.');
+      } finally {
+        setTelpatCreating(false);
+      }
+    },
+    [user, ensureTelpatSocket, navigate, loadJamChatHistory],
+  );
+
+  const handleJoinTelpat = useCallback(
+    async (rawCode: string) => {
+      const jamId = rawCode.trim().toUpperCase();
+      if (!jamId) return;
+      if (!user) {
+        pendingInviteCodeRef.current = jamId;
+        setIsAuthModalOpen(true);
+        return;
+      }
+      const sock = ensureTelpatSocket();
+      setTelpatJoiningId(jamId);
+      try {
+        if (!sock.connected) {
+          sock.connect();
+          await new Promise<void>((resolve, reject) => {
+            const onConn = () => {
+              cleanup();
+              resolve();
+            };
+            const onErr = () => {
+              cleanup();
+              reject(new Error('اتصال زنده به سرور برقرار نشد.'));
+            };
+            const t = window.setTimeout(() => {
+              cleanup();
+              reject(new Error('زمان اتصال به سرور به پایان رسید.'));
+            }, 8_000);
+            const cleanup = () => {
+              window.clearTimeout(t);
+              sock.off('connect', onConn);
+              sock.off('connect_error', onErr);
+            };
+            sock.once('connect', onConn);
+            sock.once('connect_error', onErr);
+          });
+        }
+        const res = await emitTelpatAck<{ session?: JamSession }>(sock, 'jam:join', { jamId });
+        if (!res.ok || !res.session) {
+          toast.error(res.message || res.error || 'ورود به اتاق ناموفق بود.');
+          return;
+        }
+        setJamSession(res.session);
+        setJamChatUnreadCount(0);
+        setIsAvailableTelpatOpen(false);
+        setView('jam');
+        navigate('/telpat');
+        void loadJamChatHistory(res.session.id);
+        toast.success(`وارد اتاق تِلپَت ${res.session.id} شدید.`);
+      } catch (err: any) {
+        toast.error(err?.message || 'خطا در ورود به اتاق تِلپَت.');
+      } finally {
+        setTelpatJoiningId(null);
+      }
+    },
+    [user, ensureTelpatSocket, navigate, loadJamChatHistory],
+  );
+
+  const emitJamSyncRoom = useCallback(async (mode: 'host' | 'slowest' | 'fastest') => {
+    const sess = jamSessionRef.current;
+    if (!sess) return;
+    try {
+      const res = await emitTelpatAck(telpatSocketRef.current, 'jam:sync_room', {
+        jamId: sess.id,
+        mode,
+      });
+      if (!res.ok) {
+        toast.error(res.error || 'همگام‌سازی انجام نشد.');
+      } else {
+        toast.success('زمان پخش اعضا همگام شد.');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'همگام‌سازی انجام نشد.');
+    }
+  }, []);
+
+  const emitJamControl = useCallback(async (command: 'play' | 'pause' | 'next' | 'prev') => {
+    const sess = jamSessionRef.current;
+    if (!sess) return;
+    try {
+      const res = await emitTelpatAck(telpatSocketRef.current, 'jam:control', {
+        jamId: sess.id,
+        command,
+      });
+      if (!res.ok) {
+        toast.error(res.error || 'فرمان پخش اجرا نشد.');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'فرمان پخش اجرا نشد.');
+    }
+  }, []);
+
+  const emitRemoveFromQueue = useCallback(async (index: number) => {
+    const sess = jamSessionRef.current;
+    if (!sess) return;
+    try {
+      const res = await emitTelpatAck(telpatSocketRef.current, 'jam:remove_from_queue', {
+        jamId: sess.id,
+        index,
+      });
+      if (!res.ok) {
+        toast.error(res.error || 'حذف از صف انجام نشد.');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'حذف از صف انجام نشد.');
+    }
+  }, []);
+
+  const submitJamChat = useCallback(
+    async (e: React.FormEvent<HTMLFormElement>) => {
+      e.preventDefault();
+      const sess = jamSessionRef.current;
+      const body = jamChatDraft.trim();
+      if (!sess || !body || jamChatSending) return;
+      setJamChatSending(true);
+      try {
+        const clientMessageId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const res = await emitTelpatAck(telpatSocketRef.current, 'jam:chat:send', {
+          jamId: sess.id,
+          body,
+          clientMessageId,
+          ...(jamReplyingTo
+            ? {
+                replyTo: {
+                  id: jamReplyingTo.id,
+                  body: jamReplyingTo.body,
+                  authorDisplayName: jamReplyingTo.authorDisplayName,
+                },
+              }
+            : {}),
+        });
+        if (!res.ok) {
+          toast.error(res.error || 'ارسال پیام ناموفق بود.');
+        } else {
+          setJamChatDraft('');
+          setJamReplyingTo(null);
+          window.setTimeout(() => scrollJamChatToBottom('smooth'), 40);
+        }
+      } catch (err: any) {
+        toast.error(err?.message || 'ارسال پیام ناموفق بود.');
+      } finally {
+        setJamChatSending(false);
+      }
+    },
+    [jamChatDraft, jamChatSending, jamReplyingTo, scrollJamChatToBottom],
+  );
+
+  // Connect Telpat socket only when authenticated so guests stay lightweight
+  useEffect(() => {
+    if (!user) {
+      if (telpatSocketRef.current) {
+        telpatSocketRef.current.disconnect();
+      }
+      setTelpatConnState('disconnected');
+      return;
+    }
+
+    const sock = ensureTelpatSocket();
+    const onConnect = () => {
+      setTelpatConnState('connected');
+      sock.emit('user:online');
+    };
+    const onDisconnect = () => setTelpatConnState('disconnected');
+    const onReconnectAttempt = () => setTelpatConnState('reconnecting');
+    const onConnectError = () => setTelpatConnState('error');
+    const onSession = (sess: JamSession) => setJamSession(sess);
+    const onMembers = (members: any[]) =>
+      setJamSession((prev) => (prev ? { ...prev, members } : prev));
+    const onQueue = (queue: Track[]) =>
+      setJamSession((prev) => (prev ? { ...prev, queue } : prev));
+    const onPublicList = (list: TelpatPublicRoomSummary[]) => setPublicTelpats(list || []);
+    const onOffsets = (snapshot: any) => setJamOffsetSnapshot(snapshot);
+    const onNotification = (payload: { message?: string }) => {
+      if (payload?.message) toast.message(payload.message);
+    };
+    const onClosing = (payload: { reason?: string }) => {
+      if (payload?.reason) toast.warning(payload.reason);
+    };
+    const onClosed = (payload: { reason?: string }) => {
+      setJamSession(null);
+      setJamChatMessages([]);
+      setJamChatUnreadCount(0);
+      setIsJamChatOpen(false);
+      toast.info(payload?.reason || 'اتاق تِلپَت بسته شد.');
+    };
+    const onError = (payload: any) => {
+      const msg = typeof payload === 'string' ? payload : payload?.message;
+      if (msg) toast.error(msg);
+    };
+    const onChatMessage = (msg: JamChatMessage) => {
+      setJamChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+      if (!isJamChatOpenRef.current && msg.kind !== 'system') {
+        setJamChatUnreadCount((c) => c + 1);
+      } else {
+        window.setTimeout(() => scrollJamChatToBottom('smooth'), 40);
+      }
+    };
+    const onStateSync = (state: JamSession['playbackState']) => {
+      setJamSession((prev) => (prev ? { ...prev, playbackState: state } : prev));
+      if (!state?.track) return;
+      applyingRemoteJamRef.current = true;
+      try {
+        const audio = audioRef.current;
+        if (currentTrack?.path !== state.track.path) {
+          void playTrackRef.current(state.track, []);
+        } else if (audio) {
+          if (state.isPlaying && audio.paused) {
+            void audio.play().catch(() => {});
+          } else if (!state.isPlaying && !audio.paused) {
+            audio.pause();
+          }
+          const drift = Math.abs((audio.currentTime || 0) - Number(state.progress || 0));
+          if (drift > 2.5 && Number.isFinite(state.progress)) {
+            try {
+              audio.currentTime = Number(state.progress);
+            } catch {}
+          }
+        }
+        setIsPlaying(Boolean(state.isPlaying));
+      } finally {
+        window.setTimeout(() => {
+          applyingRemoteJamRef.current = false;
+        }, 400);
+      }
+    };
+
+    sock.on('connect', onConnect);
+    sock.on('disconnect', onDisconnect);
+    sock.io.on('reconnect_attempt', onReconnectAttempt);
+    sock.on('connect_error', onConnectError);
+    sock.on('jam:session', onSession);
+    sock.on('jam:members_update', onMembers);
+    sock.on('jam:queue_sync', onQueue);
+    sock.on('jam:state_sync', onStateSync);
+    sock.on('jam:public_list', onPublicList);
+    sock.on('jam:sync_offsets', onOffsets);
+    sock.on('jam:notification', onNotification);
+    sock.on('jam:closing', onClosing);
+    sock.on('jam:closed', onClosed);
+    sock.on('jam:error', onError);
+    sock.on('jam:chat:message', onChatMessage);
+
+    setTelpatConnState(sock.connected ? 'connected' : 'connecting');
+    if (!sock.connected) {
+      sock.connect();
+    } else {
+      sock.emit('user:online');
+    }
+
+    return () => {
+      sock.off('connect', onConnect);
+      sock.off('disconnect', onDisconnect);
+      sock.io.off('reconnect_attempt', onReconnectAttempt);
+      sock.off('connect_error', onConnectError);
+      sock.off('jam:session', onSession);
+      sock.off('jam:members_update', onMembers);
+      sock.off('jam:queue_sync', onQueue);
+      sock.off('jam:state_sync', onStateSync);
+      sock.off('jam:public_list', onPublicList);
+      sock.off('jam:sync_offsets', onOffsets);
+      sock.off('jam:notification', onNotification);
+      sock.off('jam:closing', onClosing);
+      sock.off('jam:closed', onClosed);
+      sock.off('jam:error', onError);
+      sock.off('jam:chat:message', onChatMessage);
+    };
+  }, [user, ensureTelpatSocket, scrollJamChatToBottom, currentTrack?.path]);
+
+  // Clear unread chat count when opening chat drawer
+  useEffect(() => {
+    if (isJamChatOpen) {
+      setJamChatUnreadCount(0);
+      window.setTimeout(() => scrollJamChatToBottom('auto'), 40);
+    }
+  }, [isJamChatOpen, scrollJamChatToBottom]);
+
+  // Refresh public rooms list whenever lobby modal opens
+  useEffect(() => {
+    if (isAvailableTelpatOpen) {
+      void loadPublicTelpatsRest();
+    }
+  }, [isAvailableTelpatOpen, loadPublicTelpatsRest]);
+
+  // Periodic offset reporting while inside an active room
+  useEffect(() => {
+    if (!jamSession) return;
+    const timer = window.setInterval(() => {
+      const sock = telpatSocketRef.current;
+      const audio = audioRef.current;
+      if (!sock?.connected || !audio || !jamSessionRef.current) return;
+      sock.emit('jam:progress_report', {
+        jamId: jamSessionRef.current.id,
+        progress: Number(audio.currentTime || 0),
+      });
+    }, 12_000);
+    return () => window.clearInterval(timer);
+  }, [jamSession?.id]);
+
+  // Handle /?jam=CODE invite link
+  useEffect(() => {
+    const sp = new URLSearchParams(location.search);
+    const inviteCode = sp.get('jam')?.trim().toUpperCase();
+    if (!inviteCode) return;
+    pendingInviteCodeRef.current = inviteCode;
+    setIsAvailableTelpatOpen(true);
+    void loadPublicTelpatsRest();
+    if (user) {
+      void handleJoinTelpat(inviteCode);
+      pendingInviteCodeRef.current = null;
+      navigate('/', { replace: true });
+    }
+  }, [location.search, user, handleJoinTelpat, loadPublicTelpatsRest, navigate]);
+
   if (isAuthLoading) {
     return <AppLoadingSplash progress={42} stage="در حال بارگذاری…" />;
   }
@@ -4866,7 +5460,18 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onWaiting={() => setIsBuffering(true)}
-        onPlaying={() => setIsBuffering(false)}
+        onPlaying={() => {
+          setIsBuffering(false);
+          const tr = trackingTrackRef.current;
+          if (tr?.path) {
+            trackAnalyticsEvent({
+              event: 'playback_started',
+              entityId: tr.path,
+              entityTitle: tr.title || tr.name,
+              artist: tr.artist,
+            });
+          }
+        }}
         onCanPlay={() => setIsBuffering(false)}
         onError={(e) => {
           setIsBuffering(false);
@@ -4877,6 +5482,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           if (code === 1 || code == null) return;
           const path = trackingTrackRef.current?.path;
           if (!path) return;
+          trackAnalyticsEvent({
+            event: 'playback_error',
+            entityId: path,
+            entityTitle: trackingTrackRef.current?.title || trackingTrackRef.current?.name,
+            artist: trackingTrackRef.current?.artist,
+            errorCode: `media_${code}`,
+          });
           if (code === 2 && offlineFallbackRef.current !== path) {
             offlineFallbackRef.current = path;
             void offlineObjectUrl(path).then((blob) => {
@@ -5130,10 +5742,28 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             <Clapperboard size={24} />
             <span className="font-bold">نمایه‌ها</span>
           </div>
+          <div
+            onClick={() => {
+              if (jamSession) {
+                setView('jam');
+                navigate('/telpat');
+              } else {
+                setIsAvailableTelpatOpen(true);
+              }
+              setIsMobileMenuOpen(false);
+            }}
+            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'jam' ? 'text-[var(--kh-accent)]' : 'text-gray-400 hover:text-white'}`}
+          >
+            <Radio size={24} />
+            <span className="font-bold flex-1">تِلپَت</span>
+            {jamSession ? (
+              <span className="w-2 h-2 rounded-full bg-[var(--kh-accent)]" aria-label="اتاق فعال" />
+            ) : null}
+          </div>
           {donateLink ? (
             <div
               onClick={() => {
-                window.open(donateLink.url, '_blank', 'noopener,noreferrer');
+                openSafeExternalUrl(donateLink.url);
                 setIsMobileMenuOpen(false);
               }}
               className="flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer text-amber-300/90 hover:text-amber-200"
@@ -5577,6 +6207,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     { icon: <Home size={16} />,       label: 'خانه',           onClick: () => { setView('home'); navigate('/'); } },
                     { icon: <Search size={16} />,     label: 'جستجو',         onClick: () => { setView('search'); navigate('/search'); } },
                     { icon: <Clapperboard size={16} />, label: 'نمایه‌ها',    onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
+                    { icon: <Radio size={16} />,        label: 'تِلپَت (هم‌شنوی)', onClick: () => { if (jamSession) { setView('jam'); navigate('/telpat'); } else { setIsAvailableTelpatOpen(true); } } },
                   ]).map((item) => (
                 <button 
                       key={item.label}
@@ -5615,7 +6246,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                       onClick={(e) => {
                         e.stopPropagation();
                         setIsAppMenuOpen(false);
-                        window.open(donateLink.url, '_blank', 'noopener,noreferrer');
+                        openSafeExternalUrl(donateLink.url);
                       }}
                       className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-amber-300"
                     >
@@ -5706,6 +6337,31 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             <HomePageSkeleton />
           ) : view === 'home' ? (
             <div className="relative z-10 px-4 py-5 sm:p-6 md:p-8 space-y-7 sm:space-y-10 pb-36 md:pb-44">
+              {jamSession ? (
+                <section className="rounded-2xl border border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] p-4 sm:p-5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-[var(--kh-accent)]">تِلپَت فعال</p>
+                    <p className="text-sm sm:text-base font-bold text-[var(--kh-text-primary)] truncate">
+                      اتاق <span dir="ltr" className="font-mono">{jamSession.id}</span> · {jamSession.members.length.toLocaleString('fa-IR')} عضو
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setView('jam');
+                      navigate('/telpat');
+                    }}
+                    className="relative shrink-0 min-h-[44px] px-4 rounded-xl bg-[var(--kh-accent)] text-[#061211] text-xs font-black cursor-pointer"
+                  >
+                    بازگشت به اتاق
+                    {jamChatUnreadCount > 0 ? (
+                      <span className="absolute -top-1.5 -left-1.5 inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-white text-[#061211] text-[10px] font-black px-1.5 tabular-nums">
+                        {jamChatUnreadCount > 99 ? '+99' : jamChatUnreadCount}
+                      </span>
+                    ) : null}
+                  </button>
+                </section>
+              ) : null}
               {user && !isNotificationsOpen && view === 'home' && notifications.length > 0
                 ? (() => {
                     let lr = 0;
@@ -5852,6 +6508,48 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 </>
               ) : null}
             </div>
+          ) : view === 'jam' ? (
+            <JamView
+              jamSession={jamSession}
+              isJamHost={isJamHost}
+              canControl={canControlJam}
+              connectionState={telpatConnState}
+              isJamChatOpen={isJamChatOpen}
+              setIsJamChatOpen={setIsJamChatOpen}
+              jamChatUnreadCount={jamChatUnreadCount}
+              copyTelpatCode={copyTelpatCode}
+              copyTelpatInviteLink={copyTelpatInviteLink}
+              jamSyncBarOpen={jamSyncBarOpen}
+              setJamSyncBarOpen={setJamSyncBarOpen}
+              socket={telpatSocketRef.current}
+              leaveActiveTelpat={leaveActiveTelpat}
+              setView={setView}
+              toast={toast}
+              jamOffsetSnapshot={jamOffsetSnapshot}
+              user={user}
+              emitJamSyncRoom={emitJamSyncRoom}
+              emitJamControl={emitJamControl}
+              emitRemoveFromQueue={emitRemoveFromQueue}
+              jamMobileTab={jamMobileTab}
+              setJamMobileTab={setJamMobileTab}
+              jamChatMobileExpanded={jamChatMobileExpanded}
+              setJamChatMobileExpanded={setJamChatMobileExpanded}
+              jamChatListRef={jamChatListRef}
+              handleJamChatScroll={handleJamChatScroll}
+              jamChatMessages={jamChatMessages}
+              jamChatShowJumpFab={jamChatShowJumpFab}
+              scrollJamChatToBottom={scrollJamChatToBottom}
+              setJamChatShowJumpFab={setJamChatShowJumpFab}
+              jamChatDraft={jamChatDraft}
+              setJamChatDraft={setJamChatDraft}
+              jamChatSending={jamChatSending}
+              submitJamChat={submitJamChat}
+              jamReplyingTo={jamReplyingTo}
+              setJamReplyingTo={setJamReplyingTo}
+              goToArtistIfKnown={(artist) => goToArtistIfKnown(artist, null)}
+              setIsAvailableTelpatOpen={setIsAvailableTelpatOpen}
+              jamChatDragStartY={jamChatDragStartY}
+            />
           ) : view === 'namayeh' ? (
             <div className="flex-1 min-h-0 flex flex-col w-full bg-black">
               <NamayehFeed
@@ -6416,7 +7114,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
                   <section>
                     <h3 className="text-[11px] uppercase tracking-[0.2em] font-black text-gray-400 mb-3">گشت و گذار</h3>
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                       {([
                         { label: 'سبک‌ها', icon: <Music size={20} />, color: 'from-purple-600 to-indigo-700', onClick: () => { setActiveExploreSection('genres'); setView('genres_list'); } },
                         { label: 'هنرمندان', icon: <Users size={20} />, color: 'from-blue-600 to-cyan-700', onClick: () => { setActiveExploreSection('artists'); setView('genres_list'); void loadAllCatalogArtists(''); } },
@@ -6662,8 +7360,6 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               isPlaying={isPlaying}
               isLiked={favorites.some((f) => f.path === sharedTrack.track.path)}
               isLoggedIn={Boolean(user)}
-              guestRemainingPlays={!user ? Math.max(0, GUEST_PLAY_LIMIT - guestPlayCount) : null}
-              guestMaxPlays={GUEST_PLAY_LIMIT}
               onBackHome={() => {
                 setView('home');
                 navigate('/');
@@ -7339,10 +8035,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           {LYRICS_UI_ENABLED && currentTrack ? (
             <button
               onClick={() => openLyricsView(currentTrack)}
-              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-black uppercase tracking-wider text-teal-200 hover:text-white bg-teal-500/10 hover:bg-teal-500/20 border border-teal-400/20 shadow-lg shadow-teal-500/5"
-              title="Lyrics"
+              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-black text-teal-200 hover:text-white bg-teal-500/10 hover:bg-teal-500/20 border border-teal-400/20 shadow-lg shadow-teal-500/5"
+              title="متن نوا"
             >
-              <FileText size={12} /> Lyrics
+              <FileText size={12} /> متن نوا
             </button>
           ) : null}
           <button 
@@ -8055,9 +8751,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         ) : null}
       </AnimatePresence>
 
-      {/* Lyrics editor — disabled until LYRICS_UI_ENABLED */}
+      {/* Lyrics editor — admin-only */}
       <AnimatePresence>
-        {LYRICS_UI_ENABLED && lyricsTarget && (
+        {LYRICS_UI_ENABLED && user?.isAdmin && lyricsTarget && (
             <div
               className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md"
               onClick={() => !lyricsSaving && setLyricsTarget(null)}
@@ -8464,6 +9160,69 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           onClose={() => setReportModalTrack(null)}
           onSubmit={submitTrackReport}
         />
+        {adminPasswordTarget ? (
+          <div
+            className="fixed inset-0 z-[var(--kh-z-modal)] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+            dir="rtl"
+            role="dialog"
+            aria-modal="true"
+            aria-label="تغییر رمز عبور کاربر"
+            onClick={() => !adminPasswordBusy && setAdminPasswordTarget(null)}
+          >
+            <form
+              onSubmit={(e) => void submitAdminPasswordChange(e)}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl bg-[var(--kh-bg-elevated)] border border-[var(--kh-border-default)] shadow-2xl overflow-hidden"
+            >
+              <div className="px-5 py-3.5 border-b border-[var(--kh-border-subtle)] flex items-center justify-between gap-3">
+                <h3 className="text-sm font-black text-[var(--kh-text-primary)]">تغییر رمز عبور کاربر</h3>
+                <button
+                  type="button"
+                  disabled={adminPasswordBusy}
+                  onClick={() => setAdminPasswordTarget(null)}
+                  className="min-w-[44px] min-h-[44px] -ml-2 rounded-xl flex items-center justify-center text-[var(--kh-text-muted)] hover:bg-[var(--kh-bg-hover)] hover:text-[var(--kh-text-primary)] transition-colors"
+                  aria-label="بستن"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="p-5 space-y-3">
+                <label htmlFor="khime-admin-pw-draft" className="block text-xs text-[var(--kh-text-secondary)]">
+                  رمز جدید برای <strong className="text-[var(--kh-text-primary)]">{adminPasswordTarget}</strong>:
+                </label>
+                <input
+                  id="khime-admin-pw-draft"
+                  type="password"
+                  autoFocus
+                  required
+                  minLength={6}
+                  value={adminPasswordDraft}
+                  onChange={(e) => setAdminPasswordDraft(e.target.value)}
+                  className="w-full min-h-[44px] bg-[var(--kh-bg-surface)] border border-[var(--kh-border-default)] rounded-xl px-3.5 py-2.5 text-sm text-[var(--kh-text-primary)] outline-none focus:border-[var(--kh-accent)] kh-ltr"
+                  placeholder="حداقل ۶ کاراکتر"
+                />
+              </div>
+              <div className="px-5 py-3.5 border-t border-[var(--kh-border-subtle)] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={adminPasswordBusy}
+                  onClick={() => setAdminPasswordTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-[var(--kh-bg-surface)] hover:bg-[var(--kh-bg-hover)] text-xs font-bold text-[var(--kh-text-secondary)] min-h-[44px]"
+                >
+                  انصراف
+                </button>
+                <button
+                  type="submit"
+                  disabled={adminPasswordBusy || !adminPasswordDraft.trim()}
+                  className="px-5 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] disabled:opacity-40 text-[var(--kh-accent-ink)] text-xs font-black min-h-[44px] inline-flex items-center gap-1.5"
+                >
+                  {adminPasswordBusy ? <Loader2 size={14} className="animate-spin" /> : null}
+                  ذخیره رمز
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : null}
         {isAuthModalOpen && !user ? (
           <div
             className="fixed inset-0 z-[500] bg-black/85 backdrop-blur-md overflow-y-auto flex items-center justify-center p-4"
@@ -8496,6 +9255,28 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             </div>
           </div>
         ) : null}
+        <TelpatLobbyModal
+          open={isAvailableTelpatOpen}
+          onClose={() => setIsAvailableTelpatOpen(false)}
+          isAuthenticated={Boolean(user)}
+          onRequestAuth={() => setIsAuthModalOpen(true)}
+          rooms={publicTelpats}
+          discoveryEnabled={telpatDiscoveryEnabled}
+          capacity={telpatCapacity}
+          loading={telpatLobbyLoading}
+          error={telpatLobbyError}
+          connectionState={telpatConnState}
+          activeRoomId={jamSession?.id || null}
+          creating={telpatCreating}
+          joiningId={telpatJoiningId}
+          onRefresh={() => void loadPublicTelpatsRest()}
+          onCreate={(pub) => void handleCreateTelpat(pub)}
+          onJoin={(code) => void handleJoinTelpat(code)}
+          onOpenActiveRoom={() => {
+            setView('jam');
+            navigate('/telpat');
+          }}
+        />
       </AnimatePresence>
     </div>
   );

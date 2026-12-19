@@ -18,6 +18,7 @@ import type { Track } from '../../features/khime/types';
 import { buildLyricsSeoSlug, buildTrackSeoSlug } from '../../shared/seoSlug';
 import { formatTime } from '../../features/khime/utils/format';
 import { PlayerSeekBar } from './components/player/PlayerSeekBar';
+import { trackAnalyticsEvent } from '../../lib/analyticsClient';
 
 export type ResolvedArtistCredit = {
   name: string;
@@ -45,8 +46,6 @@ type Props = {
   isPlaying: boolean;
   isLiked: boolean;
   isLoggedIn: boolean;
-  guestRemainingPlays: number | null;
-  guestMaxPlays: number;
   onBackHome: () => void;
   onOpenAuth: () => void;
   onPlayTrack: (track: Track, queue?: Track[]) => void;
@@ -66,8 +65,6 @@ export function SharedTrackView({
   isPlaying,
   isLiked,
   isLoggedIn,
-  guestRemainingPlays,
-  guestMaxPlays,
   onBackHome,
   onOpenAuth,
   onPlayTrack,
@@ -87,7 +84,15 @@ export function SharedTrackView({
   useEffect(() => {
     setCoverBroken(false);
     setLyricsExpanded(false);
-  }, [track.path]);
+    if (data.hasLyrics && track.path) {
+      trackAnalyticsEvent({
+        event: 'lyrics_viewed',
+        entityId: track.path,
+        entityTitle: track.title || track.name,
+        artist: track.artist,
+      });
+    }
+  }, [track.path, data.hasLyrics, track.title, track.name, track.artist]);
 
   const isCurrentActive = currentTrack?.path === track.path;
   const coverUrl = `/api/cover?file=${encodeURIComponent(track.path)}${(track as { coverBust?: number }).coverBust ? `&t=${(track as { coverBust?: number }).coverBust}` : ''}`;
@@ -123,19 +128,20 @@ export function SharedTrackView({
   return (
     <div className="relative flex-1 min-h-full overflow-x-hidden pb-36" dir="rtl">
       {/* Ambient Blurred Cover Backdrop */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-[440px] overflow-hidden opacity-45">
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-[440px] overflow-hidden opacity-40">
         {!coverBroken ? (
           <img
             src={coverUrl}
             alt=""
             aria-hidden
-            className="w-full h-full object-cover scale-125 blur-3xl opacity-55"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover scale-125 blur-3xl opacity-50"
             onError={() => setCoverBroken(true)}
           />
         ) : (
-          <div className="w-full h-full bg-gradient-to-b from-teal-900/40 via-[#12161b] to-[#121212]" />
+          <div className="w-full h-full bg-gradient-to-b from-teal-900/35 via-[var(--kh-bg-elevated)] to-[var(--kh-bg-canvas)]" />
         )}
-        <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-[#121212]/85 to-[#121212]" />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-[var(--kh-bg-canvas)]/85 to-[var(--kh-bg-canvas)]" />
       </div>
 
       <div className="relative z-10 max-w-5xl mx-auto px-4 sm:px-8 pt-5 sm:pt-8 space-y-8">
@@ -174,37 +180,47 @@ export function SharedTrackView({
           </div>
         </div>
 
-        {/* Guest Allowance Notice */}
-        {!isLoggedIn && guestRemainingPlays != null ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#161e24]/90 border border-teal-500/25 px-4 py-3 text-xs">
-            <p className="text-gray-200 leading-6">
-              حالت مهمان فعال است — تا{' '}
-              <span className="font-black text-teal-300 tabular-nums">
-                {Math.max(0, guestRemainingPlays).toLocaleString('fa-IR')}
-              </span>{' '}
-              از{' '}
-              <span className="font-bold tabular-nums">{guestMaxPlays.toLocaleString('fa-IR')}</span>{' '}
-              پخش رایگان باقی مانده است. برای پخش نامحدود و ساخت پلی‌لیست وارد شوید.
-            </p>
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="text-xs font-black text-teal-300 hover:text-teal-200 underline underline-offset-4 shrink-0"
-            >
-              ورود با شماره همراه
-            </button>
-          </div>
-        ) : null}
+        {/* Accessible Breadcrumb */}
+        <nav aria-label="مسیر صفحه" className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-400">
+          <button
+            type="button"
+            onClick={onBackHome}
+            className="hover:text-teal-300 transition-colors"
+          >
+            خیمه
+          </button>
+          <span className="text-gray-600">/</span>
+          {artistCredits[0] ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const first = artistCredits[0];
+                  if (first.username) onOpenArtistUsername(first.username);
+                  else onOpenArtistByName(first.name);
+                }}
+                className="hover:text-teal-300 transition-colors"
+              >
+                {artistCredits[0].stageName || artistCredits[0].name}
+              </button>
+              <span className="text-gray-600">/</span>
+            </>
+          ) : null}
+          <span className="text-gray-200 truncate max-w-[260px]" aria-current="page">
+            {track.title || track.name}
+          </span>
+        </nav>
 
         {/* Main Hero Player Card */}
-        <section className="rounded-3xl border border-white/10 bg-[#14171d]/90 backdrop-blur-xl p-5 sm:p-8 shadow-2xl">
+        <section className="rounded-3xl border border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)]/92 backdrop-blur-xl p-5 sm:p-8 shadow-2xl">
           <div className="flex flex-col md:flex-row items-center md:items-stretch gap-6 sm:gap-8">
             {/* Crisp Artwork */}
-            <div className="w-56 h-56 sm:w-64 sm:h-64 rounded-2xl overflow-hidden bg-[#1e242d] border border-white/12 shadow-[0_24px_60px_rgba(0,0,0,0.6)] shrink-0 aspect-square flex items-center justify-center">
+            <div className="w-56 h-56 sm:w-64 sm:h-64 rounded-2xl overflow-hidden bg-[var(--kh-bg-surface)] border border-[var(--kh-border-default)] shadow-[0_24px_60px_rgba(0,0,0,0.55)] shrink-0 aspect-square flex items-center justify-center">
               {!coverBroken ? (
                 <img
                   src={coverUrl}
                   alt={track.title || track.name}
+                  referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                   onError={() => setCoverBroken(true)}
                 />
@@ -373,7 +389,7 @@ export function SharedTrackView({
 
         {/* Full Inline Lyrics Viewer */}
         {data.lyricsText ? (
-          <section className="rounded-3xl border border-white/8 bg-[#14171d]/80 p-5 sm:p-7 space-y-4">
+          <section className="rounded-3xl border border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)]/90 p-5 sm:p-7 space-y-4">
             <div className="flex items-center justify-between gap-3 border-b border-white/8 pb-3">
               <h2 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
                 <FileText size={18} className="text-teal-400" />
@@ -413,7 +429,7 @@ export function SharedTrackView({
 
         {/* Related Tracks Queue */}
         {related.length > 0 ? (
-          <section className="rounded-3xl border border-white/8 bg-[#14171d]/80 p-5 sm:p-7 space-y-4">
+          <section className="rounded-3xl border border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)]/90 p-5 sm:p-7 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
                 <ListMusic size={18} className="text-teal-400" />
@@ -450,6 +466,7 @@ export function SharedTrackView({
                       <img
                         src={`/api/cover?file=${encodeURIComponent(rt.path)}`}
                         alt=""
+                        referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                         onError={(e) => {
                           e.currentTarget.style.display = 'none';

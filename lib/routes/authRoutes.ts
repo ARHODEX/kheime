@@ -2,6 +2,7 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { bumpPlatformMetric } from '../services/platformAnalytics';
+import { recordProductEvent } from '../services/productAnalytics';
 import {
   getRequestUser,
   getRequestAuthMethod,
@@ -140,6 +141,12 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
       req.session.user = { username: cleanUsername, displayName };
       void logActivity(req, 'Register', { username: cleanUsername }, store);
       void bumpPlatformMetric(store, 'registrations', 1).catch(() => undefined);
+      void recordProductEvent(store, {
+        event: 'registration_completed',
+        req,
+        username: cleanUsername,
+        path: '/register',
+      }).catch(() => undefined);
 
       const issued = await issueAccessToken(store, cleanUsername);
       const refresh = await issueRefreshToken(store, cleanUsername);

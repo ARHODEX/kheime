@@ -147,7 +147,7 @@ export function AdminBackupPanel({ adminFetch, isOwner }: Props) {
 
   return (
     <div className="space-y-6 max-w-5xl font-sans" dir="rtl">
-      <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden p-6 sm:p-8">
+      <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 shadow-xl overflow-hidden p-6 sm:p-8">
         <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
           <div>
             <h2 className="text-2xl font-black text-white flex items-center gap-2">
@@ -172,7 +172,7 @@ export function AdminBackupPanel({ adminFetch, isOwner }: Props) {
               type="button"
               disabled={!ready || running}
               onClick={() => void runBackup()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-bold"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] disabled:opacity-50 text-[var(--kh-accent-ink)] text-xs font-bold"
             >
               {running ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
               بکاپ الان
@@ -197,7 +197,7 @@ export function AdminBackupPanel({ adminFetch, isOwner }: Props) {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="rounded-xl bg-black/20 border border-white/5 p-4">
             <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1">آخرین بکاپ موفق</p>
-            <p className="text-sm font-bold text-white">{formatWhen(manifest?.lastSuccessAt)}</p>
+            <p className="text-sm font-bold text-[var(--kh-accent-ink)]">{formatWhen(manifest?.lastSuccessAt)}</p>
             <p className="text-[11px] text-slate-400 mt-1 truncate">{manifest?.lastFilename || '—'}</p>
           </div>
           <div className="rounded-xl bg-black/20 border border-white/5 p-4">
@@ -225,7 +225,7 @@ export function AdminBackupPanel({ adminFetch, isOwner }: Props) {
         </div>
       </div>
 
-      <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden">
+      <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 shadow-xl overflow-hidden">
         <div className="p-5 border-b border-white/5">
           <h3 className="text-lg font-black text-white">فایل‌های بکاپ</h3>
           <p className="text-xs text-slate-400 mt-1">آرشیو gzip از mongodump — قابل دانلود برای نگهداری خارج از سرور.</p>
@@ -282,7 +282,7 @@ export function AdminBackupPanel({ adminFetch, isOwner }: Props) {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-[#1e293b] rounded-2xl border border-white/5 p-6">
+        <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 p-6">
           <h3 className="text-lg font-black text-white flex items-center gap-2 mb-2">
             <Upload size={18} className="text-amber-400" />
             بازیابی (Import)
@@ -328,9 +328,9 @@ export function AdminBackupPanel({ adminFetch, isOwner }: Props) {
           )}
         </div>
 
-        <div className="bg-[#1e293b] rounded-2xl border border-white/5 p-6">
+        <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 p-6">
           <h3 className="text-lg font-black text-white flex items-center gap-2 mb-2">
-            <Database size={18} className="text-indigo-400" />
+            <Database size={18} className="text-[var(--kh-accent-hover)]" />
             خروجی JSON (کاربران و تنظیمات)
           </h3>
           <p className="text-xs text-slate-400 mb-4 leading-6">
@@ -355,13 +355,13 @@ export function AdminBackupPanel({ adminFetch, isOwner }: Props) {
                   toast.error('Export JSON ناموفق بود');
                 }
               }}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-bold"
             >
               <Download size={14} />
               Export JSON
             </button>
             {isOwner ? (
-              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold cursor-pointer">
+              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[var(--kh-accent-ink)] text-xs font-bold cursor-pointer">
                 {jsonImportBusy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
                 {jsonImportBusy ? 'Import…' : 'Import JSON'}
                 <input

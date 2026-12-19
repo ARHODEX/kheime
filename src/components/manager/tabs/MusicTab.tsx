@@ -319,7 +319,7 @@ export default function MusicTab() {
       {/* Upload modal */}
       {showUploadModal && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-4">
-          <div className="bg-[#111916] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4">
+          <div className="bg-[var(--kh-bg-elevated)] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4">
             <h3 className="text-base font-black text-white">آپلود موزیک</h3>
             <div
               onClick={() => fileRef.current?.click()}
@@ -395,7 +395,7 @@ export default function MusicTab() {
       {/* Lyrics drawer */}
       {lyricsDrawer && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-4">
-          <div className="bg-[#111916] border border-white/10 rounded-2xl w-full max-w-lg p-6 space-y-4">
+          <div className="bg-[var(--kh-bg-elevated)] border border-white/10 rounded-2xl w-full max-w-lg p-6 space-y-4">
             <h3 className="text-base font-black text-white">ویرایش متن شعر</h3>
             <textarea
               value={lyricsDrawer.lyrics}
@@ -419,7 +419,7 @@ export default function MusicTab() {
       {/* Confirm delete */}
       {confirmDelete && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#111916] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4 text-center">
+          <div className="bg-[var(--kh-bg-elevated)] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4 text-center">
             <div className="text-base font-black text-white">آیا مطمئن هستید؟</div>
             <div className="text-sm text-gray-400">این ترک حذف می‌شود و قابل بازگشت نیست.</div>
             <div className="flex gap-2">

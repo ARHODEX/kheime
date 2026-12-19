@@ -444,12 +444,12 @@ export function AdminArtistsPanel({
 
         <div className="flex flex-wrap items-center gap-2">
           {isOwner ? (
-            <div className="inline-flex items-center rounded-xl bg-[#0f172a] border border-white/10 p-1">
+            <div className="inline-flex items-center rounded-xl bg-[var(--kh-bg-canvas)] border border-white/10 p-1">
               <button
                 type="button"
                 onClick={() => switchSubTab('artists')}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-colors inline-flex items-center gap-1.5 ${
-                  subTab === 'artists' ? 'bg-teal-600 text-white' : 'text-slate-400 hover:text-white'
+                  subTab === 'artists' ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 <BadgeCheck size={14} />
@@ -459,7 +459,7 @@ export function AdminArtistsPanel({
                 type="button"
                 onClick={() => switchSubTab('managers')}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-colors inline-flex items-center gap-1.5 ${
-                  subTab === 'managers' ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'
+                  subTab === 'managers' ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 <ShieldCheck size={14} />
@@ -477,7 +477,7 @@ export function AdminArtistsPanel({
                 type="button"
                 disabled={syncingCatalog}
                 onClick={() => void syncFromCatalog()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black transition-colors disabled:opacity-50"
                 title="تمام نواهای کاتالوگ را اسکن می‌کند، القاب مثل حاج/کربلایی را یکپارچه کرده و پروفایل‌های جاافتاده را می‌سازد"
               >
                 {syncingCatalog ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
@@ -489,7 +489,7 @@ export function AdminArtistsPanel({
                 onClick={() => setShowPhoneVerify((v) => !v)}
                 className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black border transition-colors ${
                   showPhoneVerify
-                    ? 'bg-violet-500/20 text-violet-200 border-violet-500/30'
+                    ? 'bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)] border-[var(--kh-border-accent)]'
                     : 'bg-white/5 hover:bg-white/10 text-slate-200 border-white/10'
                 }`}
               >
@@ -511,7 +511,7 @@ export function AdminArtistsPanel({
       </div>
 
       {subTab === 'managers' && isOwner ? (
-        <div className="rounded-2xl bg-[#111827] border border-white/[0.06] p-5">
+        <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/[0.06] p-5">
           <AdminManagersTab
             adminFetch={adminFetch}
             preselectArtist={preselectArtistForManager}
@@ -531,21 +531,21 @@ export function AdminArtistsPanel({
 
       {/* Overview KPI Bar */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="rounded-2xl bg-[#111827] border border-white/[0.06] px-5 py-4 flex items-center justify-between">
+        <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/[0.06] px-5 py-4 flex items-center justify-between">
           <div>
             <p className="text-xs text-slate-400">کل آرتیست‌های فعال</p>
             <p className="text-2xl font-black text-white tabular-nums mt-1">{fmtNum(counts.totalArtists)}</p>
           </div>
           <Users size={22} className="text-teal-400/80" />
         </div>
-        <div className="rounded-2xl bg-[#111827] border border-white/[0.06] px-5 py-4 flex items-center justify-between">
+        <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/[0.06] px-5 py-4 flex items-center justify-between">
           <div>
             <p className="text-xs text-slate-400">تأیید رسمی ادمین</p>
             <p className="text-2xl font-black text-emerald-300 tabular-nums mt-1">{fmtNum(counts.officialVerified)}</p>
           </div>
           <BadgeCheck size={22} className="text-emerald-400/80" />
         </div>
-        <div className="rounded-2xl bg-[#111827] border border-white/[0.06] px-5 py-4 flex items-center justify-between">
+        <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/[0.06] px-5 py-4 flex items-center justify-between">
           <div>
             <p className="text-xs text-slate-400">ساخته‌شده هوشمند از کاتالوگ</p>
             <p className="text-2xl font-black text-sky-300 tabular-nums mt-1">{fmtNum(counts.autoCreated)}</p>
@@ -556,9 +556,9 @@ export function AdminArtistsPanel({
 
       {/* Optional Phone Verification Form */}
       {showPhoneVerify ? (
-        <div className="bg-[#111827] rounded-2xl border border-violet-500/25 p-5">
+        <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-[var(--kh-border-accent)] p-5">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-black text-violet-300 flex items-center gap-2">
+            <h2 className="text-sm font-black text-[var(--kh-accent-hover)] flex items-center gap-2">
               <BadgeCheck size={17} /> تأیید آرتیست با شماره تماس
             </h2>
             <button
@@ -576,7 +576,7 @@ export function AdminArtistsPanel({
               <div className="relative mt-1">
                 <Phone size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
                 <input
-                  className="w-full bg-[#090d16] border border-white/10 rounded-xl pr-9 pl-3 py-2.5 text-sm text-white"
+                  className="w-full bg-[var(--adm-bg-surface)] border border-white/10 rounded-xl pr-9 pl-3 py-2.5 text-sm text-white"
                   placeholder="09xxxxxxxxx"
                   dir="ltr"
                   value={lookupPhone}
@@ -602,7 +602,7 @@ export function AdminArtistsPanel({
           </div>
 
           {foundUser ? (
-            <div className="mt-4 p-4 rounded-xl bg-[#090d16] border border-teal-500/20 flex flex-wrap items-center gap-4">
+            <div className="mt-4 p-4 rounded-xl bg-[var(--adm-bg-surface)] border border-[var(--kh-border-accent)] flex flex-wrap items-center gap-4">
               <UserAvatar
                 profilePic={foundUser.profilePic}
                 className="w-12 h-12"
@@ -627,7 +627,7 @@ export function AdminArtistsPanel({
                 <label className="block text-xs text-slate-400">
                   نام هنری (اختیاری)
                   <input
-                    className="mt-1 w-full bg-[#090d16] border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white"
+                    className="mt-1 w-full bg-[var(--adm-bg-surface)] border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white"
                     value={stageName}
                     onChange={(e) => setStageName(e.target.value)}
                   />
@@ -635,7 +635,7 @@ export function AdminArtistsPanel({
                 <label className="block text-xs text-slate-400 md:col-span-2">
                   یادداشت داخلی
                   <textarea
-                    className="mt-1 w-full bg-[#090d16] border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white min-h-[68px]"
+                    className="mt-1 w-full bg-[var(--adm-bg-surface)] border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white min-h-[68px]"
                     placeholder="مثلاً: تماس گرفته شد، نمونه کار تأیید شد"
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
@@ -646,7 +646,7 @@ export function AdminArtistsPanel({
                 type="button"
                 disabled={submitting}
                 onClick={() => void verify()}
-                className="mt-4 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-black disabled:opacity-50"
+                className="mt-4 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-sm font-black disabled:opacity-50"
               >
                 {submitting ? <Loader2 size={16} className="animate-spin" /> : <UserPlus size={16} />}
                 تأیید «{foundUser.displayName}» به‌عنوان آرتیست
@@ -658,7 +658,7 @@ export function AdminArtistsPanel({
 
       {/* Filter Tabs & Search */}
       <div className="flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
-        <div className="flex flex-wrap items-center gap-1.5 bg-[#0f172a] p-1 rounded-xl border border-white/[0.06] w-fit">
+        <div className="flex flex-wrap items-center gap-1.5 bg-[var(--kh-bg-canvas)] p-1 rounded-xl border border-white/[0.06] w-fit">
           {(
             [
               { id: 'verified', label: 'همه آرتیست‌ها', count: counts.totalArtists },
@@ -674,7 +674,7 @@ export function AdminArtistsPanel({
                 type="button"
                 onClick={() => setFilter(tab.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 ${
-                  active ? 'bg-teal-600 text-white' : 'text-slate-400 hover:text-white'
+                  active ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 <span>{tab.label}</span>
@@ -694,7 +694,7 @@ export function AdminArtistsPanel({
             value={listQ}
             onChange={(e) => setListQ(e.target.value)}
             placeholder="جستجو: نام، نام هنری، القاب یا شماره…"
-            className="w-full bg-[#0f172a] border border-white/10 rounded-xl py-2.5 pr-9 pl-8 text-sm text-white placeholder:text-slate-500"
+            className="w-full bg-[var(--kh-bg-canvas)] border border-white/10 rounded-xl py-2.5 pr-9 pl-8 text-sm text-white placeholder:text-slate-500"
           />
           {listQ ? (
             <button
@@ -714,14 +714,14 @@ export function AdminArtistsPanel({
           <Loader2 className="animate-spin text-teal-400" size={32} />
         </div>
       ) : artists.length === 0 ? (
-        <div className="rounded-2xl bg-[#111827] border border-white/[0.06] py-14 text-center space-y-3">
+        <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/[0.06] py-14 text-center space-y-3">
           <p className="text-slate-400 text-sm">آرتیستی با این فیلتر یافت نشد.</p>
           {filter !== 'pending' ? (
             <button
               type="button"
               disabled={syncingCatalog}
               onClick={() => void syncFromCatalog()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600/20 text-teal-300 border border-teal-500/30 text-xs font-bold hover:bg-teal-600/30"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600/20 text-teal-300 border border-[var(--kh-border-accent)] text-xs font-bold hover:bg-teal-600/30"
             >
               <Sparkles size={14} />
               ساخت خودکار آرتیست‌ها از نواهای کاتالوگ
@@ -746,7 +746,7 @@ export function AdminArtistsPanel({
                     setSelectedAccountId(a.accountId);
                   }
                 }}
-                className="group flex flex-col md:flex-row md:items-center gap-4 p-4 rounded-2xl bg-[#111827] hover:bg-[#161f33] border border-white/[0.06] hover:border-teal-500/30 transition-all cursor-pointer text-right"
+                className="group flex flex-col md:flex-row md:items-center gap-4 p-4 rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] hover:bg-[var(--adm-bg-surface)] border border-white/[0.06] hover:border-[var(--kh-border-accent)] transition-all cursor-pointer text-right"
               >
                 <div className="flex items-center gap-3.5 flex-1 min-w-0">
                   <UserAvatar
@@ -775,7 +775,7 @@ export function AdminArtistsPanel({
                         <span className="text-[11px] font-bold text-slate-400">کاربر عادی</span>
                       )}
                       {assignedManager ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-violet-300">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[var(--kh-accent-hover)]">
                           <ShieldCheck size={12} />
                           مدیر: {assignedManager.displayName}
                         </span>
@@ -812,7 +812,7 @@ export function AdminArtistsPanel({
                         <span className="text-slate-400">پخش</span>
                       </span>
                       <span className="inline-flex items-center gap-1">
-                        <Users size={13} className="text-violet-400" />
+                        <Users size={13} className="text-[var(--kh-accent-hover)]" />
                         <strong className="font-bold text-white">{fmtNum(a.followerCount)}</strong>
                         <span className="text-slate-400">دنبال‌کننده</span>
                       </span>
@@ -833,7 +833,7 @@ export function AdminArtistsPanel({
                   <button
                     type="button"
                     onClick={() => setSelectedAccountId(a.accountId)}
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-black text-teal-200 bg-teal-500/15 border border-teal-500/30 hover:bg-teal-500/25 transition-colors"
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-black text-teal-200 bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] hover:bg-teal-500/25 transition-colors"
                   >
                     صفحه و آمار
                     <ChevronLeft size={14} />
@@ -852,7 +852,7 @@ export function AdminArtistsPanel({
                     className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
                       uploadingPhoto.has(a.accountId)
                         ? 'text-slate-400 bg-white/5 opacity-50'
-                        : 'text-blue-300 bg-blue-500/10 border border-blue-500/20 hover:bg-blue-500/20'
+                        : 'text-[var(--kh-accent-hover)] bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] hover:bg-[var(--kh-accent-soft)]'
                     }`}
                     title="آپلود عکس پروفایل"
                   >
@@ -886,7 +886,7 @@ export function AdminArtistsPanel({
                         });
                         switchSubTab('managers');
                       }}
-                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold text-violet-300 bg-violet-500/10 border border-violet-500/20 hover:bg-violet-500/20"
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold text-[var(--kh-accent-hover)] bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] hover:bg-[var(--kh-accent-soft)]"
                     >
                       <ShieldCheck size={13} /> مدیر
                     </button>
@@ -919,7 +919,7 @@ export function AdminArtistsPanel({
             <button
               type="button"
               onClick={() => void load(false)}
-              className="w-full py-3 rounded-xl text-sm font-bold text-teal-300 bg-teal-500/10 border border-teal-500/20 hover:bg-teal-500/20"
+              className="w-full py-3 rounded-xl text-sm font-bold text-teal-300 bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] hover:bg-[var(--kh-accent-soft)]"
             >
               بارگذاری بیشتر
             </button>
@@ -930,7 +930,7 @@ export function AdminArtistsPanel({
       {/* Quick Edit Modal */}
       {editingArtist ? (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/75 p-4" dir="rtl">
-          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-lg rounded-[var(--kh-radius-lg)] border border-white/10 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden">
             <div className="p-5 border-b border-white/10 flex items-center justify-between">
               <div>
                 <p className="text-[11px] font-black text-slate-400">ویرایش اطلاعات آرتیست</p>
@@ -994,7 +994,7 @@ export function AdminArtistsPanel({
                 type="button"
                 disabled={editSaving}
                 onClick={() => void saveEdit()}
-                className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
               >
                 {editSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                 ذخیره

@@ -76,7 +76,7 @@ export function resolvePlaylistCoverUrl(playlist: PlaylistCoverInput): string {
     if (curatorId) {
       return `/api/playlist/cover/curated/${encodeURIComponent(curatorId)}`;
     }
-    return 'https://picsum.photos/seed/montify-pick/200/200';
+    return DEFAULT_EMPTY_PLAYLIST_COVER_URL;
   }
 
   if (owner === 'public-album') {
@@ -91,5 +91,5 @@ export function resolvePlaylistCoverUrl(playlist: PlaylistCoverInput): string {
     return `/api/playlist/cover/${encodeURIComponent(owner)}/${encodeURIComponent(id)}`;
   }
 
-  return 'https://picsum.photos/seed/music/200/200';
+  return DEFAULT_EMPTY_PLAYLIST_COVER_URL;
 }

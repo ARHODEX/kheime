@@ -8,6 +8,7 @@ import { AppLoadingSplash } from './components/AppLoadingSplash';
 import { applyBrandDocumentTitle } from './lib/brand';
 import ManagerLogin from './components/manager/ManagerLogin';
 import ManagerPanel from './components/manager/ManagerPanel';
+import { OfflineIndicator } from './components/ui/OfflineIndicator';
 
 class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean; message: string }> {
   props!: { children: React.ReactNode };
@@ -32,11 +33,35 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#0f172a] text-white flex items-center justify-center p-6">
-          <div className="max-w-xl rounded-3xl border border-red-500/20 bg-black/30 p-8 text-right" style={{ direction: 'rtl', fontFamily: 'Vazir, sans-serif' }}>
-            <h1 className="text-2xl font-black">برنامه با خطا مواجه شد</h1>
-            <p className="mt-3 text-slate-300 leading-7">{this.state.message}</p>
-            <div className="mt-4 text-sm text-slate-400">کنسول مرورگر را برای مشاهده جزئیات خطای زمان اجرا بررسی کنید.</div>
+        <div
+          className="min-h-[100dvh] bg-[var(--kh-bg-canvas)] text-[var(--kh-text-primary)] flex items-center justify-center p-6"
+          dir="rtl"
+        >
+          <div
+            role="alert"
+            className="w-full max-w-lg rounded-2xl border border-red-500/25 bg-[var(--kh-bg-elevated)] p-6 sm:p-8 text-right shadow-2xl"
+          >
+            <h1 className="text-xl sm:text-2xl font-black text-[var(--kh-text-primary)]">
+              برنامه با خطا مواجه شد
+            </h1>
+            <p className="mt-3 text-sm text-[var(--kh-text-secondary)] leading-7">
+              {this.state.message}
+            </p>
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[var(--kh-accent)] px-5 py-2.5 text-sm font-black text-[var(--kh-accent-ink)] transition-colors hover:bg-[var(--kh-accent-hover)]"
+              >
+                بارگذاری مجدد صفحه
+              </button>
+              <a
+                href="/"
+                className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[var(--kh-border-default)] bg-[var(--kh-bg-surface)] px-5 py-2.5 text-sm font-bold text-[var(--kh-text-primary)] transition-colors hover:bg-[var(--kh-bg-hover)]"
+              >
+                بازگشت به صفحه اصلی
+              </a>
+            </div>
           </div>
         </div>
       );
@@ -106,10 +131,18 @@ export default function App() {
     };
   }, []);
 
-  if (isLoading) return <AppLoadingSplash progress={loadingProgress} stage={loadingStage} />;
+  if (isLoading) {
+    return (
+      <>
+        <OfflineIndicator />
+        <AppLoadingSplash progress={loadingProgress} stage={loadingStage} />
+      </>
+    );
+  }
 
   return (
     <RootErrorBoundary>
+      <OfflineIndicator />
       <Router>
         <Routes>
           <Route path="/files" element={<FileManager />} />

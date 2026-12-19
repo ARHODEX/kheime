@@ -201,7 +201,7 @@ export function AdminTrackPicker({
       ) : null}
 
       {selectedPaths.length > 0 ? (
-        <div className="shrink-0 flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-teal-500/15 border border-teal-500/30">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)]">
           <span className="text-xs font-black text-teal-200 tabular-nums">
             {selectedPaths.length.toLocaleString('fa-IR')} انتخاب — در همهٔ صفحات جستجو حفظ می‌شود
           </span>
@@ -209,11 +209,11 @@ export function AdminTrackPicker({
       ) : null}
 
       {playingTrack ? (
-        <div className="shrink-0 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-violet-600/15 border border-violet-500/35">
+        <div className="shrink-0 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)]">
           <button
             type="button"
             onClick={() => togglePreviewTrack(playingTrack)}
-            className="w-8 h-8 rounded-lg bg-violet-600 hover:bg-violet-500 text-white flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] flex items-center justify-center shrink-0"
             title={isPlaying ? 'توقف موقت' : 'ادامه پخش'}
           >
             {isPlaying ? <Pause size={14} /> : <Play size={14} />}
@@ -221,7 +221,7 @@ export function AdminTrackPicker({
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-black text-white truncate flex items-center gap-1.5">
-                <Volume2 size={12} className="text-violet-300 shrink-0" />
+                <Volume2 size={12} className="text-[var(--kh-accent-hover)] shrink-0" />
                 <span className="truncate">{playingTrack.title || playingTrack.name}</span>
                 <span className="text-[11px] font-normal text-slate-400 truncate">
                   — {trackArtistsText(playingTrack)}
@@ -265,14 +265,14 @@ export function AdminTrackPicker({
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="جستجو…"
-            className="w-full bg-[#0f172a] border border-slate-700 rounded-lg pr-7 pl-2 py-1.5 text-xs text-white"
+            className="w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg pr-7 pl-2 py-1.5 text-xs text-white"
           />
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as SortBy)}
-            className="bg-[#0f172a] border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white"
+            className="bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-2 py-1.5 text-xs text-white"
           >
             {SORT_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>{o.label}</option>
@@ -282,7 +282,7 @@ export function AdminTrackPicker({
             type="button"
             onClick={toggleSortOrder}
             title="تغییر جهت مرتب‌سازی"
-            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#0f172a] border border-slate-700 text-slate-300 hover:text-white whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] text-slate-300 hover:text-white whitespace-nowrap"
           >
             <ArrowUpDown size={12} className={sortOrder === 'asc' ? 'rotate-180' : ''} />
             <span className="text-[11px] font-bold">{sortDirectionLabel(sortBy, sortOrder)}</span>
@@ -309,9 +309,9 @@ export function AdminTrackPicker({
               return (
                 <div
                   key={t.path}
-                  className={`group flex items-stretch gap-0 rounded-2xl border transition-all duration-200 overflow-hidden ${
+                  className={`group flex items-stretch gap-0 rounded-[var(--kh-radius-lg)] border transition-all duration-200 overflow-hidden ${
                     checked
-                      ? 'border-teal-500/50 bg-teal-500/10 shadow-[0_0_15px_rgba(20,184,166,0.1)]'
+                      ? 'border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] '
                       : 'border-white/5 bg-white/[0.02] hover:bg-white/[0.05] hover:border-white/20'
                   }`}
                 >
@@ -327,8 +327,8 @@ export function AdminTrackPicker({
                       }}
                       className={`flex-1 flex items-center justify-center w-12 transition-all ${
                         isRowPlaying
-                          ? 'bg-violet-600 text-white'
-                          : 'text-violet-300/80 hover:text-white hover:bg-violet-600/30'
+                          ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]'
+                          : 'text-[var(--kh-accent-hover)]/80 hover:text-white hover:bg-[var(--kh-accent-soft)]'
                       }`}
                     >
                       {isRowPlaying ? <Pause size={16} /> : <Play size={16} />}
@@ -348,7 +348,7 @@ export function AdminTrackPicker({
                         type="button"
                         title="افزودن/ویرایش متن شعر"
                         onClick={() => onEditLyrics(t)}
-                        className="flex-1 flex items-center justify-center w-12 text-violet-300/70 hover:text-violet-300 hover:bg-violet-600/20 transition-all border-t border-white/5"
+                        className="flex-1 flex items-center justify-center w-12 text-[var(--kh-accent-hover)]/70 hover:text-[var(--kh-accent-hover)] hover:bg-[var(--kh-accent-soft)] transition-all border-t border-white/5"
                       >
                         <FileText size={15} />
                       </button>
@@ -368,7 +368,7 @@ export function AdminTrackPicker({
                       </div>
                     </div>
 
-                    <div className="w-12 h-12 rounded-lg shrink-0 overflow-hidden bg-slate-800 border border-white/10 shadow-md">
+                    <div className="w-12 h-12 rounded-lg shrink-0 overflow-hidden bg-[var(--adm-bg-surface-2)] border border-white/10 shadow-md">
                       {t.hasCover ? (
                         <img
                           src={`/api/cover?file=${encodeURIComponent(t.path)}`}
@@ -377,7 +377,7 @@ export function AdminTrackPicker({
                           loading="lazy"
                         />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center bg-slate-800 text-slate-600">
+                        <div className="w-full h-full flex items-center justify-center bg-[var(--adm-bg-surface-2)] text-slate-600">
                           <svg width="20" height="20" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3" /></svg>
                         </div>
                       )}
@@ -400,7 +400,7 @@ export function AdminTrackPicker({
                     {t.created_date ? (
                       <div className="shrink-0 flex flex-col items-end justify-center self-stretch border-r border-white/5 pr-3">
                         <span className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1">تاریخ انتشار</span>
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs font-bold tabular-nums shadow-[inset_0_0_8px_rgba(16,185,129,0.05)]">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs font-bold tabular-nums ">
                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
                           {formatDate(t.created_date)}
                         </span>

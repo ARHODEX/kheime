@@ -67,7 +67,7 @@ if (!self.define) {
     });
   };
 }
-define(['./workbox-d878a867'], (function (workbox) { 'use strict';
+define(['./workbox-d90baac9'], (function (workbox) { 'use strict';
 
   importScripts("/push-sw.js");
   self.skipWaiting();
@@ -79,21 +79,22 @@ define(['./workbox-d878a867'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "0.bo7tk9880ro"
+    "revision": "0.5pgogikco48"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("index.html"), {
     allowlist: [/^\/$/],
-    denylist: [/^\/api\//, /^\/admin/]
+    denylist: [/^\/api\//, /^\/admin/, /^\/manager/, /^\/files/, /^\/login/, /^\/register/, /^\/sitemap.*\.xml$/i, /^\/robots\.txt$/i, /^\/lyrics\//i, /^\/ads\.txt$/i]
   }));
-  workbox.registerRoute(/\/api\/(browse|music|playlists|suggestions)/, new workbox.StaleWhileRevalidate({
-    "cacheName": "khime-api-cache",
+  workbox.registerRoute(/\/api\/(playlists|music|user|users|admin|manager|auth|analytics|notifications|offline|favorites|file-manager|download|upload|lyrics|reports)/, new workbox.NetworkOnly(), 'GET');
+  workbox.registerRoute(/\/api\/stream/, new workbox.NetworkOnly(), 'GET');
+  workbox.registerRoute(/\/api\/browse\/init/, new workbox.StaleWhileRevalidate({
+    "cacheName": "khime-public-browse",
     plugins: [new workbox.ExpirationPlugin({
-      maxEntries: 50,
-      maxAgeSeconds: 300
+      maxEntries: 10,
+      maxAgeSeconds: 180
     })]
   }), 'GET');
-  workbox.registerRoute(/\/api\/stream/, new workbox.NetworkOnly(), 'GET');
   workbox.registerRoute(/\/api\/cover/, new workbox.StaleWhileRevalidate({
     "cacheName": "khime-covers",
     plugins: [new workbox.ExpirationPlugin({

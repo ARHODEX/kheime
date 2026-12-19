@@ -111,6 +111,15 @@ export function AuthScreen(props: Props) {
     };
   }, [startTimer]);
 
+  useEffect(() => {
+    if (!onCloseModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) onCloseModal();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCloseModal, submitting]);
+
   const handleSendOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setError(null);
@@ -291,13 +300,13 @@ export function AuthScreen(props: Props) {
         </>
       )}
 
-      <div className="relative w-full max-w-md mx-auto bg-card/90 backdrop-blur-xl rounded-3xl p-6 sm:p-8 shadow-2xl border border-white/10">
+      <div className="relative w-full max-w-md mx-auto bg-[var(--kh-bg-elevated)] backdrop-blur-xl rounded-2xl p-6 sm:p-8 shadow-2xl border border-[var(--kh-border-subtle)]">
         {onCloseModal && (
           <button
             type="button"
             onClick={onCloseModal}
             aria-label="بستن"
-            className="absolute left-4 top-4 w-9 h-9 rounded-full bg-white/5 hover:bg-white/10 text-slate-300 flex items-center justify-center cursor-pointer transition"
+            className="absolute left-3 top-3 min-w-[44px] min-h-[44px] rounded-full bg-[var(--kh-bg-surface)] hover:bg-[var(--kh-bg-hover)] text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)] flex items-center justify-center cursor-pointer transition-colors"
           >
             <X size={18} />
           </button>
@@ -345,9 +354,10 @@ export function AuthScreen(props: Props) {
         {step === 'mobile' && (
           <form onSubmit={handleSendOtp} className="space-y-4">
             <div>
-              <label className="block text-xs font-bold text-slate-400 mb-2 mr-1">شماره موبایل</label>
+              <label htmlFor="auth-mobile" className="block text-xs font-bold text-[var(--kh-text-secondary)] mb-2 mr-1">شماره موبایل</label>
               <div className="relative">
                 <input
+                  id="auth-mobile"
                   type="tel"
                   inputMode="numeric"
                   pattern="[0-9]*"
@@ -355,12 +365,12 @@ export function AuthScreen(props: Props) {
                   value={mobile}
                   onChange={(e) => setMobile(toAsciiDigits(e.target.value))}
                   disabled={submitting}
-                  className="w-full bg-popover/85 border border-white/5 rounded-xl pr-11 pl-4 py-3.5 text-base text-right tracking-widest focus:ring-2 focus:ring-primary focus:bg-popover transition-all outline-none disabled:opacity-50 text-white placeholder:text-slate-600 font-sans"
+                  className="w-full min-h-[48px] bg-[var(--kh-bg-surface)] border border-[var(--kh-border-default)] rounded-xl pr-11 pl-4 py-3 text-base text-right tracking-widest focus:border-[var(--kh-accent)] transition-colors outline-none disabled:opacity-50 text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] kh-num"
                   placeholder="۰۹۱۲۳۴۵۶۷۸۹"
                   maxLength={11}
                   dir="ltr"
                 />
-                <Phone size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-500" />
+                <Phone size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-[var(--kh-text-muted)]" aria-hidden />
               </div>
             </div>
 
@@ -384,22 +394,23 @@ export function AuthScreen(props: Props) {
         {step === 'code' && (
           <div className="space-y-4">
             <div>
-              <label className="block text-xs font-bold text-slate-400 mb-2 mr-1">کد تایید ۵ رقمی</label>
+              <label htmlFor="auth-otp-code" className="block text-xs font-bold text-[var(--kh-text-secondary)] mb-2 mr-1">کد تایید ۵ رقمی</label>
               <div className="relative">
                 <input
+                  id="auth-otp-code"
                   type="text"
                   inputMode="numeric"
                   autoComplete="one-time-code"
                   value={code}
                   onChange={(e) => handleCodeChange(e.target.value)}
                   disabled={submitting}
-                  className="w-full bg-popover/85 border border-white/5 rounded-xl px-11 py-3.5 text-lg text-center tracking-[0.75em] focus:ring-2 focus:ring-primary focus:bg-popover transition-all outline-none disabled:opacity-50 text-white placeholder:text-slate-600 font-sans"
+                  className="w-full min-h-[48px] bg-[var(--kh-bg-surface)] border border-[var(--kh-border-default)] rounded-xl px-11 py-3 text-lg text-center tracking-[0.75em] focus:border-[var(--kh-accent)] transition-colors outline-none disabled:opacity-50 text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] kh-num"
                   placeholder="•••••"
                   maxLength={5}
                   dir="ltr"
                   autoFocus
                 />
-                <Key size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-500" />
+                <Key size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-[var(--kh-text-muted)]" aria-hidden />
               </div>
               {submitting ? (
                 <div className="flex items-center justify-center gap-2 mt-3 text-sm text-slate-400">
@@ -444,18 +455,19 @@ export function AuthScreen(props: Props) {
         {step === 'name' && (
           <form onSubmit={handleRegisterOtp} className="space-y-4">
             <div>
-              <label className="block text-xs font-bold text-slate-400 mb-2 mr-1">نام و نام خانوادگی</label>
+              <label htmlFor="auth-display-name" className="block text-xs font-bold text-[var(--kh-text-secondary)] mb-2 mr-1">نام و نام خانوادگی</label>
               <div className="relative">
                 <input
+                  id="auth-display-name"
                   type="text"
                   required
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   disabled={submitting}
-                  className="w-full bg-popover/85 border border-white/5 rounded-xl pr-11 pl-4 py-3.5 text-sm focus:ring-2 focus:ring-primary focus:bg-popover transition-all outline-none disabled:opacity-50 text-white placeholder:text-slate-600 font-semibold"
+                  className="w-full min-h-[48px] bg-[var(--kh-bg-surface)] border border-[var(--kh-border-default)] rounded-xl pr-11 pl-4 py-3 text-sm focus:border-[var(--kh-accent)] transition-colors outline-none disabled:opacity-50 text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] font-semibold"
                   placeholder="مثال: علی رضایی"
                 />
-                <User size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-500" />
+                <User size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-[var(--kh-text-muted)]" aria-hidden />
               </div>
             </div>
 
@@ -481,21 +493,22 @@ export function AuthScreen(props: Props) {
             ) : (
               <div>
                 <div className="flex items-center justify-between mb-1.5 mr-1">
-                  <label className="block text-xs font-bold text-slate-400">نام کاربری دلخواه (انگلیسی)</label>
+                  <label htmlFor="auth-custom-username" className="block text-xs font-bold text-[var(--kh-text-secondary)]">نام کاربری دلخواه (انگلیسی)</label>
                   <button
                     type="button"
                     onClick={() => {
                       setEditingUsername(false);
                       setCustomUsername('');
                     }}
-                    className="text-[11px] font-bold text-slate-400 hover:text-white cursor-pointer"
+                    className="text-[11px] font-bold text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)] cursor-pointer"
                   >
                     استفاده از پیشنهاد خودکار
                   </button>
                 </div>
                 <div className="relative" dir="ltr">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-slate-500 select-none">@</span>
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-[var(--kh-text-muted)] select-none" aria-hidden>@</span>
                   <input
+                    id="auth-custom-username"
                     type="text"
                     value={customUsername}
                     onChange={(e) => setCustomUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
@@ -504,7 +517,7 @@ export function AuthScreen(props: Props) {
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
-                    className="w-full bg-popover/85 border border-white/5 rounded-xl pl-8 pr-4 py-3 text-sm font-mono focus:ring-2 focus:ring-primary focus:bg-popover transition-all outline-none disabled:opacity-50 text-white placeholder:text-slate-600 text-left"
+                    className="w-full min-h-[44px] bg-[var(--kh-bg-surface)] border border-[var(--kh-border-default)] rounded-xl pl-8 pr-4 py-2.5 text-sm font-mono focus:border-[var(--kh-accent)] transition-colors outline-none disabled:opacity-50 text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] text-left"
                     placeholder={suggestedUsername || 'ali_rezaei'}
                   />
                 </div>

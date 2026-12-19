@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BadgeCheck,
@@ -266,6 +266,11 @@ export const AdminUsersPanel: React.FC<Props> = ({
   const [suspendReasonDraft, setSuspendReasonDraft] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
 
+  const onStatsUpdateRef = useRef(onStatsUpdate);
+  useEffect(() => {
+    onStatsUpdateRef.current = onStatsUpdate;
+  }, [onStatsUpdate]);
+
   const loadData = useCallback(
     async (silent = false, targetPage = 1, append = false) => {
       if (!silent) setLoading(true);
@@ -296,7 +301,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
 
         if (statsRes?.ok) {
           const sd = await statsRes.json();
-          onStatsUpdate({
+          onStatsUpdateRef.current({
             totalUsers: sd.totalUsers ?? 0,
             totalArtists: sd.totalArtists ?? 0,
             preRegisteredCount: sd.preRegisteredCount ?? 0,
@@ -321,7 +326,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
         if (!silent) setLoading(false);
       }
     },
-    [adminFetch, filter, sort, searchQuery, onStatsUpdate],
+    [adminFetch, filter, sort, searchQuery],
   );
 
   useEffect(() => {
@@ -510,7 +515,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
 
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <div className="rounded-xl border border-white/[0.07] bg-[#131b29] p-4">
+        <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>کل کاربران</span>
             <Users size={15} className="text-sky-400" />
@@ -521,7 +526,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
           </p>
         </div>
 
-        <div className="rounded-xl border border-white/[0.07] bg-[#131b29] p-4">
+        <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>آنلاین الان</span>
             <Radio size={15} className="text-emerald-400" />
@@ -539,7 +544,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
           <p className="mt-1 text-[11px] text-slate-500">فعال در ۵ دقیقه اخیر</p>
         </div>
 
-        <div className="rounded-xl border border-white/[0.07] bg-[#131b29] p-4">
+        <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>در انتظار ورود</span>
             <Clock size={15} className="text-amber-400" />
@@ -552,7 +557,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
           </p>
         </div>
 
-        <div className="rounded-xl border border-white/[0.07] bg-[#131b29] p-4">
+        <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>تعامل و محتوا</span>
             <Headphones size={15} className="text-teal-400" />
@@ -565,10 +570,10 @@ export const AdminUsersPanel: React.FC<Props> = ({
           </p>
         </div>
 
-        <div className="col-span-2 rounded-xl border border-white/[0.07] bg-[#131b29] p-4 lg:col-span-1">
+        <div className="col-span-2 rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] p-4 lg:col-span-1">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>دیسک سرور</span>
-            <Database size={15} className="text-violet-400" />
+            <Database size={15} className="text-[var(--kh-accent-hover)]" />
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <p className="text-xl font-bold tabular-nums text-white" dir="ltr">
@@ -589,7 +594,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
 
       {/* Top Users Quick Cards */}
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="rounded-xl border border-white/[0.07] bg-[#131b29] overflow-hidden">
+        <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] overflow-hidden">
           <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3">
             <h3 className="flex items-center gap-2 text-xs font-bold text-slate-100">
               <TrendingUp size={15} className="text-teal-400" />
@@ -640,7 +645,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="rounded-xl border border-white/[0.07] bg-[#131b29] overflow-hidden">
+        <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] overflow-hidden">
           <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3">
             <h3 className="flex items-center gap-2 text-xs font-bold text-slate-100">
               <Activity size={15} className="text-sky-400" />
@@ -693,7 +698,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
       </div>
 
       {/* Main Users Management Table */}
-      <div className="rounded-xl border border-white/[0.07] bg-[#131b29] overflow-hidden">
+      <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-surface)] overflow-hidden">
         <div className="border-b border-white/[0.06] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -725,7 +730,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
 
           {/* Search, Filter Tabs & Sort */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-1 rounded-lg border border-white/[0.08] bg-slate-950/60 p-0.5">
+            <div className="flex flex-wrap items-center gap-1 rounded-lg border border-white/[0.08] bg-[var(--adm-bg-input)] p-0.5">
               {FILTER_OPTIONS.map((opt) => {
                 const active = filter === opt.id;
                 const badgeCount =
@@ -747,7 +752,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
                     onClick={() => setFilter(opt.id)}
                     className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                       active
-                        ? 'bg-teal-500/15 text-teal-300 ring-1 ring-inset ring-teal-400/35'
+                        ? 'bg-[var(--kh-accent-soft)] text-teal-300 ring-1 ring-inset ring-teal-400/35'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
@@ -770,14 +775,14 @@ export const AdminUsersPanel: React.FC<Props> = ({
                   value={searchQuery}
                   onChange={(e) => onSearchQueryChange(e.target.value)}
                   placeholder="نام، @یوزرنیم یا ۴ رقم آخر شماره…"
-                  className="w-full rounded-lg border border-white/10 bg-slate-950/70 py-1.5 pr-8 pl-3 text-xs text-white placeholder:text-slate-600 outline-none focus:border-teal-500/40"
+                  className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] py-1.5 pr-8 pl-3 text-xs text-white placeholder:text-slate-600 outline-none focus:border-[var(--kh-border-accent)]"
                 />
               </div>
 
               <select
                 value={sort}
                 onChange={(e) => setSort(e.target.value as SortId)}
-                className="rounded-lg border border-white/10 bg-slate-950/70 px-2.5 py-1.5 text-xs font-semibold text-slate-200 outline-none focus:border-teal-500/40"
+                className="rounded-lg border border-white/10 bg-[var(--adm-bg-input)] px-2.5 py-1.5 text-xs font-semibold text-slate-200 outline-none focus:border-[var(--kh-border-accent)]"
               >
                 {SORT_OPTIONS.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -791,7 +796,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
 
         <div className="overflow-x-auto">
           <table className="admin-stack w-full text-right text-xs">
-            <thead className="border-b border-white/[0.06] bg-[#0f1622] text-[11px] text-slate-400">
+            <thead className="border-b border-white/[0.06] bg-[var(--kh-bg-canvas)] text-[11px] text-slate-400">
               <tr>
                 <th className="whitespace-nowrap px-4 py-3 font-semibold">کاربر و وضعیت</th>
                 <th className="whitespace-nowrap px-4 py-3 font-semibold">احراز هویت و دسترسی</th>
@@ -1011,7 +1016,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => void loadData(true, page + 1, true)}
-              className="rounded-lg border border-teal-500/25 bg-teal-500/10 px-4 py-1.5 text-xs font-semibold text-teal-300 hover:bg-teal-500/20 tabular-nums"
+              className="rounded-lg border border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] px-4 py-1.5 text-xs font-semibold text-teal-300 hover:bg-[var(--kh-accent-soft)] tabular-nums"
             >
               بارگذاری بیشتر ({faNum(users.length)} از {faNum(total)})
             </button>
@@ -1027,11 +1032,11 @@ export const AdminUsersPanel: React.FC<Props> = ({
           onClick={() => setInspectorUser(null)}
         >
           <div
-            className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-white/10 bg-[#111827] shadow-2xl"
+            className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-white/10 bg-[var(--kh-bg-elevated)] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Inspector Header */}
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] bg-[#0d1421] px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] bg-[var(--adm-bg-surface-2)] px-5 py-4">
               <div className="flex min-w-0 items-center gap-3.5">
                 <UserAvatar
                   profilePic={inspectorUser.profilePic}
@@ -1043,7 +1048,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="truncate text-lg font-bold text-white">{inspectorUser.displayName}</h3>
                     {inspectorUser.isArtist ? (
-                      <span className="inline-flex items-center gap-1 rounded bg-teal-500/15 px-2 py-0.5 text-[10px] font-semibold text-teal-300">
+                      <span className="inline-flex items-center gap-1 rounded bg-[var(--kh-accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-teal-300">
                         <BadgeCheck size={11} /> آرتیست
                       </span>
                     ) : null}
@@ -1090,7 +1095,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
             </div>
 
             {/* Sub-Tabs */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#101724] px-5 py-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[var(--adm-bg-surface)] px-5 py-2.5">
               <div className="flex flex-wrap items-center gap-1">
                 {[
                   { id: 'overview', label: 'خلاصه و مدیریت حساب' },
@@ -1113,7 +1118,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
                     onClick={() => setInspectorTab(t.id as InspectorTab)}
                     className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
                       inspectorTab === t.id
-                        ? 'bg-teal-500/15 text-teal-300 ring-1 ring-inset ring-teal-400/35'
+                        ? 'bg-[var(--kh-accent-soft)] text-teal-300 ring-1 ring-inset ring-teal-400/35'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
@@ -1232,7 +1237,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
                             {inspectorUser.preferredGenres.map((g) => (
                               <span
                                 key={g}
-                                className="rounded-md border border-teal-500/25 bg-teal-500/10 px-2 py-0.5 text-[11px] text-teal-200"
+                                className="rounded-md border border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] px-2 py-0.5 text-[11px] text-teal-200"
                               >
                                 {g}
                               </span>
@@ -1359,7 +1364,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
                   </div>
 
                   {/* Admin Account Management Actions */}
-                  <div className="rounded-xl border border-white/[0.07] bg-[#0d1421] p-4 space-y-4">
+                  <div className="rounded-xl border border-white/[0.07] bg-[var(--adm-bg-surface-2)] p-4 space-y-4">
                     <h4 className="text-xs font-bold text-slate-200">ویرایش و کنترل دسترسی حساب</h4>
 
                     <form onSubmit={handleSaveIdentity} className="grid gap-3 sm:grid-cols-3">
@@ -1369,7 +1374,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
                           type="text"
                           value={editDisplayName}
                           onChange={(e) => setEditDisplayName(e.target.value)}
-                          className="w-full rounded-lg border border-white/10 bg-slate-950/70 px-3 py-2 text-xs text-white outline-none focus:border-teal-500/40"
+                          className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] px-3 py-2 text-xs text-white outline-none focus:border-[var(--kh-border-accent)]"
                         />
                       </div>
                       <div>
@@ -1379,7 +1384,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
                           dir="ltr"
                           value={editUsername}
                           onChange={(e) => setEditUsername(e.target.value)}
-                          className="w-full rounded-lg border border-white/10 bg-slate-950/70 px-3 py-2 font-mono text-xs text-white outline-none focus:border-teal-500/40"
+                          className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] px-3 py-2 font-mono text-xs text-white outline-none focus:border-[var(--kh-border-accent)]"
                         />
                       </div>
                       <div className="flex items-end">
@@ -1443,7 +1448,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
                               value={suspendReasonDraft}
                               onChange={(e) => setSuspendReasonDraft(e.target.value)}
                               placeholder="دلیل مسدودی (اختیاری)"
-                              className="rounded-lg border border-white/10 bg-slate-950/70 px-2.5 py-1.5 text-xs text-white outline-none"
+                              className="rounded-lg border border-white/10 bg-[var(--adm-bg-input)] px-2.5 py-1.5 text-xs text-white outline-none"
                             />
                           ) : null}
                           <button
@@ -1489,12 +1494,12 @@ export const AdminUsersPanel: React.FC<Props> = ({
                       value={historyFilter}
                       onChange={(e) => setHistoryFilter(e.target.value)}
                       placeholder="جستجو قطعه یا مداح…"
-                      className="w-full rounded-lg border border-white/10 bg-slate-950/70 py-1.5 pr-8 pl-3 text-xs text-white outline-none focus:border-teal-500/40"
+                      className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] py-1.5 pr-8 pl-3 text-xs text-white outline-none focus:border-[var(--kh-border-accent)]"
                     />
                   </div>
                   <div className="overflow-x-auto rounded-lg border border-white/[0.06]">
                     <table className="w-full text-right text-xs">
-                      <thead className="border-b border-white/[0.06] bg-[#0f1622] text-[11px] text-slate-400">
+                      <thead className="border-b border-white/[0.06] bg-[var(--kh-bg-canvas)] text-[11px] text-slate-400">
                         <tr>
                           <th className="px-4 py-2.5 font-semibold">قطعه</th>
                           <th className="px-4 py-2.5 font-semibold">مداح / آرتیست</th>

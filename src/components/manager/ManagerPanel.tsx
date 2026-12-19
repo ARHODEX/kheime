@@ -70,8 +70,8 @@ export default function ManagerPanel() {
 
   if (checking) {
     return (
-      <div style={{ fontFamily: 'Vazirmatn, Vazir, system-ui, sans-serif' }} className="min-h-screen bg-[#0a0f0e] flex items-center justify-center">
-        <div className="text-gray-400 text-sm">در حال بارگذاری...</div>
+      <div dir="rtl" role="status" className="min-h-[100dvh] bg-[var(--kh-bg-canvas)] flex items-center justify-center">
+        <div className="text-[var(--kh-text-secondary)] text-sm">در حال بارگذاری...</div>
       </div>
     );
   }
@@ -80,28 +80,30 @@ export default function ManagerPanel() {
 
   return (
     <div
-      style={{ fontFamily: 'Vazirmatn, Vazir, system-ui, sans-serif', direction: 'rtl' }}
-      className="min-h-screen bg-[#0a0f0e] flex flex-col md:flex-row"
+      dir="rtl"
+      className="min-h-[100dvh] bg-[var(--kh-bg-canvas)] text-[var(--kh-text-primary)] flex flex-col md:flex-row"
     >
       {/* Sidebar (desktop) */}
-      <aside className="hidden md:flex flex-col w-60 bg-[#0d1310] border-l border-white/6 shrink-0 min-h-screen">
-        <div className="p-5 border-b border-white/6">
-          <div className="text-xs text-teal-400/70 font-semibold mb-1">پنل مدیر برنامه</div>
-          <div className="text-sm font-black text-white truncate">{displayName}</div>
-          <div className="text-xs text-gray-500 mt-0.5 truncate">@{artistUsername}</div>
+      <aside className="hidden md:flex flex-col w-60 bg-[var(--kh-bg-elevated)] border-l border-[var(--kh-border-subtle)] shrink-0 min-h-screen">
+        <div className="p-5 border-b border-[var(--kh-border-subtle)]">
+          <div className="text-xs text-[var(--kh-accent)] font-semibold mb-1">پنل مدیر برنامه</div>
+          <div className="text-sm font-black text-[var(--kh-text-primary)] truncate">{displayName}</div>
+          <div className="text-xs text-[var(--kh-text-muted)] mt-0.5 truncate kh-ltr text-right">@{artistUsername}</div>
           {managerUsername && (
-            <div className="text-[10px] text-gray-600 mt-1 font-mono truncate" dir="ltr">ID: {managerUsername}</div>
+            <div className="text-[11px] text-[var(--kh-text-muted)] mt-1 font-mono truncate kh-ltr text-right">ID: {managerUsername}</div>
           )}
         </div>
-        <nav className="flex-1 p-3 space-y-1">
+        <nav aria-label="منوی پنل مدیر برنامه" className="flex-1 p-3 space-y-1">
           {visibleTabs.map((n) => (
             <button
               key={n.id}
+              type="button"
               onClick={() => setTab(n.id)}
-              className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors text-right ${
+              aria-current={tab === n.id ? 'page' : undefined}
+              className={`w-full min-h-[42px] flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-semibold transition-colors text-right ${
                 tab === n.id
-                  ? 'bg-teal-500/15 text-teal-400'
-                  : 'text-gray-400 hover:text-white hover:bg-white/6'
+                  ? 'bg-[var(--kh-accent-soft)] text-[var(--kh-accent)]'
+                  : 'text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)] hover:bg-[var(--kh-bg-hover)]'
               }`}
             >
               {n.icon}
@@ -109,35 +111,42 @@ export default function ManagerPanel() {
             </button>
           ))}
         </nav>
-        <div className="p-3 border-t border-white/6">
+        <div className="p-3 border-t border-[var(--kh-border-subtle)]">
           <button
+            type="button"
             onClick={handleLogout}
-            className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-semibold text-red-400/70 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+            className="w-full min-h-[42px] flex items-center gap-3 px-4 py-2.5 rounded-xl text-sm font-semibold text-red-400/80 hover:text-red-300 hover:bg-red-500/10 transition-colors"
           >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path strokeLinecap="round" strokeLinejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden><path strokeLinecap="round" strokeLinejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1"/></svg>
             خروج
           </button>
         </div>
       </aside>
 
       {/* Main content */}
-      <main className="flex-1 flex flex-col min-h-screen">
+      <main className="flex-1 flex flex-col min-h-[100dvh]">
         {/* Top bar (mobile) */}
-        <header className="md:hidden flex items-center justify-between px-4 py-3 border-b border-white/6 bg-[#0d1310]">
-          <div>
-            <div className="text-sm font-black text-white">{displayName}</div>
-            <div className="text-xs text-teal-400">@{artistUsername}</div>
+        <header className="md:hidden flex items-center justify-between px-4 py-2 border-b border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)] kh-safe-pt">
+          <div className="min-w-0">
+            <div className="text-sm font-black text-[var(--kh-text-primary)] truncate">{displayName}</div>
+            <div className="text-xs text-[var(--kh-accent)] kh-ltr text-right">@{artistUsername}</div>
           </div>
-          <button onClick={handleLogout} className="text-xs text-red-400/70 hover:text-red-400 transition-colors px-3 py-1.5 rounded-lg hover:bg-red-500/10">خروج</button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center text-xs font-bold text-red-400/80 hover:text-red-300 transition-colors px-3 rounded-xl hover:bg-red-500/10"
+          >
+            خروج
+          </button>
         </header>
 
         {/* Page title */}
-        <div className="px-5 pt-5 pb-2">
-          <h1 className="text-lg font-black text-white">{NAV.find((n) => n.id === tab)?.label}</h1>
+        <div className="px-4 sm:px-6 pt-5 pb-2">
+          <h1 className="text-lg font-black text-[var(--kh-text-primary)]">{NAV.find((n) => n.id === tab)?.label}</h1>
         </div>
 
         {/* Content */}
-        <div className="flex-1 px-5 pb-24 md:pb-8 overflow-y-auto">
+        <div className="flex-1 px-4 sm:px-6 pb-28 md:pb-8 overflow-y-auto">
           {tab === 'dashboard' && <DashboardTab artistUsername={artistUsername} />}
           {tab === 'music' && <MusicTab />}
           {tab === 'albums' && <AlbumsTab />}
@@ -149,18 +158,26 @@ export default function ManagerPanel() {
       <Toaster position="top-center" theme="dark" closeButton richColors />
 
       {/* Bottom nav (mobile) */}
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-[#0d1310]/95 backdrop-blur border-t border-white/6 z-40 overflow-x-auto">
-        <div className="flex items-stretch min-w-full px-1 py-1.5 pb-[calc(0.4rem+env(safe-area-inset-bottom))]">
+      <nav
+        aria-label="ناوبری پایین پنل مدیر برنامه"
+        className="md:hidden fixed bottom-0 left-0 right-0 bg-[var(--kh-bg-elevated)]/95 backdrop-blur-md border-t border-[var(--kh-border-subtle)] z-[var(--kh-z-nav)] overflow-x-auto"
+      >
+        <div className="flex items-stretch min-w-full px-1 py-1 pb-[calc(0.35rem+env(safe-area-inset-bottom))]">
         {visibleTabs.map((n) => (
           <button
             key={n.id}
+            type="button"
             onClick={() => setTab(n.id)}
-            className={`flex flex-1 min-w-[3.4rem] flex-col items-center gap-0.5 px-1 py-1.5 rounded-xl transition-colors ${
-              tab === n.id ? 'text-teal-400' : 'text-gray-600 hover:text-gray-400'
+            aria-current={tab === n.id ? 'page' : undefined}
+            className={`relative flex flex-1 min-w-[3.5rem] min-h-[48px] flex-col items-center justify-center gap-1 px-1 py-1.5 rounded-xl transition-colors ${
+              tab === n.id ? 'text-[var(--kh-accent)]' : 'text-[var(--kh-text-muted)] hover:text-[var(--kh-text-secondary)]'
             }`}
           >
+            {tab === n.id && (
+              <span aria-hidden className="absolute top-0 h-0.5 w-6 rounded-full bg-[var(--kh-accent)]" />
+            )}
             {n.icon}
-            <span className="text-[9px] font-semibold leading-none whitespace-nowrap">{n.label}</span>
+            <span className="text-[10px] font-semibold leading-none whitespace-nowrap">{n.label}</span>
           </button>
         ))}
         </div>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ImagePlus, Loader2, Pencil, Save, Search, Trash2 } from 'lucide-react';
+import { ImagePlus, Loader2, Pencil, Save, Search, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 
 type Row = {
@@ -23,6 +23,8 @@ export function AdminCatalogArtistAliases({ adminFetch }: Props) {
   const [saving, setSaving] = useState(false);
   const [busyName, setBusyName] = useState<string | null>(null);
   const [uploadingCover, setUploadingCover] = useState<string | null>(null);
+  const [renameTarget, setRenameTarget] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const coverInputRef = useRef<HTMLInputElement>(null);
   const pendingCoverArtist = useRef<string | null>(null);
 
@@ -76,22 +78,33 @@ export function AdminCatalogArtistAliases({ adminFetch }: Props) {
     }
   };
 
-  const renameArtist = async (from: string) => {
-    const to = window.prompt(`نام جدید برای «${from}» — اگر شبیه نام دیگری باشد نواها ادغام می‌شوند:`, from);
-    if (!to || !to.trim() || to.trim() === from) return;
+  const renameArtist = (from: string) => {
+    setRenameTarget(from);
+    setRenameDraft(from);
+  };
+
+  const submitRenameArtist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const from = renameTarget;
+    const to = renameDraft.trim();
+    if (!from || !to || to === from) {
+      setRenameTarget(null);
+      return;
+    }
     setBusyName(from);
     try {
       const res = await adminFetch('/api/admin/catalog-artists/rename', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from, to: to.trim() }),
+        body: JSON.stringify({ from, to }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error((data as { error?: string }).error || 'rename_failed');
-      toast.success(`«${from}» به «${to.trim()}» تغییر کرد (${(data as { trackCount?: number }).trackCount || 0} نوا)`);
+      toast.success(`«${from}» به «${to}» تغییر کرد (${(data as { trackCount?: number }).trackCount || 0} نوا)`);
+      setRenameTarget(null);
       await load();
-    } catch (e: unknown) {
-      toast.error(e instanceof Error ? e.message : 'تغییر نام ناموفق بود');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'تغییر نام ناموفق بود');
     } finally {
       setBusyName(null);
     }
@@ -156,7 +169,7 @@ export function AdminCatalogArtistAliases({ adminFetch }: Props) {
           type="button"
           disabled={saving}
           onClick={() => void save()}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-violet-600 text-white text-sm font-bold disabled:opacity-50"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-sm font-bold disabled:opacity-50"
         >
           {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
           ذخیره نام‌های نمایشی
@@ -168,19 +181,19 @@ export function AdminCatalogArtistAliases({ adminFetch }: Props) {
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder="جستجو…"
-          className="w-full bg-[#0f172a] border border-slate-700 rounded-xl pr-10 pl-3 py-2 text-sm text-white"
+          className="w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-xl pr-10 pl-3 py-2 text-sm text-[var(--kh-accent-ink)]"
         />
       </div>
       {loading ? (
         <div className="flex justify-center py-8">
-          <Loader2 className="animate-spin text-violet-400" size={28} />
+          <Loader2 className="animate-spin text-[var(--kh-accent-hover)]" size={28} />
         </div>
       ) : (
         <ul className="space-y-2 max-h-[min(50vh,24rem)] overflow-y-auto custom-scrollbar">
           {rows.map((row) => (
             <li
               key={row.aliasKey}
-              className="flex flex-col gap-2 p-3 rounded-xl bg-[#1e293b] border border-white/5"
+              className="flex flex-col gap-2 p-3 rounded-xl bg-[var(--kh-bg-elevated)] border border-white/5"
             >
               <div className="flex flex-wrap items-center gap-2">
                 {/* Cover thumbnail */}
@@ -200,7 +213,7 @@ export function AdminCatalogArtistAliases({ adminFetch }: Props) {
                   className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
                     uploadingCover === row.name
                       ? 'text-slate-400 bg-white/5 opacity-50'
-                      : 'text-blue-300 bg-blue-500/10 border border-blue-500/20 hover:bg-blue-500/20'
+                      : 'text-[var(--kh-accent-hover)] bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] hover:bg-[var(--kh-accent-soft)]'
                   }`}
                   title="آپلود کاور"
                 >
@@ -238,7 +251,7 @@ export function AdminCatalogArtistAliases({ adminFetch }: Props) {
                 </button>
               </div>
               <input
-                className="w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                className="w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
                 placeholder="نام نمایشی در اپ (بدون تغییر فایل‌ها)"
                 value={aliases[row.aliasKey] ?? ''}
                 onChange={(e) =>
@@ -258,6 +271,65 @@ export function AdminCatalogArtistAliases({ adminFetch }: Props) {
           ) : null}
         </ul>
       )}
+
+      {renameTarget ? (
+        <div
+          className="fixed inset-0 z-[520] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          dir="rtl"
+          onClick={() => !busyName && setRenameTarget(null)}
+        >
+          <form
+            onSubmit={(e) => void submitRenameArtist(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/10 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-3">
+              <h3 className="text-sm sm:text-base font-black text-white">تغییر نام هنرمند</h3>
+              <button
+                type="button"
+                disabled={Boolean(busyName)}
+                onClick={() => setRenameTarget(null)}
+                className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-white/10 hover:text-white"
+                aria-label="بستن"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-slate-300 leading-6">
+                نام جدید برای <strong className="text-white">«{renameTarget}»</strong> را وارد کنید. اگر شبیه نام دیگری باشد، نواها ادغام می‌شوند.
+              </p>
+              <input
+                type="text"
+                autoFocus
+                required
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                className="w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-xl px-3.5 py-2.5 text-sm text-white outline-none focus:border-teal-400"
+                placeholder="نام جدید هنرمند"
+              />
+            </div>
+            <div className="px-5 py-3.5 border-t border-white/10 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(busyName)}
+                onClick={() => setRenameTarget(null)}
+                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-300 min-h-[40px]"
+              >
+                انصراف
+              </button>
+              <button
+                type="submit"
+                disabled={Boolean(busyName) || !renameDraft.trim() || renameDraft.trim() === renameTarget}
+                className="px-5 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] disabled:opacity-40 text-black text-xs font-black min-h-[40px] inline-flex items-center gap-1.5"
+              >
+                {busyName ? <Loader2 size={14} className="animate-spin" /> : null}
+                ذخیره تغییر نام
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </section>
   );
 }

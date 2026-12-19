@@ -1,4 +1,11 @@
 User-agent: *
 Allow: /
+Disallow: /admin
+Disallow: /api/
+Disallow: /files
+Disallow: /manager
+Disallow: /login
+Disallow: /register
 
+Sitemap: https://web.khime.app/sitemap.xml
 Sitemap: https://web.khime.app/sitemap-lyrics.xml

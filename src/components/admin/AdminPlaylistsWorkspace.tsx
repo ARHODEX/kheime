@@ -477,10 +477,10 @@ export default function AdminPlaylistsWorkspace({
       />
 
       {/* ── Sticky / Top Command Header ── */}
-      <div className="bg-[#111927] border border-white/[0.08] rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="bg-[var(--kh-bg-elevated)] border border-white/[0.08] rounded-[var(--kh-radius-lg)] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-3">
-            <ListMusic size={20} className="text-violet-400 shrink-0" />
+            <ListMusic size={20} className="text-[var(--kh-accent-hover)] shrink-0" />
             <h2 className="text-xl font-black text-white tracking-tight">استودیو مدیریت پلی‌لیست‌ها</h2>
             <span className="text-xs font-bold text-slate-400">
               حالت فعلی: <strong className="text-slate-200">{suggestionsMode === 'custom' ? 'سفارشی و چیدمان‌دار' : 'خودکار'}</strong>
@@ -495,7 +495,7 @@ export default function AdminPlaylistsWorkspace({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex items-center gap-2 bg-[#0b1120] border border-white/[0.08] rounded-xl px-3 py-1.5 text-xs text-slate-300">
+          <label className="inline-flex items-center gap-2 bg-[var(--kh-bg-canvas)] border border-white/[0.08] rounded-xl px-3 py-1.5 text-xs text-slate-300">
             <span>چرخه‌ تازه‌سازی (ساعت)</span>
             <input
               type="number"
@@ -503,7 +503,7 @@ export default function AdminPlaylistsWorkspace({
               max={168}
               value={refreshHours}
               onChange={(e) => onChangeRefreshHours(Math.max(1, Math.min(168, Number(e.target.value) || 1)))}
-              className="w-14 bg-transparent text-white font-bold tabular-nums text-center outline-none border-b border-white/15 focus:border-violet-400"
+              className="w-14 bg-transparent text-white font-bold tabular-nums text-center outline-none border-b border-white/15 focus:border-[var(--kh-accent)]"
             />
           </label>
 
@@ -542,8 +542,8 @@ export default function AdminPlaylistsWorkspace({
             disabled={saving}
             className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-black transition-all disabled:opacity-50 ${
               hasUnsavedChanges
-                ? 'bg-violet-600 hover:bg-violet-500 text-white shadow-lg shadow-violet-600/25'
-                : 'bg-violet-600/80 hover:bg-violet-600 text-white'
+                ? 'bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] '
+                : 'bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)]'
             }`}
           >
             {saving ? <RefreshCw size={14} className="animate-spin" /> : <Save size={14} />}
@@ -554,7 +554,7 @@ export default function AdminPlaylistsWorkspace({
 
       {/* Dirty changes prompt bar */}
       {hasUnsavedChanges ? (
-        <div className="bg-violet-600/15 border border-violet-500/35 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs font-bold text-violet-100">
             تغییراتی در چیدمان یا مشخصات پلی‌لیست‌ها دارید که هنوز ذخیره نشده‌اند.
           </p>
@@ -570,7 +570,7 @@ export default function AdminPlaylistsWorkspace({
               type="button"
               onClick={() => void onSave()}
               disabled={saving}
-              className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-black text-white"
+              className="px-3 py-1.5 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-xs font-black text-[var(--kh-accent-ink)]"
             >
               ذخیره نهایی
             </button>
@@ -587,7 +587,7 @@ export default function AdminPlaylistsWorkspace({
       {/* ── Main 2-Pane Studio ── */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* RIGHT PANE: Playlist Navigator */}
-        <aside className="lg:col-span-4 bg-[#111927] border border-white/[0.08] rounded-2xl overflow-hidden flex flex-col lg:sticky lg:top-4 lg:max-h-[calc(100vh-11rem)]">
+        <aside className="lg:col-span-4 bg-[var(--kh-bg-elevated)] border border-white/[0.08] rounded-[var(--kh-radius-lg)] overflow-hidden flex flex-col lg:sticky lg:top-4 lg:max-h-[calc(100vh-11rem)]">
           <div className="p-3.5 border-b border-white/[0.07] space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-black text-slate-200">
@@ -604,7 +604,7 @@ export default function AdminPlaylistsWorkspace({
                   setCreateShowOnHome(true);
                   setCreateModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-black"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black"
               >
                 <Plus size={14} /> پلی‌لیست جدید
               </button>
@@ -617,7 +617,7 @@ export default function AdminPlaylistsWorkspace({
                 value={listQuery}
                 onChange={(e) => setListQuery(e.target.value)}
                 placeholder="جستجوی نام، شناسه یا سبک…"
-                className="w-full bg-[#0b1120] border border-white/[0.08] rounded-xl pr-9 pl-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-violet-500/60"
+                className="w-full bg-[var(--kh-bg-canvas)] border border-white/[0.08] rounded-xl pr-9 pl-3 py-2 text-xs text-[var(--kh-accent-ink)] placeholder-slate-500 outline-none focus:border-[var(--kh-border-accent)]"
               />
             </div>
 
@@ -635,7 +635,7 @@ export default function AdminPlaylistsWorkspace({
                   onClick={() => setListFilter(f.id)}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
                     listFilter === f.id
-                      ? 'bg-violet-600/25 text-violet-200 border border-violet-500/40'
+                      ? 'bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)] border border-[var(--kh-border-accent)]'
                       : 'text-slate-400 hover:bg-white/[0.04] border border-transparent'
                   }`}
                 >
@@ -653,7 +653,7 @@ export default function AdminPlaylistsWorkspace({
                   <button
                     type="button"
                     onClick={() => { setListFilter('all'); setListQuery(''); }}
-                    className="text-xs font-bold text-violet-300 hover:underline"
+                    className="text-xs font-bold text-[var(--kh-accent-hover)] hover:underline"
                   >
                     پاک کردن فیلترها
                   </button>
@@ -693,7 +693,7 @@ export default function AdminPlaylistsWorkspace({
                     onClick={() => setSelectedId(row.id)}
                     className={`group flex items-center gap-2.5 px-3 py-2.5 cursor-pointer transition-colors ${
                       isSelected
-                        ? 'bg-violet-600/15'
+                        ? 'bg-[var(--kh-accent-soft)]'
                         : 'hover:bg-white/[0.03]'
                     } ${dragPlaylistId === row.id ? 'opacity-50' : ''}`}
                   >
@@ -708,7 +708,7 @@ export default function AdminPlaylistsWorkspace({
                     <img
                       src={coverSrc}
                       alt=""
-                      className="w-10 h-10 rounded-lg object-cover bg-slate-800 shrink-0 border border-white/[0.08]"
+                      className="w-10 h-10 rounded-lg object-cover bg-[var(--adm-bg-surface-2)] shrink-0 border border-white/[0.08]"
                     />
 
                     <div className="min-w-0 flex-1">
@@ -750,7 +750,7 @@ export default function AdminPlaylistsWorkspace({
                         }
                         title={row.showOnHome ? 'در صفحه خانه نمایش داده می‌شود' : 'فقط در فهرست همه'}
                         className={`p-1 rounded-md transition-colors ${
-                          row.showOnHome ? 'text-violet-300 hover:bg-violet-500/20' : 'text-slate-600 hover:text-slate-300'
+                          row.showOnHome ? 'text-[var(--kh-accent-hover)] hover:bg-[var(--kh-accent-soft)]' : 'text-slate-600 hover:text-slate-300'
                         }`}
                       >
                         <Home size={13} />
@@ -776,7 +776,7 @@ export default function AdminPlaylistsWorkspace({
         </aside>
 
         {/* LEFT PANE: Active Playlist Studio */}
-        <section className="lg:col-span-8 bg-[#111927] border border-white/[0.08] rounded-2xl overflow-hidden">
+        <section className="lg:col-span-8 bg-[var(--kh-bg-elevated)] border border-white/[0.08] rounded-[var(--kh-radius-lg)] overflow-hidden">
           {!activeRow ? (
             <div className="py-24 px-6 text-center space-y-3">
               <ListMusic size={36} className="mx-auto text-slate-600" />
@@ -784,7 +784,7 @@ export default function AdminPlaylistsWorkspace({
               <button
                 type="button"
                 onClick={() => setCreateModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-black text-white"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-xs font-black text-[var(--kh-accent-ink)]"
               >
                 <Plus size={14} /> ساخت اولین پلی‌لیست
               </button>
@@ -795,7 +795,7 @@ export default function AdminPlaylistsWorkspace({
               <div className="p-5 flex flex-col sm:flex-row items-start gap-4">
                 {/* Cover Uploader */}
                 <div className="flex flex-col items-center gap-2 shrink-0">
-                  <div className="relative group w-28 h-28 rounded-xl overflow-hidden bg-[#0b1120] border border-white/[0.12] shadow-lg">
+                  <div className="relative group w-28 h-28 rounded-xl overflow-hidden bg-[var(--kh-bg-canvas)] border border-white/[0.12] ">
                     <img
                       src={
                         localPreviewMap[activeRow.id]
@@ -835,7 +835,7 @@ export default function AdminPlaylistsWorkspace({
                     </label>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <label className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-violet-600/30 border border-white/[0.1] text-[11px] font-bold text-slate-200 cursor-pointer inline-flex items-center gap-1">
+                    <label className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-[var(--kh-accent-soft)] border border-white/[0.1] text-[11px] font-bold text-slate-200 cursor-pointer inline-flex items-center gap-1">
                       <UploadCloud size={12} />
                       <span>تغییر کاور</span>
                       <input
@@ -894,7 +894,7 @@ export default function AdminPlaylistsWorkspace({
                           updateRowAt(activeIdx, (r) => ({ ...r, name: e.target.value }))
                         }
                         placeholder="نام نمایشی در اپ"
-                        className="mt-1 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm font-bold text-white outline-none focus:border-violet-500/60"
+                        className="mt-1 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm font-bold text-white outline-none focus:border-[var(--kh-border-accent)]"
                       />
                     </label>
                     <label className="sm:col-span-5 block">
@@ -908,7 +908,7 @@ export default function AdminPlaylistsWorkspace({
                           updateRowAt(activeIdx, (r) => ({ ...r, id: nextId }));
                           setSelectedId(nextId);
                         }}
-                        className="mt-1 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs font-mono text-slate-200 outline-none focus:border-violet-500/60 disabled:opacity-50"
+                        className="mt-1 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs font-mono text-slate-200 outline-none focus:border-[var(--kh-border-accent)] disabled:opacity-50"
                       />
                     </label>
                   </div>
@@ -933,7 +933,7 @@ export default function AdminPlaylistsWorkspace({
                           onChange={(e) =>
                             updateRowAt(activeIdx, (r) => ({ ...r, showOnHome: e.target.checked }))
                           }
-                          className="rounded border-slate-600 text-violet-500"
+                          className="rounded border-slate-600 text-[var(--kh-accent-hover)]"
                         />
                         <span>نمایش در صفحهٔ اصلی</span>
                       </label>
@@ -962,7 +962,7 @@ export default function AdminPlaylistsWorkspace({
               </div>
 
               {/* Rules & Genres Configuration */}
-              <div className="p-5 grid grid-cols-1 md:grid-cols-12 gap-4 bg-[#0e1522]">
+              <div className="p-5 grid grid-cols-1 md:grid-cols-12 gap-4 bg-[var(--adm-bg-surface-2)]">
                 <div className="md:col-span-4 space-y-1.5">
                   <span className="text-[11px] font-bold text-slate-400">سقف تعداد نوا در پلی‌لیست</span>
                   <input
@@ -976,7 +976,7 @@ export default function AdminPlaylistsWorkspace({
                         trackCount: Math.max(1, Math.min(200, Number(e.target.value) || 1)),
                       }))
                     }
-                    className="w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white tabular-nums outline-none focus:border-violet-500/60"
+                    className="w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white tabular-nums outline-none focus:border-[var(--kh-border-accent)]"
                   />
                   <p className="text-[10px] text-slate-500">
                     نوع منبع: <span className="text-slate-300">{playlistKindLabel(activeRow)}</span>
@@ -998,7 +998,7 @@ export default function AdminPlaylistsWorkspace({
                         );
                         e.target.value = '';
                       }}
-                      className="bg-[#0b1120] border border-white/[0.1] rounded-lg px-2.5 py-1 text-xs text-slate-200 outline-none"
+                      className="bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-lg px-2.5 py-1 text-xs text-slate-200 outline-none"
                     >
                       <option value="">+ افزودن سبک…</option>
                       {effectiveGenres.map((cg) => (
@@ -1051,7 +1051,7 @@ export default function AdminPlaylistsWorkspace({
                     </p>
                   </div>
 
-                  <div className="inline-flex flex-wrap rounded-xl bg-[#0b1120] border border-white/[0.08] p-1 gap-1">
+                  <div className="inline-flex flex-wrap rounded-xl bg-[var(--kh-bg-canvas)] border border-white/[0.08] p-1 gap-1">
                     {SORT_MODES.map((opt) => {
                       const active = (activeRow.sortMode || 'manual') === opt.value;
                       return (
@@ -1063,7 +1063,7 @@ export default function AdminPlaylistsWorkspace({
                           }
                           className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
                             active
-                              ? 'bg-violet-600 text-white'
+                              ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]'
                               : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
                           }`}
                         >
@@ -1077,12 +1077,12 @@ export default function AdminPlaylistsWorkspace({
                 {/* Curation Controls */}
                 {activeRow.id !== 'latest-new-uploads' ? (
                   <>
-                    <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0b1120] border border-white/[0.08] rounded-xl p-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--kh-bg-canvas)] border border-white/[0.08] rounded-xl p-2.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => setPickerModalOpen(true)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-black text-white"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-xs font-black text-[var(--kh-accent-ink)]"
                         >
                           <Plus size={14} /> انتخاب و افزودن نوحه ({activeRow.paths.length.toLocaleString('fa-IR')})
                         </button>
@@ -1125,7 +1125,7 @@ export default function AdminPlaylistsWorkspace({
                             value={trackSearchInPlaylist}
                             onChange={(e) => setTrackSearchInPlaylist(e.target.value)}
                             placeholder="فیلتر در لیست…"
-                            className="w-full bg-[#111927] border border-white/[0.08] rounded-lg pr-7 pl-2 py-1 text-xs text-white outline-none"
+                            className="w-full bg-[var(--kh-bg-elevated)] border border-white/[0.08] rounded-lg pr-7 pl-2 py-1 text-xs text-white outline-none"
                           />
                         </div>
                       ) : null}
@@ -1133,7 +1133,7 @@ export default function AdminPlaylistsWorkspace({
 
                     {/* Track List */}
                     {activeRow.paths.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-white/[0.1] bg-[#0b1120]/50 py-10 px-4 text-center space-y-2">
+                      <div className="rounded-xl border border-dashed border-white/[0.1] bg-[var(--kh-bg-canvas)]/50 py-10 px-4 text-center space-y-2">
                         <Music size={28} className="mx-auto text-slate-600" />
                         {activePreviewPl && Array.isArray(activePreviewPl.tracks) && activePreviewPl.tracks.length > 0 ? (
                           <>
@@ -1144,7 +1144,7 @@ export default function AdminPlaylistsWorkspace({
                                 : 'سبک‌های انتخاب‌شده'}{' '}
                               دارد.
                             </p>
-                            <div className="max-h-56 overflow-y-auto custom-scrollbar text-right mt-3 divide-y divide-white/[0.05] border border-white/[0.06] rounded-xl bg-[#0b1120]">
+                            <div className="max-h-56 overflow-y-auto custom-scrollbar text-right mt-3 divide-y divide-white/[0.05] border border-white/[0.06] rounded-xl bg-[var(--kh-bg-canvas)]">
                               {activePreviewPl.tracks.slice(0, 15).map((pt: any, pi: number) => (
                                 <div key={pt.path} className="flex items-center gap-3 px-3 py-2 text-xs">
                                   <span className="text-slate-500 tabular-nums w-5 text-center">
@@ -1153,7 +1153,7 @@ export default function AdminPlaylistsWorkspace({
                                   <button
                                     type="button"
                                     onClick={() => togglePlayTrack(pt.path)}
-                                    className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-violet-600/30 text-slate-300 hover:text-white"
+                                    className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-[var(--kh-accent-soft)] text-slate-300 hover:text-white"
                                   >
                                     {playingPath === pt.path && !audioPaused ? <Pause size={12} /> : <Play size={12} />}
                                   </button>
@@ -1170,7 +1170,7 @@ export default function AdminPlaylistsWorkspace({
                         )}
                       </div>
                     ) : (
-                      <div className="border border-white/[0.08] rounded-xl overflow-hidden bg-[#0b1120]">
+                      <div className="border border-white/[0.08] rounded-xl overflow-hidden bg-[var(--kh-bg-canvas)]">
                         <div className="max-h-[28rem] overflow-y-auto custom-scrollbar divide-y divide-white/[0.05]">
                           {activeManualTracks.map(({ path, idx, meta }) => {
                             const isManual = (activeRow.sortMode || 'manual') === 'manual';
@@ -1217,8 +1217,8 @@ export default function AdminPlaylistsWorkspace({
                                   title={isPlaying ? 'توقف' : 'پخش نمونه'}
                                   className={`p-1.5 rounded-lg shrink-0 transition-colors ${
                                     isPlaying
-                                      ? 'bg-violet-600 text-white'
-                                      : 'bg-white/[0.04] text-slate-300 hover:bg-violet-600/30 hover:text-white'
+                                      ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]'
+                                      : 'bg-white/[0.04] text-slate-300 hover:bg-[var(--kh-accent-soft)] hover:text-white'
                                   }`}
                                 >
                                   {isPlaying ? <Pause size={12} /> : <Play size={12} />}
@@ -1228,7 +1228,7 @@ export default function AdminPlaylistsWorkspace({
                                   src={`/api/cover?file=${encodeURIComponent(path)}`}
                                   alt=""
                                   onError={(e) => { e.currentTarget.style.opacity = '0.2'; }}
-                                  className="w-9 h-9 rounded-lg object-cover bg-slate-800 shrink-0 border border-white/[0.06]"
+                                  className="w-9 h-9 rounded-lg object-cover bg-[var(--adm-bg-surface-2)] shrink-0 border border-white/[0.06]"
                                 />
 
                                 <div className="min-w-0 flex-1">
@@ -1286,7 +1286,7 @@ export default function AdminPlaylistsWorkspace({
                     )}
                   </>
                 ) : (
-                  <div className="rounded-xl border border-white/[0.07] bg-[#0b1120] p-4 text-xs text-slate-400 leading-6">
+                  <div className="rounded-xl border border-white/[0.07] bg-[var(--kh-bg-canvas)] p-4 text-xs text-slate-400 leading-6">
                     این پلی‌لیست به‌صورت خودکار ۵۰ نوای جدیداً منتشرشده را نمایش می‌دهد. می‌توانید عنوان، کاور اختصاصی، نمایش در خانه و وضعیت فعال‌بودن آن را مدیریت کنید.
                   </div>
                 )}
@@ -1304,7 +1304,7 @@ export default function AdminPlaylistsWorkspace({
           onClick={() => setPickerModalOpen(false)}
         >
           <div
-            className="w-full max-w-4xl h-[min(86vh,54rem)] bg-[#111927] border border-white/[0.1] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            className="w-full max-w-4xl h-[min(86vh,54rem)] bg-[var(--kh-bg-elevated)] border border-white/[0.1] rounded-[var(--kh-radius-lg)] shadow-2xl flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3">
@@ -1317,7 +1317,7 @@ export default function AdminPlaylistsWorkspace({
               <button
                 type="button"
                 onClick={() => setPickerModalOpen(false)}
-                className="px-4 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-black text-white"
+                className="px-4 py-1.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-xs font-black text-[var(--kh-accent-ink)]"
               >
                 تأیید و بستن
               </button>
@@ -1351,11 +1351,11 @@ export default function AdminPlaylistsWorkspace({
           <form
             onSubmit={handleCreatePlaylist}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-[#111927] border border-white/[0.1] rounded-2xl shadow-2xl overflow-hidden"
+            className="w-full max-w-lg bg-[var(--kh-bg-elevated)] border border-white/[0.1] rounded-[var(--kh-radius-lg)] shadow-2xl overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
-              <h3 className="text-base font-black text-white flex items-center gap-2">
-                <FolderPlus size={18} className="text-violet-400" />
+              <h3 className="text-base font-black text-[var(--kh-accent-ink)] flex items-center gap-2">
+                <FolderPlus size={18} className="text-[var(--kh-accent-hover)]" />
                 ساخت پلی‌لیست جدید
               </h3>
               <button
@@ -1381,8 +1381,8 @@ export default function AdminPlaylistsWorkspace({
                     onClick={() => setCreateMode(m.id)}
                     className={`p-3 rounded-xl border text-right transition-colors ${
                       createMode === m.id
-                        ? 'bg-violet-600/20 border-violet-500/60 text-white'
-                        : 'bg-[#0b1120] border-white/[0.08] text-slate-400 hover:text-slate-200'
+                        ? 'bg-[var(--kh-accent-soft)] border-[var(--kh-border-accent)] text-white'
+                        : 'bg-[var(--kh-bg-canvas)] border-white/[0.08] text-slate-400 hover:text-slate-200'
                     }`}
                   >
                     <p className="text-xs font-black">{m.title}</p>
@@ -1398,7 +1398,7 @@ export default function AdminPlaylistsWorkspace({
                   value={createTitle}
                   onChange={(e) => setCreateTitle(e.target.value)}
                   placeholder="مثلاً: شب‌های محرم، گلچین شور و واحد…"
-                  className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-violet-500/60"
+                  className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-[var(--kh-border-accent)]"
                 />
               </label>
 
@@ -1408,7 +1408,7 @@ export default function AdminPlaylistsWorkspace({
                   <select
                     value={createFolderKind}
                     onChange={(e) => setCreateFolderKind(e.target.value as 'playlist' | 'album')}
-                    className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none"
+                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none"
                   >
                     <option value="playlist">لیست‌پخش (Playlists/)</option>
                     <option value="album">آلبوم (Albums/)</option>
@@ -1423,7 +1423,7 @@ export default function AdminPlaylistsWorkspace({
                       value={createId}
                       onChange={(e) => setCreateId(e.target.value)}
                       placeholder="moharram-nights"
-                      className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-xs font-mono text-white outline-none focus:border-violet-500/60"
+                      className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-xs font-mono text-white outline-none focus:border-[var(--kh-border-accent)]"
                     />
                   </label>
                   <label className="block text-xs font-bold text-slate-300">
@@ -1434,7 +1434,7 @@ export default function AdminPlaylistsWorkspace({
                       max={200}
                       value={createCount}
                       onChange={(e) => setCreateCount(Math.max(1, Math.min(200, Number(e.target.value) || 1)))}
-                      className="mt-1.5 w-full bg-[#0b1120] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white tabular-nums outline-none"
+                      className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white tabular-nums outline-none"
                     />
                   </label>
                 </div>
@@ -1447,7 +1447,7 @@ export default function AdminPlaylistsWorkspace({
                       سبک‌ها {createMode === 'genre' ? '(الزامی)' : '(اختیاری)'}
                     </p>
                     {createGenres.length > 0 ? (
-                      <span className="text-[11px] font-bold text-violet-300 tabular-nums">
+                      <span className="text-[11px] font-bold text-[var(--kh-accent-hover)] tabular-nums">
                         {createGenres.length.toLocaleString('fa-IR')} انتخاب‌شده
                       </span>
                     ) : null}
@@ -1466,7 +1466,7 @@ export default function AdminPlaylistsWorkspace({
                         }
                       }}
                       placeholder="نام سبک را تایپ کنید (مثلاً: شور، زمینه، واحد)…"
-                      className="flex-1 bg-[#0b1120] border border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-violet-500/60"
+                      className="flex-1 bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-[var(--kh-border-accent)]"
                     />
                     <button
                       type="button"
@@ -1476,12 +1476,12 @@ export default function AdminPlaylistsWorkspace({
                         setCreateGenres((prev) => (prev.includes(g) ? prev : [...prev, g]));
                         setCustomGenreDraft('');
                       }}
-                      className="px-3 py-1.5 rounded-lg bg-violet-600/25 hover:bg-violet-600/40 text-violet-200 text-xs font-bold shrink-0"
+                      className="px-3 py-1.5 rounded-lg bg-[var(--kh-accent-soft)] hover:bg-[var(--kh-accent)]/25 text-[var(--kh-accent-hover)] text-xs font-bold shrink-0"
                     >
                       + افزودن
                     </button>
                   </div>
-                  <div className="max-h-32 overflow-y-auto custom-scrollbar flex flex-wrap gap-1.5 p-2 rounded-xl bg-[#0b1120] border border-white/[0.08]">
+                  <div className="max-h-32 overflow-y-auto custom-scrollbar flex flex-wrap gap-1.5 p-2 rounded-xl bg-[var(--kh-bg-canvas)] border border-white/[0.08]">
                     {effectiveGenres.length === 0 ? (
                       <p className="text-[11px] text-slate-500 px-1">
                         هنوز سبکی در کاتالوگ ثبت نشده است؛ از کادر بالا نام سبک را وارد و اضافه کنید.
@@ -1500,7 +1500,7 @@ export default function AdminPlaylistsWorkspace({
                             }
                             className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
                               active
-                                ? 'bg-violet-600 text-white'
+                                ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]'
                                 : 'bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]'
                             }`}
                           >
@@ -1518,7 +1518,7 @@ export default function AdminPlaylistsWorkspace({
                   type="checkbox"
                   checked={createShowOnHome}
                   onChange={(e) => setCreateShowOnHome(e.target.checked)}
-                  className="rounded border-slate-600 text-violet-500"
+                  className="rounded border-slate-600 text-[var(--kh-accent-hover)]"
                 />
                 نمایش بلافاصله در صفحهٔ اصلی اپلیکیشن
               </label>
@@ -1535,7 +1535,7 @@ export default function AdminPlaylistsWorkspace({
               <button
                 type="submit"
                 disabled={creatingFolder}
-                className="px-5 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-xs font-black text-white disabled:opacity-50"
+                className="px-5 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-xs font-black text-[var(--kh-accent-ink)] disabled:opacity-50"
               >
                 {creatingFolder ? 'در حال ساخت…' : createMode === 'manual' ? 'ساخت و انتخاب نوحه' : 'ساخت پلی‌لیست'}
               </button>

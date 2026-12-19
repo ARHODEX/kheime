@@ -89,7 +89,7 @@ export function ArtistStudioModals({ musicOpen, artistUsername, onCloseMusic, on
       <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4">
         <button type="button" className="absolute inset-0 bg-black/70" onClick={onClose} aria-label="بستن" />
         <div
-          className="relative w-full max-w-lg max-h-[90dvh] overflow-y-auto custom-scrollbar bg-[#1e293b] rounded-t-3xl sm:rounded-2xl border border-white/10 p-5 space-y-4"
+          className="relative w-full max-w-lg max-h-[90dvh] overflow-y-auto custom-scrollbar bg-[var(--kh-bg-elevated)] rounded-t-3xl sm:rounded-2xl border border-white/10 p-5 space-y-4"
           dir="rtl"
         >
           <div className="flex items-center justify-between">
@@ -116,7 +116,7 @@ export function ArtistStudioModals({ musicOpen, artistUsername, onCloseMusic, on
           <label className="block text-xs text-slate-400">
             عنوان
             <input
-              className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+              className="mt-1 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
               value={musicForm.title}
               placeholder="عنوان نوحه"
               onChange={(e) => setMusicForm((f) => ({ ...f, title: e.target.value }))}
@@ -125,7 +125,7 @@ export function ArtistStudioModals({ musicOpen, artistUsername, onCloseMusic, on
           <label className="block text-xs text-slate-400">
             آلبوم
             <input
-              className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+              className="mt-1 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
               value={musicForm.album}
               placeholder="مثلاً نام آلبوم یا «تک‌نوا»"
               onChange={(e) => setMusicForm((f) => ({ ...f, album: e.target.value }))}
@@ -134,7 +134,7 @@ export function ArtistStudioModals({ musicOpen, artistUsername, onCloseMusic, on
           <label className="block text-xs text-slate-400">
             سبک
             <select
-              className="mt-1 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+              className="mt-1 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
               value={musicForm.genre}
               disabled={genresLoading}
               onChange={(e) => setMusicForm((f) => ({ ...f, genre: e.target.value }))}

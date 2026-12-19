@@ -111,14 +111,14 @@ export function AdminGenreBadges({ genres }: { genres: string[] }) {
         list.map((g) => (
           <span
             key={g}
-            className="inline-flex items-center justify-center w-12 h-12 rounded-lg border border-violet-500/35 bg-violet-500/15 text-[9px] font-bold text-violet-100 text-center p-1 leading-tight"
+            className="inline-flex items-center justify-center w-12 h-12 rounded-lg border border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] text-[9px] font-bold text-violet-100 text-center p-1 leading-tight"
           >
             <span className="line-clamp-3 break-words">{g}</span>
           </span>
         ))
       ) : (
         <span
-          className="inline-flex items-center justify-center w-12 h-12 rounded-lg border border-dashed border-slate-600/80 bg-slate-800/40 text-[9px] font-bold text-slate-500"
+          className="inline-flex items-center justify-center w-12 h-12 rounded-lg border border-dashed border-slate-600/80 bg-[var(--adm-bg-surface-2)]/40 text-[9px] font-bold text-slate-500"
           title="بدون سبک"
         >
           —

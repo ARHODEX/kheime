@@ -215,14 +215,17 @@ export const LyricsMainPanel = memo(function LyricsMainPanel({
               <span className="hidden sm:inline">ایندکس لیریکس</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={onEdit}
-            className="w-9 h-9 rounded-full flex items-center justify-center bg-white/5 text-teal-400 hover:bg-white/10 border border-white/10"
-            title="Edit lyrics"
-          >
-            <Pencil size={17} />
-          </button>
+          {user?.isAdmin && (
+            <button
+              type="button"
+              onClick={onEdit}
+              className="w-9 h-9 rounded-full flex items-center justify-center bg-white/5 text-teal-400 hover:bg-white/10 border border-white/10"
+              title="ویرایش متن"
+              aria-label="ویرایش متن"
+            >
+              <Pencil size={17} />
+            </button>
+          )}
         </div>
       </div>
 

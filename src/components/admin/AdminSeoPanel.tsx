@@ -244,7 +244,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
 
   return (
     <div className="space-y-6 text-right" dir="rtl">
-      <div className="flex flex-wrap items-center justify-between gap-4 bg-[#181818] border border-white/10 rounded-2xl p-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-[var(--adm-bg-surface)] border border-white/10 rounded-[var(--kh-radius-lg)] p-5">
         <div>
           <h2 className="text-xl font-bold text-white flex items-center gap-2">
             <Globe className="w-5 h-5 text-emerald-400" />
@@ -297,19 +297,19 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
 
       {stats && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="bg-[#181818] border border-white/10 rounded-xl p-4">
+          <div className="bg-[var(--adm-bg-surface)] border border-white/10 rounded-xl p-4">
             <div className="text-xs text-zinc-400">کل نواهای قابل ایندکس</div>
             <div className="text-2xl font-bold text-white mt-1">{stats.totalTracks.toLocaleString('fa-IR')}</div>
           </div>
-          <div className="bg-[#181818] border border-white/10 rounded-xl p-4">
+          <div className="bg-[var(--adm-bg-surface)] border border-white/10 rounded-xl p-4">
             <div className="text-xs text-zinc-400">نواهای دارای متن (لیریکس)</div>
             <div className="text-2xl font-bold text-emerald-400 mt-1">{stats.tracksWithLyrics.toLocaleString('fa-IR')}</div>
           </div>
-          <div className="bg-[#181818] border border-white/10 rounded-xl p-4">
+          <div className="bg-[var(--adm-bg-surface)] border border-white/10 rounded-xl p-4">
             <div className="text-xs text-zinc-400">صفحات HTML آماده گوگل</div>
             <div className="text-2xl font-bold text-sky-400 mt-1">{stats.lyricsHtmlFiles.toLocaleString('fa-IR')}</div>
           </div>
-          <div className="bg-[#181818] border border-white/10 rounded-xl p-4">
+          <div className="bg-[var(--adm-bg-surface)] border border-white/10 rounded-xl p-4">
             <div className="text-xs text-zinc-400">اسلاگ / متای اختصاصی</div>
             <div className="text-2xl font-bold text-amber-400 mt-1">
               {stats.customSlugCount.toLocaleString('fa-IR')} / {stats.customDescCount.toLocaleString('fa-IR')}
@@ -319,7 +319,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
       )}
 
       {settings && (
-        <form onSubmit={handleSaveSettings} className="bg-[#181818] border border-white/10 rounded-2xl p-5 space-y-5">
+        <form onSubmit={handleSaveSettings} className="bg-[var(--adm-bg-surface)] border border-white/10 rounded-[var(--kh-radius-lg)] p-5 space-y-5">
           <div className="flex items-center justify-between gap-3 border-b border-white/10 pb-3">
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-400" />
@@ -478,7 +478,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
         </form>
       )}
 
-      <div className="bg-[#181818] border border-white/10 rounded-2xl p-5 space-y-4">
+      <div className="bg-[var(--adm-bg-surface)] border border-white/10 rounded-[var(--kh-radius-lg)] p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-base font-bold text-white flex items-center gap-2">
             <Link2 className="w-4 h-4 text-emerald-400" />
@@ -569,7 +569,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
                           href={`/lyrics/${encodeURIComponent(row.lyricsSlug)}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)] hover:bg-[var(--kh-accent)]/25"
                         >
                           <FileText className="w-3 h-3" />
                           مشاهده
@@ -600,7 +600,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
             type="button"
             disabled={page <= 1}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
-            className="px-3 py-1.5 rounded-lg bg-white/5 disabled:opacity-40 text-xs text-white cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-white/5 disabled:opacity-40 text-xs text-[var(--kh-accent-ink)] cursor-pointer"
           >
             صفحه قبل
           </button>
@@ -618,7 +618,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
 
       {editingRow && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-[#1e1e1e] border border-white/10 rounded-2xl p-5 space-y-4">
+          <div className="w-full max-w-lg bg-[var(--adm-bg-surface)] border border-white/10 rounded-[var(--kh-radius-lg)] p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-bold text-white flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400" />
@@ -682,7 +682,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
           onClick={() => setPreviewDoc(null)}
         >
           <div
-            className="w-full max-w-4xl max-h-[85vh] bg-[#14171c] border border-white/12 rounded-2xl flex flex-col overflow-hidden shadow-2xl"
+            className="w-full max-w-4xl max-h-[85vh] bg-[var(--adm-bg-surface)] border border-white/12 rounded-[var(--kh-radius-lg)] flex flex-col overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-3">
@@ -724,7 +724,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
             </div>
             <pre
               dir="ltr"
-              className="flex-1 overflow-auto p-4 text-xs font-mono text-emerald-100/90 bg-[#0b0e12] leading-relaxed whitespace-pre-wrap break-all custom-scrollbar"
+              className="flex-1 overflow-auto p-4 text-xs font-mono text-emerald-100/90 bg-[var(--adm-bg-canvas)] leading-relaxed whitespace-pre-wrap break-all custom-scrollbar"
             >
               {previewDoc.content}
             </pre>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { clearKhimeCaches } from '../lib/cacheReset';
 import {
   Users,
   Search,
@@ -11,7 +12,6 @@ import {
   Edit3,
   Trash2,
   UserPlus,
-  ArrowRight,
   Music,
   Clock,
   Mail,
@@ -47,8 +47,13 @@ import {
   Compass,
   ImagePlus,
   Archive,
+  Radio,
+  Menu,
+  Command,
+  ExternalLink,
+  ChevronLeft,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { toast, Toaster } from 'sonner';
 import Monitoring from './Monitoring';
@@ -64,7 +69,27 @@ import { AdminUserReportsPanel } from './admin/AdminUserReportsPanel';
 import { AdminPromoSlidesPanel } from './admin/AdminPromoSlidesPanel';
 import { AdminDonateLinkPanel } from './admin/AdminDonateLinkPanel';
 import { AdminSeoPanel } from './admin/AdminSeoPanel';
+import { AdminTelpatPanel } from './admin/AdminTelpatPanel';
 import AdminPlaylistsWorkspace, { type DailyPlaylistEditorRow } from './admin/AdminPlaylistsWorkspace';
+import {
+  ALL_VALID_ADMIN_TABS,
+  findAdminTabMeta,
+  getVisibleWorkspaces,
+  type AdminTabId,
+} from './admin/ui/adminNavConfig';
+import {
+  AdminButton,
+  AdminCommandPalette,
+  AdminEmptyState,
+  AdminLoadingState,
+  AdminModal,
+  AdminPageHeader,
+  AdminSection,
+  AdminStatStrip,
+  adminInputClass,
+  adminSelectClass,
+  adminTextareaClass,
+} from './admin/ui/AdminPrimitives';
 import { stripPlaylistFlairFromName } from '../lib/suggestionLabels';
 import { getStoredAccessToken } from '../lib/accessToken';
 import {
@@ -76,7 +101,10 @@ import {
 } from '../lib/adminPersian';
 
 function adminFetch(input: string, init?: RequestInit): Promise<Response> {
-  return fetch(input, { ...init, credentials: 'include', cache: 'no-store' });
+  const headers = new Headers(init?.headers);
+  if (!headers.has('X-Khime-Client')) headers.set('X-Khime-Client', 'web');
+  if (!headers.has('X-Requested-With')) headers.set('X-Requested-With', 'XMLHttpRequest');
+  return fetch(input, { ...init, headers, credentials: 'include', cache: 'no-store' });
 }
 
 function formatOnlineNowPlaying(song: unknown): string {
@@ -338,139 +366,209 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
   if (activeTab !== 'admins') return null;
 
   return (
-    <div className="p-8 space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <div className="bg-[#2a2a2a] rounded-2xl p-6 shadow-xl border border-white/5">
-        <h3 className="text-xl font-black mb-6 text-white flex items-center gap-2">
-          <Shield className="text-indigo-500" /> حساب‌های مدیریت
-        </h3>
-        {loading ? <div className="text-gray-400">در حال بارگذاری...</div> : (
-          <div className="space-y-4">
-            {admins.map(a => (
-              <div key={a.username} className="flex items-center justify-between bg-black/20 p-4 rounded-xl border border-white/5">
-                <div>
-                  <div className="font-bold text-white flex items-center gap-2">
-                    {a.username}
-                    {a.role === 'owner' && <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-500 text-xs uppercase tracking-wider">مالک</span>}
+    <div className="max-w-[1280px] mx-auto space-y-6">
+      <AdminPageHeader
+        title="نقش‌های مدیر و امنیت"
+        description="مدیریت حساب‌های مدیر محدود، اطلاعات ورود مالک، تأیید دو مرحله‌ای و نشست‌های فعال پیشخوان."
+      />
+
+      <AdminSection
+        title="حساب‌های مدیریت"
+        description={`${admins.length.toLocaleString('fa-IR')} حساب ثبت‌شده`}
+        noPadding
+      >
+        {loading ? (
+          <AdminLoadingState />
+        ) : admins.length === 0 ? (
+          <AdminEmptyState icon={<Shield size={28} />} title="حساب مدیری یافت نشد" />
+        ) : (
+          <div className="divide-y divide-[var(--kh-border-subtle)]">
+            {admins.map((a) => (
+              <div
+                key={a.username}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-5 hover:bg-white/[0.02] transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-sm text-[var(--kh-text-primary)] kh-ltr">{a.username}</span>
+                    <span className="text-[11px] font-medium text-[var(--kh-text-muted)]">·</span>
+                    <span
+                      className={`text-xs font-semibold ${
+                        a.role === 'owner' ? 'text-[var(--kh-accent-hover)]' : 'text-[var(--kh-text-secondary)]'
+                      }`}
+                    >
+                      {a.role === 'owner' ? 'مالک کل' : 'مدیر محدود'}
+                    </span>
                   </div>
-                  <div className="text-xs text-gray-400 mt-1">تاریخ ایجاد: {new Date(a.createdAt).toLocaleDateString()}</div>
+                  <p className="text-[11px] text-[var(--kh-text-muted)] mt-0.5 kh-num">
+                    تاریخ ایجاد: {new Date(a.createdAt).toLocaleDateString('fa-IR')}
+                  </p>
                 </div>
                 {a.role !== 'owner' && (
-                  <div className="flex gap-2">
-                    <button type="button" onClick={() => { setAdminPasswordDraft(''); setAdminPasswordTarget(a.username); }} className="px-3 py-1.5 bg-blue-500/20 text-blue-400 rounded-lg text-sm hover:bg-blue-500/30">بازنشانی رمز عبور</button>
-                    <button onClick={() => deleteAdmin(a.username)} className="px-3 py-1.5 bg-red-500/20 text-red-400 rounded-lg text-sm hover:bg-red-500/30">حذف</button>
+                  <div className="flex items-center gap-2">
+                    <AdminButton
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setAdminPasswordDraft('');
+                        setAdminPasswordTarget(a.username);
+                      }}
+                    >
+                      بازنشانی رمز
+                    </AdminButton>
+                    <AdminButton variant="danger" size="sm" onClick={() => deleteAdmin(a.username)}>
+                      حذف
+                    </AdminButton>
                   </div>
                 )}
               </div>
             ))}
           </div>
         )}
+      </AdminSection>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <AdminSection
+          title="افزودن مدیر محدود"
+          description="مدیران محدود به آمار، وضعیت و بازخوردها دسترسی دارند اما تنظیمات اصلی را تغییر نمی‌دهند."
+        >
+          <div className="space-y-3">
+            <div>
+              <label htmlFor="new-admin-user" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
+                نام کاربری
+              </label>
+              <input
+                id="new-admin-user"
+                type="text"
+                placeholder="username"
+                value={newAdmin.username}
+                onChange={(e) => setNewAdmin({ ...newAdmin, username: e.target.value })}
+                className={`${adminInputClass} kh-ltr`}
+              />
+            </div>
+            <div>
+              <label htmlFor="new-admin-pass" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
+                رمز عبور
+              </label>
+              <input
+                id="new-admin-pass"
+                type="password"
+                placeholder="••••••••"
+                value={newAdmin.password}
+                onChange={(e) => setNewAdmin({ ...newAdmin, password: e.target.value })}
+                className={`${adminInputClass} kh-ltr`}
+              />
+            </div>
+            <AdminButton variant="primary" className="w-full" onClick={addAdmin}>
+              <UserPlus size={16} aria-hidden />
+              افزودن مدیر
+            </AdminButton>
+          </div>
+        </AdminSection>
+
+        <AdminSection
+          title="به‌روزرسانی اطلاعات مالک"
+          description="برای تغییر امن نام کاربری یا رمز عبور مالک، رمز فعلی خود را وارد کنید."
+        >
+          <div className="space-y-3">
+            <div>
+              <label htmlFor="owner-current-pass" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
+                رمز فعلی
+              </label>
+              <input
+                id="owner-current-pass"
+                type="password"
+                placeholder="رمز فعلی"
+                value={newOwnerCredentials.currentPassword}
+                onChange={(e) => setNewOwnerCredentials({ ...newOwnerCredentials, currentPassword: e.target.value })}
+                className={`${adminInputClass} kh-ltr`}
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="owner-new-user" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
+                  نام کاربری جدید
+                </label>
+                <input
+                  id="owner-new-user"
+                  type="text"
+                  placeholder="نام کاربری جدید"
+                  value={newOwnerCredentials.username}
+                  onChange={(e) => setNewOwnerCredentials({ ...newOwnerCredentials, username: e.target.value })}
+                  className={`${adminInputClass} kh-ltr`}
+                />
+              </div>
+              <div>
+                <label htmlFor="owner-new-pass" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
+                  رمز جدید (اختیاری)
+                </label>
+                <input
+                  id="owner-new-pass"
+                  type="password"
+                  placeholder="••••••••"
+                  value={newOwnerCredentials.password}
+                  onChange={(e) => setNewOwnerCredentials({ ...newOwnerCredentials, password: e.target.value })}
+                  className={`${adminInputClass} kh-ltr`}
+                />
+              </div>
+            </div>
+            <AdminButton variant="secondary" className="w-full" onClick={updateOwnerCredentials}>
+              <Key size={16} aria-hidden />
+              به‌روزرسانی اطلاعات مالک
+            </AdminButton>
+          </div>
+        </AdminSection>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-        <div className="bg-[#2a2a2a] rounded-2xl p-6 shadow-xl border border-white/5">
-          <h3 className="text-xl font-black mb-4 text-white">افزودن مدیر محدود</h3>
-          <p className="text-sm text-gray-400 mb-4">مدیران محدود می‌توانند آمار، وضعیت و بازخوردها را ببینند اما اجازه تغییر تنظیمات را ندارند.</p>
-          <div className="space-y-4">
-            <input 
-              type="text" 
-              placeholder="نام کاربری" 
-              value={newAdmin.username} 
-              onChange={e => setNewAdmin({...newAdmin, username: e.target.value})}
-              className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-gray-500 outline-none focus:border-indigo-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            />
-            <input 
-              type="password" 
-              placeholder="رمز عبور" 
-              value={newAdmin.password} 
-              onChange={e => setNewAdmin({...newAdmin, password: e.target.value})}
-              className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-gray-500 outline-none focus:border-indigo-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            />
-            <button 
-              onClick={addAdmin}
-              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <AdminSection
+          title="تأیید دو مرحله‌ای (2FA)"
+          description={`وضعیت فعلی: ${securityProfile?.twoFactorEnabled ? 'فعال' : 'غیرفعال'}`}
+          actions={
+            <span
+              className={`text-xs font-semibold ${
+                securityProfile?.twoFactorEnabled ? 'text-emerald-400' : 'text-amber-300'
+              }`}
             >
-              <UserPlus size={18} /> افزودن مدیر
-            </button>
-          </div>
-        </div>
-
-        <div className="bg-[#2a2a2a] rounded-2xl p-6 shadow-xl border border-amber-500/20">
-          <h3 className="text-xl font-black mb-4 text-amber-500">به‌روزرسانی اطلاعات مالک</h3>
-          <p className="text-sm text-gray-400 mb-4">با ورود رمز فعلی، نام کاربری یا رمز عبور خود را امن تغییر دهید.</p>
-          <div className="space-y-4">
-            <input
-              type="password"
-              placeholder="رمز فعلی"
-              value={newOwnerCredentials.currentPassword}
-              onChange={e => setNewOwnerCredentials({ ...newOwnerCredentials, currentPassword: e.target.value })}
-              className="w-full bg-black/40 border border-amber-500/20 rounded-xl px-4 py-3 text-white placeholder-gray-500 outline-none focus:border-amber-500 transition-colors"
-            />
-            <input 
-              type="text" 
-              placeholder="نام کاربری جدید" 
-              value={newOwnerCredentials.username} 
-              onChange={e => setNewOwnerCredentials({...newOwnerCredentials, username: e.target.value})}
-              className="w-full bg-black/40 border border-amber-500/20 rounded-xl px-4 py-3 text-white placeholder-gray-500 outline-none focus:border-amber-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            />
-            <input 
-              type="password" 
-              placeholder="رمز عبور جدید (اختیاری)" 
-              value={newOwnerCredentials.password} 
-              onChange={e => setNewOwnerCredentials({...newOwnerCredentials, password: e.target.value})}
-              className="w-full bg-black/40 border border-amber-500/20 rounded-xl px-4 py-3 text-white placeholder-gray-500 outline-none focus:border-amber-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            />
-            <button 
-              onClick={updateOwnerCredentials}
-              className="w-full bg-amber-600 hover:bg-amber-700 text-white font-bold py-3 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Key size={18} /> به‌روزرسانی اطلاعات
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-8">
-        <div className="bg-gradient-to-b from-[#252f44] to-[#1d2638] rounded-2xl p-6 shadow-xl border border-[#d4af78]/25">
-          <h3 className="text-xl font-black mb-3 text-[#f1d9a6]">تایید دو مرحله‌ای (2FA)</h3>
-          <p className="text-xs text-slate-300 mb-4">
-            وضعیت فعلی: {securityProfile?.twoFactorEnabled ? 'فعال' : 'غیرفعال'}
-          </p>
+              {securityProfile?.twoFactorEnabled ? 'محافظت‌شده' : 'غیرفعال'}
+            </span>
+          }
+        >
           {!securityProfile?.twoFactorEnabled ? (
             <div className="space-y-3">
-              <button
-                onClick={begin2faSetup}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold"
-              >
-                شروع فعال‌سازی
-              </button>
+              <AdminButton variant="primary" onClick={begin2faSetup}>
+                شروع فعال‌سازی 2FA
+              </AdminButton>
               {twoFactorSetup ? (
-                <div className="rounded-xl border border-white/10 bg-black/25 p-3 space-y-2">
-                  <p className="text-[11px] text-slate-300">Secret:</p>
-                  <p className="font-mono text-xs break-all text-emerald-300">{twoFactorSetup.secret}</p>
-                  <p className="text-[10px] text-slate-400">این secret را در Google Authenticator / Authy اضافه کنید.</p>
-                  <button
-                    type="button"
+                <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)] p-3.5 space-y-3">
+                  <div>
+                    <p className="text-[11px] font-medium text-[var(--kh-text-muted)]">کلید مخفی (Secret)</p>
+                    <p className="mt-1 font-mono text-xs break-all text-[var(--kh-accent-hover)] kh-ltr">{twoFactorSetup.secret}</p>
+                    <p className="mt-1 text-[11px] text-[var(--kh-text-muted)]">
+                      این کلید را در Google Authenticator یا Authy اضافه کنید.
+                    </p>
+                  </div>
+                  <AdminButton
+                    variant="secondary"
+                    size="sm"
                     onClick={() => {
                       navigator.clipboard.writeText(twoFactorSetup.otpauthUri);
                       toast.success('لینک otpauth کپی شد');
                     }}
-                    className="px-3 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-[11px] text-white"
                   >
                     کپی لینک otpauth
-                  </button>
+                  </AdminButton>
                   <input
                     type="text"
+                    inputMode="numeric"
                     value={twoFactorCode}
                     onChange={(e) => setTwoFactorCode(e.target.value)}
                     placeholder="کد ۶ رقمی"
-                    className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white"
+                    className={`${adminInputClass} kh-ltr kh-num`}
                   />
-                  <button
-                    onClick={enable2fa}
-                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-bold"
-                  >
-                    تایید و فعال‌سازی
-                  </button>
+                  <AdminButton variant="primary" onClick={enable2fa}>
+                    تأیید و فعال‌سازی
+                  </AdminButton>
                 </div>
               ) : null}
             </div>
@@ -481,87 +579,103 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
                 value={disable2faPassword}
                 onChange={(e) => setDisable2faPassword(e.target.value)}
                 placeholder="رمز فعلی"
-                className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white"
+                className={`${adminInputClass} kh-ltr`}
               />
               <input
                 type="text"
+                inputMode="numeric"
                 value={twoFactorCode}
                 onChange={(e) => setTwoFactorCode(e.target.value)}
-                placeholder="کد ۶ رقمی اپ"
-                className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white"
+                placeholder="کد ۶ رقمی اپلیکیشن"
+                className={`${adminInputClass} kh-ltr kh-num`}
               />
-              <button
-                onClick={disable2fa}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-bold"
-              >
+              <AdminButton variant="danger" onClick={disable2fa}>
                 غیرفعال‌سازی 2FA
-              </button>
+              </AdminButton>
             </div>
           )}
-        </div>
+        </AdminSection>
 
-        <div className="bg-[#222b3c] rounded-2xl p-6 shadow-xl border border-white/10">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-xl font-black text-white">نشست‌های فعال</h3>
-            <button
-              onClick={revokeOtherSessions}
-              className="px-3 py-1.5 text-xs rounded-lg bg-amber-600/80 hover:bg-amber-500 text-white font-bold"
-            >
+        <AdminSection
+          title="نشست‌های فعال"
+          description="مدیریت دستگاه‌های متصل به حساب مدیریت"
+          actions={
+            <AdminButton variant="secondary" size="sm" onClick={revokeOtherSessions}>
               خروج از سایر نشست‌ها
-            </button>
-          </div>
+            </AdminButton>
+          }
+          noPadding
+        >
           {sessionsLoading ? (
-            <p className="text-sm text-slate-400">در حال بارگذاری…</p>
+            <AdminLoadingState />
           ) : sessions.length === 0 ? (
-            <p className="text-sm text-slate-500">نشستی ثبت نشده.</p>
+            <AdminEmptyState title="نشستی ثبت نشده" />
           ) : (
-            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+            <div className="divide-y divide-[var(--kh-border-subtle)] max-h-72 overflow-y-auto">
               {sessions.map((s) => (
-                <div key={s.sid} className="rounded-xl border border-white/10 bg-black/20 px-3 py-2 flex items-center justify-between gap-3">
+                <div key={s.sid} className="px-4 py-3 sm:px-5 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-sm font-bold text-white truncate">
-                      {s.username} {s.current ? <span className="text-emerald-300">(این نشست)</span> : null}
-                    </p>
-                    <p className="text-[10px] text-slate-400">
-                      {new Date(s.lastSeenAt).toLocaleString('fa-IR')} · {s.role}
+                    <div className="flex items-center gap-2">
+                      <p className="text-[13px] font-semibold text-[var(--kh-text-primary)] truncate kh-ltr">{s.username}</p>
+                      {s.current ? (
+                        <span className="text-[11px] font-medium text-[var(--kh-accent-hover)]">· نشست فعلی</span>
+                      ) : null}
+                    </div>
+                    <p className="text-[11px] text-[var(--kh-text-muted)] mt-0.5 kh-num">
+                      {new Date(s.lastSeenAt).toLocaleString('fa-IR')} · {s.role === 'owner' ? 'مالک' : 'محدود'}
                     </p>
                   </div>
-                  <button
+                  <AdminButton
+                    variant="danger"
+                    size="sm"
                     disabled={s.current}
                     onClick={() => void revokeSession(s.sid)}
-                    className="px-2.5 py-1 text-[11px] rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white disabled:opacity-40"
                   >
                     بستن
-                  </button>
+                  </AdminButton>
                 </div>
               ))}
             </div>
           )}
-        </div>
+        </AdminSection>
       </div>
-      {adminPasswordTarget ? (
-        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">
-          <form
-            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] p-5 space-y-4"
-            onSubmit={(e) => { e.preventDefault(); void submitAdminPassword(); }}
-          >
-            <h2 className="text-lg font-black text-white">رمز جدید مدیر</h2>
-            <p className="text-xs text-slate-400" dir="ltr">{adminPasswordTarget}</p>
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={adminPasswordDraft}
-              onChange={(e) => setAdminPasswordDraft(e.target.value)}
-              placeholder="رمز جدید"
-              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setAdminPasswordTarget(null)} className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black">انصراف</button>
-              <button type="submit" disabled={adminPasswordBusy} className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-black disabled:opacity-50">{adminPasswordBusy ? 'در حال ذخیره…' : 'ذخیره رمز'}</button>
-            </div>
-          </form>
-        </div>
-      ) : null}
+
+      <AdminModal
+        open={Boolean(adminPasswordTarget)}
+        onClose={() => setAdminPasswordTarget(null)}
+        title="رمز جدید مدیر"
+        subtitle={<span className="kh-ltr">{adminPasswordTarget}</span>}
+        footer={
+          <>
+            <AdminButton variant="ghost" onClick={() => setAdminPasswordTarget(null)}>
+              انصراف
+            </AdminButton>
+            <AdminButton variant="primary" disabled={adminPasswordBusy} onClick={() => void submitAdminPassword()}>
+              {adminPasswordBusy ? 'در حال ذخیره…' : 'ذخیره رمز'}
+            </AdminButton>
+          </>
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitAdminPassword();
+          }}
+        >
+          <label htmlFor="reset-admin-pw" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
+            رمز عبور جدید
+          </label>
+          <input
+            id="reset-admin-pw"
+            type="password"
+            autoComplete="new-password"
+            value={adminPasswordDraft}
+            onChange={(e) => setAdminPasswordDraft(e.target.value)}
+            placeholder="••••••••"
+            className={`${adminInputClass} kh-ltr`}
+          />
+        </form>
+      </AdminModal>
     </div>
   );
 }
@@ -592,35 +706,10 @@ const ADMIN_TAB_TITLE: Record<string, string> = {
   settings: 'تنظیمات',
   admins: 'نقش‌های مدیر',
   referrals: 'کد معرفی',
+  telpat: 'تِلپَت (هم‌شنوی زنده)',
 };
 
-const VALID_ADMIN_TABS = new Set<string>([
-  'users',
-  'artists',
-  'namayeh',
-  'home-explore',
-  'home-promo',
-  'donate',
-  'capacity',
-  'readiness',
-  'analytics',
-  'requests',
-  'incidents',
-  'activity',
-  'monitoring',
-  'backup',
-  'user-reports',
-  'settings',
-  'referrals',
-  'notifications',
-  'uploads',
-  'feedback',
-  'suggestions',
-  'music-catalog',
-  'lyrics',
-  'seo',
-  'admins',
-]);
+const VALID_ADMIN_TABS = ALL_VALID_ADMIN_TABS;
 
 export default function AdminPanel() {
   type AdminTab =
@@ -648,6 +737,7 @@ export default function AdminPanel() {
     | 'music-catalog'
     | 'lyrics'
     | 'seo'
+    | 'telpat'
     | 'admins';
 
   const location = useLocation();
@@ -684,7 +774,21 @@ export default function AdminPanel() {
     resolveAdminRouteState(location.pathname, location.search).tab,
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const adminMainScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (e.key === 'Escape' && mobileMenuOpen) {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mobileMenuOpen]);
 
   const setActiveTab = (next: AdminTab) => {
     setActiveTabState(next);
@@ -1432,13 +1536,13 @@ export default function AdminPanel() {
         body: JSON.stringify(donateConfig)
       });
       if (res.ok) {
-        alert('تنظیمات حمایت مالی بروزرسانی شد');
+        toast.success('تنظیمات حمایت مالی به‌روزرسانی شد');
       } else {
-        alert('خطا در بروزرسانی حمایت مالی');
+        toast.error('خطا در به‌روزرسانی حمایت مالی');
       }
     } catch (err) {
       console.error(err);
-      alert('خطای شبکه');
+      toast.error('خطای شبکه');
     }
   };
 
@@ -1560,7 +1664,7 @@ export default function AdminPanel() {
   };
 
   const deleteبازخوردها = async (id: string) => {
-    if (!window.confirm('حذف this feedback entry?')) return;
+    if (!window.confirm('آیا این بازخورد حذف شود؟')) return;
     try {
       const res = await adminFetch(`/api/admin/feedback/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
@@ -1575,7 +1679,7 @@ export default function AdminPanel() {
   };
 
   const deleteUploadedTrack = async (fileName: string) => {
-    if (!window.confirm(`حذف uploaded track "${fileName}"? This removes it from the public موسیقی‌های برگزاری شده playlist as well.`)) return;
+    if (!window.confirm(`فایل «${fileName}» حذف شود؟ این مورد از پلی‌لیست عمومی نیز برداشته می‌شود.`)) return;
     try {
       const res = await adminFetch(`/api/admin/uploads/${encodeURIComponent(fileName)}`, { method: 'DELETE' });
       if (res.ok) {
@@ -1704,6 +1808,7 @@ export default function AdminPanel() {
     setIsLoggedIn(false);
     setAdminRole(null);
     void adminFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    void clearKhimeCaches();
   };
 
   const submitPasswordReset = async () => {
@@ -1790,376 +1895,302 @@ export default function AdminPanel() {
 
   if (!isLoggedIn) {
     return (
-      <div className="min-h-screen bg-[#0f172a] flex items-center justify-center p-4 font-sans">
+      <div className="admin-shell min-h-[100dvh] bg-[var(--adm-bg-canvas)] flex items-center justify-center p-4" dir="rtl">
         <Toaster position="top-right" theme="dark" closeButton richColors />
-        <motion.div 
-          initial={{ opacity: 0, y: 20 }}
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
-          className="w-full max-w-md bg-[#1e293b] rounded-2xl p-8 shadow-2xl border border-white/5"
+          transition={{ duration: 0.22 }}
+          className="w-full max-w-sm bg-[var(--adm-bg-surface)] rounded-[var(--kh-radius-xl)] p-6 sm:p-7 border border-[var(--kh-border-subtle)] shadow-[var(--kh-shadow-lg)]"
         >
-          <div className="flex justify-center mb-8">
-            <div className="w-16 h-16 bg-blue-600 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-600/20 rotate-12">
-              <Shield size={32} className="text-white -rotate-12" />
+          <div className="flex items-center gap-3 mb-6">
+            <div className="w-10 h-10 bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] rounded-[var(--kh-radius-md)] flex items-center justify-center shrink-0">
+              <Shield size={20} className="text-[var(--kh-accent)]" aria-hidden />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-lg font-bold text-[var(--kh-text-primary)] leading-tight">پنل مدیریت خیمه</h1>
+              <p className="text-xs text-[var(--kh-text-muted)] mt-0.5">ورود امن به پیشخوان سیستم</p>
             </div>
           </div>
-          <h1 className="text-3xl font-black text-center text-white mb-2">پنل مدیریت</h1>
-          <p className="text-slate-400 text-center mb-8">دسترسی امن به مدیریت سیستم</p>
-          
+
           <form onSubmit={handleLogin} className="space-y-4">
             <div>
-              <label className="block text-xs font-bold text-slate-500 uppercase mb-2 ml-1">نام کاربری</label>
-              <input 
-                name="username"
-                type="text" 
-                required
-                className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 transition-all outline-none disabled:opacity-50 disabled:cursor-not-allowed"
-                placeholder="نام کاربری مدیر"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-500 uppercase mb-2 ml-1">رمز عبور</label>
-              <input 
-                name="password"
-                type="password" 
-                required
-                className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 transition-all outline-none disabled:opacity-50 disabled:cursor-not-allowed"
-                placeholder="رمز عبور مدیر"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-500 uppercase mb-2 ml-1">کد دو مرحله‌ای (در صورت فعال بودن)</label>
+              <label htmlFor="admin-username" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
+                نام کاربری
+              </label>
               <input
+                id="admin-username"
+                name="username"
+                type="text"
+                required
+                autoComplete="username"
+                className={`${adminInputClass} min-h-[44px] kh-ltr`}
+                placeholder="username"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-password" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
+                رمز عبور
+              </label>
+              <input
+                id="admin-password"
+                name="password"
+                type="password"
+                required
+                autoComplete="current-password"
+                className={`${adminInputClass} min-h-[44px] kh-ltr`}
+                placeholder="••••••••"
+              />
+            </div>
+            <div>
+              <label htmlFor="admin-otp" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
+                کد دو مرحله‌ای <span className="text-[var(--kh-text-muted)]">(اختیاری)</span>
+              </label>
+              <input
+                id="admin-otp"
                 name="otpCode"
                 type="text"
                 inputMode="numeric"
-                className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-3 text-white focus:ring-2 focus:ring-blue-500 transition-all outline-none"
+                autoComplete="one-time-code"
+                className={`${adminInputClass} min-h-[44px] kh-ltr kh-num`}
                 placeholder="123456"
               />
             </div>
-            <button 
-              type="submit"
-              className="w-full bg-blue-600 text-white font-bold py-4 rounded-xl hover:bg-blue-500 transition-all shadow-lg shadow-blue-600/20 mt-4 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              ورود به پیشخوان <ArrowRight size={18} />
-            </button>
+            <AdminButton type="submit" variant="primary" className="w-full min-h-[44px] mt-2">
+              ورود به پیشخوان
+              <ChevronLeft size={16} aria-hidden />
+            </AdminButton>
           </form>
         </motion.div>
       </div>
     );
   }
 
+  const visibleWorkspaces = getVisibleWorkspaces(adminRole);
+  const activeMeta = findAdminTabMeta(activeTab, adminRole);
+  const currentWorkspace = activeMeta?.workspace || visibleWorkspaces[0];
+
   return (
-    <div className="h-dvh max-h-dvh min-h-0 bg-[#0f172a] text-slate-200 font-sans flex flex-col lg:flex-row overflow-hidden relative" dir="rtl">
+    <div className="admin-shell h-dvh max-h-dvh min-h-0 bg-[var(--adm-bg-canvas)] text-[var(--kh-text-primary)] flex flex-col lg:flex-row overflow-hidden relative" dir="rtl">
       <Toaster position="top-right" theme="dark" closeButton richColors />
+      <AdminCommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onSelectTab={(tab) => setActiveTab(tab)}
+        adminRole={adminRole}
+        activeTab={activeTab}
+      />
+
       {mobileMenuOpen ? (
         <button
           type="button"
           aria-label="بستن منوی کناری"
           onClick={() => setMobileMenuOpen(false)}
-          className="fixed inset-0 z-40 bg-black/55 lg:hidden"
+          className="fixed inset-0 z-40 bg-black/65 backdrop-blur-[1px] lg:hidden"
         />
       ) : null}
+
       {/* Sidebar */}
       <aside
-        className={`fixed right-0 top-0 z-50 h-full w-[85vw] max-w-72 min-h-0 bg-[#1e293b] border-l border-white/5 flex flex-col shrink-0 transition-transform duration-300 lg:static lg:z-auto lg:w-64 lg:max-w-none lg:border-l-0 lg:border-r ${
+        aria-label="ناوبری پنل مدیریت"
+        className={`fixed right-0 top-0 z-50 h-full w-[82vw] max-w-[17rem] min-h-0 bg-[var(--adm-bg-sidebar)] border-l border-[var(--kh-border-subtle)] flex flex-col shrink-0 transition-transform duration-200 lg:static lg:z-auto lg:w-[15rem] lg:max-w-none ${
           mobileMenuOpen ? 'translate-x-0' : 'translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="p-4 sm:p-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-blue-600 rounded-lg flex items-center justify-center">
-            <Shield size={20} className="text-white" />
-          </div>
-          <span className="font-black text-xl text-white tracking-tight">خیمه</span>
+        <div className="h-14 px-4 flex items-center justify-between gap-3 border-b border-[var(--kh-border-subtle)] shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] rounded-[var(--kh-radius-sm)] flex items-center justify-center shrink-0">
+              <Shield size={15} className="text-[var(--kh-accent)]" aria-hidden />
+            </div>
+            <div className="min-w-0">
+              <span className="font-bold text-sm text-[var(--kh-text-primary)] tracking-tight block leading-none">
+                خیمه
+              </span>
+              <span className="text-[11px] text-[var(--kh-text-muted)] block mt-0.5 leading-none">کنسول مدیریت</span>
+            </div>
           </div>
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
-            className="lg:hidden p-2 rounded-lg text-slate-300 hover:bg-white/10"
+            className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-[var(--kh-radius-sm)] text-[var(--kh-text-secondary)] hover:bg-white/[0.06]"
             aria-label="بستن منو"
           >
-            <X size={18} />
+            <X size={17} />
           </button>
         </div>
-        
-        <nav className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3 space-y-1.5 custom-scrollbar">
-          {(() => {
-            const workspaces: Array<{
-              id: string;
-              label: string;
-              icon: React.ReactNode;
-              defaultTab: AdminTab;
-              tabs: { id: AdminTab; label: string }[];
-              activeBg: string;
-              badge?: number;
-            }> = [
-              {
-                id: 'users-access',
-                label: 'کاربران و دسترسی‌ها',
-                icon: <Users size={19} />,
-                defaultTab: 'users',
-                activeBg: 'bg-blue-600 text-white shadow-lg shadow-blue-600/20',
-                tabs: [
-                  { id: 'users', label: 'کاربران' },
-                  ...(adminRole === 'owner' ? [{ id: 'admins' as AdminTab, label: 'نقش‌های مدیر و امنیت' }] : []),
-                ],
-              },
-              {
-                id: 'artists-media',
-                label: 'مداحان و نمایه‌ها',
-                icon: <BadgeCheck size={19} />,
-                defaultTab: 'artists',
-                activeBg: 'bg-violet-600 text-white shadow-lg shadow-violet-600/20',
-                tabs: [
-                  { id: 'artists', label: 'آرتیست‌ها و مدیران' },
-                  { id: 'namayeh', label: 'نمایه‌ها (ویدیو)' },
-                ],
-              },
-              {
-                id: 'catalog-hub',
-                label: 'مدیریت نوحه و مناجات',
-                icon: <Music size={19} />,
-                defaultTab: 'music-catalog',
-                activeBg: 'bg-teal-600 text-white shadow-lg shadow-teal-600/20',
-                tabs: [
-                  { id: 'music-catalog', label: 'کتابخانه نواها و سبک‌ها' },
-                  { id: 'uploads', label: 'بارگذاری‌های کاربر' },
-                  { id: 'lyrics', label: 'مدیریت متون و شعر' },
-                ],
-              },
-              {
-                id: 'playlists',
-                label: 'پلی‌لیست‌ها',
-                icon: <ListMusic size={19} />,
-                defaultTab: 'suggestions',
-                activeBg: 'bg-violet-600 text-white shadow-lg shadow-violet-600/20',
-                tabs: [{ id: 'suggestions', label: 'پلی‌لیست‌ها' }],
-              },
-              {
-                id: 'storefront-seo',
-                label: 'صفحهٔ اصلی و سئو',
-                icon: <Compass size={19} />,
-                defaultTab: 'home-explore',
-                activeBg: 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/20',
-                tabs: [
-                  { id: 'home-explore', label: 'کاوش و خانه' },
-                  { id: 'home-promo', label: 'اسلایدر ویژه' },
-                  { id: 'seo', label: 'سئو و گوگل' },
-                  { id: 'donate', label: 'حمایت مالی' },
-                ],
-              },
-              {
-                id: 'community-hub',
-                label: 'گزارش‌ها و ارتباطات',
-                icon: <MessageCircle size={19} />,
-                defaultTab: 'feedback',
-                activeBg: 'bg-rose-600 text-white shadow-lg shadow-rose-600/20',
-                badge: feedbackUnseen,
-                tabs: [
-                  { id: 'feedback', label: 'بازخوردها' },
-                  { id: 'user-reports', label: 'گزارش‌های کاربران' },
-                  { id: 'notifications', label: 'اعلان‌ها' },
-                ],
-              },
-              {
-                id: 'observability',
-                label: 'آنالیز و پایش سیستم',
-                icon: <BarChart2 size={19} />,
-                defaultTab: 'analytics',
-                activeBg: 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20',
-                tabs: [
-                  { id: 'analytics', label: 'آنالیز و بازدید' },
-                  { id: 'capacity', label: 'ظرفیت زنده' },
-                  { id: 'requests', label: 'درخواست‌های API' },
-                  { id: 'monitoring', label: 'نظارت سرور' },
-                  { id: 'incidents', label: 'حوادث' },
-                  { id: 'activity', label: 'فعالیت فایل‌منیجر' },
-                  { id: 'readiness', label: 'آمادگی راه‌اندازی' },
-                ],
-              },
-              {
-                id: 'system-settings',
-                label: 'تنظیمات و بکاپ',
-                icon: <Settings size={19} />,
-                defaultTab: 'settings',
-                activeBg: 'bg-blue-600 text-white shadow-lg shadow-blue-600/20',
-                tabs: [
-                  { id: 'settings', label: 'تنظیمات سیستم' },
-                  { id: 'backup', label: 'بکاپ دیتابیس' },
-                ],
-              },
-            ];
 
-            return workspaces.map((ws) => {
-              const isCurrent = ws.tabs.some((t) => t.id === activeTab);
-              return (
-                <button
-                  key={ws.id}
-                  type="button"
-                  onClick={() => setActiveTab(ws.defaultTab)}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all ${
-                    isCurrent ? ws.activeBg : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
-                  }`}
-                >
-                  {ws.icon}
-                  <span className="truncate flex-1 text-right">{ws.label}</span>
-                  {ws.badge && ws.badge > 0 ? (
-                    <span className="inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-rose-500 text-[10px] font-black text-white px-1.5 tabular-nums">
-                      {ws.badge > 99 ? '99+' : ws.badge}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            });
-          })()}
+        <nav className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-3 space-y-0.5">
+          {visibleWorkspaces.map((ws) => {
+            const isCurrent = ws.tabs.some((t) => t.id === activeTab);
+            const WsIcon = ws.icon;
+            const badge = ws.id === 'community-hub' ? feedbackUnseen : 0;
+            return (
+              <button
+                key={ws.id}
+                type="button"
+                aria-current={isCurrent ? 'page' : undefined}
+                onClick={() => setActiveTab(ws.defaultTab)}
+                className={`relative w-full min-h-[40px] lg:min-h-[36px] flex items-center gap-2.5 px-3 py-2 rounded-[var(--kh-radius-md)] text-[13px] transition-colors cursor-pointer ${
+                  isCurrent
+                    ? 'bg-white/[0.07] text-[var(--kh-text-primary)] font-semibold'
+                    : 'text-[var(--kh-text-secondary)] hover:bg-white/[0.04] hover:text-[var(--kh-text-primary)] font-medium'
+                }`}
+              >
+                {isCurrent ? (
+                  <span
+                    className="absolute right-0 top-2 bottom-2 w-[2.5px] rounded-full bg-[var(--kh-accent)]"
+                    aria-hidden
+                  />
+                ) : null}
+                <WsIcon
+                  size={16}
+                  className={`shrink-0 ${isCurrent ? 'text-[var(--kh-accent)]' : 'text-[var(--kh-text-muted)]'}`}
+                  aria-hidden
+                />
+                <span className="truncate flex-1 text-right">{ws.label}</span>
+                {badge > 0 ? (
+                  <span className="text-[11px] font-bold text-rose-300 kh-num">{badge > 99 ? '99+' : badge.toLocaleString('fa-IR')}</span>
+                ) : null}
+              </button>
+            );
+          })}
 
-          <div className="pt-2 mt-2 border-t border-white/5">
+          <div className="pt-2.5 mt-2.5 border-t border-[var(--kh-border-subtle)] space-y-0.5">
             <Link
               to="/files"
-              className="w-full flex items-center gap-3 px-3.5 py-2.5 text-slate-400 hover:bg-white/5 hover:text-slate-200 rounded-xl transition-colors text-sm font-bold"
+              className="w-full min-h-[40px] lg:min-h-[36px] flex items-center gap-2.5 px-3 py-2 text-[var(--kh-text-secondary)] hover:bg-white/[0.04] hover:text-[var(--kh-text-primary)] rounded-[var(--kh-radius-md)] transition-colors text-[13px] font-medium"
             >
-              <Folder size={19} /> باز کردن فایلیفای
+              <Folder size={16} className="text-[var(--kh-text-muted)] shrink-0" aria-hidden />
+              <span className="flex-1 truncate">فایلیفای</span>
+              <ExternalLink size={12} className="text-[var(--kh-text-muted)] opacity-70 shrink-0" aria-hidden />
             </Link>
           </div>
         </nav>
 
-        <div className="p-4 border-t border-white/5">
-          <button
-            onClick={handleLogout}
-            className="w-full flex items-center gap-3 px-4 py-3 text-red-400 hover:bg-red-400/10 rounded-xl transition-colors font-bold disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <LogOut size={20} /> خروج
-          </button>
+        <div className="p-2.5 border-t border-[var(--kh-border-subtle)] shrink-0">
+          <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-[var(--kh-radius-md)]">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[var(--kh-text-primary)] truncate">
+                {adminRole === 'owner' ? 'مالک کل' : 'مدیر محدود'}
+              </p>
+              <p className="text-[11px] text-[var(--kh-text-muted)] truncate">حساب پیشخوان</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="خروج از پیشخوان"
+              aria-label="خروج از پیشخوان"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--kh-radius-sm)] text-[var(--kh-text-muted)] hover:bg-red-500/10 hover:text-red-300 transition-colors cursor-pointer"
+            >
+              <LogOut size={15} aria-hidden />
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* Main Content */}
       <main className="min-w-0 min-h-0 flex-1 flex flex-col overflow-hidden">
         {/* Header */}
-        <header className="h-16 sm:h-20 shrink-0 bg-[#1e293b]/50 backdrop-blur-md border-b border-white/5 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 lg:hidden">
+        <header className="h-14 shrink-0 bg-[var(--adm-bg-canvas)] border-b border-[var(--kh-border-subtle)] px-3 sm:px-5 lg:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/5 p-2 text-slate-200"
+              className="lg:hidden inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] text-[var(--kh-text-primary)] hover:bg-[var(--adm-bg-hover)] transition-colors"
               aria-label="باز کردن منوی مدیریت"
             >
-              <GripVertical size={16} />
+              <Menu size={18} />
             </button>
-          </div>
-          {activeTab === 'users' ? (
-          <div className="relative w-full max-w-[14rem] sm:max-w-sm lg:w-96">
-            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500" size={18} />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="جستجوی کاربران بر اساس نام یا نام کاربری..."
-              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl py-2 pl-10 pr-3 sm:py-2.5 sm:pl-12 sm:pr-4 text-xs sm:text-sm focus:ring-2 focus:ring-blue-500 outline-none transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-            />
-          </div>
-          ) : (
-            <h1 className="min-w-0 flex-1 text-sm sm:text-base font-black text-white truncate">{ADMIN_TAB_TITLE[activeTab] || 'پنل مدیریت'}</h1>
-          )}
 
-          <div className="flex items-center gap-2 sm:gap-4">
-            <div className="text-right hidden sm:block">
-              <p className="text-sm font-bold text-white">مدیر</p>
-              <p className="text-xs text-slate-500 uppercase font-black">پنل خیمه</p>
+            <div className="flex items-center gap-1.5 min-w-0 text-[13px]">
+              <span className="hidden sm:inline text-[var(--kh-text-muted)] truncate">
+                {currentWorkspace?.label || 'مدیریت'}
+              </span>
+              <ChevronLeft size={14} className="hidden sm:inline text-[var(--kh-text-muted)] opacity-60 shrink-0" aria-hidden />
+              <h1 className="font-semibold text-[var(--kh-text-primary)] truncate">
+                {activeMeta?.tab.label || ADMIN_TAB_TITLE[activeTab] || 'پنل مدیریت'}
+              </h1>
             </div>
-            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 border-2 border-white/10" />
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {activeTab === 'users' ? (
+              <div className="relative hidden md:block w-56 lg:w-64">
+                <Search
+                  className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--kh-text-muted)]"
+                  size={14}
+                  aria-hidden
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="جستجوی کاربر…"
+                  className="w-full h-8 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] pr-8 pl-3 text-xs text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] outline-none focus:border-[var(--kh-accent)] transition-colors"
+                />
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="inline-flex h-8 items-center gap-2 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] px-2.5 text-xs text-[var(--kh-text-muted)] hover:border-[var(--kh-border-default)] hover:text-[var(--kh-text-primary)] transition-colors cursor-pointer"
+              aria-label="پرش سریع بین بخش‌ها (Ctrl+K)"
+            >
+              <Command size={13} aria-hidden />
+              <span className="hidden sm:inline">پرش سریع</span>
+              <kbd className="hidden md:inline text-[10px] font-mono border border-[var(--kh-border-subtle)] rounded px-1 py-0.5 kh-ltr">
+                ⌘K
+              </kbd>
+            </button>
           </div>
         </header>
 
         {/* Unified Workspace Sub-tabs */}
-        {(() => {
-          const groups: { tabs: { id: AdminTab; label: string; badge?: number }[] }[] = [
-            {
-              tabs: [
-                { id: 'users', label: 'کاربران' },
-                ...(adminRole === 'owner' ? [{ id: 'admins' as AdminTab, label: 'نقش‌های مدیر و امنیت' }] : []),
-              ],
-            },
-            {
-              tabs: [
-                { id: 'artists', label: 'آرتیست‌ها و مدیران' },
-                { id: 'namayeh', label: 'نمایه‌ها (ویدیو)' },
-              ],
-            },
-            {
-              tabs: [
-                { id: 'music-catalog', label: 'کتابخانه نواها و سبک‌ها' },
-                { id: 'uploads', label: 'بارگذاری‌های کاربر' },
-                { id: 'lyrics', label: 'مدیریت متون و شعر' },
-              ],
-            },
-            {
-              tabs: [
-                { id: 'home-explore', label: 'کاوش و خانه' },
-                { id: 'home-promo', label: 'اسلایدر ویژه' },
-                { id: 'seo', label: 'سئو و گوگل' },
-                { id: 'donate', label: 'حمایت مالی' },
-              ],
-            },
-            {
-              tabs: [
-                { id: 'feedback', label: 'بازخوردها', badge: feedbackUnseen },
-                { id: 'user-reports', label: 'گزارش‌های کاربران' },
-                { id: 'notifications', label: 'اعلان‌ها' },
-              ],
-            },
-            {
-              tabs: [
-                { id: 'analytics', label: 'آنالیز و بازدید' },
-                { id: 'capacity', label: 'ظرفیت زنده' },
-                { id: 'requests', label: 'درخواست‌های API' },
-                { id: 'monitoring', label: 'نظارت سرور' },
-                { id: 'incidents', label: 'حوادث' },
-                { id: 'activity', label: 'گزارش فعالیت‌ها' },
-                { id: 'readiness', label: 'آمادگی راه‌اندازی' },
-              ],
-            },
-            {
-              tabs: [
-                { id: 'settings', label: 'تنظیمات سیستم' },
-                { id: 'backup', label: 'بکاپ دیتابیس' },
-              ],
-            },
-          ];
-          const currentGroup = groups.find((g) => g.tabs.some((t) => t.id === activeTab));
-          if (!currentGroup || currentGroup.tabs.length <= 1) return null;
-          return (
-            <div className="shrink-0 bg-[#111927] border-b border-white/[0.06] px-4 sm:px-6 lg:px-8 py-2 flex items-center gap-1.5 overflow-x-auto custom-scrollbar">
-              {currentGroup.tabs.map((sub) => {
-                const isSubActive = sub.id === activeTab;
-                return (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    onClick={() => setActiveTab(sub.id)}
-                    className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors ${
-                      isSubActive
-                        ? 'bg-white/10 text-white border border-white/15'
-                        : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04] border border-transparent'
-                    }`}
-                  >
-                    <span>{sub.label}</span>
-                    {sub.badge && sub.badge > 0 ? (
-                      <span className="inline-flex min-w-4 h-4 items-center justify-center rounded-full bg-rose-500 text-[9px] font-black text-white px-1 tabular-nums">
-                        {sub.badge > 99 ? '99+' : sub.badge}
-                      </span>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          );
-        })()}
+        {currentWorkspace && currentWorkspace.tabs.length > 1 ? (
+          <div
+            className="admin-subtabs shrink-0 bg-[var(--adm-bg-canvas)] border-b border-[var(--kh-border-subtle)] px-3 sm:px-5 lg:px-6 flex items-center gap-1 overflow-x-auto"
+            role="tablist"
+            aria-label="زیربخش‌های مدیریت"
+          >
+            {currentWorkspace.tabs.map((sub) => {
+              const isSubActive = sub.id === activeTab;
+              const badge = sub.id === 'feedback' ? feedbackUnseen : 0;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSubActive}
+                  onClick={() => setActiveTab(sub.id)}
+                  className={`relative inline-flex min-h-[42px] items-center gap-1.5 px-3 py-2 text-[12.5px] whitespace-nowrap transition-colors cursor-pointer ${
+                    isSubActive
+                      ? 'text-[var(--kh-text-primary)] font-semibold'
+                      : 'text-[var(--kh-text-muted)] hover:text-[var(--kh-text-secondary)] font-medium'
+                  }`}
+                >
+                  <span>{sub.shortLabel || sub.label}</span>
+                  {badge > 0 ? (
+                    <span className="text-[10.5px] font-bold text-rose-300 kh-num">
+                      {badge > 99 ? '99+' : badge.toLocaleString('fa-IR')}
+                    </span>
+                  ) : null}
+                  {isSubActive ? (
+                    <span
+                      className="absolute bottom-0 right-2 left-2 h-[2px] rounded-full bg-[var(--kh-accent)]"
+                      aria-hidden
+                    />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
 
         {/* Dashboard Content */}
         <div
           ref={adminMainScrollRef}
-          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain bg-[#0b1120] p-4 sm:p-6 lg:p-8 custom-scrollbar"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain bg-[var(--adm-bg-canvas)] p-4 sm:p-6 lg:p-7"
         >
           {activeTab === 'users' ? (
             <div className="max-w-[1440px] mx-auto space-y-6">
@@ -2182,122 +2213,80 @@ export default function AdminPanel() {
 
               {/* Balanced 3-Column System Quick Settings */}
               <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-                {/* 1. File Manager Password */}
-                <div className="bg-[#111827] rounded-2xl border border-white/[0.07] p-5 flex flex-col justify-between gap-4">
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <h3 className="text-sm font-black text-white flex items-center gap-2">
-                        <Key size={16} className="text-blue-400" />
-                        رمز فایل‌منیجر
-                      </h3>
-                      <span
-                        className={`text-[11px] font-bold ${
-                          fmPasswordConfigured ? 'text-emerald-400' : 'text-amber-400'
-                        }`}
-                      >
-                        {fmPasswordConfigured ? 'تنظیم‌شده' : 'تنظیم‌نشده'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 leading-relaxed">
-                      برای قفل‌گشایی امن بخش مدیریت فایل‌ها استفاده می‌شود.
-                    </p>
-                  </div>
+                <AdminSection
+                  title="رمز فایل‌منیجر"
+                  description="برای قفل‌گشایی امن بخش مدیریت فایل‌ها استفاده می‌شود."
+                  actions={
+                    <span className={`text-xs font-semibold ${fmPasswordConfigured ? 'text-emerald-400' : 'text-amber-300'}`}>
+                      {fmPasswordConfigured ? 'تنظیم‌شده' : 'تنظیم‌نشده'}
+                    </span>
+                  }
+                >
                   <div className="flex gap-2">
                     <input
                       type="password"
                       value={fmPassword}
                       onChange={(e) => setFmPassword(e.target.value)}
-                      className="flex-1 min-w-0 bg-[#090e1a] border border-white/10 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                      placeholder="رمز قوی جدید (حداقل ۱۰ کاراکتر)"
+                      className={`${adminInputClass} flex-1 min-w-0 kh-ltr`}
+                      placeholder="حداقل ۱۰ کاراکتر"
                     />
-                    <button
-                      type="button"
-                      onClick={() => handleUpdateFmPassword()}
-                      className="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-xl text-xs font-black transition-colors shrink-0 disabled:opacity-50"
-                    >
+                    <AdminButton variant="primary" onClick={() => handleUpdateFmPassword()}>
                       ذخیره
-                    </button>
+                    </AdminButton>
                   </div>
-                </div>
+                </AdminSection>
 
-                {/* 2. Donate Settings */}
-                <div className="bg-[#111827] rounded-2xl border border-white/[0.07] p-5 flex flex-col justify-between gap-4">
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <h3 className="text-sm font-black text-white flex items-center gap-2">
-                        <Coffee size={16} className="text-teal-400" />
-                        تنظیمات حمایت مالی (Donate)
-                      </h3>
-                      <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-                        <span className="text-[11px] font-bold text-slate-400">فعال</span>
-                        <div className="relative inline-flex items-center">
-                          <input
-                            type="checkbox"
-                            checked={donateConfig.enabled}
-                            onChange={(e) =>
-                              setDonateConfig({ ...donateConfig, enabled: e.target.checked })
-                            }
-                            className="sr-only peer"
-                          />
-                          <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-teal-500" />
-                        </div>
-                      </label>
-                    </div>
-                    <p className="text-xs text-slate-400 leading-relaxed">
-                      دکمه حمایت مالی را در منوی اپلیکیشن فعال و لینک پرداخت را تنظیم کنید.
-                    </p>
-                  </div>
-
+                <AdminSection
+                  title="حمایت مالی (Donate)"
+                  description="دکمه و لینک پرداخت حمایت مالی در منوی اپلیکیشن."
+                  actions={
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                      <span className="text-xs text-[var(--kh-text-secondary)]">فعال</span>
+                      <div className="relative inline-flex items-center">
+                        <input
+                          type="checkbox"
+                          checked={donateConfig.enabled}
+                          onChange={(e) => setDonateConfig({ ...donateConfig, enabled: e.target.checked })}
+                          className="sr-only peer"
+                        />
+                        <div className="w-9 h-5 bg-white/10 rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--kh-accent)]" />
+                      </div>
+                    </label>
+                  }
+                >
                   <div className="space-y-2.5">
                     <div className="flex gap-2">
                       <input
                         type="text"
                         value={donateConfig.label}
                         onChange={(e) => setDonateConfig({ ...donateConfig, label: e.target.value })}
-                        className="w-2/5 bg-[#090e1a] border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                        className={`${adminInputClass} w-2/5`}
                         placeholder="عنوان دکمه"
                       />
                       <input
                         type="url"
                         value={donateConfig.url}
                         onChange={(e) => setDonateConfig({ ...donateConfig, url: e.target.value })}
-                        className="flex-1 min-w-0 bg-[#090e1a] border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                        className={`${adminInputClass} flex-1 min-w-0 kh-ltr`}
                         placeholder="https://zarinp.al/..."
-                        dir="ltr"
                       />
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleUpdateDonateLink}
-                      className="w-full bg-teal-600 hover:bg-teal-500 text-white px-4 py-2 rounded-xl text-xs font-black transition-colors"
-                    >
+                    <AdminButton variant="primary" className="w-full" onClick={handleUpdateDonateLink}>
                       ذخیره تنظیمات حمایت مالی
-                    </button>
+                    </AdminButton>
                   </div>
-                </div>
+                </AdminSection>
 
-                {/* 3. Mobile App Version */}
-                <div className="bg-[#111827] rounded-2xl border border-white/[0.07] p-5 flex flex-col justify-between gap-4">
-                  <div>
-                    <h3 className="text-sm font-black text-white flex items-center gap-2 mb-1.5">
-                      <Settings size={16} className="text-amber-400" />
-                      نسخه اپلیکیشن موبایل
-                    </h3>
-                    <p className="text-xs text-slate-400 leading-relaxed">
-                      حداقل نسخه مجاز برای بررسی آپدیت اجباری در{' '}
-                      <span dir="ltr" className="font-mono text-teal-300">
-                        /api/app/version
-                      </span>
-                    </p>
-                  </div>
-
+                <AdminSection
+                  title="نسخه اپلیکیشن موبایل"
+                  description="حداقل نسخه مجاز در /api/app/version"
+                >
                   <div className="space-y-2.5">
                     <div className="grid grid-cols-2 gap-2">
                       <div className="space-y-1.5">
-                        <p className="text-[11px] font-bold text-slate-300">Android</p>
+                        <p className="text-[11px] font-medium text-[var(--kh-text-secondary)]">Android</p>
                         <input
                           type="text"
-                          dir="ltr"
                           value={appVersionConfig.minVersion.android}
                           onChange={(e) =>
                             setAppVersionConfig({
@@ -2305,28 +2294,23 @@ export default function AdminPanel() {
                               minVersion: { ...appVersionConfig.minVersion, android: e.target.value },
                             })
                           }
-                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          className={`${adminInputClass} min-h-[34px] py-1 text-xs kh-ltr kh-num`}
                           placeholder="حداقل (1.2.0)"
                         />
                         <input
                           type="text"
-                          dir="ltr"
                           value={appVersionConfig.latestVersion.android}
                           onChange={(e) =>
                             setAppVersionConfig({
                               ...appVersionConfig,
-                              latestVersion: {
-                                ...appVersionConfig.latestVersion,
-                                android: e.target.value,
-                              },
+                              latestVersion: { ...appVersionConfig.latestVersion, android: e.target.value },
                             })
                           }
-                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          className={`${adminInputClass} min-h-[34px] py-1 text-xs kh-ltr kh-num`}
                           placeholder="آخرین (1.3.0)"
                         />
                         <input
                           type="url"
-                          dir="ltr"
                           value={appVersionConfig.updateUrl.android}
                           onChange={(e) =>
                             setAppVersionConfig({
@@ -2334,15 +2318,14 @@ export default function AdminPanel() {
                               updateUrl: { ...appVersionConfig.updateUrl, android: e.target.value },
                             })
                           }
-                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          className={`${adminInputClass} min-h-[34px] py-1 text-xs kh-ltr`}
                           placeholder="لینک دانلود"
                         />
                       </div>
                       <div className="space-y-1.5">
-                        <p className="text-[11px] font-bold text-slate-300">iOS</p>
+                        <p className="text-[11px] font-medium text-[var(--kh-text-secondary)]">iOS</p>
                         <input
                           type="text"
-                          dir="ltr"
                           value={appVersionConfig.minVersion.ios}
                           onChange={(e) =>
                             setAppVersionConfig({
@@ -2350,12 +2333,11 @@ export default function AdminPanel() {
                               minVersion: { ...appVersionConfig.minVersion, ios: e.target.value },
                             })
                           }
-                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          className={`${adminInputClass} min-h-[34px] py-1 text-xs kh-ltr kh-num`}
                           placeholder="حداقل (1.2.0)"
                         />
                         <input
                           type="text"
-                          dir="ltr"
                           value={appVersionConfig.latestVersion.ios}
                           onChange={(e) =>
                             setAppVersionConfig({
@@ -2363,12 +2345,11 @@ export default function AdminPanel() {
                               latestVersion: { ...appVersionConfig.latestVersion, ios: e.target.value },
                             })
                           }
-                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          className={`${adminInputClass} min-h-[34px] py-1 text-xs kh-ltr kh-num`}
                           placeholder="آخرین (1.3.0)"
                         />
                         <input
                           type="url"
-                          dir="ltr"
                           value={appVersionConfig.updateUrl.ios}
                           onChange={(e) =>
                             setAppVersionConfig({
@@ -2376,97 +2357,89 @@ export default function AdminPanel() {
                               updateUrl: { ...appVersionConfig.updateUrl, ios: e.target.value },
                             })
                           }
-                          className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
+                          className={`${adminInputClass} min-h-[34px] py-1 text-xs kh-ltr`}
                           placeholder="لینک دانلود"
                         />
                       </div>
                     </div>
-
                     <input
                       type="text"
                       value={appVersionConfig.message}
-                      onChange={(e) =>
-                        setAppVersionConfig({ ...appVersionConfig, message: e.target.value })
-                      }
-                      className="w-full bg-[#090e1a] border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:ring-2 focus:ring-teal-500 outline-none"
-                      placeholder="پیام آپدیت اختیاری..."
+                      onChange={(e) => setAppVersionConfig({ ...appVersionConfig, message: e.target.value })}
+                      className={`${adminInputClass} min-h-[34px] py-1 text-xs`}
+                      placeholder="پیام آپدیت اختیاری…"
                     />
-
-                    <button
-                      type="button"
+                    <AdminButton
+                      variant="secondary"
+                      className="w-full"
                       onClick={handleUpdateAppVersion}
                       disabled={appVersionSaving}
-                      className="w-full bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-white px-4 py-2 rounded-xl text-xs font-black transition-colors border border-white/10"
                     >
                       {appVersionSaving ? 'در حال ذخیره…' : 'ذخیره تنظیمات نسخه'}
-                    </button>
+                    </AdminButton>
                   </div>
-                </div>
+                </AdminSection>
               </div>
             </div>
           ) : activeTab === 'capacity' ? (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-lg">
-                  <p className="text-xs font-black text-slate-500 uppercase tracking-widest mb-2">اتصال‌های زنده</p>
-                  <h2 className="text-3xl font-black text-white">{onlineUsersLoading ? '…' : onlineUsers.length}</h2>
-                  <p className="text-[10px] text-slate-500 mt-2">اتصال زنده (به‌روز هر ۵ ثانیه)</p>
-                </div>
-                <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-lg">
-                  <p className="text-xs font-black text-slate-500 uppercase tracking-widest mb-2">حافظه ماشین (RSS)</p>
-                  <h2 className="text-3xl font-black text-white">
-                    {capacityStats?.memory
-                      ? `${(capacityStats.memory.used / (1024 * 1024)).toFixed(0)} MB`
-                      : '—'}
-                  </h2>
-                  <p className="text-[10px] text-slate-500 mt-2">
-                    {capacityStats?.memory
+            <div className="max-w-[1440px] mx-auto space-y-6">
+              <AdminPageHeader
+                title="ظرفیت زنده"
+                description="پایش لحظه‌ای اتصال‌های همزمان، حافظه و وضعیت پردازنده سرور"
+                meta={lyricsEntryCount !== null ? `تعداد شعر در پایگاه داده: ${lyricsEntryCount.toLocaleString('fa-IR')}` : undefined}
+              />
+
+              <AdminStatStrip
+                cols={3}
+                items={[
+                  {
+                    label: 'اتصال‌های زنده',
+                    value: onlineUsersLoading ? '…' : onlineUsers.length.toLocaleString('fa-IR'),
+                    hint: 'به‌روزرسانی هر ۵ ثانیه',
+                    tone: 'accent',
+                  },
+                  {
+                    label: 'حافظه ماشین (RSS)',
+                    value: capacityStats?.memory ? (
+                      <span className="kh-ltr inline-block">
+                        {(capacityStats.memory.used / (1024 * 1024)).toFixed(0)} MB
+                      </span>
+                    ) : '—',
+                    hint: capacityStats?.memory
                       ? `${Number(capacityStats.memory.usagePercent || 0).toFixed(1)}٪ از رم سرور`
-                      : 'برای نمونه‌گیری تب ظرفیت زنده را باز کنید'}
-                  </p>
-                </div>
-                <div className="bg-[#1e293b] p-6 rounded-2xl border border-white/5 shadow-lg">
-                  <p className="text-xs font-black text-slate-500 uppercase tracking-widest mb-2">وضعیت CPU سرور</p>
-                  <h2 className="text-3xl font-black text-white">
-                    {capacityStats?.cpu ? `${Number(capacityStats.cpu.usagePercent || 0).toFixed(0)}%` : '—'}
-                  </h2>
-                  <p className="text-[10px] text-slate-500 mt-2">برای جزئیات بیشتر از بخش پایش استفاده کنید</p>
-                </div>
-              </div>
+                      : 'در انتظار نمونه‌گیری',
+                  },
+                  {
+                    label: 'وضعیت CPU سرور',
+                    value: capacityStats?.cpu ? `${Number(capacityStats.cpu.usagePercent || 0).toFixed(0)}%` : '—',
+                    hint: 'جزئیات بیشتر در بخش نظارت سرور',
+                  },
+                ]}
+              />
 
-              <p className="text-[10px] text-slate-500 font-mono">
-                تعداد شعر در پایگاه داده:{' '}
-                <span className="text-slate-300 font-bold">{lyricsEntryCount === null ? '…' : lyricsEntryCount.toLocaleString('fa-IR')}</span>
-              </p>
-
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden">
-                <div className="p-6 border-b border-white/5 flex items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-black text-white inline-flex items-center gap-2">
-                      <Headphones size={22} className="text-teal-400" />
-                      آنلاین اکنون
-                    </h2>
-                    <p className="text-sm text-slate-500 mt-1">
-                      {onlineUsersLoading
-                        ? 'در حال به‌روزرسانی…'
-                        : `${onlineUsers.length.toLocaleString('fa-IR')} اتصال فعال`}
-                    </p>
-                  </div>
-                </div>
+              <AdminSection
+                title="آنلاین اکنون"
+                description={
+                  onlineUsersLoading
+                    ? 'در حال به‌روزرسانی…'
+                    : `${onlineUsers.length.toLocaleString('fa-IR')} اتصال فعال`
+                }
+                noPadding
+              >
                 <div className="overflow-x-auto max-h-[360px] overflow-y-auto">
-                  <table className="admin-stack w-full text-left">
+                  <table className="admin-stack w-full text-right">
                     <thead>
-                      <tr className="text-slate-500 text-xs font-black uppercase tracking-widest bg-black/20 sticky top-0">
-                        <th className="py-3 px-6">کاربر</th>
-                        <th className="py-3 px-6">وضعیت</th>
-                        <th className="py-3 px-6">در حال پخش</th>
-                        <th className="py-3 px-6">IP</th>
+                      <tr className="text-[var(--kh-text-muted)] text-xs bg-black/20 sticky top-0 border-b border-[var(--kh-border-subtle)]">
+                        <th className="py-2.5 px-5">کاربر</th>
+                        <th className="py-2.5 px-5">وضعیت</th>
+                        <th className="py-2.5 px-5">در حال پخش</th>
+                        <th className="py-2.5 px-5">IP</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-white/5">
+                    <tbody className="divide-y divide-[var(--kh-border-subtle)]">
                       {onlineUsers.length === 0 ? (
                         <tr>
-                          <td colSpan={4} className="py-12 text-center text-slate-500 italic text-sm">
+                          <td colSpan={4} className="py-12 text-center text-[var(--kh-text-muted)] text-sm">
                             اتصال فعالی نیست.
                           </td>
                         </tr>
@@ -2474,18 +2447,18 @@ export default function AdminPanel() {
                         onlineUsers.map((u) => {
                           const nowPlaying = formatOnlineNowPlaying(u.song);
                           return (
-                            <tr key={u.socketId || `${u.username}-${u.ip}`} className="hover:bg-white/5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-                              <td className="py-3 px-6">
-                                <div className="font-bold text-white text-sm">{u.displayName || u.username}</div>
-                                <div className="text-[10px] text-slate-500 font-mono">@{u.username}</div>
+                            <tr key={u.socketId || `${u.username}-${u.ip}`} className="hover:bg-white/[0.025] transition-colors">
+                              <td className="py-3 px-5" data-label="کاربر">
+                                <div className="font-semibold text-[var(--kh-text-primary)] text-[13px]">{u.displayName || u.username}</div>
+                                <div className="text-[11px] text-[var(--kh-text-muted)] font-mono kh-ltr">@{u.username}</div>
                               </td>
-                              <td className="py-3 px-6">
-                                <span className="text-xs font-bold text-teal-300/90">{onlineStatusFa(u.status)}</span>
+                              <td className="py-3 px-5" data-label="وضعیت">
+                                <span className="text-xs font-medium text-[var(--kh-accent-hover)]">{onlineStatusFa(u.status)}</span>
                               </td>
-                              <td className="py-3 px-6 text-sm text-slate-300 max-w-xs truncate" title={nowPlaying}>
-                                {nowPlaying ? nowPlaying : <span className="text-slate-600 italic">—</span>}
+                              <td className="py-3 px-5 text-[13px] text-[var(--kh-text-secondary)] max-w-xs truncate" data-label="در حال پخش" title={nowPlaying}>
+                                {nowPlaying || <span className="text-[var(--kh-text-muted)]">—</span>}
                               </td>
-                              <td className="py-3 px-6 text-[11px] font-mono text-slate-500">{u.ip || '—'}</td>
+                              <td className="py-3 px-5 text-xs font-mono text-[var(--kh-text-muted)] kh-ltr" data-label="IP">{u.ip || '—'}</td>
                             </tr>
                           );
                         })
@@ -2493,194 +2466,199 @@ export default function AdminPanel() {
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </AdminSection>
 
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 p-6">
-                <h3 className="text-sm font-black text-white uppercase tracking-widest mb-3 flex items-center gap-2">
-                  <Cpu size={18} className="text-sky-400" /> سلامت فرایند (هر ۳۰ ثانیه)
-                </h3>
-                <div className="overflow-x-auto max-h-56 overflow-y-auto text-[11px] font-mono">
-                  <table className="admin-stack w-full text-left text-slate-300">
+              <AdminSection title="سلامت فرایند" description="نمونه‌برداری خودکار هر ۳۰ ثانیه" noPadding>
+                <div className="overflow-x-auto max-h-60 overflow-y-auto text-xs font-mono">
+                  <table className="admin-stack w-full text-right text-[var(--kh-text-secondary)]">
                     <thead>
-                      <tr className="text-slate-500 uppercase text-[10px]">
-                        <th className="py-2 pr-4">زمان</th>
-                        <th className="py-2 pr-4">RSS (مگ)</th>
-                        <th className="py-2 pr-4">Heap (مگ)</th>
-                        <th className="py-2 pr-4">سوکت‌ها</th>
-                        <th className="py-2 pr-4">اتاق‌های تلپت</th>
-                        <th className="py-2">RSS/میزبان</th>
+                      <tr className="text-[var(--kh-text-muted)] text-[11px] bg-black/20 border-b border-[var(--kh-border-subtle)] sticky top-0">
+                        <th className="py-2.5 px-4">زمان</th>
+                        <th className="py-2.5 px-4">RSS (MB)</th>
+                        <th className="py-2.5 px-4">Heap (MB)</th>
+                        <th className="py-2.5 px-4">سوکت‌ها</th>
+                        <th className="py-2.5 px-4">اتاق‌های تلپت</th>
+                        <th className="py-2.5 px-4">RSS/میزبان</th>
                       </tr>
                     </thead>
-                    <tbody>
-                      {healthSamples.slice(-24).reverse().map((s) => (
-                        <tr key={s.t} className="border-t border-white/5">
-                          <td className="py-1.5 pr-4 whitespace-nowrap">{new Date(s.t).toLocaleTimeString()}</td>
-                          <td className="py-1.5 pr-4">{(s.rss / (1024 * 1024)).toFixed(0)}</td>
-                          <td className="py-1.5 pr-4">{(s.heapUsed / (1024 * 1024)).toFixed(0)}</td>
-                          <td className="py-1.5 pr-4">{s.onlineSockets}</td>
-                          
-                          <td className="py-1.5">{(Number(s.rssVsMachine || 0) * 100).toFixed(1)}%</td>
+                    <tbody className="divide-y divide-[var(--kh-border-subtle)]">
+                      {healthSamples.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center font-sans text-xs text-[var(--kh-text-muted)]">
+                            هنوز نمونه‌ای ثبت نشده — تا ۳۰ ثانیه پس از راه‌اندازی سرور صبر کنید.
+                          </td>
                         </tr>
-                      ))}
+                      ) : (
+                        healthSamples.slice(-24).reverse().map((s) => (
+                          <tr key={s.t} className="hover:bg-white/[0.02]">
+                            <td className="py-2 px-4 whitespace-nowrap kh-num">{new Date(s.t).toLocaleTimeString('fa-IR')}</td>
+                            <td className="py-2 px-4 kh-num">{(s.rss / (1024 * 1024)).toFixed(0)}</td>
+                            <td className="py-2 px-4 kh-num">{(s.heapUsed / (1024 * 1024)).toFixed(0)}</td>
+                            <td className="py-2 px-4 kh-num">{s.onlineSockets}</td>
+                            <td className="py-2 px-4 kh-num">{typeof (s as any).activeRooms === 'number' ? (s as any).activeRooms : '—'}</td>
+                            <td className="py-2 px-4 kh-num">{(Number(s.rssVsMachine || 0) * 100).toFixed(1)}%</td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
-                  {healthSamples.length === 0 ? (
-                    <p className="text-slate-500 text-sm mt-2 italic">هنوز نمونه‌ای نیست — تا ۳۰ ثانیه پس از راه‌اندازی سرور صبر کنید.</p>
-                  ) : null}
                 </div>
-              </div>
+              </AdminSection>
 
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 p-6 space-y-3">
-                <h3 className="text-sm font-black text-white uppercase tracking-widest">پیام همگانی به همه کاربران</h3>
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  پیام کوتاه به همه کاربران متصل در اپ. سرور حداقل ۵ دقیقه فاصله بین ارسال‌ها را اعمال می‌کند.
-                </p>
-                <textarea
-                  value={broadcastMsg}
-                  onChange={(e) => setBroadcastMsg(e.target.value)}
-                  rows={3}
-                  className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-sm text-white outline-none focus:ring-2 focus:ring-teal-500"
-                  placeholder="پیام کوتاه (حداکثر ۴۲۰ کاراکتر)"
-                />
-                <div className="flex flex-wrap items-center gap-3">
-                  <select
-                    value={broadcastLevel}
-                    onChange={(e) => setBroadcastLevel(e.target.value as 'warn' | 'critical')}
-                    className="bg-black/30 border border-white/10 rounded-lg px-3 py-2 text-sm text-white"
-                  >
-                    <option value="warn">هشدار</option>
-                    <option value="critical">بحرانی</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await adminFetch('/api/admin/broadcast-capacity', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ message: broadcastMsg, level: broadcastLevel }),
-                      });
-                      const data = await res.json().catch(() => ({}));
-                      if (res.ok) {
-                        toast.success('پیام همگانی ارسال شد');
-                        setBroadcastMsg('');
-                      } else {
-                        toast.error(data.error || 'Broadcast failed');
-                      }
-                    }}
-                    className="bg-teal-600 hover:bg-teal-500 text-white px-4 py-2 rounded-xl text-xs font-bold"
-                  >
-                    ارسال همگانی
-                  </button>
+              <AdminSection
+                title="پیام همگانی لحظه‌ای"
+                description="پیام کوتاه برای کاربران متصل در اپلیکیشن (حداقل ۵ دقیقه فاصله بین ارسال‌ها)."
+              >
+                <div className="space-y-3">
+                  <textarea
+                    value={broadcastMsg}
+                    onChange={(e) => setBroadcastMsg(e.target.value)}
+                    rows={3}
+                    className={adminTextareaClass}
+                    placeholder="پیام کوتاه (حداکثر ۴۲۰ کاراکتر)"
+                  />
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <select
+                      value={broadcastLevel}
+                      onChange={(e) => setBroadcastLevel(e.target.value as 'warn' | 'critical')}
+                      className={adminSelectClass}
+                    >
+                      <option value="warn">هشدار</option>
+                      <option value="critical">بحرانی</option>
+                    </select>
+                    <AdminButton
+                      variant="primary"
+                      onClick={async () => {
+                        const res = await adminFetch('/api/admin/broadcast-capacity', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ message: broadcastMsg, level: broadcastLevel }),
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (res.ok) {
+                          toast.success('پیام همگانی ارسال شد');
+                          setBroadcastMsg('');
+                        } else {
+                          toast.error(data.error || 'ارسال پیام همگانی ناموفق بود');
+                        }
+                      }}
+                    >
+                      ارسال همگانی
+                    </AdminButton>
+                  </div>
                 </div>
-              </div>
+              </AdminSection>
             </div>
           ) : activeTab === 'readiness' ? (
-            <div className="space-y-4 max-w-3xl">
-              <h2 className="text-2xl font-black text-white">آمادگی راه‌اندازی</h2>
-              <p className="text-sm text-slate-400">
-                این موارد همین الان روی سرور بررسی می‌شوند. امنیت کامل را تضمین نمی‌کنند — فقط کمک می‌کنند تنظیمات رایج production روشن باشد.
-              </p>
+            <div className="max-w-3xl mx-auto space-y-5">
+              <AdminPageHeader
+                title="آمادگی راه‌اندازی"
+                description="بررسی خودکار تنظیمات رایج production روی سرور. این فهرست جایگزین ممیزی امنیتی کامل نیست."
+                meta={
+                  readiness
+                    ? `${readiness.score.passed.toLocaleString('fa-IR')} از ${readiness.score.total.toLocaleString('fa-IR')} موفق`
+                    : undefined
+                }
+              />
               {!readiness ? (
-                <p className="text-slate-500">در حال بارگذاری…</p>
+                <AdminSection><AdminLoadingState /></AdminSection>
               ) : (
                 <>
-                  <div className="flex items-center gap-3 mb-2">
-                    <span className="text-3xl font-black text-white">{readiness.score.passed}</span>
-                    <span className="text-slate-500 text-sm font-bold"> از {readiness.score.total.toLocaleString('fa-IR')} بررسی موفق</span>
-                  </div>
-                  <ul className="space-y-2">
-                    {readiness.items.map((it) => (
-                      <li
-                        key={it.id}
-                        className={`flex items-start gap-3 rounded-xl border px-4 py-3 ${
-                          it.ok ? 'border-teal-500/30 bg-teal-500/5' : 'border-amber-500/30 bg-amber-500/5'
-                        }`}
+                  <AdminSection noPadding>
+                    <ul className="divide-y divide-[var(--kh-border-subtle)]">
+                      {readiness.items.map((it) => (
+                        <li key={it.id} className="flex items-start gap-3 px-4 py-3.5 sm:px-5">
+                          {it.ok ? (
+                            <CheckCircle2 className="text-emerald-400 shrink-0 mt-0.5" size={16} aria-hidden />
+                          ) : (
+                            <AlertCircle className="text-amber-300 shrink-0 mt-0.5" size={16} aria-hidden />
+                          )}
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[var(--kh-text-primary)] text-[13px]">
+                              {readinessLabelFa(it.id, it.label)}
+                            </p>
+                            <p className="text-xs text-[var(--kh-text-muted)] mt-0.5 leading-relaxed">
+                              {readinessHintFa(it.id, it.hint)}
+                            </p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </AdminSection>
+                  <AdminSection
+                    title="ایندکس کتابخانه موسیقی"
+                    description="اگر فایل صوتی جدید اضافه شده و خودکار ایندکس نشده، پوشه موسیقی را دوباره اسکن کنید."
+                    actions={
+                      <AdminButton
+                        variant="primary"
+                        disabled={musicReindexBusy}
+                        onClick={() => void triggerMusicReindex()}
                       >
-                        {it.ok ? (
-                          <CheckCircle2 className="text-teal-400 shrink-0 mt-0.5" size={18} />
-                        ) : (
-                          <AlertCircle className="text-amber-400 shrink-0 mt-0.5" size={18} />
-                        )}
-                        <div>
-                          <p className="font-bold text-white text-sm">{readinessLabelFa(it.id, it.label)}</p>
-                          <p className="text-xs text-slate-400 mt-0.5">{readinessHintFa(it.id, it.hint)}</p>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="mt-8 pt-6 border-t border-white/10 flex flex-col sm:flex-row sm:items-center gap-4">
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-bold text-white">ایندکس کتابخانه موسیقی</p>
-                      <p className="text-xs text-slate-500 mt-1">
-                        اگر فایل جدید اضافه شده و سرور خودکار ایندکس نکرده، پوشه موسیقی را دوباره اسکن کنید.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={musicReindexBusy}
-                      onClick={() => void triggerMusicReindex()}
-                      className="shrink-0 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-sm font-black transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <RefreshCw size={16} className={musicReindexBusy ? 'animate-spin' : ''} />
-                      {musicReindexBusy ? 'در حال شروع…' : 'بازسازی ایندکس موسیقی'}
-                    </button>
-                  </div>
+                        <RefreshCw size={14} className={musicReindexBusy ? 'animate-spin' : ''} aria-hidden />
+                        {musicReindexBusy ? 'در حال شروع…' : 'بازسازی ایندکس موسیقی'}
+                      </AdminButton>
+                    }
+                  >
+                    <p className="text-xs text-[var(--kh-text-muted)]">
+                      فرآیند بازسازی در پس‌زمینه سرور اجرا می‌شود و بدون قطع سرویس پخش انجام می‌گیرد.
+                    </p>
+                  </AdminSection>
                 </>
               )}
             </div>
           ) : activeTab === 'analytics' ? (
-            <div className="space-y-6">
+            <div className="max-w-[1440px] mx-auto space-y-6">
               <AdminAnalyticsPanel adminFetch={adminFetch} />
-              <div className="bg-[#131b29] rounded-xl border border-white/[0.07] overflow-hidden">
+              <div className="rounded-[var(--kh-radius-lg)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setVisitLogOpen((v) => !v)}
-                  className="w-full flex items-center justify-between gap-3 px-5 py-3.5 text-right hover:bg-white/[0.03] transition-colors"
+                  className="w-full flex items-center justify-between gap-3 px-4 py-3.5 sm:px-5 text-right hover:bg-white/[0.025] transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     {visitLogOpen ? (
-                      <ChevronDown size={16} className="text-slate-400 shrink-0" />
+                      <ChevronDown size={15} className="text-[var(--kh-text-muted)] shrink-0" />
                     ) : (
-                      <ChevronRight size={16} className="text-slate-400 shrink-0" />
+                      <ChevronRight size={15} className="text-[var(--kh-text-muted)] shrink-0" />
                     )}
                     <div className="min-w-0">
-                      <p className="text-[13px] font-bold text-slate-100">لاگ IP بازدید</p>
-                      <p className="text-[11px] text-slate-500 truncate">
+                      <p className="text-[13px] font-semibold text-[var(--kh-text-primary)]">لاگ IP بازدید</p>
+                      <p className="text-[11px] text-[var(--kh-text-muted)] truncate">
                         جزئیات بازدید پوسته برای بررسی کمپین
                       </p>
                     </div>
                   </div>
-                  <Globe size={16} className="text-indigo-300 shrink-0" />
+                  <Globe size={15} className="text-[var(--kh-accent)] shrink-0" aria-hidden />
                 </button>
                 {visitLogOpen ? (
-                  <div className="border-t border-white/[0.06] px-4 py-3.5 bg-[#0f1622]">
-                    <p className="text-[11px] text-slate-500 mb-2.5">{translateVisitLogNote(visitLogNote)}</p>
+                  <div className="border-t border-[var(--kh-border-subtle)] px-4 py-3.5 bg-[var(--adm-bg-canvas)]">
+                    <p className="text-[11px] text-[var(--kh-text-muted)] mb-2.5">{translateVisitLogNote(visitLogNote)}</p>
                     {visitLogLoading ? (
-                      <p className="text-slate-500 text-xs py-6 text-center">در حال بارگذاری…</p>
+                      <AdminLoadingState />
                     ) : visitLogEntries.length === 0 ? (
-                      <p className="text-slate-500 text-xs py-6 text-center">هنوز موردی ثبت نشده.</p>
+                      <AdminEmptyState title="هنوز موردی ثبت نشده" />
                     ) : (
-                      <div className="max-h-[28rem] overflow-y-auto overflow-x-auto rounded-lg border border-white/[0.06]">
-                        <table className="admin-stack w-full text-left text-xs whitespace-nowrap">
-                          <thead className="text-[10px] uppercase text-slate-500 bg-black/30 sticky top-0">
+                      <div className="max-h-[28rem] overflow-y-auto overflow-x-auto rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)]">
+                        <table className="admin-stack w-full text-right text-xs whitespace-nowrap">
+                          <thead className="text-[11px] text-[var(--kh-text-muted)] bg-black/30 sticky top-0 border-b border-[var(--kh-border-subtle)]">
                             <tr>
-                              <th className="py-2 px-2">زمان (محلی)</th>
-                              <th className="py-2 px-2">IP</th>
-                              <th className="py-2 px-2">کاربر</th>
-                              <th className="py-2 px-2 min-w-[14rem]">دستگاه / مرورگر</th>
-                              <th className="py-2 px-2">مسیر</th>
+                              <th className="py-2 px-3">زمان</th>
+                              <th className="py-2 px-3">IP</th>
+                              <th className="py-2 px-3">کاربر</th>
+                              <th className="py-2 px-3 min-w-[14rem]">دستگاه / مرورگر</th>
+                              <th className="py-2 px-3">مسیر</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-white/5 text-slate-300">
+                          <tbody className="divide-y divide-[var(--kh-border-subtle)] text-[var(--kh-text-secondary)]">
                             {visitLogEntries.map((row, idx) => (
-                              <tr key={`${row.at}-${row.ip}-${idx}`}>
-                                <td className="py-1.5 px-2 font-mono text-[10px]">{new Date(row.at).toLocaleString()}</td>
-                                <td className="py-1.5 px-2 font-mono text-[10px]">{row.ip}</td>
-                                <td className="py-1.5 px-2">{row.username || '—'}</td>
-                                <td className="py-1.5 px-2 max-w-md truncate" title={row.userAgent}>
+                              <tr key={`${row.at}-${row.ip}-${idx}`} className="hover:bg-white/[0.02]">
+                                <td className="py-2 px-3 font-mono text-[11px] kh-num" data-label="زمان">{new Date(row.at).toLocaleString('fa-IR')}</td>
+                                <td className="py-2 px-3 font-mono text-[11px] kh-ltr" data-label="IP">{row.ip}</td>
+                                <td className="py-2 px-3" data-label="کاربر">{row.username || '—'}</td>
+                                <td className="py-2 px-3 max-w-md truncate" data-label="دستگاه" title={row.userAgent}>
                                   {row.userAgent || '—'}
                                 </td>
-                                <td className="py-1.5 px-2 font-mono text-[10px]">{row.path}</td>
+                                <td className="py-2 px-3 font-mono text-[11px] kh-ltr" data-label="مسیر">{row.path}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -2692,410 +2670,462 @@ export default function AdminPanel() {
               </div>
             </div>
           ) : activeTab === 'incidents' ? (
-            <div className="space-y-4">
-              <h2 className="text-2xl font-black text-white">حوادث سرور</h2>
-              <p className="text-sm text-slate-400 max-w-3xl">
-                خطاهای مهم و promiseهای ردشده اینجا ثبت می‌شوند (۲۰۰ مورد آخر). پس از خطای uncaught ممکن است فرایند خاموش شود — لاگ میزبان را هم ببینید.
-              </p>
+            <div className="max-w-[1280px] mx-auto space-y-5">
+              <AdminPageHeader
+                title="حوادث سرور"
+                description="خطاهای مهم و promiseهای مدیریت‌نشده (۲۰۰ مورد آخر). در خطاهای بحرانی، لاگ میزبان را هم بررسی کنید."
+                meta={`${incidents.length.toLocaleString('fa-IR')} مورد`}
+              />
               {incidents.length === 0 ? (
-                <p className="text-slate-500 italic">هنوز حادثه‌ای در پایگاه داده ثبت نشده.</p>
+                <AdminSection>
+                  <AdminEmptyState icon={<CheckCircle2 size={28} />} title="حادثه‌ای ثبت نشده" description="در حال حاضر هیچ خطای بحرانی در پایگاه داده وجود ندارد." />
+                </AdminSection>
               ) : (
-                <ul className="space-y-3">
-                  {incidents.map((ev, i) => (
-                    <li key={`${ev.at}-${i}`} className="bg-[#1e293b] border border-red-500/20 rounded-xl p-4">
-                      <p className="text-[10px] text-slate-500 font-mono">
-                        {ev.at ? new Date(ev.at).toISOString() : ''} · {ev.kind}
-                      </p>
-                      <p className="text-sm text-white font-bold mt-1">{ev.message}</p>
-                      {ev.stack ? (
-                        <pre className="mt-2 text-[11px] text-slate-400 whitespace-pre-wrap max-h-40 overflow-y-auto">{ev.stack}</pre>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
+                <AdminSection noPadding>
+                  <ul className="divide-y divide-[var(--kh-border-subtle)]">
+                    {incidents.map((ev, i) => (
+                      <li key={`${ev.at}-${i}`} className="px-4 py-4 sm:px-5">
+                        <p className="text-[11px] text-[var(--kh-text-muted)] font-mono kh-ltr">
+                          {ev.at ? new Date(ev.at).toISOString() : ''} · <span className="text-red-300">{ev.kind}</span>
+                        </p>
+                        <p className="text-sm text-[var(--kh-text-primary)] font-semibold mt-1">{ev.message}</p>
+                        {ev.stack ? (
+                          <pre className="mt-2.5 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)] p-3 text-[11px] text-[var(--kh-text-secondary)] whitespace-pre-wrap max-h-40 overflow-y-auto kh-ltr">
+                            {ev.stack}
+                          </pre>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </AdminSection>
               )}
             </div>
           ) : activeTab === 'monitoring' ? (
             <Monitoring />
           ) : activeTab === 'requests' ? (
-            <div className="space-y-6">
-              <h2 className="text-2xl font-black text-white">مانیتور درخواست‌های API</h2>
-              <p className="text-sm text-slate-400 max-w-3xl">
-                آمار روزانه درخواست‌های API — دسته‌بندی بر اساس نوع (موزیک، کاور، پلی‌لیست و …). بدون WebSocket.
-              </p>
+            <div className="max-w-[1440px] mx-auto space-y-6">
+              <AdminPageHeader
+                title="درخواست‌های API"
+                description="آمار ۱۴ روزه درخواست‌های API به تفکیک دسته و مسیرهای پرتکرار."
+                actions={
+                  <AdminButton variant="secondary" size="sm" onClick={() => void loadRequestMetrics()}>
+                    <RefreshCw size={14} className={requestMetricsLoading ? 'animate-spin' : ''} aria-hidden />
+                    به‌روزرسانی
+                  </AdminButton>
+                }
+              />
               {requestMetricsLoading && !requestMetrics ? (
-                <p className="text-slate-500">در حال بارگذاری…</p>
+                <AdminSection><AdminLoadingState /></AdminSection>
               ) : requestMetrics?.totals ? (
                 <>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <div className="bg-[#1e293b] rounded-xl border border-white/5 p-4">
-                      <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">کل (۱۴ روز)</p>
-                      <p className="text-2xl font-black text-white mt-1">{requestMetrics.totals.total.toLocaleString('fa-IR')}</p>
+                  <AdminStatStrip
+                    cols={4}
+                    items={[
+                      { label: 'کل درخواست‌ها (۱۴ روز)', value: requestMetrics.totals.total.toLocaleString('fa-IR'), tone: 'accent' },
+                      ...Object.entries(requestMetrics.totals.byCategory || {})
+                        .filter(([, v]) => Number(v) > 0)
+                        .slice(0, 7)
+                        .map(([cat, val]) => ({
+                          label:
+                            ({
+                              music: 'موزیک',
+                              cover: 'کاور',
+                              playlist: 'پلی‌لیست',
+                              auth: 'ورود',
+                              user: 'کاربر',
+                              namayeh: 'نمایه',
+                              lyrics: 'شعر',
+                              admin: 'ادمین',
+                              static: 'استاتیک',
+                              other: 'سایر',
+                            } as Record<string, string>)[cat] || cat,
+                          value: Number(val).toLocaleString('fa-IR'),
+                        })),
+                    ]}
+                  />
+                  <AdminSection title="پرتکرارترین مسیرها" noPadding>
+                    <div className="overflow-x-auto">
+                      <table className="admin-stack w-full text-right text-[13px]">
+                        <thead className="text-xs text-[var(--kh-text-muted)] bg-black/20 border-b border-[var(--kh-border-subtle)]">
+                          <tr>
+                            <th className="py-2.5 px-5">مسیر</th>
+                            <th className="py-2.5 px-5">دسته</th>
+                            <th className="py-2.5 px-5">تعداد</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--kh-border-subtle)] text-[var(--kh-text-secondary)]">
+                          {(requestMetrics.topPathsAll || []).slice(0, 30).map((row: any) => (
+                            <tr key={row.path} className="hover:bg-white/[0.02]">
+                              <td className="py-2.5 px-5 font-mono text-xs kh-ltr text-[var(--kh-text-primary)]" data-label="مسیر">{row.path}</td>
+                              <td className="py-2.5 px-5 text-xs" data-label="دسته">{row.category}</td>
+                              <td className="py-2.5 px-5 kh-num text-[var(--kh-text-primary)]" data-label="تعداد">{Number(row.count).toLocaleString('fa-IR')}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
-                    {Object.entries(requestMetrics.totals.byCategory || {}).filter(([, v]) => Number(v) > 0).slice(0, 7).map(([cat, val]) => (
-                      <div key={cat} className="bg-[#1e293b] rounded-xl border border-white/5 p-4">
-                        <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">{({ music: 'موزیک', cover: 'کاور', playlist: 'پلی‌لیست', auth: 'ورود', user: 'کاربر', namayeh: 'نمایه', lyrics: 'شعر', admin: 'ادمین', static: 'استاتیک', other: 'سایر' } as Record<string, string>)[cat] || cat}</p>
-                        <p className="text-2xl font-black text-teal-300 mt-1">{Number(val).toLocaleString('fa-IR')}</p>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="bg-[#1e293b] rounded-2xl border border-white/5 overflow-hidden">
-                    <div className="px-4 py-3 border-b border-white/5 flex justify-between items-center">
-                      <h3 className="text-sm font-black text-white">پرتکرارترین مسیرها</h3>
-                      <button type="button" onClick={() => void loadRequestMetrics()} className="text-xs text-teal-400 font-bold">به‌روزرسانی</button>
+                  </AdminSection>
+                  <AdminSection title="آمار روزانه (UTC)" noPadding>
+                    <div className="overflow-x-auto">
+                      <table className="admin-stack w-full text-right text-[13px]">
+                        <thead className="text-xs text-[var(--kh-text-muted)] bg-black/20 border-b border-[var(--kh-border-subtle)]">
+                          <tr>
+                            <th className="py-2.5 px-4">روز</th>
+                            <th className="py-2.5 px-4">کل</th>
+                            <th className="py-2.5 px-4">موزیک</th>
+                            <th className="py-2.5 px-4">کاور</th>
+                            <th className="py-2.5 px-4">پلی‌لیست</th>
+                            <th className="py-2.5 px-4">نمایه</th>
+                            <th className="py-2.5 px-4">کاربر</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--kh-border-subtle)] text-[var(--kh-text-secondary)] kh-num">
+                          {(requestMetrics.days || []).map((d: any) => (
+                            <tr key={d.date} className="hover:bg-white/[0.02]">
+                              <td className="py-2.5 px-4 font-mono text-xs kh-ltr text-[var(--kh-text-primary)]" data-label="روز">{d.date}</td>
+                              <td className="py-2.5 px-4 text-[var(--kh-text-primary)] font-semibold" data-label="کل">{d.row.total.toLocaleString('fa-IR')}</td>
+                              <td className="py-2.5 px-4" data-label="موزیک">{d.row.byCategory.music.toLocaleString('fa-IR')}</td>
+                              <td className="py-2.5 px-4" data-label="کاور">{d.row.byCategory.cover.toLocaleString('fa-IR')}</td>
+                              <td className="py-2.5 px-4" data-label="پلی‌لیست">{d.row.byCategory.playlist.toLocaleString('fa-IR')}</td>
+                              <td className="py-2.5 px-4" data-label="نمایه">{d.row.byCategory.namayeh.toLocaleString('fa-IR')}</td>
+                              <td className="py-2.5 px-4" data-label="کاربر">{d.row.byCategory.user.toLocaleString('fa-IR')}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
-                    <table className="admin-stack w-full text-left text-sm">
-                      <thead className="text-xs uppercase text-slate-500 bg-black/20"><tr><th className="py-3 px-4">مسیر</th><th className="py-3 px-4">دسته</th><th className="py-3 px-4">تعداد</th></tr></thead>
-                      <tbody className="divide-y divide-white/5 text-slate-300">
-                        {(requestMetrics.topPathsAll || []).slice(0, 30).map((row: any) => (
-                          <tr key={row.path}><td className="py-2 px-4 font-mono text-xs" dir="ltr">{row.path}</td><td className="py-2 px-4 text-xs">{row.category}</td><td className="py-2 px-4 tabular-nums">{Number(row.count).toLocaleString('fa-IR')}</td></tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  <div className="bg-[#1e293b] rounded-2xl border border-white/5 overflow-hidden">
-                    <h3 className="text-sm font-black text-white px-4 py-3 border-b border-white/5">روزانه (UTC)</h3>
-                    <table className="admin-stack w-full text-left text-sm">
-                      <thead className="text-xs uppercase text-slate-500 bg-black/20"><tr><th className="py-3 px-4">روز</th><th className="py-3 px-4">کل</th><th className="py-3 px-4">موزیک</th><th className="py-3 px-4">کاور</th><th className="py-3 px-4">پلی‌لیست</th><th className="py-3 px-4">نمایه</th><th className="py-3 px-4">کاربر</th></tr></thead>
-                      <tbody className="divide-y divide-white/5 text-slate-300">
-                        {(requestMetrics.days || []).map((d: any) => (
-                          <tr key={d.date}><td className="py-2 px-4 font-mono text-xs">{d.date}</td><td className="py-2 px-4">{d.row.total.toLocaleString('fa-IR')}</td><td className="py-2 px-4">{d.row.byCategory.music.toLocaleString('fa-IR')}</td><td className="py-2 px-4">{d.row.byCategory.cover.toLocaleString('fa-IR')}</td><td className="py-2 px-4">{d.row.byCategory.playlist.toLocaleString('fa-IR')}</td><td className="py-2 px-4">{d.row.byCategory.namayeh.toLocaleString('fa-IR')}</td><td className="py-2 px-4">{d.row.byCategory.user.toLocaleString('fa-IR')}</td></tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  </AdminSection>
                 </>
               ) : (
-                <p className="text-slate-500">داده‌ای نیست — بعد از ترافیک API اینجا پر می‌شود.</p>
+                <AdminSection>
+                  <AdminEmptyState icon={<Activity size={28} />} title="داده‌ای ثبت نشده" description="پس از ثبت ترافیک API، آمار روزانه در اینجا نمایش داده می‌شود." />
+                </AdminSection>
               )}
             </div>
-            ) : activeTab === 'admins' ? (
+          ) : activeTab === 'admins' ? (
             <AdminUsersTab activeTab={activeTab} />
           ) : activeTab === 'settings' ? (
-            <div className="space-y-8 max-w-4xl">
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden p-8">
-                <div className="flex items-center justify-between mb-8">
-                  <div>
-                    <h2 className="text-2xl font-black text-white">تنظیمات سیستم</h2>
-                    <p className="text-slate-500 text-sm">مدیریت امنیت فایل‌منیجر و سیستم معرفی.</p>
-                  </div>
-                  <div className="p-3 bg-blue-600/10 rounded-xl text-blue-500">
-                    <Settings size={24} />
-                  </div>
+            <div className="max-w-4xl mx-auto space-y-5">
+              <AdminPageHeader
+                title="تنظیمات سیستم"
+                description="مدیریت رمز فایل‌منیجر، پیش‌ثبت‌نام سریع کاربران و نکات امنیتی پیشخوان."
+              />
+
+              <AdminSection
+                title="رمز فایل‌منیجر"
+                description="برای باز کردن فایلیفای و عملیات محافظت‌شده استفاده می‌شود."
+                actions={
+                  <span className={`text-xs font-semibold ${fmPasswordConfigured ? 'text-emerald-400' : 'text-amber-300'}`}>
+                    {fmPasswordConfigured ? 'تنظیم‌شده' : 'تنظیم‌نشده'}
+                  </span>
+                }
+              >
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="password"
+                    value={fmPassword}
+                    onChange={(e) => setFmPassword(e.target.value)}
+                    disabled={adminRole !== 'owner'}
+                    placeholder="رمز قوی جدید (حداقل ۱۰ کاراکتر)"
+                    className={`${adminInputClass} flex-1 kh-ltr`}
+                  />
+                  <AdminButton
+                    variant="primary"
+                    disabled={adminRole !== 'owner' || !fmPassword.trim()}
+                    onClick={() => void handleUpdateFmPassword()}
+                  >
+                    ذخیره رمز
+                  </AdminButton>
                 </div>
+                {adminRole !== 'owner' ? (
+                  <p className="mt-2 text-xs text-[var(--kh-text-muted)]">تغییر رمز فایل‌منیجر فقط توسط مالک کل امکان‌پذیر است.</p>
+                ) : null}
+              </AdminSection>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                  {/* FM Password Section */}
-                  <div className="bg-black/20 p-6 rounded-xl border border-white/5">
-                    <div className="flex items-center gap-3 mb-4">
-                      <Key className="text-amber-500" size={20} />
-                      <h3 className="font-bold text-white">رمز فایل‌منیجر</h3>
-                    </div>
-                    <p className="text-xs text-slate-400 mb-6">برای باز کردن فایل‌منیجر در مرورگر و عملیات محافظت‌شده. رمز قوی بگذارید و فقط به مدیران مورد اعتماد بدهید.</p>
-                    <div className="flex items-center justify-between bg-[#0f172a] p-4 rounded-lg border border-slate-700">
-                      <span className="font-mono text-blue-400">••••••••</span>
-                      <button disabled={adminRole !== 'owner'} onClick={() => void handleUpdateFmPassword()}
-                        className="text-xs font-black uppercase tracking-widest text-blue-500 hover:text-blue-400 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        تغییر
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Pre-registration (admin bulk) */}
-                  <div className="bg-black/20 p-6 rounded-xl border border-white/5 md:col-span-2">
-                    <div className="flex items-center gap-3 mb-4">
-                      <UserPlus className="text-amber-400" size={20} />
-                      <h3 className="font-bold text-white">پیش‌ثبت‌نام کاربر</h3>
-                    </div>
-                    <p className="text-xs text-slate-400 mb-4">شماره و نام را وارد کنید — کاربر پس از لانچ اپ فقط با OTP وارد می‌شود (بدون فرم نام).</p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                      <input
-                        type="text"
-                        value={preRegMobile}
-                        onChange={(e) => setPreRegMobile(e.target.value)}
-                        placeholder="09123456789"
-                        dir="ltr"
-                        className="bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
-                      />
-                      <input
-                        type="text"
-                        value={preRegName}
-                        onChange={(e) => setPreRegName(e.target.value)}
-                        placeholder="نام و نام خانوادگی"
-                        className="bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      disabled={preRegBusy}
-                      onClick={() => void submitPreRegister()}
-                      className="bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded-xl text-xs font-bold disabled:opacity-50"
-                    >
-                      ثبت پیش‌ثبت‌نام
-                    </button>
-                  </div>
-
-                  <div className="bg-black/20 p-6 rounded-xl border border-white/5 md:col-span-2 space-y-3">
-                    <div className="flex items-center gap-3">
-                      <Shield className="text-emerald-400" size={20} />
-                      <h3 className="font-bold text-white">نکات امنیتی پیشخوان</h3>
-                    </div>
-                    <ul className="text-xs text-slate-400 space-y-1.5 leading-6">
-                      <li>• آدرس ادمین: <span dir="ltr" className="font-mono text-slate-300">{window.location.origin}/admin</span></li>
-                      <li>• آدرس منیجر: <span dir="ltr" className="font-mono text-slate-300">{window.location.origin}/manager/login</span></li>
-                      <li>• تغییر رمز ادمین‌ها از تب «نقش‌های مدیر» انجام می‌شود.</li>
-                      <li>• رمزها را دوره‌ای بچرخانید و از رمز قوی با حروف کوچک/بزرگ و عدد استفاده کنید.</li>
-                    </ul>
-                  </div>
-
-                </div>
-              </div>
-            </div>
-          ) : activeTab === 'notifications' ? (
-            <div className="khime-notification-ui space-y-8">
-              <div className="bg-[#1e293b] p-8 rounded-2xl border border-white/5 shadow-lg">
-                <h3 className="text-lg font-black text-white uppercase tracking-widest mb-2 flex items-center gap-3">
-                  <Send size={24} className="text-purple-500" /> {editingNotif ? 'ویرایش اعلان' : 'ارسال اعلان جدید'}
-                </h3>
-                <p className="text-xs text-slate-400 mb-6 leading-6">با ارسال، گوشی کاربرانی که اعلان را روشن کرده‌اند زنگ می‌خورد. داخل برنامه هم مثل قبل دیده می‌شود.</p>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
-                  <div className="space-y-2">
-                    <label className="text-xs font-black text-slate-500 uppercase tracking-widest">عنوان</label>
-                    <input 
+              <AdminSection
+                title="پیش‌ثبت‌نام کاربر"
+                description="شماره موبایل و نام را ثبت کنید — کاربر پس از ورود فقط با کد یک‌بارمصرف متصل می‌شود."
+              >
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
                       type="text"
-                      value={editingNotif ? editingNotif.title : newNotif.title}
-                      onChange={(e) => editingNotif ? setEditingNotif({...editingNotif, title: e.target.value}) : setNewNotif({...newNotif, title: e.target.value})}
-                      className="w-full bg-black/20 border border-white/5 rounded-xl px-4 py-3 text-sm text-white focus:ring-2 focus:ring-purple-500 outline-none"
-                      placeholder="عنوان اعلان"
+                      value={preRegMobile}
+                      onChange={(e) => setPreRegMobile(e.target.value)}
+                      placeholder="09123456789"
+                      className={`${adminInputClass} kh-ltr kh-num`}
+                    />
+                    <input
+                      type="text"
+                      value={preRegName}
+                      onChange={(e) => setPreRegName(e.target.value)}
+                      placeholder="نام و نام خانوادگی"
+                      className={adminInputClass}
                     />
                   </div>
-                  <div className="space-y-2">
-                    <label className="text-xs font-black text-slate-500 uppercase tracking-widest">نوع</label>
-                    <select 
-                      value={editingNotif ? editingNotif.type : newNotif.type}
-                      onChange={(e) => editingNotif ? setEditingNotif({...editingNotif, type: e.target.value}) : setNewNotif({...newNotif, type: e.target.value})}
-                      className="w-full bg-black/20 border border-white/5 rounded-xl px-4 py-3 text-sm text-white focus:ring-2 focus:ring-purple-500 outline-none"
-                    >
-                      <option value="info">اطلاعات</option>
-                      <option value="success">موفقیت</option>
-                      <option value="warning">هشدار</option>
-                      <option value="error">خطا</option>
-                    </select>
+                  <AdminButton variant="primary" disabled={preRegBusy} onClick={() => void submitPreRegister()}>
+                    <UserPlus size={15} aria-hidden />
+                    {preRegBusy ? 'در حال ثبت…' : 'ثبت پیش‌ثبت‌نام'}
+                  </AdminButton>
+                </div>
+              </AdminSection>
+
+              <AdminSection title="راهنمای امنیتی پیشخوان">
+                <ul className="text-[13px] text-[var(--kh-text-secondary)] space-y-2 leading-6">
+                  <li>آدرس ادمین: <span className="font-mono text-xs text-[var(--kh-text-primary)] kh-ltr">{window.location.origin}/admin</span></li>
+                  <li>آدرس منیجر: <span className="font-mono text-xs text-[var(--kh-text-primary)] kh-ltr">{window.location.origin}/manager/login</span></li>
+                  <li>تغییر رمز مدیران محدود و فعال‌سازی تأیید دو مرحله‌ای از تب «نقش‌های مدیر و امنیت» انجام می‌شود.</li>
+                </ul>
+              </AdminSection>
+            </div>
+          ) : activeTab === 'notifications' ? (
+            <div className="khime-notification-ui max-w-[1280px] mx-auto space-y-6">
+              <AdminPageHeader
+                title="اعلان‌ها"
+                description="ارسال اعلان درون‌برنامه و پوش به کاربرانی که اعلان را فعال کرده‌اند."
+              />
+
+              <AdminSection title={editingNotif ? 'ویرایش اعلان' : 'ارسال اعلان جدید'}>
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">عنوان</label>
+                      <input
+                        type="text"
+                        value={editingNotif ? editingNotif.title : newNotif.title}
+                        onChange={(e) =>
+                          editingNotif
+                            ? setEditingNotif({ ...editingNotif, title: e.target.value })
+                            : setNewNotif({ ...newNotif, title: e.target.value })
+                        }
+                        className={adminInputClass}
+                        placeholder="عنوان اعلان"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">نوع</label>
+                      <select
+                        value={editingNotif ? editingNotif.type : newNotif.type}
+                        onChange={(e) =>
+                          editingNotif
+                            ? setEditingNotif({ ...editingNotif, type: e.target.value })
+                            : setNewNotif({ ...newNotif, type: e.target.value })
+                        }
+                        className={`${adminSelectClass} w-full`}
+                      >
+                        <option value="info">اطلاعات</option>
+                        <option value="success">موفقیت</option>
+                        <option value="warning">هشدار</option>
+                        <option value="error">خطا</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">متن پیام</label>
+                    <textarea
+                      value={editingNotif ? editingNotif.message : newNotif.message}
+                      onChange={(e) =>
+                        editingNotif
+                          ? setEditingNotif({ ...editingNotif, message: e.target.value })
+                          : setNewNotif({ ...newNotif, message: e.target.value })
+                      }
+                      className={`${adminTextareaClass} h-28 resize-none`}
+                      placeholder="پیام خود را بنویسید…"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {editingNotif ? (
+                      <>
+                        <AdminButton variant="primary" onClick={handleUpdateNotification}>
+                          به‌روزرسانی اعلان
+                        </AdminButton>
+                        <AdminButton variant="ghost" onClick={() => setEditingNotif(null)}>
+                          انصراف
+                        </AdminButton>
+                      </>
+                    ) : (
+                      <AdminButton variant="primary" onClick={handleCreateNotification}>
+                        <Send size={15} aria-hidden />
+                        ارسال به همه کاربران
+                      </AdminButton>
+                    )}
                   </div>
                 </div>
-                <div className="space-y-2 mb-6">
-                  <label className="text-xs font-black text-slate-500 uppercase tracking-widest">پیام</label>
-                  <textarea 
-                    value={editingNotif ? editingNotif.message : newNotif.message}
-                    onChange={(e) => editingNotif ? setEditingNotif({...editingNotif, message: e.target.value}) : setNewNotif({...newNotif, message: e.target.value})}
-                    className="w-full bg-black/20 border border-white/5 rounded-xl px-4 py-3 text-sm text-white focus:ring-2 focus:ring-purple-500 outline-none h-32 resize-none"
-                    placeholder="پیام خود را اینجا بنویسید..."
-                  />
-                </div>
-                <div className="flex gap-3">
-                  {editingNotif ? (
-                    <>
-                      <button 
-                        onClick={handleUpdateNotification}
-                        className="bg-purple-600 hover:bg-purple-500 text-white px-8 py-3 rounded-xl text-sm font-bold transition-all shadow-lg shadow-purple-600/20 disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        به‌روزرسانی اعلان
-                      </button>
-                      <button 
-                        onClick={() => setEditingNotif(null)}
-                        className="bg-slate-700 hover:bg-slate-600 text-white px-8 py-3 rounded-xl text-sm font-bold transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                      >
-                        انصراف
-                      </button>
-                    </>
-                  ) : (
-                    <button 
-                      onClick={handleCreateNotification}
-                      className="bg-purple-600 hover:bg-purple-500 text-white px-8 py-3 rounded-xl text-sm font-bold transition-all shadow-lg shadow-purple-600/20 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <Send size={18} /> ارسال به همه کاربران
-                    </button>
-                  )}
-                </div>
-              </div>
+              </AdminSection>
 
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-lg overflow-hidden">
-                <div className="p-6 border-b border-white/5 flex items-center justify-between">
-                  <h3 className="text-sm font-black text-white uppercase tracking-widest">تاریخچه اعلان‌ها</h3>
-                  <button onClick={loadاعلان‌ها} className="text-slate-400 hover:text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-                    <RefreshCw size={18} className={notifLoading ? 'animate-spin' : ''} />
-                  </button>
-                </div>
-                <div className="divide-y divide-white/5">
+              <AdminSection
+                title="تاریخچه اعلان‌ها"
+                actions={
+                  <AdminButton variant="ghost" size="sm" onClick={loadاعلان‌ها} aria-label="به‌روزرسانی اعلان‌ها">
+                    <RefreshCw size={15} className={notifLoading ? 'animate-spin' : ''} aria-hidden />
+                    به‌روزرسانی
+                  </AdminButton>
+                }
+                noPadding
+              >
+                <div className="divide-y divide-[var(--kh-border-subtle)]">
                   {notifications.length > 0 ? (
                     notifications.map((n) => (
-                      <div key={n.id} className="p-6 hover:bg-white/5 transition-colors group disabled:opacity-50 disabled:cursor-not-allowed">
-                        <div className="flex items-start justify-between gap-4">
-                          <div className="flex gap-4">
-                            <div className={`mt-1 p-2 rounded-lg ${
-                              n.type === 'success' ? 'bg-teal-500/10 text-teal-500' :
-                              n.type === 'warning' ? 'bg-amber-500/10 text-amber-500' :
-                              n.type === 'error' ? 'bg-red-500/10 text-red-500' :
-                              'bg-blue-500/10 text-blue-500'
-                            }`}>
-                              {n.type === 'success' ? <CheckCircle2 size={20} /> :
-                               n.type === 'warning' ? <AlertTriangle size={20} /> :
-                               n.type === 'error' ? <AlertCircle size={20} /> :
-                               <Info size={20} />}
+                      <div key={n.id} className="px-4 py-4 sm:px-5 hover:bg-white/[0.02] transition-colors">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex gap-3 min-w-0">
+                            <div
+                              className={`mt-0.5 shrink-0 ${
+                                n.type === 'success'
+                                  ? 'text-emerald-400'
+                                  : n.type === 'warning'
+                                    ? 'text-amber-300'
+                                    : n.type === 'error'
+                                      ? 'text-red-400'
+                                      : 'text-[var(--kh-accent)]'
+                              }`}
+                            >
+                              {n.type === 'success' ? (
+                                <CheckCircle2 size={17} aria-hidden />
+                              ) : n.type === 'warning' ? (
+                                <AlertTriangle size={17} aria-hidden />
+                              ) : n.type === 'error' ? (
+                                <AlertCircle size={17} aria-hidden />
+                              ) : (
+                                <Info size={17} aria-hidden />
+                              )}
                             </div>
-                            <div>
-                              <h4 className="text-sm font-bold text-white mb-1">{n.title}</h4>
-                              <p className="text-xs text-slate-400 leading-relaxed max-w-2xl">{n.message}</p>
-                              <p className="text-[10px] text-slate-600 mt-2 tabular-nums">
+                            <div className="min-w-0">
+                              <h4 className="text-[13px] font-semibold text-[var(--kh-text-primary)]">{n.title}</h4>
+                              <p className="text-xs text-[var(--kh-text-secondary)] leading-relaxed mt-1 max-w-2xl">{n.message}</p>
+                              <p className="text-[11px] text-[var(--kh-text-muted)] mt-1.5 kh-num">
                                 {new Date(n.timestamp).toLocaleString('fa-IR')}
-                                {n.updatedAt && ` (ویرایش: ${new Date(n.updatedAt).toLocaleString('fa-IR')})`}
+                                {n.updatedAt ? ` · ویرایش: ${new Date(n.updatedAt).toLocaleString('fa-IR')}` : ''}
                               </p>
                             </div>
                           </div>
-                          <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                            <button 
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
                               onClick={() => handleResendNotification(n.id)}
-                              className="p-2 text-blue-400 hover:bg-blue-400/10 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                              className="p-2 text-[var(--kh-text-muted)] hover:text-[var(--kh-accent-hover)] hover:bg-white/[0.05] rounded-[var(--kh-radius-sm)] transition-colors cursor-pointer"
                               title="ارسال مجدد"
+                              aria-label="ارسال مجدد اعلان"
                             >
-                              <RefreshCw size={18} />
+                              <RefreshCw size={15} />
                             </button>
-                            <button 
+                            <button
+                              type="button"
                               onClick={() => setEditingNotif(n)}
-                              className="p-2 text-amber-400 hover:bg-amber-400/10 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                              className="p-2 text-[var(--kh-text-muted)] hover:text-amber-300 hover:bg-white/[0.05] rounded-[var(--kh-radius-sm)] transition-colors cursor-pointer"
                               title="ویرایش"
+                              aria-label="ویرایش اعلان"
                             >
-                              <Edit3 size={18} />
+                              <Edit3 size={15} />
                             </button>
-                            <button 
+                            <button
+                              type="button"
                               onClick={() => handleDeleteNotification(n.id)}
-                              className="p-2 text-red-400 hover:bg-red-400/10 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                              className="p-2 text-[var(--kh-text-muted)] hover:text-red-300 hover:bg-red-500/10 rounded-[var(--kh-radius-sm)] transition-colors cursor-pointer"
                               title="حذف"
+                              aria-label="حذف اعلان"
                             >
-                              <Trash2 size={18} />
+                              <Trash2 size={15} />
                             </button>
                           </div>
                         </div>
                       </div>
                     ))
                   ) : (
-                    <div className="p-12 text-center text-slate-500">
-                      <Bell size={48} className="mx-auto mb-4 opacity-10" />
-                      <p className="text-sm font-bold uppercase tracking-widest">هنوز اعلانی ارسال نشده</p>
-                    </div>
+                    <AdminEmptyState icon={<Bell size={28} />} title="هنوز اعلانی ارسال نشده" />
                   )}
                 </div>
-              </div>
+              </AdminSection>
             </div>
           ) : activeTab === 'uploads' ? (
-            <div className="space-y-6">
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden">
-                <div className="p-6 border-b border-white/5 flex items-center justify-between flex-wrap gap-3">
-                  <div>
-                    <h2 className="text-xl font-black text-white flex items-center gap-2">
-                      <UploadCloud size={20} className="text-teal-400" /> بارگذاری‌های کاربر
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-1">نوحه‌های بارگذاری‌شده توسط کاربران — به‌طور خودکار به لیست «موسیقی‌های بارگذاری شده» اضافه می‌شوند.</p>
-                  </div>
-                  <button
-                    onClick={loadUploads}
-                    className="p-2 hover:bg-white/5 rounded-lg transition-colors text-slate-400 disabled:opacity-50 disabled:cursor-not-allowed"
-                    title="به‌روزرسانی"
-                  >
-                    <RefreshCw size={20} />
-                  </button>
-                </div>
+            <div className="max-w-[1440px] mx-auto space-y-5">
+              <AdminPageHeader
+                title="بارگذاری‌های کاربر"
+                description="نوحه‌های بارگذاری‌شده توسط کاربران — به‌صورت خودکار در لیست موسیقی‌های بارگذاری‌شده قرار می‌گیرند."
+                actions={
+                  <AdminButton variant="secondary" size="sm" onClick={loadUploads}>
+                    <RefreshCw size={14} className={uploadsLoading ? 'animate-spin' : ''} aria-hidden />
+                    به‌روزرسانی
+                  </AdminButton>
+                }
+              />
 
-                {/* Per-day summary */}
-                {Object.keys(uploadsByDate).length > 0 ? (
-                  <div className="p-4 border-b border-white/5 bg-black/20">
-                    <p className="text-[11px] uppercase tracking-widest font-black text-slate-500 mb-2">بارگذاری به تفکیک روز (۳۵ روز اخیر)</p>
-                    <div className="flex flex-wrap gap-2">
-                      {Object.entries(uploadsByDate)
-                        .sort((a, b) => b[0].localeCompare(a[0]))
-                        .slice(0, 14)
-                        .map(([date, perUser]) => {
-                          const total = Object.values(perUser).reduce((acc, n) => acc + (Number(n) || 0), 0);
-                          return (
-                            <span key={date} className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[12px]">
-                              <span className="font-mono text-slate-300">{date}</span>
-                              <span className="font-black text-teal-400">{total}</span>
-                              <span className="text-slate-500">نوحه</span>
-                            </span>
-                          );
-                        })}
-                    </div>
+              {Object.keys(uploadsByDate).length > 0 ? (
+                <AdminSection title="آمار روزانه" description="۱۴ روز اخیر">
+                  <div className="flex flex-wrap gap-x-5 gap-y-2 text-xs">
+                    {Object.entries(uploadsByDate)
+                      .sort((a, b) => b[0].localeCompare(a[0]))
+                      .slice(0, 14)
+                      .map(([date, perUser]) => {
+                        const total = Object.values(perUser).reduce((acc, n) => acc + (Number(n) || 0), 0);
+                        return (
+                          <div key={date} className="inline-flex items-center gap-1.5 kh-num">
+                            <span className="font-mono text-[var(--kh-text-muted)] kh-ltr">{date}</span>
+                            <span className="font-bold text-[var(--kh-accent-hover)]">{total.toLocaleString('fa-IR')}</span>
+                            <span className="text-[var(--kh-text-muted)]">نوحه</span>
+                          </div>
+                        );
+                      })}
                   </div>
-                ) : null}
+                </AdminSection>
+              ) : null}
 
+              <AdminSection noPadding>
                 <div className="overflow-x-auto">
-                  <table className="admin-stack w-full text-left">
+                  <table className="admin-stack w-full text-right">
                     <thead>
-                      <tr className="text-slate-500 text-xs font-black uppercase tracking-widest bg-black/20">
-                        <th className="py-4 px-6">تاریخ بارگذاری</th>
-                        <th className="py-4 px-6">کاربر</th>
-                        <th className="py-4 px-6">قطعه</th>
-                        <th className="py-4 px-6">حجم / مدت</th>
-                        <th className="py-4 px-6 text-right">عملیات</th>
+                      <tr className="text-[var(--kh-text-muted)] text-xs bg-black/20 border-b border-[var(--kh-border-subtle)]">
+                        <th className="py-3 px-5">تاریخ</th>
+                        <th className="py-3 px-5">کاربر</th>
+                        <th className="py-3 px-5">قطعه</th>
+                        <th className="py-3 px-5">حجم / مدت</th>
+                        <th className="py-3 px-5 text-left">عملیات</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-white/5">
+                    <tbody className="divide-y divide-[var(--kh-border-subtle)]">
                       {uploadsLoading ? (
-                        <tr><td colSpan={5} className="py-20 text-center text-slate-500 italic">در حال بارگذاری آپلودها...</td></tr>
+                        <tr><td colSpan={5} className="py-12 text-center text-xs text-[var(--kh-text-muted)]">در حال بارگذاری…</td></tr>
                       ) : uploads.length === 0 ? (
-                        <tr><td colSpan={5} className="py-20 text-center text-slate-500 italic">هنوز بارگذاری‌ای نیست.</td></tr>
-                      ) : uploads.map((u, i) => (
-                        <tr key={`${u.fileName}-${i}`} className="hover:bg-white/5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-                          <td className="py-4 px-6">
-                            <div className="flex flex-col">
-                              <span className="text-white font-bold text-sm">{new Date(u.uploadedAt).toLocaleTimeString()}</span>
-                              <span className="text-[10px] text-slate-500">{new Date(u.uploadedAt).toLocaleDateString()}</span>
-                            </div>
-                          </td>
-                          <td className="py-4 px-6">
-                            <div className="flex flex-col">
-                              <span className="text-white font-bold text-sm">{u.displayName || u.username}</span>
-                              <span className="text-[10px] text-slate-500 font-mono">@{u.username}</span>
-                            </div>
-                          </td>
-                          <td className="py-4 px-6">
-                            <div className="flex flex-col min-w-0">
-                              <span className="text-white font-bold text-sm truncate">{u.title}</span>
-                              <span className="text-[11px] text-slate-400 truncate">{u.artist}{u.album ? ` · ${u.album}` : ''}</span>
-                              <span className="text-[10px] text-slate-500 font-mono truncate">{u.fileName}</span>
-                            </div>
-                          </td>
-                          <td className="py-4 px-6">
-                            <div className="flex flex-col text-xs text-slate-300">
-                              <span>{(u.sizeBytes / (1024 * 1024)).toFixed(2)} MB</span>
-                              <span className="text-slate-500">{Math.floor((u.duration || 0) / 60)}:{String(Math.floor((u.duration || 0) % 60)).padStart(2, '0')}</span>
-                            </div>
-                          </td>
-                          <td className="py-4 px-6 text-right">
-                            <div className="inline-flex items-center gap-2">
-                              {adminRole === 'owner' ? (
-                                <button
-                                  onClick={() => openUploadEditor(u)}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 text-xs font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                                >
-                                  <Edit3 size={14} /> ویرایش
-                                </button>
-                              ) : null}
-                              <button
-                                onClick={() => deleteUploadedTrack(u.fileName)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/10 text-red-300 hover:bg-red-500/20 text-xs font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                              >
-                                <Trash2 size={14} /> حذف
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                        <tr><td colSpan={5} className="py-12 text-center text-xs text-[var(--kh-text-muted)]">هنوز بارگذاری‌ای ثبت نشده است.</td></tr>
+                      ) : (
+                        uploads.map((u, i) => (
+                          <tr key={`${u.fileName}-${i}`} className="hover:bg-white/[0.02] transition-colors">
+                            <td className="py-3 px-5" data-label="تاریخ">
+                              <div className="text-[13px] font-medium text-[var(--kh-text-primary)] kh-num">{new Date(u.uploadedAt).toLocaleTimeString('fa-IR')}</div>
+                              <div className="text-[11px] text-[var(--kh-text-muted)] kh-num">{new Date(u.uploadedAt).toLocaleDateString('fa-IR')}</div>
+                            </td>
+                            <td className="py-3 px-5" data-label="کاربر">
+                              <div className="text-[13px] font-semibold text-[var(--kh-text-primary)]">{u.displayName || u.username}</div>
+                              <div className="text-[11px] text-[var(--kh-text-muted)] font-mono kh-ltr">@{u.username}</div>
+                            </td>
+                            <td className="py-3 px-5" data-label="قطعه">
+                              <div className="text-[13px] font-semibold text-[var(--kh-text-primary)] truncate max-w-xs">{u.title}</div>
+                              <div className="text-[11px] text-[var(--kh-text-secondary)] truncate max-w-xs">{u.artist}{u.album ? ` · ${u.album}` : ''}</div>
+                              <div className="text-[11px] text-[var(--kh-text-muted)] font-mono truncate max-w-xs kh-ltr">{u.fileName}</div>
+                            </td>
+                            <td className="py-3 px-5 text-xs text-[var(--kh-text-secondary)] kh-num" data-label="حجم / مدت">
+                              <div className="kh-ltr inline-block">{(u.sizeBytes / (1024 * 1024)).toFixed(2)} MB</div>
+                              <div className="text-[var(--kh-text-muted)]">{Math.floor((u.duration || 0) / 60)}:{String(Math.floor((u.duration || 0) % 60)).padStart(2, '0')}</div>
+                            </td>
+                            <td className="py-3 px-5 text-left" data-label="عملیات">
+                              <div className="inline-flex items-center gap-1.5">
+                                {adminRole === 'owner' ? (
+                                  <AdminButton variant="secondary" size="sm" onClick={() => openUploadEditor(u)}>
+                                    <Edit3 size={13} aria-hidden /> ویرایش
+                                  </AdminButton>
+                                ) : null}
+                                <AdminButton variant="danger" size="sm" onClick={() => deleteUploadedTrack(u.fileName)}>
+                                  <Trash2 size={13} aria-hidden /> حذف
+                                </AdminButton>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </AdminSection>
             </div>
           ) : activeTab === 'artists' ? (
             <AdminArtistsPanel
@@ -3110,6 +3140,8 @@ export default function AdminPanel() {
             <AdminUserReportsPanel adminFetch={adminFetch} />
           ) : activeTab === 'namayeh' ? (
             <AdminNamayehPanel adminFetch={adminFetch} />
+          ) : activeTab === 'telpat' ? (
+            <AdminTelpatPanel />
           ) : activeTab === 'home-explore' ? (
             <AdminHomeExplorePanel adminFetch={adminFetch} />
           ) : activeTab === 'home-promo' ? (
@@ -3150,89 +3182,93 @@ export default function AdminPanel() {
               onRemoveCover={removeSuggestionCover}
             />
           ) : activeTab === 'feedback' ? (
-            <div className="space-y-6">
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden">
-                <div className="p-6 border-b border-white/5 flex items-center justify-between gap-4 flex-wrap">
-                  <div className="min-w-0">
-                    <h2 className="text-xl font-black text-white">بازخورد کاربران</h2>
-                    <p className="text-xs text-slate-400 mt-1">
-                      {feedback.length.toLocaleString('fa-IR')} مورد • {feedbackUnseen.toLocaleString('fa-IR')} دیده‌نشده
-                    </p>
-                  </div>
-                  <button
-                    onClick={loadبازخوردها}
-                    className="p-2 hover:bg-white/5 rounded-lg transition-colors text-slate-400 disabled:opacity-50 disabled:cursor-not-allowed"
-                    title="به‌روزرسانی"
-                  >
-                    <RefreshCw size={20} />
-                  </button>
-                </div>
+            <div className="max-w-[1280px] mx-auto space-y-5">
+              <AdminPageHeader
+                title="بازخورد کاربران"
+                meta={`${feedback.length.toLocaleString('fa-IR')} مورد · ${feedbackUnseen.toLocaleString('fa-IR')} دیده‌نشده`}
+                actions={
+                  <AdminButton variant="secondary" size="sm" onClick={loadبازخوردها}>
+                    <RefreshCw size={14} className={feedbackLoading ? 'animate-spin' : ''} aria-hidden />
+                    به‌روزرسانی
+                  </AdminButton>
+                }
+              />
 
-                <div className="divide-y divide-white/5">
+              <AdminSection noPadding>
+                <div className="divide-y divide-[var(--kh-border-subtle)]">
                   {feedbackLoading ? (
-                    <div className="py-20 text-center text-slate-500 italic">در حال بارگذاری بازخوردها...</div>
+                    <AdminLoadingState />
                   ) : feedback.length === 0 ? (
-                    <div className="py-20 text-center text-slate-500">
-                      <MessageCircle size={32} className="mx-auto mb-3 opacity-30" />
-                      <p>هنوز بازخوردی نیست.</p>
-                    </div>
+                    <AdminEmptyState icon={<MessageCircle size={28} />} title="هنوز بازخوردی ثبت نشده" />
                   ) : (
                     feedback.map((entry) => (
-                      <div key={entry.id} className={`p-5 sm:p-6 ${entry.seen ? '' : 'bg-rose-500/[0.04]'}`}>
+                      <div
+                        key={entry.id}
+                        className={`px-4 py-4 sm:px-5 ${entry.seen ? '' : 'bg-[var(--kh-accent-soft)]/35'}`}
+                      >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="font-bold text-white">{entry.displayName || entry.username}</span>
-                              <span className="text-xs text-slate-500">@{entry.username}</span>
+                              <span className="text-[13px] font-semibold text-[var(--kh-text-primary)]">
+                                {entry.displayName || entry.username}
+                              </span>
+                              <span className="text-xs text-[var(--kh-text-muted)] kh-ltr">@{entry.username}</span>
                               {!entry.seen ? (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-rose-300 bg-rose-500/15 px-2 py-0.5 rounded-full">
-                                  New
-                                </span>
+                                <span className="text-[11px] font-semibold text-[var(--kh-accent-hover)]">· جدید</span>
                               ) : null}
                             </div>
-                            <p className="text-[11px] text-slate-500 mt-0.5">
-                              {new Date(entry.createdAt).toLocaleString()}
-                              {entry.userAgent ? <span className="ml-2 opacity-70">• {entry.userAgent}</span> : null}
+                            <p className="text-[11px] text-[var(--kh-text-muted)] mt-0.5 kh-num">
+                              {new Date(entry.createdAt).toLocaleString('fa-IR')}
+                              {entry.userAgent ? <span className="mr-2 opacity-75">· {entry.userAgent}</span> : null}
                             </p>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
                             {!entry.seen ? (
                               <button
+                                type="button"
                                 onClick={() => markبازخوردهاSeen(entry.id)}
-                                className="p-2 hover:bg-white/5 rounded-lg text-slate-300"
+                                className="p-2 hover:bg-white/[0.06] rounded-[var(--kh-radius-sm)] text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)] cursor-pointer"
                                 title="علامت به‌عنوان دیده‌شده"
+                                aria-label="علامت به‌عنوان دیده‌شده"
                               >
-                                <Eye size={16} />
+                                <Eye size={15} />
                               </button>
                             ) : (
-                              <span className="p-2 text-slate-600" title="دیده‌شده">
-                                <EyeOff size={16} />
+                              <span className="p-2 text-[var(--kh-text-muted)] opacity-50" title="دیده‌شده">
+                                <EyeOff size={15} aria-hidden />
                               </span>
                             )}
                             <button
+                              type="button"
                               onClick={() => deleteبازخوردها(entry.id)}
-                              className="p-2 hover:bg-red-500/10 text-red-300 rounded-lg"
+                              className="p-2 hover:bg-red-500/10 text-[var(--kh-text-muted)] hover:text-red-300 rounded-[var(--kh-radius-sm)] cursor-pointer"
                               title="حذف"
+                              aria-label="حذف بازخورد"
                             >
-                              <Trash2 size={16} />
+                              <Trash2 size={15} />
                             </button>
                           </div>
                         </div>
-                        <p className="mt-3 text-sm text-slate-100 whitespace-pre-wrap break-words leading-7">{entry.message}</p>
+                        <p className="mt-2.5 text-[13px] text-[var(--kh-text-primary)] whitespace-pre-wrap break-words leading-7">
+                          {entry.message}
+                        </p>
                       </div>
                     ))
                   )}
                 </div>
-              </div>
+              </AdminSection>
             </div>
           ) : activeTab === 'activity' ? (
-            <div className="space-y-6">
-              <div className="bg-[#1e293b] rounded-2xl border border-white/5 shadow-xl overflow-hidden">
-                <div className="p-6 border-b border-white/5 flex items-center justify-between">
-                  <h2 className="text-xl font-black text-white">فعالیت فایل‌منیجر</h2>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
+            <div className="max-w-[1440px] mx-auto space-y-5">
+              <AdminPageHeader
+                title="گزارش فعالیت‌ها"
+                description="رویدادهای فایل‌منیجر و تاریخچه عملیات کاربران مجاز"
+                actions={
+                  <>
+                    <AdminButton
+                      variant="secondary"
+                      size="sm"
+                      disabled={logs.length === 0}
                       onClick={() => {
                         const blob = new Blob([JSON.stringify(logs, null, 2)], { type: 'application/json' });
                         const url = URL.createObjectURL(blob);
@@ -3242,250 +3278,263 @@ export default function AdminPanel() {
                         a.click();
                         URL.revokeObjectURL(url);
                       }}
-                      disabled={logs.length === 0}
-                      className="text-xs font-black uppercase tracking-widest text-slate-400 hover:text-white px-3 py-2 rounded-lg border border-white/10 disabled:opacity-40"
                     >
                       خروجی JSON
-                    </button>
-                    <button 
-                      onClick={loadLogs}
-                      className="p-2 hover:bg-white/5 rounded-lg transition-colors text-slate-400 disabled:opacity-50 disabled:cursor-not-allowed"
-                      title="به‌روزرسانی لاگ‌ها"
-                    >
-                      <RefreshCw size={20} />
-                    </button>
-                  </div>
-                </div>
-                
+                    </AdminButton>
+                    <AdminButton variant="secondary" size="sm" onClick={loadLogs}>
+                      <RefreshCw size={14} className={logsLoading ? 'animate-spin' : ''} aria-hidden />
+                      به‌روزرسانی
+                    </AdminButton>
+                  </>
+                }
+              />
+
+              <AdminSection noPadding>
                 <div className="overflow-x-auto">
-                  <table className="admin-stack w-full text-left">
+                  <table className="admin-stack w-full text-right">
                     <thead>
-                      <tr className="text-slate-500 text-xs font-black uppercase tracking-widest bg-black/20">
-                        <th className="py-4 px-6">زمان</th>
-                        <th className="py-4 px-6">کاربر / IP</th>
-                        <th className="py-4 px-6">عملیات</th>
-                        <th className="py-4 px-6">جزئیات</th>
+                      <tr className="text-[var(--kh-text-muted)] text-xs bg-black/20 border-b border-[var(--kh-border-subtle)]">
+                        <th className="py-3 px-5">زمان</th>
+                        <th className="py-3 px-5">کاربر / IP</th>
+                        <th className="py-3 px-5">عملیات</th>
+                        <th className="py-3 px-5">جزئیات</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-white/5">
+                    <tbody className="divide-y divide-[var(--kh-border-subtle)]">
                       {logsLoading ? (
                         <tr>
-                          <td colSpan={4} className="py-20 text-center text-slate-500 italic">در حال بارگذاری گزارش فعالیت...</td>
+                          <td colSpan={4} className="py-12 text-center text-xs text-[var(--kh-text-muted)]">در حال بارگذاری گزارش فعالیت…</td>
                         </tr>
                       ) : logs.length === 0 ? (
                         <tr>
-                          <td colSpan={4} className="py-20 text-center text-slate-500 italic">هنوز فعالیتی ثبت نشده.</td>
+                          <td colSpan={4} className="py-12 text-center text-xs text-[var(--kh-text-muted)]">هنوز فعالیتی ثبت نشده است.</td>
                         </tr>
-                      ) : logs.map((log, i) => {
-                        const t = formatActivityLogInstant(log);
-                        return (
-                        <tr key={i} className="hover:bg-white/5 transition-colors group disabled:opacity-50 disabled:cursor-not-allowed">
-                          <td className="py-4 px-6">
-                            <div className="flex flex-col">
-                              <span className="text-white font-bold text-sm">{t.label}</span>
-                              {t.iso ? (
-                                <span className="text-[10px] text-slate-500 font-mono mt-0.5" title="UTC ISO timestamp">
-                                  {t.iso}
+                      ) : (
+                        logs.map((log, i) => {
+                          const t = formatActivityLogInstant(log);
+                          return (
+                            <tr key={i} className="hover:bg-white/[0.02] transition-colors">
+                              <td className="py-3 px-5" data-label="زمان">
+                                <div className="text-[13px] font-medium text-[var(--kh-text-primary)] kh-num">{t.label}</div>
+                                {t.iso ? (
+                                  <div className="text-[11px] text-[var(--kh-text-muted)] font-mono mt-0.5 kh-ltr" title="UTC ISO timestamp">
+                                    {t.iso}
+                                  </div>
+                                ) : null}
+                              </td>
+                              <td className="py-3 px-5" data-label="کاربر / IP">
+                                <div className="text-[13px] font-semibold text-[var(--kh-text-primary)] kh-ltr">{log.username}</div>
+                                <div className="text-[11px] text-[var(--kh-text-muted)] font-mono kh-ltr">{log.ip}</div>
+                              </td>
+                              <td className="py-3 px-5" data-label="عملیات">
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    log.action === 'upload'
+                                      ? 'text-[var(--kh-accent-hover)]'
+                                      : log.action === 'delete'
+                                        ? 'text-red-300'
+                                        : 'text-[var(--kh-text-secondary)]'
+                                  }`}
+                                >
+                                  {log.action}
                                 </span>
-                              ) : null}
-                            </div>
-                          </td>
-                          <td className="py-4 px-6">
-                            <div className="flex flex-col">
-                              <span className="text-white font-bold text-sm">{log.username}</span>
-                              <span className="text-[10px] text-slate-500 font-mono">{log.ip}</span>
-                            </div>
-                          </td>
-                          <td className="py-4 px-6">
-                            <span className={`px-2 py-1 rounded-md text-[10px] font-black uppercase tracking-widest ${
-                              log.action === 'upload' ? 'bg-teal-500/10 text-teal-500' :
-                              log.action === 'delete' ? 'bg-red-500/10 text-red-500' :
-                              log.action === 'move' ? 'bg-blue-500/10 text-blue-500' :
-                              'bg-slate-500/10 text-slate-500'
-                            }`}>
-                              {log.action}
-                            </span>
-                          </td>
-                          <td className="py-4 px-6">
-                            <div className="flex flex-col max-w-md">
-                              <span className="text-slate-300 text-xs truncate" title={log.details}>{log.details}</span>
-                              <span className="text-[10px] text-slate-500 truncate" title={log.userAgent}>{log.userAgent}</span>
-                            </div>
-                          </td>
-                        </tr>
-                        );
-                      })}
+                              </td>
+                              <td className="py-3 px-5" data-label="جزئیات">
+                                <div className="text-xs text-[var(--kh-text-secondary)] truncate max-w-md" title={log.details}>
+                                  {log.details}
+                                </div>
+                                <div className="text-[11px] text-[var(--kh-text-muted)] truncate max-w-md" title={log.userAgent}>
+                                  {log.userAgent}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </AdminSection>
             </div>
           ) : activeTab === 'referrals' ? (
-            <div className="p-8 text-center text-slate-400">
-              <p className="text-lg font-black text-white mb-2">کد معرفی</p>
-              <p className="text-sm">در نسخه فعلی خیمه غیرفعال است.</p>
+            <div className="max-w-xl mx-auto">
+              <AdminSection>
+                <AdminEmptyState
+                  icon={<Key size={28} />}
+                  title="کد معرفی"
+                  description="این ماژول در نسخه فعلی خیمه غیرفعال است و نیازی به پیکربندی ندارد."
+                />
+              </AdminSection>
             </div>
           ) : null}
         </div>
       </main>
 
-
-      {editingUpload ? (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-4" dir="rtl">
-          <div className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
-            <div className="p-5 border-b border-white/10 flex items-center justify-between">
-              <div className="min-w-0">
-                <p className="text-[10px] uppercase tracking-widest font-black text-slate-500">ویرایش موزیک آپلود شده</p>
-                <p className="text-white font-black truncate">{editingUpload.fileName}</p>
+      <AdminModal
+        open={Boolean(editingUpload)}
+        onClose={() => setEditingUpload(null)}
+        title="ویرایش موزیک آپلودشده"
+        subtitle={editingUpload ? <span className="kh-ltr font-mono">{editingUpload.fileName}</span> : undefined}
+        maxWidth="max-w-xl"
+        footer={
+          <>
+            <AdminButton variant="ghost" onClick={() => setEditingUpload(null)}>
+              انصراف
+            </AdminButton>
+            <AdminButton variant="primary" disabled={editUploadSaving} onClick={() => void saveUploadEdits()}>
+              {editUploadSaving ? <RefreshCw size={14} className="animate-spin" aria-hidden /> : null}
+              ذخیره
+            </AdminButton>
+          </>
+        }
+      >
+        {editingUpload ? (
+          <div className="space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="w-14 h-14 rounded-[var(--kh-radius-md)] overflow-hidden bg-white/[0.04] border border-[var(--kh-border-subtle)] shrink-0">
+                <img
+                  src={`/api/cover?file=${encodeURIComponent(String(editingUpload.path || `Playlists/Users-Musics/${editingUpload.fileName}`))}`}
+                  alt=""
+                  className="w-full h-full object-cover"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                />
               </div>
-              <button
-                type="button"
-                onClick={() => setEditingUpload(null)}
-                className="w-10 h-10 rounded-full hover:bg-white/10 text-slate-300 flex items-center justify-center"
-                aria-label="بستن"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="p-5 space-y-4">
-              <div className="flex items-center gap-3">
-                <div className="w-16 h-16 rounded-xl overflow-hidden bg-white/5 border border-white/10 shrink-0">
-                  <img
-                    src={`/api/cover?file=${encodeURIComponent(String(editingUpload.path || `Playlists/Users-Musics/${editingUpload.fileName}`))}`}
-                    alt=""
-                    className="w-full h-full object-cover"
-                    onError={(e) => ((e.currentTarget.style.display = 'none'))}
-                  />
-                </div>
-                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-violet-600/20 text-violet-200 border border-violet-500/30 text-xs font-black cursor-pointer hover:bg-violet-600/30">
-                  <UploadCloud size={14} />
-                  کاور ترک
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void uploadUploadedTrackCover(editingUpload.fileName, f);
-                      e.target.value = '';
-                    }}
-                  />
-                </label>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  عنوان، مداح و کاور داخل خود فایل صوتی ذخیره می‌شوند. با «ذخیره»، پلی‌لیست‌های کاربران هم به‌روز می‌شوند.
-                </p>
-              </div>
-
-              <label className="block text-[11px] font-black text-slate-400">
-                عنوان
+              <label className="inline-flex min-h-[36px] items-center gap-1.5 px-3 py-1.5 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-default)] bg-[var(--adm-bg-surface-2)] text-[var(--kh-text-primary)] text-xs font-semibold cursor-pointer hover:bg-[var(--kh-bg-hover)]">
+                <UploadCloud size={14} aria-hidden />
+                آپلود کاور
                 <input
-                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white"
-                  value={editUploadTitle}
-                  onChange={(e) => setEditUploadTitle(e.target.value)}
-                  placeholder="اسم نوا"
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void uploadUploadedTrackCover(editingUpload.fileName, f);
+                    e.target.value = '';
+                  }}
                 />
               </label>
-
-              <label className="block text-[11px] font-black text-slate-400">
+              <p className="text-[11px] text-[var(--kh-text-muted)] leading-relaxed">
+                عنوان، مداح و کاور داخل خود فایل صوتی ذخیره می‌شوند.
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">عنوان</label>
+              <input
+                className={adminInputClass}
+                value={editUploadTitle}
+                onChange={(e) => setEditUploadTitle(e.target.value)}
+                placeholder="اسم نوا"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
                 مداح‌ها / ذاکرها (با «،» یا «,» جدا کنید)
-                <input
-                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white"
-                  value={editUploadArtists}
-                  onChange={(e) => setEditUploadArtists(e.target.value)}
-                  placeholder="مثلاً: مداح ۱، مداح ۲، مداح ۳"
-                />
               </label>
-            </div>
-            <div className="p-5 border-t border-white/10 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingUpload(null)}
-                className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 hover:bg-white/10 text-xs font-black"
-              >
-                انصراف
-              </button>
-              <button
-                type="button"
-                disabled={editUploadSaving}
-                onClick={() => void saveUploadEdits()}
-                className="px-4 py-2 rounded-xl bg-teal-600 text-white hover:bg-teal-500 disabled:opacity-50 text-xs font-black inline-flex items-center gap-2"
-              >
-                {editUploadSaving ? <RefreshCw size={14} className="animate-spin" /> : null}
-                ذخیره
-              </button>
+              <input
+                className={adminInputClass}
+                value={editUploadArtists}
+                onChange={(e) => setEditUploadArtists(e.target.value)}
+                placeholder="مثلاً: مداح ۱، مداح ۲"
+              />
             </div>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+      </AdminModal>
 
-      {addUserOpen ? (
-        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">
-          <form
-            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] p-5 space-y-4"
-            onSubmit={(e) => { e.preventDefault(); void submitPreRegister(); }}
-          >
-            <h2 className="text-lg font-black text-white">افزودن کاربر</h2>
-            <p className="text-xs text-slate-400 leading-6">شماره و نام را وارد کنید. کاربر بعداً با کد یک‌بارمصرف وارد می‌شود.</p>
-            <input
-              type="text"
-              value={preRegMobile}
-              onChange={(e) => setPreRegMobile(e.target.value)}
-              placeholder="09123456789"
-              dir="ltr"
-              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
-            />
-            <input
-              type="text"
-              value={preRegName}
-              onChange={(e) => setPreRegName(e.target.value)}
-              placeholder="نام و نام خانوادگی"
-              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setAddUserOpen(false)} className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black">انصراف</button>
-              <button type="submit" disabled={preRegBusy} className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-black disabled:opacity-50">{preRegBusy ? 'در حال ثبت…' : 'ثبت پیش‌ثبت‌نام'}</button>
-            </div>
-          </form>
-        </div>
-      ) : null}
+      <AdminModal
+        open={addUserOpen}
+        onClose={() => setAddUserOpen(false)}
+        title="افزودن کاربر"
+        subtitle="کاربر بعداً با کد یک‌بارمصرف وارد می‌شود."
+        footer={
+          <>
+            <AdminButton variant="ghost" onClick={() => setAddUserOpen(false)}>
+              انصراف
+            </AdminButton>
+            <AdminButton variant="primary" disabled={preRegBusy} onClick={() => void submitPreRegister()}>
+              {preRegBusy ? 'در حال ثبت…' : 'ثبت پیش‌ثبت‌نام'}
+            </AdminButton>
+          </>
+        }
+      >
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitPreRegister();
+          }}
+        >
+          <input
+            type="text"
+            value={preRegMobile}
+            onChange={(e) => setPreRegMobile(e.target.value)}
+            placeholder="09123456789"
+            className={`${adminInputClass} kh-ltr kh-num`}
+          />
+          <input
+            type="text"
+            value={preRegName}
+            onChange={(e) => setPreRegName(e.target.value)}
+            placeholder="نام و نام خانوادگی"
+            className={adminInputClass}
+          />
+        </form>
+      </AdminModal>
 
-      {passwordTarget ? (
-        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">
-          <form
-            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] p-5 space-y-4"
-            onSubmit={(e) => { e.preventDefault(); void submitPasswordReset(); }}
-          >
-            <h2 className="text-lg font-black text-white">رمز جدید</h2>
-            <p className="text-xs text-slate-400" dir="ltr">@{passwordTarget}</p>
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={passwordDraft}
-              onChange={(e) => setPasswordDraft(e.target.value)}
-              placeholder="رمز جدید"
-              className="w-full bg-[#0f172a] border border-slate-700 rounded-xl px-4 py-2 text-sm text-white outline-none"
-            />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setPasswordTarget(null)} className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black">انصراف</button>
-              <button type="submit" disabled={passwordBusy} className="px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-black disabled:opacity-50">{passwordBusy ? 'در حال ذخیره…' : 'ذخیره رمز'}</button>
-            </div>
-          </form>
-        </div>
-      ) : null}
+      <AdminModal
+        open={Boolean(passwordTarget)}
+        onClose={() => setPasswordTarget(null)}
+        title="رمز جدید کاربر"
+        subtitle={passwordTarget ? <span className="kh-ltr">@{passwordTarget}</span> : undefined}
+        footer={
+          <>
+            <AdminButton variant="ghost" onClick={() => setPasswordTarget(null)}>
+              انصراف
+            </AdminButton>
+            <AdminButton variant="primary" disabled={passwordBusy} onClick={() => void submitPasswordReset()}>
+              {passwordBusy ? 'در حال ذخیره…' : 'ذخیره رمز'}
+            </AdminButton>
+          </>
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitPasswordReset();
+          }}
+        >
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={passwordDraft}
+            onChange={(e) => setPasswordDraft(e.target.value)}
+            placeholder="رمز جدید"
+            className={`${adminInputClass} kh-ltr`}
+          />
+        </form>
+      </AdminModal>
 
-
-      {deleteTarget ? (
-        <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70 p-4" dir="rtl">
-          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1220] p-5 space-y-4">
-            <h2 className="text-lg font-black text-white">حذف کاربر</h2>
-            <p className="text-sm text-slate-300 leading-7">کاربر <span dir="ltr" className="font-mono">@{deleteTarget}</span> حذف شود؟ این کار برگشت‌پذیر نیست.</p>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setDeleteTarget(null)} className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black">انصراف</button>
-              <button type="button" disabled={deleteBusy} onClick={() => void confirmDeleteUser()} className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-black disabled:opacity-50">{deleteBusy ? 'در حال حذف…' : 'حذف'}</button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <AdminModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="حذف کاربر"
+        footer={
+          <>
+            <AdminButton variant="ghost" onClick={() => setDeleteTarget(null)}>
+              انصراف
+            </AdminButton>
+            <AdminButton variant="danger" disabled={deleteBusy} onClick={() => void confirmDeleteUser()}>
+              {deleteBusy ? 'در حال حذف…' : 'حذف کاربر'}
+            </AdminButton>
+          </>
+        }
+      >
+        <p className="text-[13px] text-[var(--kh-text-secondary)] leading-7">
+          آیا حساب کاربر <span className="font-mono text-[var(--kh-text-primary)] kh-ltr">@{deleteTarget}</span> حذف شود؟ این عملیات برگشت‌پذیر نیست.
+        </p>
+      </AdminModal>
     </div>
   );
 }

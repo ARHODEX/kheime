@@ -15,56 +15,56 @@ export function AppLoadingSplash({ progress = 18, stage = 'درحال اتصال
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[100] flex min-h-[100dvh] items-center justify-center bg-[#121212] p-4 overflow-hidden"
+      className="fixed inset-0 z-[100] flex min-h-[100dvh] items-center justify-center bg-[var(--kh-bg-canvas)] p-4 overflow-hidden"
       dir="rtl"
+      role="status"
+      aria-live="polite"
+      aria-label="در حال بارگذاری برنامه"
     >
       <div
         aria-hidden
-        className="pointer-events-none absolute -top-32 -left-32 h-[55vw] w-[55vw] rounded-full blur-3xl opacity-20"
-        style={{ background: 'radial-gradient(circle at 30% 30%, hsl(var(--primary)), transparent 60%)' }}
-      />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute -bottom-40 -right-32 h-[60vw] w-[60vw] rounded-full blur-3xl opacity-15"
-        style={{ background: 'radial-gradient(circle at 70% 70%, hsl(var(--primary) / 0.8), transparent 60%)' }}
+        className="pointer-events-none absolute -top-32 -left-32 h-[50vw] w-[50vw] rounded-full blur-3xl opacity-[0.10]"
+        style={{ background: 'radial-gradient(circle at 30% 30%, var(--kh-accent), transparent 62%)' }}
       />
 
       <motion.div
-        initial={{ scale: 0.92, opacity: 0, y: 12 }}
+        initial={{ scale: 0.96, opacity: 0, y: 10 }}
         animate={{ scale: 1, opacity: 1, y: 0 }}
-        transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-        className="relative flex w-[min(400px,calc(100vw-2rem))] flex-col items-center rounded-3xl border border-white/10 bg-black/50 p-8 shadow-2xl shadow-black/50 backdrop-blur-xl"
+        transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+        className="relative flex w-[min(380px,calc(100vw-2rem))] flex-col items-center rounded-2xl border border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)] p-8 shadow-2xl"
       >
         <div className="relative mb-6" aria-hidden>
-          <span className="absolute inset-0 -m-3 rounded-3xl border border-primary/25 animate-ping opacity-45" />
-          <span className="absolute inset-0 -m-1.5 rounded-2xl bg-primary/10 blur-md" />
           <img
             src={APP_LOGO_URL}
             alt={BRAND_NAME}
-            width={88}
-            height={88}
-            className="relative h-[5.5rem] w-[5.5rem] rounded-2xl object-cover shadow-lg shadow-black/40 ring-1 ring-white/10"
+            width={80}
+            height={80}
+            className="relative h-20 w-20 rounded-2xl object-cover ring-1 ring-[var(--kh-border-default)]"
             decoding="async"
           />
         </div>
 
         <BrandWordmark as="h1" className="text-3xl sm:text-4xl tracking-tight" />
-        <p className="mt-2 max-w-[16rem] text-center text-sm text-slate-400 font-medium">{BRAND.tagline}</p>
+        <p className="mt-2 max-w-[16rem] text-center text-sm text-[var(--kh-text-secondary)] font-medium">
+          {BRAND.tagline}
+        </p>
 
-        <div className="mt-8 w-full space-y-2">
-          <div className="flex w-full items-center justify-between text-[10px] font-black uppercase tracking-[0.2em] text-slate-500">
-            <span>درحال بارگذاری</span>
-            <span className="tabular-nums text-primary font-bold">{pct.toLocaleString('fa-IR', { useGrouping: false })}٪</span>
+        <div className="mt-8 w-full space-y-2.5">
+          <div className="flex w-full items-center justify-between text-xs font-bold text-[var(--kh-text-muted)]">
+            <span>در حال آماده‌سازی</span>
+            <span className="kh-num text-[var(--kh-accent)]">
+              {pct.toLocaleString('fa-IR', { useGrouping: false })}٪
+            </span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--kh-bg-surface)]">
             <motion.div
               initial={{ width: 0 }}
               animate={{ width: `${pct}%` }}
-              transition={{ duration: 0.35, ease: 'easeOut' }}
-              className="h-full rounded-full bg-primary shadow-[0_0_16px_rgba(20,184,166,0.45)]"
+              transition={{ duration: 0.3, ease: 'easeOut' }}
+              className="h-full rounded-full bg-[var(--kh-accent)]"
             />
           </div>
-          <p className="min-h-5 pt-1 text-center text-xs font-semibold tracking-wider text-slate-500">
+          <p className="min-h-5 pt-0.5 text-center text-xs font-medium text-[var(--kh-text-muted)]">
             {stage}
           </p>
         </div>

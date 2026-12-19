@@ -64,6 +64,15 @@ export function PwaInstallSheet() {
     setVisible(false);
   };
 
+  useEffect(() => {
+    if (!visible) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dismiss();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible]);
+
   const install = async () => {
     if (!deferredPrompt.current) return;
     await deferredPrompt.current.prompt();
@@ -78,14 +87,14 @@ export function PwaInstallSheet() {
     <>
       {/* Backdrop */}
       <div
-        className="fixed inset-0 z-[9998] bg-black/50 backdrop-blur-sm"
+        className="fixed inset-0 z-[var(--kh-z-modal)] bg-black/60 backdrop-blur-sm"
         onClick={dismiss}
         aria-hidden
       />
 
       {/* Sheet */}
       <div
-        className="fixed bottom-0 left-0 right-0 z-[9999] rounded-t-3xl bg-[#0f1729] border-t border-white/10 p-6 pb-10 shadow-2xl animate-in slide-in-from-bottom duration-300"
+        className="fixed bottom-0 left-0 right-0 z-[calc(var(--kh-z-modal)+1)] mx-auto max-w-lg rounded-t-3xl bg-[var(--kh-bg-elevated)] border-t border-x border-[var(--kh-border-default)] p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl"
         dir="rtl"
         role="dialog"
         aria-modal="true"
@@ -95,40 +104,40 @@ export function PwaInstallSheet() {
         <button
           type="button"
           onClick={dismiss}
-          className="absolute top-4 left-4 p-2 rounded-full text-slate-400 hover:text-white hover:bg-white/10"
+          className="absolute top-3 left-3 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)] hover:bg-[var(--kh-bg-hover)] transition-colors"
           aria-label="بستن"
         >
           <X size={18} />
         </button>
 
         {/* Logo + title */}
-        <div className="flex flex-col items-center text-center gap-3 mb-6">
-          <img src="/khime.png" alt="خیمه" className="w-12 h-12 rounded-2xl" />
+        <div className="flex flex-col items-center text-center gap-3 mb-6 pt-2">
+          <img src="/khime.png" alt="خیمه" className="w-12 h-12 rounded-2xl ring-1 ring-[var(--kh-border-default)]" />
           <div>
-            <h2 className="text-lg font-black text-white">خیمه رو نصب کن</h2>
-            <p className="text-sm text-slate-400 mt-1">دسترسی سریع‌تر، بدون مرورگر</p>
+            <h2 className="text-lg font-black text-[var(--kh-text-primary)]">خیمه رو نصب کن</h2>
+            <p className="text-sm text-[var(--kh-text-secondary)] mt-1">دسترسی سریع‌تر، بدون مرورگر</p>
           </div>
         </div>
 
         {ios ? (
-          <div className="space-y-3 text-sm text-slate-300 bg-white/5 rounded-2xl p-4 border border-white/10">
-            <p className="font-bold text-white mb-2">نحوه نصب روی iPhone:</p>
+          <div className="space-y-3 text-sm text-[var(--kh-text-secondary)] bg-[var(--kh-bg-surface)] rounded-2xl p-4 border border-[var(--kh-border-subtle)]">
+            <p className="font-bold text-[var(--kh-text-primary)] mb-2">نحوه نصب روی iPhone:</p>
             <div className="flex items-center gap-3">
-              <span className="shrink-0 w-6 h-6 rounded-full bg-teal-500/20 text-teal-300 text-xs font-black flex items-center justify-center">۱</span>
-              <span>دکمه <Share size={14} className="inline mb-0.5" /> Share را در پایین مرورگر بزنید</span>
+              <span className="shrink-0 w-6 h-6 rounded-full bg-[var(--kh-accent-soft)] text-[var(--kh-accent)] text-xs font-black flex items-center justify-center kh-num">۱</span>
+              <span>دکمه <Share size={14} className="inline mb-0.5" aria-hidden /> Share را در پایین مرورگر بزنید</span>
             </div>
             <div className="flex items-center gap-3">
-              <span className="shrink-0 w-6 h-6 rounded-full bg-teal-500/20 text-teal-300 text-xs font-black flex items-center justify-center">۲</span>
-              <span>گزینه <strong>«Add to Home Screen»</strong> را انتخاب کنید</span>
+              <span className="shrink-0 w-6 h-6 rounded-full bg-[var(--kh-accent-soft)] text-[var(--kh-accent)] text-xs font-black flex items-center justify-center kh-num">۲</span>
+              <span>گزینه <strong className="text-[var(--kh-text-primary)]">«Add to Home Screen»</strong> را انتخاب کنید</span>
             </div>
           </div>
         ) : (
           <button
             type="button"
             onClick={() => void install()}
-            className="w-full py-3.5 rounded-2xl bg-gradient-to-l from-teal-600 to-cyan-600 text-white font-black text-base shadow-lg shadow-teal-600/25 flex items-center justify-center gap-2"
+            className="w-full min-h-[48px] py-3 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] font-black text-base transition-colors flex items-center justify-center gap-2"
           >
-            <Download size={20} />
+            <Download size={20} aria-hidden />
             نصب برنامه
           </button>
         )}
@@ -136,7 +145,7 @@ export function PwaInstallSheet() {
         <button
           type="button"
           onClick={dismiss}
-          className="w-full mt-3 py-2.5 rounded-2xl text-slate-400 text-sm font-bold hover:text-white"
+          className="w-full min-h-[44px] mt-3 py-2.5 rounded-xl text-[var(--kh-text-secondary)] text-sm font-bold hover:text-[var(--kh-text-primary)] hover:bg-[var(--kh-bg-surface)] transition-colors"
         >
           بعداً
         </button>

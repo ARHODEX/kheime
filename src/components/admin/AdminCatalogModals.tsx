@@ -29,7 +29,7 @@ function ModalShell({ title, subtitle, onClose, children, footer }: ModalShellPr
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg max-h-[92vh] flex flex-col bg-[#1e293b] border border-white/10 rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden"
+        className="w-full sm:max-w-lg max-h-[92vh] flex flex-col bg-[var(--kh-bg-elevated)] border border-white/10 rounded-t-2xl sm:rounded-[var(--kh-radius-lg)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 px-4 py-3 border-b border-white/10 shrink-0">
@@ -156,7 +156,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
             type="button"
             disabled={publishing || saving}
             onClick={() => void publishApp()}
-            className="flex-1 py-2.5 rounded-xl bg-violet-600/80 text-white text-sm font-black disabled:opacity-50"
+            className="flex-1 py-2.5 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-sm font-black disabled:opacity-50"
           >
             {publishing ? '…' : 'ثبت در اپ'}
           </button>
@@ -164,7 +164,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
             type="button"
             disabled={saving || publishing}
             onClick={() => void save()}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-teal-600 text-white text-sm font-black disabled:opacity-50"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-sm font-black disabled:opacity-50"
           >
             <Save size={16} /> ذخیره روی فایل
           </button>
@@ -179,7 +179,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
         <label className="block text-xs font-bold text-slate-500">
           عنوان
           <input
-            className="mt-1.5 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+            className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
             value={form.title}
             onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
           />
@@ -187,7 +187,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
         <label className="block text-xs font-bold text-slate-500">
           مداح / ذاکر (با «،» جدا کنید)
           <input
-            className="mt-1.5 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+            className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
             value={form.artistsText}
             onChange={(e) => setForm((f) => ({ ...f, artistsText: e.target.value }))}
             placeholder="مداح ۱، مداح ۲"
@@ -196,7 +196,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
         <label className="block text-xs font-bold text-slate-500">
           آلبوم
           <input
-            className="mt-1.5 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+            className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
             value={form.album}
             onChange={(e) => setForm((f) => ({ ...f, album: e.target.value }))}
           />
@@ -205,7 +205,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
           تاریخ انتشار (میلادی YYYY-MM-DD)
           <input
             type="date"
-            className="mt-1.5 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white text-left"
+            className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-[var(--kh-accent-ink)] text-left"
             dir="ltr"
             value={form.created_date}
             onChange={(e) => setForm((f) => ({ ...f, created_date: e.target.value }))}
@@ -215,7 +215,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
 
       <div className="pt-2">
         <p className="text-xs font-bold text-slate-500 mb-2 flex items-center gap-1">
-          <Tags size={14} className="text-violet-400" /> سبک‌ها
+          <Tags size={14} className="text-[var(--kh-accent-hover)]" /> سبک‌ها
         </p>
         <AdminGenreMultiSelect compact genres={catalogGenres} value={genres} onChange={setGenres} />
       </div>
@@ -228,11 +228,11 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
               key={`${track.path}-${coverBust}`}
               src={`/api/cover?file=${encodeURIComponent(track.path)}${coverBust ? `&t=${coverBust}` : ''}`}
               alt=""
-              className="w-16 h-16 rounded-xl object-cover bg-[#0f172a] border border-white/10 shrink-0"
+              className="w-16 h-16 rounded-xl object-cover bg-[var(--kh-bg-canvas)] border border-white/10 shrink-0"
               onError={(e) => { e.currentTarget.style.opacity = '0.25'; }}
               onLoad={(e) => { e.currentTarget.style.opacity = '1'; }}
             />
-            <div className="relative flex-1 flex items-center justify-center p-4 border-2 border-dashed border-slate-700 rounded-xl hover:border-teal-500/50 bg-[#0f172a] cursor-pointer transition-colors">
+            <div className="relative flex-1 flex items-center justify-center p-4 border-2 border-dashed border-[var(--kh-border-default)] rounded-xl hover:border-[var(--kh-border-accent)] bg-[var(--kh-bg-canvas)] cursor-pointer transition-colors">
               <input
                 type="file"
                 accept="image/*"
@@ -320,7 +320,7 @@ export function CatalogBulkMetaModal({ paths, onClose, onSaved }: BulkMetaModalP
             type="button"
             disabled={saving}
             onClick={() => void save()}
-            className="flex-1 py-2.5 rounded-xl bg-teal-600 text-white text-sm font-black disabled:opacity-50"
+            className="flex-1 py-2.5 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-sm font-black disabled:opacity-50"
           >
             اعمال
           </button>
@@ -336,7 +336,7 @@ export function CatalogBulkMetaModal({ paths, onClose, onSaved }: BulkMetaModalP
             {field === 'title' ? 'عنوان' : field === 'artist' ? 'مداح' : field === 'album' ? 'آلبوم' : 'تاریخ انتشار (YYYY-MM-DD)'}
             <input
               type={field === 'created_date' ? 'date' : 'text'}
-              className={`mt-1.5 w-full bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white ${field === 'created_date' ? 'text-left' : ''}`}
+              className={`mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white ${field === 'created_date' ? 'text-left' : ''}`}
               dir={field === 'created_date' ? 'ltr' : 'rtl'}
               value={form[field]}
               placeholder="خالی = بدون تغییر"
@@ -391,7 +391,7 @@ export function CatalogBulkGenresModal({ paths, catalogGenres, onClose, onSaved 
           type="button"
           disabled={applying || !genres.length}
           onClick={() => void apply('add')}
-          className="py-2.5 rounded-xl bg-violet-600 text-white font-bold text-xs disabled:opacity-40"
+          className="py-2.5 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] font-bold text-xs disabled:opacity-40"
         >
           افزودن
         </button>
@@ -486,7 +486,7 @@ export function CatalogLyricsModal({ track, onClose, onSaved }: LyricsModalProps
             type="button"
             disabled={loading || saving}
             onClick={() => void save()}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-teal-600 text-white text-sm font-black disabled:opacity-50"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-sm font-black disabled:opacity-50"
           >
             {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />} ذخیره
           </button>
@@ -503,7 +503,7 @@ export function CatalogLyricsModal({ track, onClose, onSaved }: LyricsModalProps
           </div>
         ) : (
           <textarea
-            className="w-full h-80 bg-[#0f172a] border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-teal-500 font-medium leading-relaxed text-center"
+            className="w-full h-80 bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-teal-500 font-medium leading-relaxed text-center"
             placeholder="متن شعر را اینجا وارد کنید..."
             dir="rtl"
             value={lyricsText}

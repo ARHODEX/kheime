@@ -36,7 +36,7 @@ function PermBadges({ permissions }: { permissions: ManagerPermissions }) {
   return (
     <div className="flex flex-wrap gap-1.5">
       {active.map((p) => (
-        <span key={p.key} className="px-2 py-0.5 text-[10px] bg-teal-500/10 text-teal-400 border border-teal-500/20 rounded-md">{p.label}</span>
+        <span key={p.key} className="px-2 py-0.5 text-[10px] bg-[var(--kh-accent-soft)] text-teal-400 border border-[var(--kh-border-accent)] rounded-md">{p.label}</span>
       ))}
     </div>
   );
@@ -250,7 +250,7 @@ export default function AdminManagersTab({
         </div>
         <button
           onClick={openCreate}
-          className="flex items-center gap-2 bg-teal-500 hover:bg-teal-400 text-black text-sm font-black px-4 py-2 rounded-xl transition-colors"
+          className="flex items-center gap-2 bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-black text-sm font-black px-4 py-2 rounded-xl transition-colors"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4"/></svg>
           افزودن مدیر
@@ -264,11 +264,11 @@ export default function AdminManagersTab({
       ) : (
         <div className="space-y-3">
           {managers.map((m) => (
-            <div key={m.username} className="bg-white/3 border border-white/8 rounded-2xl p-4 space-y-3">
+            <div key={m.username} className="bg-white/3 border border-white/8 rounded-[var(--kh-radius-lg)] p-4 space-y-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="text-sm font-black text-white">{m.displayName}</span>
+                    <span className="text-sm font-black text-[var(--kh-accent-ink)]">{m.displayName}</span>
                     <span className="text-xs text-gray-500 font-mono">{m.username}</span>
                   </div>
                   {onOpenArtist ? (
@@ -310,21 +310,21 @@ export default function AdminManagersTab({
       {/* Create modal */}
       {showCreate && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#111916] border border-white/10 rounded-2xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="bg-[var(--kh-bg-elevated)] border border-white/10 rounded-[var(--kh-radius-lg)] w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <h3 className="text-base font-black text-white">افزودن مدیر جدید</h3>
             {error && <div className="bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-2.5 text-red-400 text-sm">{error}</div>}
             <div className="grid grid-cols-2 gap-3">
               <div className="col-span-2">
                 <label className="block text-xs font-semibold text-gray-500 mb-1">نام کاربری (لاتین)</label>
-                <input value={fUsername} onChange={(e) => setFUsername(e.target.value)} placeholder="username" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-teal-500/40" style={{ direction: 'ltr' }} />
+                <input value={fUsername} onChange={(e) => setFUsername(e.target.value)} placeholder="username" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-[var(--kh-border-accent)]" style={{ direction: 'ltr' }} />
               </div>
               <div className="col-span-2">
                 <label className="block text-xs font-semibold text-gray-500 mb-1">رمز عبور (حداقل ۸ کاراکتر)</label>
-                <input type="password" value={fPassword} onChange={(e) => setFPassword(e.target.value)} placeholder="••••••••" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-teal-500/40" style={{ direction: 'ltr' }} />
+                <input type="password" value={fPassword} onChange={(e) => setFPassword(e.target.value)} placeholder="••••••••" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-[var(--kh-border-accent)]" style={{ direction: 'ltr' }} />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-500 mb-1">نام نمایشی</label>
-                <input value={fDisplay} onChange={(e) => setFDisplay(e.target.value)} placeholder="نام مدیر" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-teal-500/40" />
+                <input value={fDisplay} onChange={(e) => setFDisplay(e.target.value)} placeholder="نام مدیر" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-[var(--kh-border-accent)]" />
               </div>
               <div className="col-span-2">
                 <label className="block text-xs font-semibold text-gray-500 mb-1">
@@ -335,11 +335,11 @@ export default function AdminManagersTab({
                     <button
                       type="button"
                       onClick={() => { setArtistDropdownOpen(true); setArtistSearch(''); setTimeout(() => artistSearchRef.current?.focus(), 50); }}
-                      className="w-full flex items-center justify-between bg-teal-500/10 border border-teal-500/30 rounded-xl px-4 py-2 text-sm text-white text-right"
+                      className="w-full flex items-center justify-between bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] rounded-xl px-4 py-2 text-sm text-white text-right"
                     >
                       <span className="flex items-center gap-2">
                         <span>{selectedArtist.displayName}</span>
-                        <span className="text-[10px] bg-teal-500/20 text-teal-400 border border-teal-500/30 rounded-md px-1.5 py-0.5">تأیید شده</span>
+                        <span className="text-[10px] bg-[var(--kh-accent-soft)] text-teal-400 border border-[var(--kh-border-accent)] rounded-md px-1.5 py-0.5">تأیید شده</span>
                         {selectedArtist.username && <span className="text-xs text-gray-500 font-mono">@{selectedArtist.username}</span>}
                       </span>
                       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-gray-400 shrink-0"><path strokeLinecap="round" strokeLinejoin="round" d="M6 9l6 6 6-6"/></svg>
@@ -352,13 +352,13 @@ export default function AdminManagersTab({
                       onFocus={() => setArtistDropdownOpen(true)}
                       onBlur={() => { setTimeout(() => setArtistDropdownOpen(false), 150); }}
                       placeholder={artistsLoading ? 'در حال بارگذاری...' : 'جستجوی هنرمند تأییدشده...'}
-                      className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-teal-500/40"
+                      className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-[var(--kh-border-accent)]"
                       autoComplete="off"
                     />
                   )}
 
                   {artistDropdownOpen && (
-                    <div className="absolute z-20 top-full mt-1 w-full bg-[#0d1a17] border border-white/12 rounded-xl shadow-2xl max-h-48 overflow-y-auto">
+                    <div className="absolute z-20 top-full mt-1 w-full bg-[var(--adm-bg-surface)] border border-white/12 rounded-xl shadow-2xl max-h-48 overflow-y-auto">
                       {filteredArtists.length === 0 ? (
                         <div className="px-4 py-3 text-sm text-gray-500 text-center">
                           {artistsLoading ? 'در حال بارگذاری...' : 'هنرمند تأییدشده‌ی بدون مدیر یافت نشد'}
@@ -375,7 +375,7 @@ export default function AdminManagersTab({
                             <div className="flex-1 min-w-0">
                               <div className="text-sm text-white truncate flex items-center gap-1.5">
                                 {a.displayName}
-                                <span className="text-[9px] bg-teal-500/15 text-teal-400 border border-teal-500/25 rounded-md px-1.5 shrink-0">رسمی</span>
+                                <span className="text-[9px] bg-[var(--kh-accent-soft)] text-teal-400 border border-[var(--kh-border-accent)] rounded-md px-1.5 shrink-0">رسمی</span>
                                 {a.assigned && <span className="text-[9px] bg-orange-500/15 text-orange-400 border border-orange-500/25 rounded-md px-1.5 shrink-0">دارای مدیر</span>}
                               </div>
                               {a.username && <div className="text-xs text-gray-600 font-mono">@{a.username}</div>}
@@ -408,7 +408,7 @@ export default function AdminManagersTab({
               </div>
             </div>
             <div className="flex gap-2 pt-1">
-              <button onClick={handleCreate} disabled={busy} className="flex-1 bg-teal-500 hover:bg-teal-400 disabled:opacity-40 text-black font-black text-sm py-2.5 rounded-xl transition-colors">ایجاد مدیر</button>
+              <button onClick={handleCreate} disabled={busy} className="flex-1 bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] disabled:opacity-40 text-black font-black text-sm py-2.5 rounded-xl transition-colors">ایجاد مدیر</button>
               <button onClick={() => { setShowCreate(false); setError(''); setSelectedArtist(null); setArtistSearch(''); onClearPreselect?.(); }} className="px-4 bg-white/8 hover:bg-white/12 text-gray-300 text-sm rounded-xl transition-colors">لغو</button>
             </div>
           </div>
@@ -418,17 +418,17 @@ export default function AdminManagersTab({
       {/* Edit modal */}
       {editing && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#111916] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4">
+          <div className="bg-[var(--kh-bg-elevated)] border border-white/10 rounded-[var(--kh-radius-lg)] w-full max-w-sm p-6 space-y-4">
             <h3 className="text-base font-black text-white">ویرایش مدیر — {editing.displayName}</h3>
             {error && <div className="bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-2.5 text-red-400 text-sm">{error}</div>}
             <div>
               <label className="block text-xs font-semibold text-gray-500 mb-1">نام کاربری (لاتین)</label>
-              <input value={eUsername} onChange={(e) => setEUsername(e.target.value)} placeholder="username" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-teal-500/40" style={{ direction: 'ltr' }} />
+              <input value={eUsername} onChange={(e) => setEUsername(e.target.value)} placeholder="username" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-[var(--kh-border-accent)]" style={{ direction: 'ltr' }} />
               <p className="text-[10px] text-gray-600 mt-1">با تغییر نام کاربری، مدیر باید با نام جدید دوباره وارد شود.</p>
             </div>
             <div>
               <label className="block text-xs font-semibold text-gray-500 mb-1">نام نمایشی</label>
-              <input value={eDisplayName} onChange={(e) => setEDisplayName(e.target.value)} placeholder="نام نمایشی" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-teal-500/40" />
+              <input value={eDisplayName} onChange={(e) => setEDisplayName(e.target.value)} placeholder="نام نمایشی" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-[var(--kh-border-accent)]" />
             </div>
             <div>
               <label className="block text-xs font-semibold text-gray-500 mb-2">دسترسی‌ها</label>
@@ -448,10 +448,10 @@ export default function AdminManagersTab({
             </div>
             <div>
               <label className="block text-xs font-semibold text-gray-500 mb-1">رمز عبور جدید (اختیاری)</label>
-              <input type="password" value={eNewPass} onChange={(e) => setENewPass(e.target.value)} placeholder="خالی بگذارید تا تغییر نکند" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-teal-500/40" style={{ direction: 'ltr' }} />
+              <input type="password" value={eNewPass} onChange={(e) => setENewPass(e.target.value)} placeholder="خالی بگذارید تا تغییر نکند" className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2 text-white text-sm outline-none focus:border-[var(--kh-border-accent)]" style={{ direction: 'ltr' }} />
             </div>
             <div className="flex gap-2">
-              <button onClick={handleEdit} disabled={busy} className="flex-1 bg-teal-500 hover:bg-teal-400 disabled:opacity-40 text-black font-black text-sm py-2.5 rounded-xl transition-colors">ذخیره</button>
+              <button onClick={handleEdit} disabled={busy} className="flex-1 bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] disabled:opacity-40 text-black font-black text-sm py-2.5 rounded-xl transition-colors">ذخیره</button>
               <button onClick={() => { setEditing(null); setENewPass(''); setEDisplayName(''); }} className="px-4 bg-white/8 hover:bg-white/12 text-gray-300 text-sm rounded-xl transition-colors">لغو</button>
             </div>
           </div>
@@ -461,7 +461,7 @@ export default function AdminManagersTab({
       {/* Confirm revoke */}
       {confirmRevoke && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#111916] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4 text-center">
+          <div className="bg-[var(--kh-bg-elevated)] border border-white/10 rounded-[var(--kh-radius-lg)] w-full max-w-sm p-6 space-y-4 text-center">
             <div className="text-base font-black text-white">لغو دسترسی "{confirmRevoke}"؟</div>
             <div className="text-sm text-gray-400">مدیر دیگر نمی‌تواند وارد پنل شود.</div>
             <div className="flex gap-2">

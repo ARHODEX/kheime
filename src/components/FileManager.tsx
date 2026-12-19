@@ -709,42 +709,46 @@ export default function FileManager() {
         </div>
       )}
       {(!fmUnlocked || fmStatusLoading) && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-[#0f172a]/95 backdrop-blur-md p-6">
-          <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-[#1e293b] p-8 shadow-2xl text-center">
+        <div className="fixed inset-0 z-[var(--kh-z-modal)] flex items-center justify-center bg-[var(--kh-bg-canvas)]/95 backdrop-blur-md p-6" dir="rtl">
+          <div className="w-full max-w-sm rounded-2xl border border-[var(--kh-border-default)] bg-[var(--kh-bg-elevated)] p-6 sm:p-8 shadow-2xl text-center">
             {fmStatusLoading ? (
-              <div className="flex flex-col items-center gap-4 py-6">
-                <Loader2 className="h-10 w-10 animate-spin text-blue-500" />
-                <p className="text-sm text-slate-400">درحال بررسی دسترسی…</p>
+              <div className="flex flex-col items-center gap-4 py-6" role="status">
+                <Loader2 className="h-10 w-10 animate-spin text-[var(--kh-accent)]" aria-hidden />
+                <p className="text-sm text-[var(--kh-text-secondary)]">در حال بررسی دسترسی…</p>
               </div>
             ) : (
               <>
-                <Lock className="mx-auto mb-4 h-10 w-10 text-blue-400" />
-                <h2 className="text-lg font-black text-white">باز کردن قفل مدیریت فایل</h2>
-                <p className="mt-2 text-xs text-slate-500 leading-relaxed">
+                <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)]">
+                  <Lock className="h-7 w-7 text-[var(--kh-accent)]" aria-hidden />
+                </div>
+                <h2 className="text-lg font-black text-[var(--kh-text-primary)]">باز کردن قفل مدیریت فایل</h2>
+                <p className="mt-2 text-xs text-[var(--kh-text-secondary)] leading-relaxed">
                   نواها را برای خیمه آپلود و سازماندهی کنید. از رمز عبور پنل مدیریت استفاده کنید.
                 </p>
+                <label htmlFor="fm-unlock-password" className="sr-only">رمز عبور پنل مدیریت</label>
                 <input
+                  id="fm-unlock-password"
                   type="password"
                   value={fmUnlockInput}
                   onChange={(e) => setFmUnlockInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void unlockFileManager();
                   }}
-                  className="mt-4 w-full rounded-xl border border-slate-600 bg-slate-900 px-4 py-3 text-sm text-white outline-none focus:ring-2 focus:ring-blue-500/40"
+                  className="mt-5 min-h-[44px] w-full rounded-xl border border-[var(--kh-border-default)] bg-[var(--kh-bg-surface)] px-4 py-2.5 text-sm text-[var(--kh-text-primary)] outline-none focus:border-[var(--kh-accent)] kh-ltr"
                   placeholder="رمز عبور"
                   autoComplete="current-password"
                 />
                 {fmUnlockError ? (
-                  <p className="mt-2 text-xs font-bold text-red-400">{fmUnlockError}</p>
+                  <p role="alert" className="mt-2 text-xs font-bold text-red-300">{fmUnlockError}</p>
                 ) : null}
                 <button
                   type="button"
                   disabled={unlockBusy || !fmUnlockInput.trim()}
                   onClick={() => void unlockFileManager()}
-                  className="mt-6 w-full rounded-xl bg-blue-600 py-3 text-sm font-bold text-white hover:bg-blue-500 disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                  className="mt-5 min-h-[44px] w-full rounded-xl bg-[var(--kh-accent)] py-2.5 text-sm font-black text-[var(--kh-accent-ink)] hover:bg-[var(--kh-accent-hover)] disabled:opacity-45 inline-flex items-center justify-center gap-2 transition-colors"
                 >
                   {unlockBusy ? <Loader2 size={18} className="animate-spin" /> : null}
-                  {unlockBusy ? 'درحال باز کردن قفل…' : 'باز کردن قفل'}
+                  {unlockBusy ? 'در حال باز کردن قفل…' : 'باز کردن قفل'}
                 </button>
               </>
             )}
@@ -761,11 +765,11 @@ export default function FileManager() {
       )}
       {/* Sidebar — drawer on small screens */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-[min(18rem,88vw)] sm:w-64 flex-col bg-[#1e293b] border-r border-slate-800 transition-transform duration-300 ease-out md:relative md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-[min(18rem,88vw)] sm:w-64 flex-col bg-[var(--kh-bg-elevated)] border-r border-[var(--kh-border-subtle)] transition-transform duration-300 ease-out md:relative md:translate-x-0 ${
           isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
       >
-        <div className="flex md:hidden items-center justify-between p-3 border-b border-slate-800 shrink-0">
+        <div className="flex md:hidden items-center justify-between p-3 border-b border-[var(--kh-border-subtle)] shrink-0">
           <span className="text-sm font-black tracking-tight text-white">منو</span>
           <button
             type="button"
@@ -820,7 +824,7 @@ export default function FileManager() {
         </nav>
 
         <div className="p-4">
-          <div className="bg-slate-800/50 p-4 rounded-xl border border-slate-700">
+          <div className="bg-slate-800/50 p-4 rounded-xl border border-[var(--kh-border-default)]">
             <div className="flex items-center justify-between mb-2">
               <p className="text-xs font-bold">میزان استفاده از حافظه</p>
               <span className="text-[10px] font-bold text-blue-400">{storageInfo.total > 0 ? Math.round((storageInfo.total - storageInfo.free) / storageInfo.total * 100) : 0}%</span>
@@ -852,7 +856,7 @@ export default function FileManager() {
 
       {/* Main Content */}
       <main className="flex-1 flex flex-col min-w-0 relative">
-        <header className="sticky top-0 z-30 bg-[#0f172a]/80 backdrop-blur-xl px-3 py-3 sm:p-6 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800">
+        <header className="sticky top-0 z-30 bg-[var(--kh-bg-canvas)]/80 backdrop-blur-xl px-3 py-3 sm:p-6 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--kh-border-subtle)]">
           <div className="flex items-center gap-2 sm:gap-4 flex-1 min-w-0">
             <button
               type="button"
@@ -943,7 +947,7 @@ export default function FileManager() {
                 placeholder="جستجو در پوشه فعلی..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-slate-800/50 border border-slate-700 rounded-xl py-2.5 pl-12 pr-6 focus:ring-2 focus:ring-blue-500/50 focus:bg-slate-800 transition-all outline-none"
+                className="w-full bg-slate-800/50 border border-[var(--kh-border-default)] rounded-xl py-2.5 pl-12 pr-6 focus:ring-2 focus:ring-[var(--kh-accent)]/50 focus:bg-slate-800 transition-all outline-none"
               />
             </div>
             
@@ -956,12 +960,12 @@ export default function FileManager() {
               </button>
               <button 
                 onClick={handleCreateFolder}
-                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white px-4 py-2 rounded-xl text-sm font-bold transition-all"
+                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 border border-[var(--kh-border-default)] text-white px-4 py-2 rounded-xl text-sm font-bold transition-all"
               >
                 <FolderPlus size={16} /> ایجاد پوشه
               </button>
             </div>
-            <div className="flex items-center gap-1 bg-slate-800/50 p-1 rounded-xl border border-slate-700">
+            <div className="flex items-center gap-1 bg-slate-800/50 p-1 rounded-xl border border-[var(--kh-border-default)]">
               <button 
                 onClick={() => setViewMode('list')}
                 className={`p-2 rounded-lg transition-all ${viewMode === 'list' ? 'bg-slate-700 text-white' : 'text-slate-500 hover:text-white'}`}
@@ -979,7 +983,7 @@ export default function FileManager() {
             <select 
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value)}
-              className="bg-slate-800/50 border border-slate-700 rounded-xl py-2 px-6 text-sm outline-none focus:ring-2 focus:ring-blue-500/50"
+              className="bg-slate-800/50 border border-[var(--kh-border-default)] rounded-xl py-2 px-6 text-sm outline-none focus:ring-2 focus:ring-[var(--kh-accent)]/50"
             >
               <option value="name-asc">الف-ی</option>
               <option value="name-desc">ی-الف</option>
@@ -1054,12 +1058,12 @@ export default function FileManager() {
               >
                 {viewMode === 'grid' ? (
                   <>
-                    <div className="w-full aspect-square bg-slate-900/50 rounded-xl flex items-center justify-center relative overflow-hidden mb-4 border border-slate-800">
+                    <div className="w-full aspect-square bg-slate-900/50 rounded-xl flex items-center justify-center relative overflow-hidden mb-4 border border-[var(--kh-border-subtle)]">
                       <div className="w-full h-full flex items-center justify-center group-hover:scale-110 transition-transform duration-300">
                         {getFileIcon(file)}
                       </div>
                       <div 
-                        className={`absolute top-3 left-3 w-5 h-5 rounded-full border-2 transition-all ${selectedItems.has(file.name) ? 'bg-blue-500 border-blue-500' : 'border-slate-700 opacity-0 group-hover:opacity-100'}`}
+                        className={`absolute top-3 left-3 w-5 h-5 rounded-full border-2 transition-all ${selectedItems.has(file.name) ? 'bg-blue-500 border-blue-500' : 'border-[var(--kh-border-default)] opacity-0 group-hover:opacity-100'}`}
                         onClick={(e) => toggleSelection(file.name, e)}
                       />
                       
@@ -1117,7 +1121,7 @@ export default function FileManager() {
                 ) : (
                   <>
                     <div 
-                      className={`mr-4 w-5 h-5 rounded-full border-2 transition-all flex items-center justify-center ${selectedItems.has(file.name) ? 'bg-blue-500 border-blue-500' : 'border-slate-700'}`}
+                      className={`mr-4 w-5 h-5 rounded-full border-2 transition-all flex items-center justify-center ${selectedItems.has(file.name) ? 'bg-blue-500 border-blue-500' : 'border-[var(--kh-border-default)]'}`}
                       onClick={(e) => toggleSelection(file.name, e)}
                     >
                       {selectedItems.has(file.name) && <Check size={12} className="text-white font-bold" />}
@@ -1205,7 +1209,7 @@ export default function FileManager() {
           <button
             type="button"
             onClick={handleCreateFolder}
-            className="w-12 h-12 sm:w-14 sm:h-14 bg-slate-800 text-white rounded-2xl flex items-center justify-center shadow-2xl hover:scale-105 active:scale-95 transition-transform duration-200 ease-out border border-slate-700"
+            className="w-12 h-12 sm:w-14 sm:h-14 bg-slate-800 text-white rounded-2xl flex items-center justify-center shadow-2xl hover:scale-105 active:scale-95 transition-transform duration-200 ease-out border border-[var(--kh-border-default)]"
           >
             <FolderPlus size={24} />
           </button>
@@ -1218,9 +1222,9 @@ export default function FileManager() {
               initial={{ opacity: 0, y: 50, scale: 0.9 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 50, scale: 0.9 }}
-              className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] right-4 sm:bottom-28 sm:right-8 w-[min(20rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] bg-[#1e293b] rounded-2xl shadow-2xl border border-slate-700 overflow-hidden z-50"
+              className="fixed bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] right-4 sm:bottom-28 sm:right-8 w-[min(20rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] bg-[var(--kh-bg-elevated)] rounded-2xl shadow-2xl border border-[var(--kh-border-default)] overflow-hidden z-50"
             >
-              <div className="p-4 bg-slate-800 flex justify-between items-center border-b border-slate-700">
+              <div className="p-4 bg-slate-800 flex justify-between items-center border-b border-[var(--kh-border-default)]">
                 <h3 className="text-sm font-black flex items-center gap-2">
                   <UploadIcon size={16} className="text-blue-500" />
                   UPLOADS
@@ -1280,9 +1284,9 @@ export default function FileManager() {
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-[#1e293b] w-full max-w-2xl rounded-3xl shadow-2xl overflow-hidden border border-slate-700"
+              className="bg-[var(--kh-bg-elevated)] w-full max-w-2xl rounded-3xl shadow-2xl overflow-hidden border border-[var(--kh-border-default)]"
             >
-              <div className="p-8 flex justify-between items-center border-b border-slate-800">
+              <div className="p-8 flex justify-between items-center border-b border-[var(--kh-border-subtle)]">
                 <h2 className="text-2xl font-black">Settings</h2>
                 <button onClick={() => setIsSettingsOpen(false)} className="p-2 hover:bg-slate-800 rounded-full">
                   <X size={24} />
@@ -1296,7 +1300,7 @@ export default function FileManager() {
                   </div>
                   <button 
                     onClick={() => setIsDarkMode(!isDarkMode)}
-                    className="flex items-center gap-2 bg-slate-800 px-4 py-2 rounded-xl border border-slate-700 hover:bg-slate-700 transition-all"
+                    className="flex items-center gap-2 bg-slate-800 px-4 py-2 rounded-xl border border-[var(--kh-border-default)] hover:bg-slate-700 transition-all"
                   >
                     {isDarkMode ? <Moon size={18} /> : <Sun size={18} />}
                     {isDarkMode ? 'Dark Mode' : 'Light Mode'}
@@ -1331,20 +1335,20 @@ export default function FileManager() {
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-[#1e293b] w-full max-w-md rounded-3xl shadow-2xl overflow-hidden border border-slate-700"
+              className="bg-[var(--kh-bg-elevated)] w-full max-w-md rounded-3xl shadow-2xl overflow-hidden border border-[var(--kh-border-default)]"
             >
-              <div className="p-6 border-b border-slate-800 flex justify-between items-center">
+              <div className="p-6 border-b border-[var(--kh-border-subtle)] flex justify-between items-center">
                 <h3 className="text-lg font-bold">{isMoveModalOpen ? 'Move' : 'Copy'} {itemsToProcess.length} item(s)</h3>
                 <button 
                   onClick={handleModalCreateFolder}
-                  className="p-2 bg-slate-800 hover:bg-slate-700 rounded-xl border border-slate-700 transition-all text-blue-400"
+                  className="p-2 bg-slate-800 hover:bg-slate-700 rounded-xl border border-[var(--kh-border-default)] transition-all text-blue-400"
                   title="Create New Folder Here"
                 >
                   <FolderPlus size={18} />
                 </button>
               </div>
               
-              <div className="px-6 py-2 bg-slate-900/50 border-b border-slate-800 flex items-center gap-2 overflow-x-auto no-scrollbar">
+              <div className="px-6 py-2 bg-slate-900/50 border-b border-[var(--kh-border-subtle)] flex items-center gap-2 overflow-x-auto no-scrollbar">
                 <button 
                   onClick={() => setModalCurrentDir('')}
                   className={`text-xs font-bold whitespace-nowrap px-2 py-1 rounded hover:bg-slate-800 ${modalCurrentDir === '' ? 'text-blue-400' : 'text-slate-500'}`}
@@ -1401,7 +1405,7 @@ export default function FileManager() {
                 )}
               </div>
 
-              <div className="p-6 border-t border-slate-800 bg-slate-900/30">
+              <div className="p-6 border-t border-[var(--kh-border-subtle)] bg-slate-900/30">
                 <div className="flex items-center gap-2 mb-4 text-xs text-slate-500">
                   <span className="font-bold uppercase tracking-widest">Target:</span>
                   <span className="text-blue-400 font-mono truncate">/{moveTarget || 'Root'}</span>
@@ -1434,10 +1438,10 @@ export default function FileManager() {
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="relative max-w-6xl w-full h-full max-h-[90vh] flex flex-col bg-[#0f172a] rounded-3xl overflow-hidden shadow-2xl border border-slate-800"
+              className="relative max-w-6xl w-full h-full max-h-[90vh] flex flex-col bg-[var(--kh-bg-canvas)] rounded-3xl overflow-hidden shadow-2xl border border-[var(--kh-border-subtle)]"
               onClick={e => e.stopPropagation()}
             >
-              <div className="flex justify-between items-center p-4 border-b border-slate-800 bg-black/20 z-10 relative shrink-0">
+              <div className="flex justify-between items-center p-4 border-b border-[var(--kh-border-subtle)] bg-black/20 z-10 relative shrink-0">
                 <h3 className="font-bold text-white truncate max-w-[80%] flex items-center gap-3">
                   {previewFile.isVideo && <Video className="text-blue-500" size={18} />}
                   {previewFile.isImage && <ImageIcon className="text-purple-500" size={18} />}
@@ -1488,10 +1492,10 @@ export default function FileManager() {
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.95 }}
             style={{ top: contextMenu.y, left: contextMenu.x }}
-            className="fixed z-[200] bg-[#1e293b] border border-slate-700 rounded-xl shadow-2xl py-2 min-w-[160px] overflow-hidden"
+            className="fixed z-[200] bg-[var(--kh-bg-elevated)] border border-[var(--kh-border-default)] rounded-xl shadow-2xl py-2 min-w-[160px] overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-4 py-2 border-b border-slate-800 mb-1">
+            <div className="px-4 py-2 border-b border-[var(--kh-border-subtle)] mb-1">
               <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest truncate">{contextMenu.item.name}</p>
             </div>
             {contextMenu.item.type === 'folder' ? (

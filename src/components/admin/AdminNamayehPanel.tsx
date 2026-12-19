@@ -222,21 +222,21 @@ export function AdminNamayehPanel({ adminFetch }: Props) {
   return (
     <div className="space-y-6 max-w-6xl font-sans" dir="rtl">
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-[#1e293b] rounded-2xl border border-white/5 p-5">
-          <div className="flex items-center gap-2 text-violet-400 mb-2">
+        <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 p-5">
+          <div className="flex items-center gap-2 text-[var(--kh-accent-hover)] mb-2">
             <Clapperboard size={20} />
             <span className="text-xs font-bold">تعداد نمایه</span>
           </div>
           <p className="text-3xl font-black text-white">{stats?.totalCount?.toLocaleString('fa-IR') ?? '—'}</p>
         </div>
-        <div className="bg-[#1e293b] rounded-2xl border border-white/5 p-5">
+        <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 p-5">
           <div className="flex items-center gap-2 text-teal-400 mb-2">
             <Users size={20} />
             <span className="text-xs font-bold">آرتیست‌های فعال</span>
           </div>
           <p className="text-3xl font-black text-white">{stats?.artistCount?.toLocaleString('fa-IR') ?? '—'}</p>
         </div>
-        <div className="bg-[#1e293b] rounded-2xl border border-white/5 p-5">
+        <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 p-5">
           <div className="flex items-center gap-2 text-amber-400 mb-2">
             <HardDrive size={20} />
             <span className="text-xs font-bold">حجم کل</span>
@@ -248,10 +248,10 @@ export function AdminNamayehPanel({ adminFetch }: Props) {
         </div>
       </div>
 
-      <div className="bg-[#1e293b] rounded-2xl border border-white/5 overflow-hidden">
+      <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 overflow-hidden">
         <div className="p-4 border-b border-white/5 flex flex-wrap items-center gap-3">
           <h2 className="text-lg font-black text-white flex items-center gap-2">
-            <Clapperboard size={20} className="text-violet-400" /> مدیریت نمایه‌ها
+            <Clapperboard size={20} className="text-[var(--kh-accent-hover)]" /> مدیریت نمایه‌ها
           </h2>
           <div className="relative flex-1 min-w-[200px] max-w-md mr-auto">
             <Search size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
@@ -326,7 +326,7 @@ export function AdminNamayehPanel({ adminFetch }: Props) {
 
         {loading ? (
           <div className="py-10 flex justify-center">
-            <Loader2 className="animate-spin text-violet-400" size={28} />
+            <Loader2 className="animate-spin text-[var(--kh-accent-hover)]" size={28} />
           </div>
         ) : null}
 
@@ -349,7 +349,7 @@ export function AdminNamayehPanel({ adminFetch }: Props) {
 
       {editing ? (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70 p-4" dir="rtl">
-          <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0b1220] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-lg rounded-[var(--kh-radius-lg)] border border-white/10 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden">
             <div className="p-5 border-b border-white/10 flex items-center justify-between">
               <div>
                 <p className="text-[10px] uppercase tracking-widest font-black text-slate-500">ویرایش نمایه</p>
@@ -409,7 +409,7 @@ export function AdminNamayehPanel({ adminFetch }: Props) {
                 نوحهٔ مرتبط
                 {/* Currently linked track */}
                 <div className="mt-1 flex items-center gap-2 bg-black/30 border border-white/10 rounded-xl px-3 py-2">
-                  <Music size={16} className="text-violet-300 shrink-0" />
+                  <Music size={16} className="text-[var(--kh-accent-hover)] shrink-0" />
                   <div className="min-w-0 flex-1">
                     {editLinkedTitle ? (
                       <>
@@ -435,7 +435,7 @@ export function AdminNamayehPanel({ adminFetch }: Props) {
                   <button
                     type="button"
                     onClick={() => { setTrackPickerOpen((v) => !v); setTrackSearch(''); }}
-                    className="shrink-0 px-2.5 py-1 rounded-lg bg-violet-600/80 hover:bg-violet-600 text-white text-[11px] font-black"
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-[11px] font-black"
                   >
                     {trackPickerOpen ? 'بستن' : (editLinkedTitle ? 'تغییر' : 'انتخاب')}
                   </button>
@@ -451,7 +451,7 @@ export function AdminNamayehPanel({ adminFetch }: Props) {
                         value={trackSearch}
                         onChange={(e) => setTrackSearch(e.target.value)}
                         placeholder="جستجوی نوحه بر اساس عنوان یا مداح…"
-                        className="w-full bg-[#0f172a] border border-slate-700 rounded-lg pr-8 pl-2 py-1.5 text-sm text-white"
+                        className="w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg pr-8 pl-2 py-1.5 text-sm text-white"
                       />
                     </div>
                     <div className="mt-2 max-h-60 overflow-y-auto custom-scrollbar flex flex-col gap-1">
@@ -466,10 +466,10 @@ export function AdminNamayehPanel({ adminFetch }: Props) {
                             key={t.path}
                             onClick={() => pickLinkedTrack(t)}
                             className={`flex items-center gap-2 text-right rounded-lg px-2 py-1.5 transition-colors ${
-                              t.path === editLinkedPath ? 'bg-violet-600/30 border border-violet-500/40' : 'hover:bg-white/5 border border-transparent'
+                              t.path === editLinkedPath ? 'bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)]' : 'hover:bg-white/5 border border-transparent'
                             }`}
                           >
-                            <div className="w-9 h-9 rounded-md shrink-0 overflow-hidden bg-slate-800 border border-white/10">
+                            <div className="w-9 h-9 rounded-md shrink-0 overflow-hidden bg-[var(--adm-bg-surface-2)] border border-white/10">
                               {t.hasCover ? (
                                 <img src={`/api/cover?file=${encodeURIComponent(t.path)}`} alt="" className="w-full h-full object-cover" loading="lazy" />
                               ) : (
@@ -500,7 +500,7 @@ export function AdminNamayehPanel({ adminFetch }: Props) {
                 type="button"
                 disabled={editSaving}
                 onClick={() => void saveEdit()}
-                className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
               >
                 {editSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                 ذخیره

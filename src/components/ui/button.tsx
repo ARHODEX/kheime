@@ -4,23 +4,23 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "../../lib/utils"
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center whitespace-nowrap rounded-xl text-sm font-bold ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 active:scale-95 duration-200",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-semibold ring-offset-background transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 active:scale-[0.98]",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/90 shadow-[0_4px_14px_0_rgba(20,184,166,0.39)]",
-        destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90 shadow-sm",
-        outline: "border border-white/10 bg-background/50 hover:bg-accent hover:text-accent-foreground backdrop-blur-md",
-        secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-        ghost: "hover:bg-accent hover:text-accent-foreground",
-        link: "text-primary underline-offset-4 hover:underline",
-        glass: "bg-white/5 border border-white/10 text-foreground hover:bg-white/10 backdrop-blur-xl shadow-lg",
+        default: "bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] hover:bg-[var(--kh-accent-hover)]",
+        destructive: "bg-red-600/90 text-white hover:bg-red-500",
+        outline: "border border-[var(--kh-border-default)] bg-transparent text-[var(--kh-text-primary)] hover:bg-[var(--kh-bg-surface)] hover:border-[var(--kh-border-strong)]",
+        secondary: "bg-[var(--kh-bg-surface)] text-[var(--kh-text-primary)] border border-[var(--kh-border-subtle)] hover:bg-[var(--kh-bg-hover)]",
+        ghost: "text-[var(--kh-text-secondary)] hover:bg-[var(--kh-bg-surface)] hover:text-[var(--kh-text-primary)]",
+        link: "text-[var(--kh-accent-hover)] underline-offset-4 hover:underline",
+        glass: "bg-[var(--kh-bg-surface)]/90 border border-[var(--kh-border-subtle)] text-[var(--kh-text-primary)] hover:bg-[var(--kh-bg-hover)]",
       },
       size: {
-        default: "h-11 px-6 py-2",
-        sm: "h-9 rounded-lg px-4",
-        lg: "h-12 rounded-2xl px-8 text-base",
-        icon: "h-11 w-11 rounded-full",
+        default: "h-10 min-h-[40px] px-4 py-2",
+        sm: "h-9 px-3 text-xs",
+        lg: "h-12 min-h-[48px] px-6 text-base",
+        icon: "h-10 w-10 min-h-[44px] min-w-[44px] rounded-full",
       },
     },
     defaultVariants: {

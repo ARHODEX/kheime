@@ -109,14 +109,15 @@ export const NewReleasesHorizontalSection = memo(function NewReleasesHorizontalS
       {sorted.length > 0 ? (
         <div className="flex flex-col divide-y divide-white/5 rounded-2xl border border-white/5 bg-[#141414] overflow-hidden">
           {listTracks.map((track, idx) => (
-            <NewReleaseRow
-              key={track.path}
-              track={track}
-              idx={idx}
-              tracks={listTracks}
-              isCurrent={currentTrackPath === track.path}
-              onPlay={onPlay}
-            />
+            <div key={track.path}>
+              <NewReleaseRow
+                track={track}
+                idx={idx}
+                tracks={listTracks}
+                isCurrent={currentTrackPath === track.path}
+                onPlay={onPlay}
+              />
+            </div>
           ))}
         </div>
       ) : (

@@ -54,32 +54,37 @@ export default function ManagerLogin() {
   if (checkingSession) {
     return (
       <div
-        style={{ fontFamily: 'Vazirmatn, Vazir, system-ui, sans-serif', direction: 'rtl' }}
-        className="min-h-screen bg-[#0a0f0e] flex items-center justify-center"
+        dir="rtl"
+        role="status"
+        aria-label="در حال بررسی نشست"
+        className="min-h-[100dvh] bg-[var(--kh-bg-canvas)] flex items-center justify-center"
       >
-        <Loader2 className="animate-spin text-teal-400" size={28} />
+        <Loader2 className="animate-spin text-[var(--kh-accent)]" size={28} />
       </div>
     );
   }
 
   return (
     <div
-      style={{ fontFamily: 'Vazirmatn, Vazir, system-ui, sans-serif', direction: 'rtl' }}
-      className="min-h-screen bg-[#0a0f0e] flex items-center justify-center px-4"
+      dir="rtl"
+      className="min-h-[100dvh] bg-[var(--kh-bg-canvas)] flex items-center justify-center px-4 py-8"
     >
       <div className="w-full max-w-sm">
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-teal-500/10 border border-teal-500/20 mb-4">
-            <Music size={30} className="text-teal-400" />
+          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] mb-4">
+            <Music size={30} className="text-[var(--kh-accent)]" aria-hidden />
           </div>
-          <h1 className="text-2xl font-black text-white">پنل مدیر برنامه</h1>
-          <p className="text-sm text-gray-400 mt-1">مدیریت صفحه آرتیست خیمه</p>
+          <h1 className="text-2xl font-black text-[var(--kh-text-primary)]">پنل مدیر برنامه</h1>
+          <p className="text-sm text-[var(--kh-text-secondary)] mt-1">مدیریت صفحه آرتیست خیمه</p>
         </div>
 
-        <form onSubmit={handleSubmit} className="bg-[#111916] border border-white/10 rounded-2xl p-6 space-y-4 shadow-xl">
+        <form onSubmit={handleSubmit} className="bg-[var(--kh-bg-elevated)] border border-[var(--kh-border-subtle)] rounded-2xl p-6 space-y-4 shadow-xl">
           <div>
-            <label className="block text-sm font-semibold text-gray-300 mb-1.5">نام کاربری</label>
+            <label htmlFor="manager-username" className="block text-sm font-semibold text-[var(--kh-text-secondary)] mb-1.5">
+              نام کاربری
+            </label>
             <input
+              id="manager-username"
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -88,31 +93,32 @@ export default function ManagerLogin() {
               autoCapitalize="none"
               spellCheck={false}
               placeholder="manager_username"
-              className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white text-sm outline-none focus:border-teal-500/50 focus:bg-white/10 transition-colors placeholder:text-gray-600"
-              style={{ direction: 'ltr', textAlign: 'left' }}
+              className="w-full min-h-[44px] bg-[var(--kh-bg-surface)] border border-[var(--kh-border-default)] rounded-xl px-4 py-2.5 text-[var(--kh-text-primary)] text-sm outline-none focus:border-[var(--kh-accent)] transition-colors placeholder:text-[var(--kh-text-muted)] kh-ltr"
               disabled={loading}
             />
           </div>
 
           <div>
-            <label className="block text-sm font-semibold text-gray-300 mb-1.5">رمز عبور</label>
+            <label htmlFor="manager-password" className="block text-sm font-semibold text-[var(--kh-text-secondary)] mb-1.5">
+              رمز عبور
+            </label>
             <div className="relative">
               <input
+                id="manager-password"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="current-password"
                 placeholder="••••••••"
-                className="w-full bg-white/5 border border-white/10 rounded-xl pr-4 pl-11 py-3 text-white text-sm outline-none focus:border-teal-500/50 focus:bg-white/10 transition-colors placeholder:text-gray-600"
-                style={{ direction: 'ltr', textAlign: 'left' }}
+                className="w-full min-h-[44px] bg-[var(--kh-bg-surface)] border border-[var(--kh-border-default)] rounded-xl pr-4 pl-12 py-2.5 text-[var(--kh-text-primary)] text-sm outline-none focus:border-[var(--kh-accent)] transition-colors placeholder:text-[var(--kh-text-muted)] kh-ltr"
                 disabled={loading}
               />
               <button
                 type="button"
-                tabIndex={-1}
                 onClick={() => setShowPassword((v) => !v)}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white transition-colors p-1"
+                className="absolute left-0 top-1/2 -translate-y-1/2 flex h-[44px] w-[44px] items-center justify-center rounded-xl text-[var(--kh-text-muted)] hover:text-[var(--kh-text-primary)] transition-colors"
                 aria-label={showPassword ? 'مخفی کردن رمز' : 'نمایش رمز'}
+                aria-pressed={showPassword}
               >
                 {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
@@ -120,7 +126,10 @@ export default function ManagerLogin() {
           </div>
 
           {error && (
-            <div className="bg-red-500/10 border border-red-500/25 rounded-xl px-4 py-3 text-red-400 text-sm text-center">
+            <div
+              role="alert"
+              className="bg-red-500/10 border border-red-500/25 rounded-xl px-4 py-3 text-red-300 text-sm text-center"
+            >
               {error}
             </div>
           )}
@@ -128,7 +137,7 @@ export default function ManagerLogin() {
           <button
             type="submit"
             disabled={loading || !username.trim() || !password}
-            className="w-full bg-teal-500 hover:bg-teal-400 disabled:bg-teal-500/30 disabled:text-teal-500/50 text-black font-black rounded-xl py-3 text-sm transition-colors inline-flex items-center justify-center gap-2"
+            className="w-full min-h-[44px] bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] disabled:opacity-45 text-[var(--kh-accent-ink)] font-black rounded-xl py-2.5 text-sm transition-colors inline-flex items-center justify-center gap-2"
           >
             {loading ? (
               <>

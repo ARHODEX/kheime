@@ -293,7 +293,7 @@ export function ArtistProfilePage({
       await navigator.clipboard.writeText(url);
       toast.success('لینک پروفایل کپی شد');
     } catch {
-      window.prompt('لینک پروفایل:', url);
+      toast.message(`لینک پروفایل: ${url}`);
     }
   };
 

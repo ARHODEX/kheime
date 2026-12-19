@@ -1,4 +1,5 @@
 // All fetch calls for the manager panel — completely isolated from app and admin clients.
+import { clearKhimeCaches } from '../../../lib/cacheReset';
 
 export type ManagerPermissions = {
   uploadMusic: boolean;
@@ -258,6 +259,7 @@ export const managerApi = {
       await mfetch('/api/manager/auth/logout', { method: 'POST' });
     } finally {
       setManagerToken(null);
+      await clearKhimeCaches();
     }
   },
 
