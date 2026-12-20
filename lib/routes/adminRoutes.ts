@@ -7,6 +7,7 @@ import si from 'systeminformation';
 import type { Server } from 'socket.io';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { requireAdminSession, requireOwnerSession, sanitizePublicProfile, requireUserSession } from '../utils/auth';
+import { hashFmPassword } from '../utils/fmPassword';
 import { sendApiError } from '../utils/http';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
 import { logActivity, getAdminUsers } from './authRoutes';
@@ -872,29 +873,29 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
     });
   });
 
-  app.post('/api/admin/telpat-capacity', adminAuthenticate, (req, res) => {
+  app.post('/api/admin/telpat-capacity', ownerAuthenticate, async (req, res) => {
     const max = Number((req.body as any)?.maxOpenRooms);
     if (!Number.isFinite(max)) return res.status(400).json({ error: 'maxOpenRooms required' });
     store.appConfig.telpatMaxOpenRooms = Math.max(1, Math.min(500, Math.floor(max)));
-    store.saveAppConfig();
+    await store.saveAppConfigAsync();
     emitSpotifyJamAdminUpdate();
     void logActivity(req, 'telpat_capacity', { maxOpenRooms: store.appConfig.telpatMaxOpenRooms }, store);
     res.json({ success: true, telpatMaxOpenRooms: store.appConfig.telpatMaxOpenRooms });
   });
 
-  app.post('/api/admin/update-fm-password', adminAuthenticate, (req, res) => {
+  app.post('/api/admin/update-fm-password', ownerAuthenticate, async (req, res) => {
     const { newPassword } = req.body;
-    if (!newPassword) return res.status(400).json({ error: 'New password required' });
-    store.appConfig.fmPassword = newPassword;
-    store.saveAppConfig();
+    if (!newPassword || typeof newPassword !== 'string') return res.status(400).json({ error: 'New password required' });
+    store.appConfig.fmPassword = await hashFmPassword(newPassword);
+    await store.saveAppConfigAsync();
     void logActivity(req, 'Update FM Password', 'Admin updated file manager password', store);
     res.json({ success: true });
   });
 
-  app.post('/api/admin/telpat-discovery', adminAuthenticate, async (req, res) => {
+  app.post('/api/admin/telpat-discovery', ownerAuthenticate, async (req, res) => {
     const enabled = !((req.body as any)?.enabled === false);
     store.appConfig.publicTelpatDiscoveryEnabled = enabled;
-    store.saveAppConfig();
+    await store.saveAppConfigAsync();
     if (!enabled) {
       io.emit('jam:public_list', []);
     } else {

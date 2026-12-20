@@ -29,6 +29,7 @@ function makeFakeStore() {
   return {
     appConfig,
     saveAppConfig: async () => {},
+    saveAppConfigAsync: async () => {},
     incrementListeningDuration: async () => {},
     getAppDocument: async () => null,
     saveAppDocument: async () => {},
@@ -140,7 +141,7 @@ async function main() {
     getMusicIndex: () => [],
     getLoadingProgress: () => ({ progress: 100, stage: 'ready' }),
   });
-  registerTelpatRoutes(app, { store, adminAuthenticate, telpat });
+  registerTelpatRoutes(app, { store, adminAuthenticate, ownerAuthenticate: adminAuthenticate, telpat });
 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const addr = server.address();

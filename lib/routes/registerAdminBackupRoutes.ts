@@ -80,7 +80,7 @@ export function registerAdminBackupRoutes(app: express.Express, deps: AdminBacku
     }
   });
 
-  app.post('/api/admin/backups/run', adminAuthenticate, async (req, res) => {
+  app.post('/api/admin/backups/run', ownerAuthenticate, async (req, res) => {
     try {
       const result = await runMongoBackup('manual');
       await logActivity(req, 'mongo_backup_manual', { filename: result.filename, sizeBytes: result.sizeBytes });
@@ -92,7 +92,7 @@ export function registerAdminBackupRoutes(app: express.Express, deps: AdminBacku
     }
   });
 
-  app.get('/api/admin/backups/:filename/download', adminAuthenticate, (req, res) => {
+  app.get('/api/admin/backups/:filename/download', ownerAuthenticate, (req, res) => {
     const full = resolveBackupFilePath(String(req.params.filename || ''));
     if (!full) return res.status(404).json({ error: 'not_found' });
     const filename = safeBackupFilename(req.params.filename)!;

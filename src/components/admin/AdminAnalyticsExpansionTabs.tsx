@@ -28,12 +28,14 @@ import {
   YAxis,
 } from 'recharts';
 import type { ProductAnalyticsOverviewReport } from '../../shared/analyticsEvents';
+import { AdminIntelligenceTab } from './AdminIntelligenceTab';
 
 export type AnalyticsSubTab =
   | 'overview'
   | 'google'
   | 'audience'
   | 'listening'
+  | 'intelligence'
   | 'search'
   | 'content'
   | 'conversion';
@@ -231,6 +233,7 @@ export const ANALYTICS_SUB_TABS: Array<{ id: AnalyticsSubTab; label: string }> =
   { id: 'google', label: 'گوگل و سئو' },
   { id: 'audience', label: 'مخاطبان' },
   { id: 'listening', label: 'پخش و شنیدن' },
+  { id: 'intelligence', label: 'هوش شنیداری و علایق' },
   { id: 'search', label: 'جستجو' },
   { id: 'content', label: 'محتوا و متن' },
   { id: 'conversion', label: 'تبدیل' },
@@ -434,6 +437,10 @@ export function AdminAnalyticsExpansionView({
       setGoogleSyncing(false);
     }
   };
+
+  if (tab === 'intelligence') {
+    return <AdminIntelligenceTab adminFetch={adminFetch} />;
+  }
 
   if (tab === 'google') {
     const st = googleRep?.status;

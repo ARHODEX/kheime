@@ -85,6 +85,8 @@ import { buildTrackSeoSlug, matchTrackBySlugOrRef, safeSeoHandle } from './src/s
 import { registerUnifiedMeiliSearchRoutes } from './lib/routes/registerUnifiedMeiliSearchRoutes';
 import { registerAdminUserReportsRoutes } from './lib/routes/registerAdminUserReportsRoutes';
 import { registerAdminBackupRoutes, startMongoBackupScheduler } from './lib/routes/registerAdminBackupRoutes';
+import { BackupPlatformService } from './lib/services/backupPlatform';
+import { registerBackupPlatformRoutes } from './lib/routes/registerBackupPlatformRoutes';
 import { Server as SocketIOServer } from 'socket.io';
 import { initTelpatStore, closeTelpatStore } from './lib/persistence/telpatStore';
 import { buildSocketServerOptions } from './lib/realtime/socketConfig';
@@ -138,10 +140,20 @@ import {
     markUserDeleted,
     markUserActive,
 } from './lib/utils/auth';
+import { createAdminCsrfMiddleware } from './lib/utils/adminCsrf';
+import { hashFmPassword } from './lib/utils/fmPassword';
 import { extractBearerToken, issueAccessToken, revokeAccessToken, resolveAccessToken, revokeAllAccessTokens } from './lib/utils/accessToken';
 import { registerOfflineLibraryRoutes } from './lib/routes/offlineLibraryRoutes';
 import { registerPushRoutes } from './lib/routes/registerPushRoutes';
-import { broadcastPushDing } from './lib/services/webPush';
+import { registerNotificationRoutes } from './lib/routes/registerNotificationRoutes';
+import { registerListeningIntelligenceRoutes } from './lib/routes/registerListeningIntelligenceRoutes';
+import {
+    applyListeningEventToRow,
+    buildPersonalizedRecommendations,
+    normalizeDurationIncrement,
+    scheduleUserProfileRecalculation,
+    type TrackMeta,
+} from './lib/services/listeningIntelligence';
 import { resolveInsideStorage } from './lib/utils/storagePath';
 import { isAllowedPublicFile } from './lib/utils/publicMedia';
 import { issueRefreshToken, resolveRefreshToken, revokeRefreshToken, revokeAllRefreshTokens } from './lib/utils/refreshToken';
@@ -337,6 +349,8 @@ declare module 'express-session' {
       profilePic?: string | null;
     };
     adminRole?: 'owner' | 'limited';
+    adminAuthSource?: 'env' | 'db';
+    adminIssuedAt?: number;
     /** Timestamp when /api/file-manager/unlock succeeded (Khime file browser). */
     fileManagerUnlockedAt?: number;
     pendingOtp?: {
@@ -581,6 +595,7 @@ async function startServer() {
 
     const store = new MontiboxDataStore(root);
     await store.init();
+    await store.ensureFmPasswordHashed();
     const loadedTrackIdentity = await loadTrackIdentityBook(store);
     let trackIdentityBook = loadedTrackIdentity.book;
     let trackIdentityWritable = loadedTrackIdentity.writable;
@@ -668,9 +683,20 @@ async function startServer() {
 
     const userUpdateQueues = new Map<string, Promise<void>>();
 
-    const updateListeningDuration = async (username: string, songId: string, duration: number) => {
-        const d = Number(duration);
-        if (isNaN(d) || d <= 0) return;
+    const updateListeningDuration = async (
+        username: string,
+        songId: string,
+        duration: number,
+        meta?: {
+            eventId?: string;
+            eventType?: 'heartbeat' | 'play' | 'complete' | 'skip';
+            trackDurationSec?: number;
+            artist?: string;
+        },
+    ) => {
+        const eventType = meta?.eventType || 'heartbeat';
+        const d = normalizeDurationIncrement(duration);
+        if (d <= 0 && eventType === 'heartbeat') return;
 
         const currentQueue = userUpdateQueues.get(username) || Promise.resolve();
 
@@ -678,34 +704,31 @@ async function startServer() {
             const row = await store.getUserRow(username);
             if (!row) return;
 
-            try {
-                let history = Array.isArray(row.listeningHistory) ? [...row.listeningHistory] : [];
-                const storedSongId = canonicalSongId(songId);
-                let song = history.find((s: any) => s.songId === storedSongId) as any;
-                if (!song) {
-                    song = { songId: storedSongId, playCount: 0, totalDuration: 0 };
-                    history.push(song);
-                }
-                song.totalDuration = Number(song.totalDuration || 0) + d;
-                row.listeningHistory = history;
-            } catch (e) {
-                console.error(`[History] Failed to update history for ${username}:`, e);
-            }
-
-            try {
-                const today = new Date().toISOString().split('T')[0];
-                const stats = row.listeningStats && typeof row.listeningStats === 'object' ? row.listeningStats : { daily: {} as Record<string, number> };
-                if (!stats.daily) stats.daily = {};
-                stats.daily[today] = Number(stats.daily[today] || 0) + d;
-                row.listeningStats = stats;
-            } catch (e) {
-                console.error(`[Stats] Failed to update stats for ${username}:`, e);
-            }
+            const applied = applyListeningEventToRow(
+                row,
+                {
+                    username,
+                    songId,
+                    eventType,
+                    durationSec: d,
+                    trackDurationSec: meta?.trackDurationSec,
+                    eventId: meta?.eventId,
+                    artist: meta?.artist,
+                    timestamp: Date.now(),
+                },
+                canonicalSongId,
+            );
+            if (!applied.applied) return;
 
             await store.saveUserRow(row);
-            const secs = Math.min(3600, Math.floor(d));
-            void bumpPlatformMetric(store, 'listenSeconds', secs).catch(() => undefined);
-            void bumpCampaignMetric(store, 'listenSeconds', secs, { username }).catch(() => undefined);
+            // Non-blocking background profile update (never delays HTTP response)
+            scheduleUserProfileRecalculation(store, username, () => musicIndex as unknown as TrackMeta[]);
+
+            if (applied.durationAdded > 0) {
+                const secs = Math.floor(applied.durationAdded);
+                void bumpPlatformMetric(store, 'listenSeconds', secs).catch(() => undefined);
+                void bumpCampaignMetric(store, 'listenSeconds', secs, { username }).catch(() => undefined);
+            }
             void touchCampaignUser(store, username, { kind: 'listen', isPlaying: true }).catch(() => undefined);
         }).catch((err) => {
             console.error(`[Queue] Error processing update for ${username}:`, err);
@@ -765,10 +788,79 @@ async function startServer() {
         return attachAuthUser(req, res, next);
     });
     const managerAuthenticateGate = createManagerAuthenticate(store);
-    app.use('/api/admin', (req, res, next) => {
+    const adminCsrfMiddleware = createAdminCsrfMiddleware({ allowedHosts: ALLOWED_HOSTS });
+    const purgeAdminFileSessions = (targetUsername: string, keepSid?: string): number => {
+        if (store.mongo) return 0;
+        const sessionsDir = path.join(store.usersDir, 'sessions');
+        if (!fs.existsSync(sessionsDir)) return 0;
+        const normalizedTarget = normalizeAdminUsername(targetUsername);
+        let removed = 0;
+        for (const file of fs.readdirSync(sessionsDir)) {
+            if (!file.endsWith('.json')) continue;
+            const sid = decodeURIComponent(file.replace(/\.json$/, ''));
+            if (keepSid && sid === keepSid) continue;
+            const full = path.join(sessionsDir, file);
+            try {
+                const raw = JSON.parse(fs.readFileSync(full, 'utf8'));
+                if (!raw?.adminRole) continue;
+                if (normalizeAdminUsername(raw?.user?.username) !== normalizedTarget) continue;
+                fs.rmSync(full, { force: true });
+                removed += 1;
+            } catch {
+                /* ignore malformed session file */
+            }
+        }
+        return removed;
+    };
+    const isEnvOwnerEnabled = () => {
+        const envUser = normalizeAdminUsername(process.env.ADMIN_USERNAME || '');
+        const envPass = String(process.env.ADMIN_PASSWORD || '');
+        return { envUser, envPass, enabled: Boolean(envUser && envPass) };
+    };
+    app.use('/api/admin', adminCsrfMiddleware, async (req, res, next) => {
         const pathOnly = (req.originalUrl || '').split('?')[0];
         if (pathOnly === '/api/admin/login') return next();
-        return requireAdminSession(req, res, next);
+        requireAdminSession(req, res, () => {
+            void (async () => {
+                try {
+                    const sessionUsername = normalizeAdminUsername(req.session?.user?.username);
+                    const sessionRole = req.session?.adminRole;
+                    const envOwner = isEnvOwnerEnabled();
+                    if (req.session?.adminAuthSource === 'env') {
+                        if (envOwner.enabled && sessionUsername === envOwner.envUser && sessionRole === 'owner') {
+                            return next();
+                        }
+                        req.session.destroy(() => {
+                            res.clearCookie('connect.sid');
+                            res.status(403).json({ error: 'session_revoked' });
+                        });
+                        return;
+                    }
+                    const admins = await getAdminUsers();
+                    const admin = admins.find((a) => normalizeAdminUsername(a.username) === sessionUsername);
+                    // Preserve legitimate pre-existing env-owner sessions created before adminAuthSource was stamped
+                    if (!admin && envOwner.enabled && sessionUsername === envOwner.envUser && sessionRole === 'owner') {
+                        return next();
+                    }
+                    const invalidatedAfter = Number(admin?.sessionInvalidatedAfter || 0);
+                    const issuedAt = Number(req.session?.adminIssuedAt || 0);
+                    if (
+                        !admin ||
+                        admin.role !== sessionRole ||
+                        (invalidatedAfter > 0 && issuedAt < invalidatedAfter)
+                    ) {
+                        req.session.destroy(() => {
+                            res.clearCookie('connect.sid');
+                            res.status(403).json({ error: 'session_revoked' });
+                        });
+                        return;
+                    }
+                    return next();
+                } catch (err) {
+                    next(err);
+                }
+            })();
+        });
     });
     app.use('/api/manager', (req, res, next) => {
         const pathOnly = (req.originalUrl || '').split('?')[0];
@@ -1071,6 +1163,7 @@ async function startServer() {
         createdAt: number;
         twoFactorEnabled?: boolean;
         twoFactorSecret?: string;
+        sessionInvalidatedAfter?: number;
     };
     
     const getAdminUsers = async (): Promise<AdminUser[]> => {
@@ -2916,15 +3009,58 @@ async function startServer() {
             }
         };
 
-        // One listened track is enough. Newer plays weigh more than older ones.
+        // Use completed InterestProfileV2 recommendation engine (diversity cap, dedupe, recency decay, cold-start fallback)
+        const v2Rec = buildPersonalizedRecommendations({
+            row,
+            username,
+            dayKey,
+            musicIndex: musicIndex as unknown as TrackMeta[],
+            preferredGenres,
+            targetSize: TASTE_PLAYLIST_SIZE,
+            maxPerArtist: 2,
+        });
+
+        const buildRecommendationSectionsPayload = () => ({
+            dailyNawa: v2Rec.sections.dailyNawa.map((item) => ({
+                track: projectTrack(item.track as any),
+                score: item.score,
+                reason: item.reason,
+            })),
+            preferredArtists: v2Rec.sections.preferredArtists.map((a) => ({
+                artist: a.artist,
+                score: a.score,
+                explanation: a.explanation,
+                tracks: a.tracks.map((t) => projectTrack(t as any)),
+            })),
+            recommendedCollections: v2Rec.sections.recommendedCollections.map((c) => ({
+                name: c.name,
+                score: c.score,
+                trackCount: c.trackCount,
+                tracks: c.tracks.map((t) => projectTrack(t as any)),
+            })),
+            similarContent: v2Rec.sections.similarContent.map((s) => ({
+                track: projectTrack(s.track as any),
+                reason: s.reason,
+            })),
+            newRelevantContent: v2Rec.sections.newRelevantContent.map((s) => ({
+                track: projectTrack(s.track as any),
+                reason: s.reason,
+            })),
+        });
+
+        // One listened track is enough. Uses exponential recency decay & weighted engagement signals.
         if (historyCount >= 1) {
-            await persistTaste();
-            const historyTracks = buildHistoryTracks();
+            scheduleUserProfileRecalculation(store, username, () => musicIndex as unknown as TrackMeta[]);
+            const historyTracks = v2Rec.dailyTracks.map((t) => projectTrack(t as any));
             if (historyTracks.length > 0) {
                 return res.json({
                     date: dayKey,
                     type: 'history',
                     playlist: buildHistoryPlaylistPayload(historyTracks),
+                    diversityApplied: v2Rec.diversityApplied,
+                    explanations: v2Rec.explanations,
+                    confidence: v2Rec.profile.confidence,
+                    sections: buildRecommendationSectionsPayload(),
                 });
             }
         }
@@ -5307,16 +5443,18 @@ async function startServer() {
 
 
     // Admin: Update FM Password
-    app.post('/api/admin/update-fm-password', ownerAuthenticate, (req, res) => {
+    app.post('/api/admin/update-fm-password', ownerAuthenticate, async (req, res) => {
         const { newPassword } = req.body;
-        if (!newPassword) return res.status(400).json({ error: 'New password required' });
+        if (!newPassword || typeof newPassword !== 'string') {
+            return res.status(400).json({ error: 'New password required' });
+        }
         if (!hasStrongPassword(newPassword)) {
             return res.status(400).json({
                 error: `Weak password. Use at least ${PASSWORD_MIN_LEN} chars including upper/lowercase and number.`,
             });
         }
-        store.appConfig.fmPassword = newPassword;
-        store.saveAppConfig();
+        store.appConfig.fmPassword = await hashFmPassword(newPassword);
+        await store.saveAppConfigAsync();
         void logActivity(req, 'Update FM Password', 'Admin updated file manager password');
         res.json({ success: true });
     });
@@ -5348,11 +5486,28 @@ async function startServer() {
 
     app.post('/api/user/listen-duration', authenticate, async (req, res) => {
         const username = req.session.user!.username;
-        const songId = String((req.body as { songId?: string })?.songId || '').trim();
-        const duration = Number((req.body as { duration?: number })?.duration);
+        const body = (req.body || {}) as {
+            songId?: string;
+            duration?: number;
+            eventId?: string;
+            eventType?: 'heartbeat' | 'play' | 'complete' | 'skip';
+            trackDurationSec?: number;
+            artist?: string;
+        };
+        const songId = String(body.songId || '').trim();
+        const duration = Number(body.duration);
+        const validTypes = new Set(['heartbeat', 'play', 'complete', 'skip']);
+        const eventType = body.eventType && validTypes.has(body.eventType) ? body.eventType : 'heartbeat';
         if (!songId) return res.status(400).json({ error: 'songId required' });
-        if (!Number.isFinite(duration) || duration <= 0) return res.status(400).json({ error: 'invalid duration' });
-        await updateListeningDuration(username, songId, duration);
+        if (eventType === 'heartbeat' && (!Number.isFinite(duration) || duration <= 0)) {
+            return res.status(400).json({ error: 'invalid duration' });
+        }
+        await updateListeningDuration(username, songId, Number.isFinite(duration) && duration > 0 ? duration : 0, {
+            eventId: typeof body.eventId === 'string' ? body.eventId : undefined,
+            eventType,
+            trackDurationSec: Number.isFinite(Number(body.trackDurationSec)) ? Number(body.trackDurationSec) : undefined,
+            artist: typeof body.artist === 'string' ? body.artist : undefined,
+        });
         res.json({ success: true });
     });
 
@@ -5454,6 +5609,19 @@ async function startServer() {
     });
     startMongoBackupScheduler();
 
+    const backupPlatform = new BackupPlatformService({
+        store,
+        storageDir,
+    });
+    backupPlatform.startScheduler();
+    registerBackupPlatformRoutes(app, {
+        backupPlatform,
+        ownerAuthenticate,
+        logActivity: (req, action, details) => {
+            void logActivity(req, action, details);
+        },
+    });
+
     registerAdminLyricsRoutes(app, {
         store,
         adminAuthenticate,
@@ -5479,6 +5647,7 @@ async function startServer() {
     registerTelpatRoutes(app, {
         store,
         adminAuthenticate,
+        ownerAuthenticate,
         telpat,
         logActivity: (req, action, details) => {
             void logActivity(req, action, details);
@@ -5529,6 +5698,7 @@ async function startServer() {
         store,
         profileColors,
         isAdmin,
+        ownerAuthenticate,
         logActivity,
         bumpPlatformMetric,
     });
@@ -5539,8 +5709,7 @@ async function startServer() {
     });
 
     // Admin: Update Referral Codes
-    app.post('/api/admin/referral-codes', (req, res) => {
-        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+    app.post('/api/admin/referral-codes', ownerAuthenticate, async (req, res) => {
         const { referralCodes, expiredReferralCodes } = req.body;
         if (referralCodes && !Array.isArray(referralCodes)) return res.status(400).json({ error: 'Referral codes must be an array' });
         if (expiredReferralCodes && !Array.isArray(expiredReferralCodes)) return res.status(400).json({ error: 'Expired referral codes must be an array' });
@@ -5548,7 +5717,7 @@ async function startServer() {
         if (referralCodes) store.appConfig.referralCodes = referralCodes;
         if (expiredReferralCodes) store.appConfig.expiredReferralCodes = expiredReferralCodes;
         
-        store.saveAppConfig();
+        await store.saveAppConfigAsync();
         void logActivity(req, 'Update Referral Codes', `Admin updated referral codes`);
         res.json({ success: true, referralCodes: store.appConfig.referralCodes, expiredReferralCodes: store.appConfig.expiredReferralCodes });
     });
@@ -5666,8 +5835,7 @@ async function startServer() {
         res.json(await computeReadiness());
     });
 
-    app.post('/api/admin/trust-page', async (req, res) => {
-        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+    app.post('/api/admin/trust-page', ownerAuthenticate, async (req, res) => {
         const body = req.body || {};
         const title = String(body.title || 'Privacy & trust').trim().slice(0, 120);
         const sections = Array.isArray(body.sections) ? body.sections : [];
@@ -6104,7 +6272,18 @@ async function startServer() {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
         const row = await resolveUserRowByIdentifier(store, req.params.username);
         if (!row) return res.status(404).json({ error: 'User not found' });
-        if (row.username === 'admin') {
+        const admins = await getAdminUsers();
+        const envOwner = isEnvOwnerEnabled();
+        const normTarget = normalizeAdminUsername(row.username);
+        const isTargetEnvOwner = envOwner.enabled && normTarget === envOwner.envUser;
+        const isTargetAdmin =
+            row.username === 'admin' ||
+            isTargetEnvOwner ||
+            admins.some((a) => normalizeAdminUsername(a.username) === normTarget);
+        if (isTargetAdmin && !isOwner(req)) {
+            return res.status(403).json({ error: 'Cannot revoke admin sessions' });
+        }
+        if (row.username === 'admin' || isTargetEnvOwner) {
             return res.status(403).json({ error: 'Cannot revoke super admin sessions' });
         }
         try { await revokeAllAccessTokens(store, row.username); } catch { /* noop */ }
@@ -6158,8 +6337,16 @@ async function startServer() {
         }
 
         if (typeof isSuspended === 'boolean') {
-            if (username === 'admin' && isSuspended) {
-                return res.status(403).json({ error: 'Cannot suspend super admin' });
+            const admins = await getAdminUsers();
+            const envOwner = isEnvOwnerEnabled();
+            const normTarget = normalizeAdminUsername(username);
+            const isTargetEnvOwner = envOwner.enabled && normTarget === envOwner.envUser;
+            const isTargetAdmin =
+                username === 'admin' ||
+                isTargetEnvOwner ||
+                admins.some((a) => normalizeAdminUsername(a.username) === normTarget);
+            if (isSuspended && (username === 'admin' || isTargetEnvOwner || (isTargetAdmin && !isOwner(req)))) {
+                return res.status(403).json({ error: 'Cannot suspend admin account' });
             }
             if (isSuspended) {
                 profile.isSuspended = true;
@@ -6262,9 +6449,23 @@ async function startServer() {
                 };
                 await store.saveUserRow(row);
             }
-            req.session.user = { username, displayName: "مدیر کل" };
-            req.session.adminRole = 'owner';
-            return res.json({ success: true, user: req.session.user, role: 'owner' });
+            return req.session.regenerate((regenErr) => {
+                if (regenErr) {
+                    console.error('[admin/login] session regenerate failed:', regenErr);
+                    return res.status(500).json({ error: 'Session initialization failed' });
+                }
+                req.session.user = { username, displayName: "مدیر کل" };
+                req.session.adminRole = 'owner';
+                req.session.adminAuthSource = 'env';
+                req.session.adminIssuedAt = Date.now();
+                req.session.save((saveErr) => {
+                    if (saveErr) {
+                        console.error('[admin/login] session save failed:', saveErr);
+                        return res.status(500).json({ error: 'Session initialization failed' });
+                    }
+                    return res.json({ success: true, user: req.session.user, role: 'owner' });
+                });
+            });
         }
 
         const admins = await getAdminUsers();
@@ -6276,8 +6477,6 @@ async function startServer() {
                     return res.status(401).json({ error: 'Invalid 2FA code' });
                 }
             }
-            // Found a valid admin!
-            
             // Still ensure they have a standard user profile so that display names work nicely
             let row = await store.getUserRow(username);
             if (!row) {
@@ -6300,9 +6499,23 @@ async function startServer() {
                 await store.saveUserRow(row);
             }
             const profile = row.profile as any;
-            req.session.user = { username, displayName: profile.displayName };
-            req.session.adminRole = adminUser.role; // Save role
-            res.json({ success: true, user: req.session.user, role: adminUser.role });
+            req.session.regenerate((regenErr) => {
+                if (regenErr) {
+                    console.error('[admin/login] session regenerate failed:', regenErr);
+                    return res.status(500).json({ error: 'Session initialization failed' });
+                }
+                req.session.user = { username, displayName: profile.displayName };
+                req.session.adminRole = adminUser.role;
+                req.session.adminAuthSource = 'db';
+                req.session.adminIssuedAt = Date.now();
+                req.session.save((saveErr) => {
+                    if (saveErr) {
+                        console.error('[admin/login] session save failed:', saveErr);
+                        return res.status(500).json({ error: 'Session initialization failed' });
+                    }
+                    res.json({ success: true, user: req.session.user, role: adminUser.role });
+                });
+            });
         } else {
             res.status(401).json({ error: 'Invalid admin credentials' });
         }
@@ -6341,14 +6554,17 @@ async function startServer() {
     });
 
     app.delete('/api/admin/admins/:username', ownerAuthenticate, async (req, res) => {
-        const { username } = req.params;
+        const normalizedTarget = normalizeAdminUsername(req.params.username);
         const admins = await getAdminUsers();
-        const adminIndex = admins.findIndex(a => a.username === username);
+        const adminIndex = admins.findIndex((a) => normalizeAdminUsername(a.username) === normalizedTarget);
         if (adminIndex === -1) return res.status(404).json({ error: 'Admin not found' });
         if (admins[adminIndex].role === 'owner') return res.status(400).json({ error: 'Cannot delete owner' });
         
+        const deletedUsername = admins[adminIndex].username;
         admins.splice(adminIndex, 1);
         await saveAdminUsers(admins);
+        purgeAdminFileSessions(deletedUsername);
+        void logActivity(req, 'admin_deleted', { username: deletedUsername });
         res.json({ success: true });
     });
 
@@ -6368,7 +6584,10 @@ async function startServer() {
         if (admins[adminIndex].role === 'owner') return res.status(400).json({ error: 'Use owner credentials endpoint' });
         
         admins[adminIndex].passwordHash = await bcrypt.hash(password, 10);
+        admins[adminIndex].sessionInvalidatedAfter = Date.now();
         await saveAdminUsers(admins);
+        purgeAdminFileSessions(admins[adminIndex].username);
+        void logActivity(req, 'admin_password_reset', { username: admins[adminIndex].username });
         res.json({ success: true });
     });
 
@@ -6423,14 +6642,31 @@ async function startServer() {
 
     app.get('/api/admin/security/profile', adminAuthenticate, async (req, res) => {
         const username = String(req.session.user?.username || '');
+        const normalized = normalizeAdminUsername(username);
         const admins = await getAdminUsers();
-        const admin = admins.find((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(username));
-        if (!admin) return res.status(404).json({ error: 'Admin not found' });
-        res.json({
-            username: admin.username,
-            role: admin.role,
-            twoFactorEnabled: !!admin.twoFactorEnabled,
-        });
+        const admin = admins.find((a) => normalizeAdminUsername(a.username) === normalized);
+        if (admin) {
+            return res.json({
+                username: admin.username,
+                role: admin.role,
+                twoFactorEnabled: !!admin.twoFactorEnabled,
+                source: req.session.adminAuthSource === 'env' ? 'env' : 'db',
+            });
+        }
+        const envOwner = isEnvOwnerEnabled();
+        if (
+            req.session.adminRole === 'owner' &&
+            envOwner.enabled &&
+            normalized === envOwner.envUser
+        ) {
+            return res.json({
+                username: envOwner.envUser,
+                role: 'owner',
+                twoFactorEnabled: false,
+                source: 'env',
+            });
+        }
+        return res.status(404).json({ error: 'Admin not found' });
     });
 
     app.post('/api/admin/security/change-credentials', adminAuthenticate, async (req, res) => {
@@ -6468,8 +6704,13 @@ async function startServer() {
                 });
             }
             target.passwordHash = await bcrypt.hash(newPassword, 10);
+            target.sessionInvalidatedAfter = Date.now();
         }
         await saveAdminUsers(admins);
+        if (newPassword) {
+            req.session.adminIssuedAt = Date.now();
+            purgeAdminFileSessions(target.username, String(req.sessionID || ''));
+        }
         if (req.session.user) req.session.user.username = target.username;
         void logActivity(req, 'admin_change_credentials', { username: target.username });
         res.json({ success: true, username: target.username });
@@ -6534,8 +6775,23 @@ async function startServer() {
     });
 
     app.get('/api/admin/security/sessions', adminAuthenticate, async (req, res) => {
+        if (store.mongo) {
+            return res.json({
+                sessions: [
+                    {
+                        sid: String(req.sessionID || ''),
+                        username: String(req.session.user?.username || ''),
+                        role: String(req.session.adminRole || 'limited'),
+                        current: true,
+                        lastSeenAt: Date.now(),
+                        expiresAt: req.session.cookie?.expires ? Date.parse(String(req.session.cookie.expires)) : null,
+                    },
+                ],
+                storeMode: 'mongo',
+            });
+        }
         const sessionsDir = path.join(store.usersDir, 'sessions');
-        if (!fs.existsSync(sessionsDir)) return res.json({ sessions: [] });
+        if (!fs.existsSync(sessionsDir)) return res.json({ sessions: [], storeMode: 'file' });
         const files = fs.readdirSync(sessionsDir).filter((f) => f.endsWith('.json'));
         const currentSid = String(req.sessionID || '');
         const viewerUsername = String(req.session.user?.username || '');
@@ -6570,14 +6826,27 @@ async function startServer() {
             }
         }
         rows.sort((a, b) => b.lastSeenAt - a.lastSeenAt);
-        res.json({ sessions: rows });
+        res.json({ sessions: rows, storeMode: 'file' });
     });
 
     app.delete('/api/admin/security/sessions/:sid', adminAuthenticate, async (req, res) => {
         const sid = String(req.params.sid || '').trim();
-        if (!sid) return res.status(400).json({ error: 'sid required' });
-        const target = path.join(store.usersDir, 'sessions', `${encodeURIComponent(sid)}.json`);
-        if (!fs.existsSync(target)) return res.status(404).json({ error: 'session_not_found' });
+        if (!sid || sid.includes('..') || sid.includes('/') || sid.includes('\\')) {
+            return res.status(400).json({ error: 'invalid_sid' });
+        }
+        if (store.mongo) {
+            if (sid === String(req.sessionID || '')) {
+                req.session.destroy(() => undefined);
+                void logActivity(req, 'admin_session_revoked', { sid });
+                return res.json({ success: true });
+            }
+            return res.status(501).json({ error: 'targeted_mongo_session_delete_unsupported' });
+        }
+        const sessionsDir = path.resolve(path.join(store.usersDir, 'sessions'));
+        const target = path.resolve(path.join(sessionsDir, `${encodeURIComponent(sid)}.json`));
+        if (!target.startsWith(sessionsDir + path.sep) || !fs.existsSync(target)) {
+            return res.status(404).json({ error: 'session_not_found' });
+        }
         if (req.session.adminRole !== 'owner') {
             try {
                 const raw = JSON.parse(fs.readFileSync(target, 'utf8'));
@@ -6595,6 +6864,19 @@ async function startServer() {
     });
 
     app.post('/api/admin/security/sessions/revoke-others', adminAuthenticate, async (req, res) => {
+        if (store.mongo) {
+            const admins = await getAdminUsers();
+            const username = normalizeAdminUsername(req.session.user?.username);
+            const idx = admins.findIndex((a) => normalizeAdminUsername(a.username) === username);
+            if (idx !== -1) {
+                const now = Date.now();
+                admins[idx].sessionInvalidatedAfter = now;
+                await saveAdminUsers(admins);
+                req.session.adminIssuedAt = now;
+            }
+            void logActivity(req, 'admin_sessions_revoke_others', { storeMode: 'mongo' });
+            return res.json({ success: true, removed: 0, invalidatedBefore: Date.now() });
+        }
         const sessionsDir = path.join(store.usersDir, 'sessions');
         if (!fs.existsSync(sessionsDir)) return res.json({ success: true, removed: 0 });
         const currentSid = String(req.sessionID || '');
@@ -6618,112 +6900,43 @@ async function startServer() {
         res.json({ success: true, removed });
     });
 
-    const emitNotificationsSync = () => {
-    };
-
-    // Notifications API
-    app.get('/api/notifications', authenticate, (req, res) => {
-        res.setHeader('Cache-Control', 'private, no-store');
-        const query = parseListQuery(req, { defaultLimit: 50, maxLimit: 100 });
-        const sorted = [...store.notifications].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-        const page = paginateArray(sorted, query);
-        res.json({
-            notifications: page.items,
-            total: page.total,
-            page: page.page,
-            limit: page.limit,
-            offset: page.offset,
-            hasMore: page.hasMore,
-        });
+    // Unified Cross-Platform Notification Platform Routes (in-app + Android/iOS/Web push)
+    const { runSchedulerTick: runNotificationSchedulerTick } = registerNotificationRoutes(app, {
+        store,
+        authenticate,
+        adminAuthenticate,
+        getMusicIndex: () => musicIndex as unknown as TrackMeta[],
+        parseListQuery,
+        paginateArray,
+        logActivity,
+        emitSync: (event) => {
+            if (event.type === 'sync') {
+                io.emit('notifications:sync', { at: Date.now() });
+                return;
+            }
+            if (Array.isArray(event.usernames)) {
+                for (const uname of event.usernames) {
+                    io.to(`user-playback:${uname}`).emit('notification:new', { notification: event.notification });
+                    io.to(`user-playback:${uname}`).emit('notifications:sync', { at: Date.now() });
+                }
+                return;
+            }
+            // Global announcement: send content-free sync signal so only authenticated sessions fetch /api/notifications
+            io.emit('notifications:sync', { at: Date.now() });
+        },
     });
+    const notifSchedulerTimer = setInterval(() => {
+        void runNotificationSchedulerTick().catch((err) => console.error('[NotificationScheduler] Tick failed:', err));
+    }, 30_000);
+    if (typeof notifSchedulerTimer.unref === 'function') notifSchedulerTimer.unref();
 
-    /** Same payload as `/api/notifications`, but requires admin session (for the admin panel). */
-    app.get('/api/admin/notifications', adminAuthenticate, (req, res) => {
-        res.setHeader('Cache-Control', 'private, no-store');
-        const query = parseListQuery(req, { defaultLimit: 50, maxLimit: 100 });
-        const sorted = [...store.notifications].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-        const page = paginateArray(sorted, query);
-        res.json({
-            notifications: page.items,
-            total: page.total,
-            page: page.page,
-            limit: page.limit,
-            offset: page.offset,
-            hasMore: page.hasMore,
-        });
-    });
-
-    app.post('/api/admin/notifications', adminAuthenticate, async (req, res) => {
-        const { title, message, type } = req.body;
-        if (!title || !message) return res.status(400).json({ error: 'Title and message required' });
-        
-        const newNotification = {
-            id: Date.now().toString(),
-            title,
-            message,
-            type: type || 'info', // info, success, warning, error
-            timestamp: Date.now()
-        };
-        
-        store.notifications.unshift(newNotification);
-        await store.saveNotifications();
-        
-        // Emit to all connected clients
-        emitNotificationsSync();
-        void broadcastPushDing(store, {
-            id: newNotification.id,
-            title: newNotification.title,
-            message: newNotification.message,
-        }).catch((err) => console.error('[push] ding failed', err));
-        
-        void logActivity(req, 'Create Notification', { title });
-        res.json({ success: true, notification: newNotification });
-    });
-
-    app.put('/api/admin/notifications/:id', adminAuthenticate, async (req, res) => {
-        const { id } = req.params;
-        const { title, message, type } = req.body;
-        
-        const index = store.notifications.findIndex(n => n.id === id);
-        if (index === -1) return res.status(404).json({ error: 'Notification not found' });
-        
-        store.notifications[index] = {
-            ...store.notifications[index],
-            title: title || store.notifications[index].title,
-            message: message || store.notifications[index].message,
-            type: type || store.notifications[index].type,
-            updatedAt: Date.now()
-        };
-        
-        await store.saveNotifications();
-        emitNotificationsSync();
-        res.json({ success: true, notification: store.notifications[index] });
-    });
-
-    app.delete('/api/admin/notifications/:id', adminAuthenticate, async (req, res) => {
-        const { id } = req.params;
-        const index = store.notifications.findIndex(n => n.id === id);
-        if (index === -1) return res.status(404).json({ error: 'Notification not found' });
-        
-        store.notifications.splice(index, 1);
-        await store.saveNotifications();
-        emitNotificationsSync();
-        res.json({ success: true });
-    });
-
-    app.post('/api/admin/notifications/:id/resend', adminAuthenticate, (req, res) => {
-        const { id } = req.params;
-        const notification = store.notifications.find(n => n.id === id);
-        if (!notification) return res.status(404).json({ error: 'Notification not found' });
-        
-        // Emit to all connected clients again
-        emitNotificationsSync();
-        void broadcastPushDing(store, {
-            id: String(notification.id || ''),
-            title: String(notification.title || 'خیمه'),
-            message: String(notification.message || ''),
-        }).catch((err) => console.error('[push] ding failed', err));
-        res.json({ success: true });
+    // Listening Intelligence, Interest Profiles, Audience Segmentation & Recommendation Engagement Routes
+    registerListeningIntelligenceRoutes(app, {
+        store,
+        authenticate,
+        adminAuthenticate,
+        getMusicIndex: () => musicIndex as unknown as TrackMeta[],
+        logActivity,
     });
 
     // Auth API

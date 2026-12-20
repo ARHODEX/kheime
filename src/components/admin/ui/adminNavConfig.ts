@@ -25,6 +25,7 @@ import {
   Archive,
   Key,
   Cpu,
+  LayoutDashboard,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -74,10 +75,36 @@ export interface AdminWorkspace {
   tabs: AdminNavTab[];
 }
 
+/**
+ * 7-workspace hierarchical Admin Information Architecture preserving all 26 existing tab IDs & deep links.
+ */
 export const ADMIN_WORKSPACES: AdminWorkspace[] = [
   {
-    id: 'users-access',
-    label: 'کاربران و دسترسی',
+    id: 'overview',
+    label: 'نمای کلی',
+    icon: LayoutDashboard,
+    defaultTab: 'readiness',
+    tabs: [
+      {
+        id: 'readiness',
+        label: 'آمادگی راه‌اندازی',
+        shortLabel: 'آمادگی',
+        description: 'بررسی تنظیمات production و بازسازی ایندکس موسیقی',
+        icon: CheckCircle2,
+        keywords: 'readiness production checklist reindex ایندکس نمای کلی',
+      },
+      {
+        id: 'capacity',
+        label: 'ظرفیت زنده',
+        description: 'اتصال‌های همزمان، حافظه و سلامت لحظه‌ای فرایند سرور',
+        icon: Signal,
+        keywords: 'capacity online sockets memory ظرفیت آنلاین',
+      },
+    ],
+  },
+  {
+    id: 'users-community',
+    label: 'کاربران و جامعه',
     icon: Users,
     defaultTab: 'users',
     tabs: [
@@ -97,14 +124,44 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         ownerOnly: true,
         keywords: 'admins security 2fa sessions owner امنیت',
       },
+      {
+        id: 'feedback',
+        label: 'بازخوردها',
+        description: 'مطالعه و مدیریت پیام‌های ارسال‌شده از کاربران',
+        icon: MessageCircle,
+        keywords: 'feedback messages بازخورد پیام',
+      },
+      {
+        id: 'user-reports',
+        label: 'گزارش‌های کاربران',
+        shortLabel: 'گزارش‌ها',
+        description: 'رسیدگی به گزارش‌های تخلف و محتوای ارسالی',
+        icon: Flag,
+        keywords: 'reports abuse تخلف گزارش',
+      },
+      {
+        id: 'referrals',
+        label: 'کد معرفی',
+        description: 'وضعیت ماژول کد معرفی (در نسخه فعلی غیرفعال)',
+        icon: Key,
+        keywords: 'referrals invite code معرفی دعوت',
+      },
     ],
   },
   {
-    id: 'artists-media',
-    label: 'مداحان و نمایه‌ها',
-    icon: BadgeCheck,
-    defaultTab: 'artists',
+    id: 'content',
+    label: 'محتوا',
+    icon: Music,
+    defaultTab: 'music-catalog',
     tabs: [
+      {
+        id: 'music-catalog',
+        label: 'کتابخانه نواها و سبک‌ها',
+        shortLabel: 'کتابخانه نواها',
+        description: 'مدیریت فایل‌های صوتی، کاور، سبک‌ها و نام‌های مستعار مداحان',
+        icon: Music,
+        keywords: 'catalog tracks music genres نوا نوحه سبک',
+      },
       {
         id: 'artists',
         label: 'آرتیست‌ها و مدیران',
@@ -121,21 +178,12 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         icon: Clapperboard,
         keywords: 'namayeh video reels ویدیو',
       },
-    ],
-  },
-  {
-    id: 'catalog-hub',
-    label: 'نوحه و مناجات',
-    icon: Music,
-    defaultTab: 'music-catalog',
-    tabs: [
       {
-        id: 'music-catalog',
-        label: 'کتابخانه نواها و سبک‌ها',
-        shortLabel: 'کتابخانه نواها',
-        description: 'مدیریت فایل‌های صوتی، کاور، سبک‌ها و نام‌های مستعار مداحان',
-        icon: Music,
-        keywords: 'catalog tracks music genres نوا نوحه سبک',
+        id: 'suggestions',
+        label: 'پلی‌لیست‌ها',
+        description: 'مدیریت پلی‌لیست‌های روزانه، پیشنهادهای ویژه و کش صفحهٔ اصلی',
+        icon: ListMusic,
+        keywords: 'playlists suggestions daily پلی‌لیست پیشنهاد',
       },
       {
         id: 'uploads',
@@ -156,26 +204,104 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
     ],
   },
   {
-    id: 'playlists',
-    label: 'پلی‌لیست‌ها',
-    icon: ListMusic,
-    defaultTab: 'suggestions',
+    id: 'analytics-insights',
+    label: 'آنالیز و بینش',
+    icon: BarChart2,
+    defaultTab: 'analytics',
     tabs: [
       {
-        id: 'suggestions',
-        label: 'پلی‌لیست‌ها',
-        description: 'مدیریت پلی‌لیست‌های روزانه، پیشنهادهای ویژه و کش صفحهٔ اصلی',
-        icon: ListMusic,
-        keywords: 'playlists suggestions daily پلی‌لیست پیشنهاد',
+        id: 'analytics',
+        label: 'آنالیز و بازدید',
+        shortLabel: 'آنالیز',
+        description: 'آمار رشد شنوندگان، پخش‌ها و لاگ IP بازدید',
+        icon: BarChart2,
+        keywords: 'analytics visits stats آمار بازدید',
+      },
+      {
+        id: 'requests',
+        label: 'درخواست‌های API',
+        shortLabel: 'درخواست‌ها',
+        description: 'آمار ۱۴ روزه ترافیک و پرتکرارترین مسیرهای API',
+        icon: Activity,
+        keywords: 'requests api traffic ترافیک',
       },
     ],
   },
   {
-    id: 'storefront-seo',
-    label: 'صفحهٔ اصلی و سئو',
-    icon: Compass,
-    defaultTab: 'home-explore',
+    id: 'realtime',
+    label: 'سرویس‌های زنده',
+    icon: Radio,
+    defaultTab: 'telpat',
     tabs: [
+      {
+        id: 'telpat',
+        label: 'مرکز کنترل تِلپَت',
+        shortLabel: 'تِلپَت زنده',
+        description: 'مدیریت اتاق‌های زنده، کلید سراسری و دسترسی کاربران تِلپَت',
+        icon: Radio,
+        keywords: 'telpat jam live room هم‌شنوی تلپت کنترل',
+      },
+      {
+        id: 'notifications',
+        label: 'اعلان‌ها',
+        description: 'ارسال، ویرایش و بازارسال اعلان‌های درون‌برنامه و پوش',
+        icon: Bell,
+        keywords: 'notifications push alerts اعلان پیام',
+      },
+    ],
+  },
+  {
+    id: 'system-ops',
+    label: 'سیستم و عملیات',
+    icon: Cpu,
+    defaultTab: 'monitoring',
+    tabs: [
+      {
+        id: 'monitoring',
+        label: 'نظارت سرور',
+        description: 'بار پردازنده، حافظه، دیسک، شبکه و فرایندهای پرمصرف',
+        icon: Cpu,
+        keywords: 'monitoring cpu ram disk شبکه سرور',
+      },
+      {
+        id: 'backup',
+        label: 'بکاپ و بازیابی',
+        shortLabel: 'بکاپ',
+        description: 'پلتفرم پشتیبان‌گیری رمزنگاری‌شده، زمان‌بندی و بازیابی کنترل‌شده',
+        icon: Archive,
+        keywords: 'backup database restore encrypted بکاپ پشتیبان بازیابی',
+      },
+      {
+        id: 'incidents',
+        label: 'حوادث',
+        description: 'ثبت خطاهای مهم سرور و promiseهای مدیریت‌نشده',
+        icon: AlertTriangle,
+        keywords: 'incidents errors crash خطا حادثه',
+      },
+      {
+        id: 'activity',
+        label: 'گزارش فعالیت‌ها',
+        shortLabel: 'فعالیت‌ها',
+        description: 'رویدادهای فایل‌منیجر و خروجی JSON لاگ‌ها',
+        icon: History,
+        keywords: 'activity logs file manager لاگ فعالیت',
+      },
+    ],
+  },
+  {
+    id: 'settings-group',
+    label: 'تنظیمات و ویترین',
+    icon: Settings,
+    defaultTab: 'settings',
+    tabs: [
+      {
+        id: 'settings',
+        label: 'تنظیمات سیستم',
+        shortLabel: 'تنظیمات',
+        description: 'رمز فایل‌منیجر، پیش‌ثبت‌نام سریع و راهنمای امنیتی',
+        icon: Settings,
+        keywords: 'settings config fm password تنظیمات',
+      },
       {
         id: 'home-explore',
         label: 'کاوش و خانه',
@@ -206,135 +332,6 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
       },
     ],
   },
-  {
-    id: 'community-hub',
-    label: 'گزارش‌ها و ارتباط',
-    icon: MessageCircle,
-    defaultTab: 'feedback',
-    tabs: [
-      {
-        id: 'feedback',
-        label: 'بازخوردها',
-        description: 'مطالعه و مدیریت پیام‌های ارسال‌شده از کاربران',
-        icon: MessageCircle,
-        keywords: 'feedback messages بازخورد پیام',
-      },
-      {
-        id: 'user-reports',
-        label: 'گزارش‌های کاربران',
-        shortLabel: 'گزارش‌ها',
-        description: 'رسیدگی به گزارش‌های تخلف و محتوای ارسالی',
-        icon: Flag,
-        keywords: 'reports abuse تخلف گزارش',
-      },
-      {
-        id: 'notifications',
-        label: 'اعلان‌ها',
-        description: 'ارسال، ویرایش و بازارسال اعلان‌های درون‌برنامه و پوش',
-        icon: Bell,
-        keywords: 'notifications push alerts اعلان پیام',
-      },
-      {
-        id: 'telpat',
-        label: 'تِلپَت زنده',
-        description: 'پایش اتاق‌های هم‌شنوی زنده و مدیریت تِلپَت',
-        icon: Radio,
-        keywords: 'telpat jam live room هم‌شنوی تلپت',
-      },
-    ],
-  },
-  {
-    id: 'observability',
-    label: 'آنالیز و پایش',
-    icon: BarChart2,
-    defaultTab: 'analytics',
-    tabs: [
-      {
-        id: 'analytics',
-        label: 'آنالیز و بازدید',
-        shortLabel: 'آنالیز',
-        description: 'آمار رشد شنوندگان، پخش‌ها و لاگ IP بازدید',
-        icon: BarChart2,
-        keywords: 'analytics visits stats آمار بازدید',
-      },
-      {
-        id: 'capacity',
-        label: 'ظرفیت زنده',
-        description: 'اتصال‌های همزمان، حافظه و سلامت لحظه‌ای فرایند سرور',
-        icon: Signal,
-        keywords: 'capacity online sockets memory ظرفیت آنلاین',
-      },
-      {
-        id: 'requests',
-        label: 'درخواست‌های API',
-        shortLabel: 'درخواست‌ها',
-        description: 'آمار ۱۴ روزه ترافیک و پرتکرارترین مسیرهای API',
-        icon: Activity,
-        keywords: 'requests api traffic ترافیک',
-      },
-      {
-        id: 'monitoring',
-        label: 'نظارت سرور',
-        description: 'بار پردازنده، حافظه، دیسک، شبکه و فرایندهای پرمصرف',
-        icon: Cpu,
-        keywords: 'monitoring cpu ram disk شبکه سرور',
-      },
-      {
-        id: 'incidents',
-        label: 'حوادث',
-        description: 'ثبت خطاهای مهم سرور و promiseهای مدیریت‌نشده',
-        icon: AlertTriangle,
-        keywords: 'incidents errors crash خطا حادثه',
-      },
-      {
-        id: 'activity',
-        label: 'گزارش فعالیت‌ها',
-        shortLabel: 'فعالیت‌ها',
-        description: 'رویدادهای فایل‌منیجر و خروجی JSON لاگ‌ها',
-        icon: History,
-        keywords: 'activity logs file manager لاگ فعالیت',
-      },
-      {
-        id: 'readiness',
-        label: 'آمادگی راه‌اندازی',
-        shortLabel: 'آمادگی',
-        description: 'بررسی تنظیمات production و بازسازی ایندکس موسیقی',
-        icon: CheckCircle2,
-        keywords: 'readiness production checklist reindex ایندکس',
-      },
-    ],
-  },
-  {
-    id: 'system-settings',
-    label: 'تنظیمات و بکاپ',
-    icon: Settings,
-    defaultTab: 'settings',
-    tabs: [
-      {
-        id: 'settings',
-        label: 'تنظیمات سیستم',
-        shortLabel: 'تنظیمات',
-        description: 'رمز فایل‌منیجر، پیش‌ثبت‌نام سریع و راهنمای امنیتی',
-        icon: Settings,
-        keywords: 'settings config fm password تنظیمات',
-      },
-      {
-        id: 'backup',
-        label: 'بکاپ دیتابیس',
-        shortLabel: 'بکاپ',
-        description: 'تهیه و مدیریت پشتیبان پایگاه داده',
-        icon: Archive,
-        keywords: 'backup database restore بکاپ پشتیبان',
-      },
-      {
-        id: 'referrals',
-        label: 'کد معرفی',
-        description: 'وضعیت ماژول کد معرفی (در نسخه فعلی غیرفعال)',
-        icon: Key,
-        keywords: 'referrals invite code معرفی دعوت',
-      },
-    ],
-  },
 ];
 
 export function getVisibleWorkspaces(adminRole: 'owner' | 'limited' | null): AdminWorkspace[] {
@@ -352,7 +349,6 @@ export function findAdminTabMeta(
     const tab = ws.tabs.find((t) => t.id === tabId);
     if (tab) return { workspace: ws, tab };
   }
-  // Fallback lookup across all workspaces (e.g., owner-only tab before role resolves)
   for (const ws of ADMIN_WORKSPACES) {
     const tab = ws.tabs.find((t) => t.id === tabId);
     if (tab) return { workspace: ws, tab };

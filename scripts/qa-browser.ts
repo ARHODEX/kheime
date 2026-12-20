@@ -65,6 +65,7 @@ function startIsolatedTelpatServer() {
       bannerEnabled: false,
     },
     saveAppConfig: async () => {},
+    saveAppConfigAsync: async () => {},
     incrementListeningDuration: async () => {},
     getAppDocument: async () => null,
     saveAppDocument: async () => {},
@@ -145,7 +146,7 @@ function startIsolatedTelpatServer() {
   const io = new SocketIOServer(server, buildSocketServerOptions(['localhost', '127.0.0.1']));
   io.engine.use((req: any, res: any, next: any) => sess(req, res, next));
   const telpat = registerSocketHandlers(io, { store, getMusicIndex: () => [] });
-  registerTelpatRoutes(app, { store, adminAuthenticate: adminAuth, telpat });
+  registerTelpatRoutes(app, { store, adminAuthenticate: adminAuth, ownerAuthenticate: adminAuth, telpat });
 
   const distDir = path.resolve('dist');
   app.use(express.static(distDir));

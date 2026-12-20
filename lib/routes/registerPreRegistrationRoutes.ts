@@ -22,18 +22,28 @@ import { isMobileVerified, clearVerifiedMobile } from '../utils/otpStore';
 import { issueAccessToken } from '../utils/accessToken';
 import { issueRefreshToken } from '../utils/refreshToken';
 import { sendApiError } from '../utils/http';
+import {
+  hashFmPassword,
+  isBcryptHash,
+  sanitizeAppConfigForExport,
+  sanitizeUserProfileForExport,
+} from '../utils/fmPassword';
 
 type Deps = {
   store: MontiboxDataStore;
   profileColors: string[];
   isAdmin: (req: Request) => boolean;
+  ownerAuthenticate: (req: Request, res: Response, next: () => void) => void;
   logActivity: (req: Request, action: string, details?: unknown) => Promise<void> | void;
   bumpPlatformMetric: (store: MontiboxDataStore, key: string, delta: number) => Promise<void>;
 };
 
 function stripBinaryFromRow(row: UserRow): UserRow {
-  const { profileFiles: _pf, ...rest } = row;
-  return rest as UserRow;
+  const { profileFiles: _pf, profile, ...rest } = row;
+  return {
+    ...rest,
+    profile: sanitizeUserProfileForExport(profile),
+  } as UserRow;
 }
 
 function restoreBinaryFromRow(row: UserRow): UserRow {
@@ -41,7 +51,7 @@ function restoreBinaryFromRow(row: UserRow): UserRow {
 }
 
 export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) {
-  const { store, profileColors, isAdmin, logActivity, bumpPlatformMetric } = deps;
+  const { store, profileColors, isAdmin, ownerAuthenticate, logActivity, bumpPlatformMetric } = deps;
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 256 * 1024 * 1024 } });
 
   /** External landing: OTP verified ? save name as pre-registration (no app login yet). */
@@ -137,9 +147,9 @@ export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) 
     }
   });
 
-  /** Full database snapshot as JSON download. */
-  app.get('/api/admin/database/export', async (req, res) => {
-    if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+  /** Full database snapshot as JSON download (Owner only; secrets redacted). */
+  app.get('/api/admin/database/export', ownerAuthenticate, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     try {
       const usernames = await store.listUsernames();
       const users: UserRow[] = [];
@@ -152,7 +162,7 @@ export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) 
         exportedAt: new Date().toISOString(),
         mongo: store.mongo,
         users,
-        appConfig: store.appConfig,
+        appConfig: sanitizeAppConfigForExport(store.appConfig as unknown as Record<string, unknown>),
         notifications: store.notifications,
       };
       const filename = `khime-db-export-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
@@ -165,23 +175,55 @@ export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) 
     }
   });
 
-  /** Import snapshot � upserts users (does not delete missing users). */
-  app.post('/api/admin/database/import', upload.single('file'), async (req, res) => {
-    if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+  /** Import snapshot — upserts users without deleting missing users (Owner only). */
+  app.post('/api/admin/database/import', ownerAuthenticate, upload.single('file'), async (req, res) => {
     try {
       const raw = req.file?.buffer?.toString('utf-8') || String(req.body?.json || '');
       if (!raw.trim()) return res.status(400).json({ error: 'file or json body required' });
 
-      const data = JSON.parse(raw) as { users?: UserRow[]; appConfig?: unknown; notifications?: unknown[] };
+      const data = JSON.parse(raw) as {
+        users?: UserRow[];
+        appConfig?: Record<string, unknown>;
+        notifications?: unknown[];
+      };
       let imported = 0;
       for (const row of data.users || []) {
         if (!row?.username) continue;
-        await store.saveUserRow(restoreBinaryFromRow(row));
+        const existing = await store.getUserRow(row.username).catch(() => null);
+        const incomingProfile = (row.profile && typeof row.profile === 'object')
+          ? { ...(row.profile as Record<string, unknown>) }
+          : {};
+        const existingProfile = (existing?.profile && typeof existing.profile === 'object')
+          ? (existing.profile as Record<string, unknown>)
+          : {};
+        // Preserve existing credentials when omitted by sanitized exports
+        if (incomingProfile.password === undefined && existingProfile.password !== undefined) {
+          incomingProfile.password = existingProfile.password;
+        }
+        if (incomingProfile.twoFactorSecret === undefined && existingProfile.twoFactorSecret !== undefined) {
+          incomingProfile.twoFactorSecret = existingProfile.twoFactorSecret;
+        }
+        await store.saveUserRow(restoreBinaryFromRow({ ...row, profile: incomingProfile }));
         imported += 1;
       }
       if (data.appConfig && typeof data.appConfig === 'object') {
-        store.appConfig = { ...store.appConfig, ...(data.appConfig as object) };
-        await store.saveAppConfig();
+        const incomingCfg = { ...data.appConfig };
+        delete incomingCfg.fmPasswordConfigured;
+        delete incomingCfg.fmPasswordHash;
+        const prevFmPassword = store.appConfig.fmPassword;
+        let nextFmPassword = prevFmPassword;
+        if (typeof incomingCfg.fmPassword === 'string' && incomingCfg.fmPassword.trim().length > 0) {
+          nextFmPassword = isBcryptHash(incomingCfg.fmPassword)
+            ? incomingCfg.fmPassword
+            : await hashFmPassword(incomingCfg.fmPassword);
+        }
+        delete incomingCfg.fmPassword;
+        store.appConfig = {
+          ...store.appConfig,
+          ...incomingCfg,
+          fmPassword: nextFmPassword,
+        };
+        await store.saveAppConfigAsync();
       }
       if (Array.isArray(data.notifications)) {
         store.notifications = data.notifications;

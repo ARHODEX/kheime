@@ -70,6 +70,7 @@ import { AdminPromoSlidesPanel } from './admin/AdminPromoSlidesPanel';
 import { AdminDonateLinkPanel } from './admin/AdminDonateLinkPanel';
 import { AdminSeoPanel } from './admin/AdminSeoPanel';
 import { AdminTelpatPanel } from './admin/AdminTelpatPanel';
+import { AdminNotificationsPanel } from './admin/AdminNotificationsPanel';
 import AdminPlaylistsWorkspace, { type DailyPlaylistEditorRow } from './admin/AdminPlaylistsWorkspace';
 import {
   ALL_VALID_ADMIN_TABS,
@@ -754,6 +755,10 @@ export default function AdminPanel() {
     if (VALID_ADMIN_TABS.has(seg)) {
       return { tab: seg as AdminTab, sub: 'artists' };
     }
+    const qTab = (sp.get('tab') || '').toLowerCase();
+    if (VALID_ADMIN_TABS.has(qTab)) {
+      return { tab: qTab as AdminTab, sub: 'artists' };
+    }
     return { tab: 'users', sub: 'artists' };
   };
 
@@ -763,6 +768,27 @@ export default function AdminPanel() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [adminRole, setAdminRole] = useState<'owner' | 'limited' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sidebarSearch, setSidebarSearch] = useState('');
+  const [expandedWorkspaces, setExpandedWorkspaces] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem('khime_admin_expanded_ws');
+      if (saved) return JSON.parse(saved);
+    } catch {
+      /* ignore storage errors */
+    }
+    return { 'users-community': true, 'realtime': true, 'system-ops': true };
+  });
+  const toggleWorkspace = (wsId: string) => {
+    setExpandedWorkspaces((prev) => {
+      const next = { ...prev, [wsId]: !prev[wsId] };
+      try {
+        localStorage.setItem('khime_admin_expanded_ws', JSON.stringify(next));
+      } catch {
+        /* ignore storage errors */
+      }
+      return next;
+    });
+  };
   const [addUserOpen, setAddUserOpen] = useState(false);
   const [passwordTarget, setPasswordTarget] = useState<string | null>(null);
   const [passwordDraft, setPasswordDraft] = useState('');
@@ -2019,48 +2045,124 @@ export default function AdminPanel() {
           </button>
         </div>
 
-        <nav className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-3 space-y-0.5">
-          {visibleWorkspaces.map((ws) => {
-            const isCurrent = ws.tabs.some((t) => t.id === activeTab);
-            const WsIcon = ws.icon;
-            const badge = ws.id === 'community-hub' ? feedbackUnseen : 0;
-            return (
-              <button
-                key={ws.id}
-                type="button"
-                aria-current={isCurrent ? 'page' : undefined}
-                onClick={() => setActiveTab(ws.defaultTab)}
-                className={`relative w-full min-h-[40px] lg:min-h-[36px] flex items-center gap-2.5 px-3 py-2 rounded-[var(--kh-radius-md)] text-[13px] transition-colors cursor-pointer ${
-                  isCurrent
-                    ? 'bg-white/[0.07] text-[var(--kh-text-primary)] font-semibold'
-                    : 'text-[var(--kh-text-secondary)] hover:bg-white/[0.04] hover:text-[var(--kh-text-primary)] font-medium'
-                }`}
-              >
-                {isCurrent ? (
-                  <span
-                    className="absolute right-0 top-2 bottom-2 w-[2.5px] rounded-full bg-[var(--kh-accent)]"
-                    aria-hidden
-                  />
-                ) : null}
-                <WsIcon
-                  size={16}
-                  className={`shrink-0 ${isCurrent ? 'text-[var(--kh-accent)]' : 'text-[var(--kh-text-muted)]'}`}
-                  aria-hidden
-                />
-                <span className="truncate flex-1 text-right">{ws.label}</span>
-                {badge > 0 ? (
-                  <span className="text-[11px] font-bold text-rose-300 kh-num">{badge > 99 ? '99+' : badge.toLocaleString('fa-IR')}</span>
-                ) : null}
-              </button>
-            );
-          })}
+        <div className="px-2.5 pt-2.5 pb-1 shrink-0">
+          <div className="relative">
+            <Search
+              size={13}
+              className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--kh-text-muted)]"
+              aria-hidden
+            />
+            <input
+              type="search"
+              value={sidebarSearch}
+              onChange={(e) => setSidebarSearch(e.target.value)}
+              placeholder="جستجو در منو…"
+              aria-label="جستجو در بخش‌های پنل مدیریت"
+              className="w-full h-8 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] pr-8 pl-2.5 text-xs text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] outline-none focus:border-[var(--kh-accent)] transition-colors"
+            />
+          </div>
+        </div>
+
+        <nav className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 py-2 space-y-1">
+          {(() => {
+            const q = sidebarSearch.trim().toLowerCase();
+            return visibleWorkspaces
+              .map((ws) => {
+                const matchedTabs = q
+                  ? ws.tabs.filter(
+                      (t) =>
+                        t.label.toLowerCase().includes(q) ||
+                        (t.shortLabel || '').toLowerCase().includes(q) ||
+                        t.description.toLowerCase().includes(q) ||
+                        (t.keywords || '').toLowerCase().includes(q),
+                    )
+                  : ws.tabs;
+                if (q && matchedTabs.length === 0 && !ws.label.toLowerCase().includes(q)) return null;
+                const tabsToShow = q && matchedTabs.length > 0 ? matchedTabs : ws.tabs;
+                const isCurrent = ws.tabs.some((t) => t.id === activeTab);
+                const isExpanded = Boolean(q) || isCurrent || Boolean(expandedWorkspaces[ws.id]);
+                const WsIcon = ws.icon;
+                const wsBadge = ws.id === 'users-community' ? feedbackUnseen : 0;
+
+                return (
+                  <div key={ws.id} className="space-y-0.5">
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleWorkspace(ws.id)}
+                      className={`relative w-full min-h-[38px] lg:min-h-[34px] flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--kh-radius-md)] text-[12.5px] transition-colors cursor-pointer ${
+                        isCurrent
+                          ? 'text-[var(--kh-text-primary)] font-semibold bg-white/[0.04]'
+                          : 'text-[var(--kh-text-secondary)] hover:bg-white/[0.04] hover:text-[var(--kh-text-primary)] font-medium'
+                      }`}
+                    >
+                      <WsIcon
+                        size={15}
+                        className={`shrink-0 ${isCurrent ? 'text-[var(--kh-accent)]' : 'text-[var(--kh-text-muted)]'}`}
+                        aria-hidden
+                      />
+                      <span className="truncate flex-1 text-right">{ws.label}</span>
+                      {wsBadge > 0 ? (
+                        <span className="text-[10.5px] font-bold text-rose-300 kh-num">
+                          {wsBadge > 99 ? '99+' : wsBadge.toLocaleString('fa-IR')}
+                        </span>
+                      ) : null}
+                      {isExpanded ? (
+                        <ChevronDown size={13} className="text-[var(--kh-text-muted)] shrink-0" aria-hidden />
+                      ) : (
+                        <ChevronLeft size={13} className="text-[var(--kh-text-muted)] shrink-0" aria-hidden />
+                      )}
+                    </button>
+
+                    {isExpanded ? (
+                      <div className="pr-3.5 mr-2.5 border-r border-[var(--kh-border-subtle)] space-y-0.5">
+                        {tabsToShow.map((tab) => {
+                          const isTabActive = tab.id === activeTab;
+                          const badge = tab.id === 'feedback' ? feedbackUnseen : 0;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              aria-current={isTabActive ? 'page' : undefined}
+                              onClick={() => {
+                                setActiveTab(tab.id);
+                                setMobileMenuOpen(false);
+                              }}
+                              className={`relative w-full min-h-[34px] lg:min-h-[30px] flex items-center gap-2 px-2.5 py-1 rounded-[var(--kh-radius-sm)] text-[12px] transition-colors cursor-pointer ${
+                                isTabActive
+                                  ? 'bg-[var(--kh-accent-soft)] text-[var(--kh-text-primary)] font-semibold'
+                                  : 'text-[var(--kh-text-muted)] hover:bg-white/[0.04] hover:text-[var(--kh-text-primary)] font-medium'
+                              }`}
+                            >
+                              {isTabActive ? (
+                                <span
+                                  className="absolute -right-[15px] top-1.5 bottom-1.5 w-[2px] rounded-full bg-[var(--kh-accent)]"
+                                  aria-hidden
+                                />
+                              ) : null}
+                              <span className="truncate flex-1 text-right">{tab.shortLabel || tab.label}</span>
+                              {badge > 0 ? (
+                                <span className="text-[10px] font-bold text-rose-300 kh-num">
+                                  {badge > 99 ? '99+' : badge.toLocaleString('fa-IR')}
+                                </span>
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })
+              .filter(Boolean);
+          })()}
 
           <div className="pt-2.5 mt-2.5 border-t border-[var(--kh-border-subtle)] space-y-0.5">
             <Link
               to="/files"
-              className="w-full min-h-[40px] lg:min-h-[36px] flex items-center gap-2.5 px-3 py-2 text-[var(--kh-text-secondary)] hover:bg-white/[0.04] hover:text-[var(--kh-text-primary)] rounded-[var(--kh-radius-md)] transition-colors text-[13px] font-medium"
+              className="w-full min-h-[38px] lg:min-h-[34px] flex items-center gap-2.5 px-2.5 py-1.5 text-[var(--kh-text-secondary)] hover:bg-white/[0.04] hover:text-[var(--kh-text-primary)] rounded-[var(--kh-radius-md)] transition-colors text-[12.5px] font-medium"
             >
-              <Folder size={16} className="text-[var(--kh-text-muted)] shrink-0" aria-hidden />
+              <Folder size={15} className="text-[var(--kh-text-muted)] shrink-0" aria-hidden />
               <span className="flex-1 truncate">فایلیفای</span>
               <ExternalLink size={12} className="text-[var(--kh-text-muted)] opacity-70 shrink-0" aria-hidden />
             </Link>
@@ -2879,164 +2981,7 @@ export default function AdminPanel() {
               </AdminSection>
             </div>
           ) : activeTab === 'notifications' ? (
-            <div className="khime-notification-ui max-w-[1280px] mx-auto space-y-6">
-              <AdminPageHeader
-                title="اعلان‌ها"
-                description="ارسال اعلان درون‌برنامه و پوش به کاربرانی که اعلان را فعال کرده‌اند."
-              />
-
-              <AdminSection title={editingNotif ? 'ویرایش اعلان' : 'ارسال اعلان جدید'}>
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">عنوان</label>
-                      <input
-                        type="text"
-                        value={editingNotif ? editingNotif.title : newNotif.title}
-                        onChange={(e) =>
-                          editingNotif
-                            ? setEditingNotif({ ...editingNotif, title: e.target.value })
-                            : setNewNotif({ ...newNotif, title: e.target.value })
-                        }
-                        className={adminInputClass}
-                        placeholder="عنوان اعلان"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">نوع</label>
-                      <select
-                        value={editingNotif ? editingNotif.type : newNotif.type}
-                        onChange={(e) =>
-                          editingNotif
-                            ? setEditingNotif({ ...editingNotif, type: e.target.value })
-                            : setNewNotif({ ...newNotif, type: e.target.value })
-                        }
-                        className={`${adminSelectClass} w-full`}
-                      >
-                        <option value="info">اطلاعات</option>
-                        <option value="success">موفقیت</option>
-                        <option value="warning">هشدار</option>
-                        <option value="error">خطا</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">متن پیام</label>
-                    <textarea
-                      value={editingNotif ? editingNotif.message : newNotif.message}
-                      onChange={(e) =>
-                        editingNotif
-                          ? setEditingNotif({ ...editingNotif, message: e.target.value })
-                          : setNewNotif({ ...newNotif, message: e.target.value })
-                      }
-                      className={`${adminTextareaClass} h-28 resize-none`}
-                      placeholder="پیام خود را بنویسید…"
-                    />
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {editingNotif ? (
-                      <>
-                        <AdminButton variant="primary" onClick={handleUpdateNotification}>
-                          به‌روزرسانی اعلان
-                        </AdminButton>
-                        <AdminButton variant="ghost" onClick={() => setEditingNotif(null)}>
-                          انصراف
-                        </AdminButton>
-                      </>
-                    ) : (
-                      <AdminButton variant="primary" onClick={handleCreateNotification}>
-                        <Send size={15} aria-hidden />
-                        ارسال به همه کاربران
-                      </AdminButton>
-                    )}
-                  </div>
-                </div>
-              </AdminSection>
-
-              <AdminSection
-                title="تاریخچه اعلان‌ها"
-                actions={
-                  <AdminButton variant="ghost" size="sm" onClick={loadاعلان‌ها} aria-label="به‌روزرسانی اعلان‌ها">
-                    <RefreshCw size={15} className={notifLoading ? 'animate-spin' : ''} aria-hidden />
-                    به‌روزرسانی
-                  </AdminButton>
-                }
-                noPadding
-              >
-                <div className="divide-y divide-[var(--kh-border-subtle)]">
-                  {notifications.length > 0 ? (
-                    notifications.map((n) => (
-                      <div key={n.id} className="px-4 py-4 sm:px-5 hover:bg-white/[0.02] transition-colors">
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="flex gap-3 min-w-0">
-                            <div
-                              className={`mt-0.5 shrink-0 ${
-                                n.type === 'success'
-                                  ? 'text-emerald-400'
-                                  : n.type === 'warning'
-                                    ? 'text-amber-300'
-                                    : n.type === 'error'
-                                      ? 'text-red-400'
-                                      : 'text-[var(--kh-accent)]'
-                              }`}
-                            >
-                              {n.type === 'success' ? (
-                                <CheckCircle2 size={17} aria-hidden />
-                              ) : n.type === 'warning' ? (
-                                <AlertTriangle size={17} aria-hidden />
-                              ) : n.type === 'error' ? (
-                                <AlertCircle size={17} aria-hidden />
-                              ) : (
-                                <Info size={17} aria-hidden />
-                              )}
-                            </div>
-                            <div className="min-w-0">
-                              <h4 className="text-[13px] font-semibold text-[var(--kh-text-primary)]">{n.title}</h4>
-                              <p className="text-xs text-[var(--kh-text-secondary)] leading-relaxed mt-1 max-w-2xl">{n.message}</p>
-                              <p className="text-[11px] text-[var(--kh-text-muted)] mt-1.5 kh-num">
-                                {new Date(n.timestamp).toLocaleString('fa-IR')}
-                                {n.updatedAt ? ` · ویرایش: ${new Date(n.updatedAt).toLocaleString('fa-IR')}` : ''}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleResendNotification(n.id)}
-                              className="p-2 text-[var(--kh-text-muted)] hover:text-[var(--kh-accent-hover)] hover:bg-white/[0.05] rounded-[var(--kh-radius-sm)] transition-colors cursor-pointer"
-                              title="ارسال مجدد"
-                              aria-label="ارسال مجدد اعلان"
-                            >
-                              <RefreshCw size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingNotif(n)}
-                              className="p-2 text-[var(--kh-text-muted)] hover:text-amber-300 hover:bg-white/[0.05] rounded-[var(--kh-radius-sm)] transition-colors cursor-pointer"
-                              title="ویرایش"
-                              aria-label="ویرایش اعلان"
-                            >
-                              <Edit3 size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteNotification(n.id)}
-                              className="p-2 text-[var(--kh-text-muted)] hover:text-red-300 hover:bg-red-500/10 rounded-[var(--kh-radius-sm)] transition-colors cursor-pointer"
-                              title="حذف"
-                              aria-label="حذف اعلان"
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))
-                  ) : (
-                    <AdminEmptyState icon={<Bell size={28} />} title="هنوز اعلانی ارسال نشده" />
-                  )}
-                </div>
-              </AdminSection>
-            </div>
+            <AdminNotificationsPanel adminFetch={adminFetch} />
           ) : activeTab === 'uploads' ? (
             <div className="max-w-[1440px] mx-auto space-y-5">
               <AdminPageHeader
@@ -3141,7 +3086,7 @@ export default function AdminPanel() {
           ) : activeTab === 'namayeh' ? (
             <AdminNamayehPanel adminFetch={adminFetch} />
           ) : activeTab === 'telpat' ? (
-            <AdminTelpatPanel />
+            <AdminTelpatPanel isOwner={adminRole === 'owner'} />
           ) : activeTab === 'home-explore' ? (
             <AdminHomeExplorePanel adminFetch={adminFetch} />
           ) : activeTab === 'home-promo' ? (

@@ -5,7 +5,11 @@ import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 
 const execFileAsync = promisify(execFile);
-const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export function getProjectRoot(): string {
+  return projectRoot;
+}
 
 export const DEFAULT_MONGO_BACKUP_DIR = '/root/mongodb/backups';
 export const AUTO_BACKUP_INTERVAL_MS = 3 * 60 * 60 * 1000;

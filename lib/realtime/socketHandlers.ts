@@ -3,6 +3,7 @@ import os from 'os';
 import crypto from 'crypto';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { bumpPlatformMetric } from '../services/platformAnalytics';
+import { normalizeDurationIncrement } from '../services/listeningIntelligence';
 import { createSocketRateLimiter } from './socketConfig';
 import {
   saveJamSession,
@@ -32,6 +33,13 @@ import {
   type TelpatStoreHealth,
 } from '../persistence/telpatStore';
 
+import {
+  evaluateTelpatAccess,
+  getTelpatPolicy,
+  normalizeTelpatUsername,
+  type TelpatPolicyConfig,
+} from '../services/telpatPolicy';
+
 export type SocketHandlerDeps = {
   store: MontiboxDataStore;
   getMusicIndex?: () => Record<string, any>[];
@@ -49,6 +57,7 @@ export type TelpatVerifiedUser = {
 
 export type TelpatController = {
   getSpotifyJamSummaries: () => Promise<any[]>;
+  getRoomDetail: (jamId: string) => Promise<any | null>;
   getPublicJamList: () => Promise<any[]>;
   getPublicRoomPreview: (jamId: string, viewerIsAdmin?: boolean) => Promise<any | null>;
   finalizeJamClose: (jamId: string, reason: string, auditAction?: string) => Promise<boolean>;
@@ -57,6 +66,18 @@ export type TelpatController = {
     jamId: string,
     opts: { reason?: string; closingInSeconds?: number; actorUsername?: string },
   ) => Promise<{ ok: boolean; error?: string; closingAt?: number }>;
+  setRoomLocked: (jamId: string, locked: boolean, actorUsername?: string) => Promise<{ ok: boolean; error?: string; locked?: boolean }>;
+  kickMember: (jamId: string, username: string, actorUsername?: string, reason?: string) => Promise<{ ok: boolean; error?: string }>;
+  transferHost: (jamId: string, nextHostUsername: string, actorUsername?: string) => Promise<{ ok: boolean; error?: string }>;
+  clearQueue: (jamId: string, actorUsername?: string) => Promise<{ ok: boolean; error?: string; clearedCount?: number }>;
+  applyGlobalPolicyChange: (prev: TelpatPolicyConfig, next: TelpatPolicyConfig, actorUsername?: string) => Promise<{ affectedRooms: number }>;
+  getPolicy: () => TelpatPolicyConfig;
+  getRealMetrics: () => Promise<{
+    totalActive: number;
+    activeUsers: number;
+    roomsCreatedToday: number;
+    byStatus: Record<string, number>;
+  }>;
   emitSpotifyJamAdminUpdate: () => Promise<void>;
   broadcastPublicJamList: () => Promise<void>;
   getTelpatMaxOpenRooms: () => number;
@@ -173,15 +194,36 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
   const JOIN_FAIL_MAX = Math.max(3, Number(process.env.TELPAT_JOIN_FAIL_MAX || 10));
   let createLock: Promise<void> = Promise.resolve();
 
+  const getPolicy = (): TelpatPolicyConfig => getTelpatPolicy(store.appConfig as Record<string, any>);
+  let createdTodayKey = new Date().toISOString().slice(0, 10);
+  let roomsCreatedToday = 0;
+  const bumpRoomsCreatedToday = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (today !== createdTodayKey) {
+      createdTodayKey = today;
+      roomsCreatedToday = 0;
+    }
+    roomsCreatedToday += 1;
+  };
+  const getRoomsCreatedToday = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (today !== createdTodayKey) {
+      createdTodayKey = today;
+      roomsCreatedToday = 0;
+    }
+    return roomsCreatedToday;
+  };
+
   const isJoinRateLimited = (socketId: string): boolean => {
     const now = Date.now();
+    const maxFails = Math.max(JOIN_FAIL_MAX > 0 ? 3 : 3, getPolicy().joinFailMaxPerMinute || JOIN_FAIL_MAX);
     const list = (failedJoinAttempts.get(socketId) || []).filter((ts) => now - ts < JOIN_FAIL_WINDOW_MS);
     if (list.length === 0) {
       failedJoinAttempts.delete(socketId);
       return false;
     }
     failedJoinAttempts.set(socketId, list);
-    return list.length >= JOIN_FAIL_MAX;
+    return list.length >= maxFails;
   };
 
   const recordFailedJoin = (socketId: string): void => {
@@ -259,16 +301,32 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
         });
       }
       const track = session.playbackState?.track;
+      const connectedCount = members.filter((m) => m.connected).length;
+      const idleTimeMs = Math.max(0, Date.now() - (session.lastActivityAt || session.createdAt || Date.now()));
+      const effectiveStatus =
+        session.status === 'closing'
+          ? 'closing'
+          : session.locked
+            ? 'locked'
+            : connectedCount === 0
+              ? 'empty'
+              : members.length <= 1
+                ? 'waiting'
+                : idleTimeMs > 10 * 60 * 1000 && !session.playbackState?.isPlaying
+                  ? 'idle'
+                  : 'active';
       summaries.push({
         id: session.id,
         leader: session.hostName,
         leaderUserId: session.hostUsername,
         participantCount: (session.members || []).length,
-        connectedCount: members.filter((m) => m.connected).length,
+        connectedCount,
         createdAt: session.createdAt,
         lastActiveAt: session.lastActivityAt,
-        idleTimeMs: Math.max(0, Date.now() - (session.lastActivityAt || session.createdAt || Date.now())),
+        idleTimeMs,
         status: session.status,
+        effectiveStatus,
+        locked: Boolean(session.locked),
         isPublic: Boolean(session.isPublic),
         controlPolicy: session.controlPolicy || 'everyone',
         currentTrack: track?.title || track?.name || null,
@@ -284,6 +342,56 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
       });
     }
     return summaries;
+  };
+
+  const getRealMetrics = async () => {
+    const summaries = await getSpotifyJamSummaries();
+    const byStatus: Record<string, number> = {
+      active: 0,
+      waiting: 0,
+      empty: 0,
+      idle: 0,
+      locked: 0,
+      closing: 0,
+    };
+    let activeUsers = 0;
+    for (const r of summaries) {
+      const key = String(r.effectiveStatus || 'active');
+      byStatus[key] = (byStatus[key] || 0) + 1;
+      activeUsers += Number(r.connectedCount || 0);
+    }
+    return {
+      totalActive: summaries.length,
+      activeUsers,
+      roomsCreatedToday: getRoomsCreatedToday(),
+      byStatus,
+    };
+  };
+
+  const getRoomDetail = async (rawJamId: string) => {
+    const jamId = trimStr(rawJamId, 24).toUpperCase();
+    if (!jamId) return null;
+    const session = await getJamSession(jamId);
+    if (!session || session.status === 'closed') return null;
+    const summaries = await getSpotifyJamSummaries();
+    const summary = summaries.find((s) => s.id === jamId);
+    const audit = (await getJamAudit(200)).filter((entry: any) => String(entry?.metadata?.jamId || '').toUpperCase() === jamId).slice(0, 50);
+    const chat = await getJamChatHistory(jamId, 30);
+    return {
+      ...(summary || {}),
+      queue: (session.queue || []).slice(0, 100),
+      history: (session.history || []).slice(0, 20),
+      controllerUsernames: session.controllerUsernames || [],
+      playbackState: {
+        track: session.playbackState?.track || null,
+        progress: getPlaybackProgress(session.playbackState),
+        isPlaying: Boolean(session.playbackState?.isPlaying),
+        updatedAt: session.playbackState?.updatedAt || null,
+        updatedBy: session.playbackState?.updatedBy || null,
+      },
+      chatCount: chat.length,
+      audit,
+    };
   };
 
   const emitSpotifyJamAdminUpdate = async () => {
@@ -338,7 +446,8 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
   });
 
   const getPublicJamList = async () => {
-    if (store.appConfig.publicTelpatDiscoveryEnabled === false) {
+    const policy = getPolicy();
+    if (!policy.enabled || policy.accessMode === 'disabled' || store.appConfig.publicTelpatDiscoveryEnabled === false) {
       return [];
     }
     const publicIds = await getPublicJamIds();
@@ -538,6 +647,179 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
       closingInSeconds: hasCountdown ? seconds : null,
     });
     return { ok: true, closingAt: session.closingAt || undefined };
+  };
+
+  const setRoomLocked = async (rawJamId: string, locked: boolean, actorUsername = 'owner') => {
+    const jamId = trimStr(rawJamId, 24).toUpperCase();
+    const session = await getJamSession(jamId);
+    if (!session || session.status === 'closed') {
+      return { ok: false, error: 'اتاق تِلپَت یافت نشد.' };
+    }
+    session.locked = Boolean(locked);
+    session.updatedAt = Date.now();
+    await saveJamSession(session);
+    const notice = session.locked
+      ? 'ورود اعضای جدید به این اتاق توسط مدیر قفل شد.'
+      : 'قفل ورود به این اتاق توسط مدیر باز شد.';
+    emitJamNotification(jamId, notice);
+    await emitJamSystemMessage(session, notice, { fromAdmin: true });
+    await emitJamSession(jamId);
+    await pushSpotifyJamAudit(session.locked ? 'spotify_jam.admin_lock' : 'spotify_jam.admin_unlock', {
+      jamId,
+      actorUsername,
+    });
+    return { ok: true, locked: session.locked };
+  };
+
+  const kickMember = async (rawJamId: string, rawUsername: string, actorUsername = 'owner', reason?: string) => {
+    const jamId = trimStr(rawJamId, 24).toUpperCase();
+    const targetUser = normalizeTelpatUsername(rawUsername);
+    const session = await getJamSession(jamId);
+    if (!session || session.status === 'closed') {
+      return { ok: false, error: 'اتاق تِلپَت یافت نشد.' };
+    }
+    const targetMembers = (session.members || []).filter(
+      (m: any) => normalizeTelpatUsername(m.username) === targetUser,
+    );
+    if (targetMembers.length === 0) {
+      return { ok: false, error: 'این کاربر عضو اتاق نیست.' };
+    }
+    const cleanReason = trimStr(reason || 'شما توسط مدیر از اتاق خارج شدید.', 240);
+    for (const m of targetMembers) {
+      const sock = io.sockets.sockets.get(m.socketId);
+      if (sock) {
+        sock.emit('jam:notification', { message: cleanReason });
+        sock.emit('jam:closed', { jamId, reason: cleanReason, kicked: true });
+        sock.leave(roomName(jamId));
+      }
+      clearJamDisconnectTimer(m.socketId);
+      await deleteSocketJamRoom(m.socketId);
+    }
+    session.members = (session.members || []).filter(
+      (m: any) => normalizeTelpatUsername(m.username) !== targetUser,
+    );
+    session.controllerUsernames = (session.controllerUsernames || []).filter(
+      (u: string) => normalizeTelpatUsername(u) !== targetUser,
+    );
+    if (session.members.length === 0) {
+      await finalizeJamClose(jamId, 'اتاق پس از خروج آخرین عضو بسته شد.', 'spotify_jam.admin_kick_closed');
+      return { ok: true };
+    }
+    if (normalizeTelpatUsername(session.hostUsername) === targetUser) {
+      const nextHost =
+        session.members.find((m: any) => io.sockets.sockets.get(m.socketId)?.connected) || session.members[0];
+      session.hostId = nextHost.socketId;
+      session.hostUsername = nextHost.username;
+      session.hostName = nextHost.displayName;
+    }
+    session.updatedAt = Date.now();
+    await saveJamSession(session);
+    await emitJamSystemMessage(session, `${targetMembers[0].displayName || rawUsername} توسط مدیر از اتاق خارج شد.`, {
+      fromAdmin: true,
+    });
+    await emitJamSession(jamId);
+    await pushSpotifyJamAudit('spotify_jam.admin_kick', {
+      jamId,
+      actorUsername,
+      targetUsername: rawUsername,
+      reason: cleanReason,
+    });
+    return { ok: true };
+  };
+
+  const transferHost = async (rawJamId: string, rawNextHost: string, actorUsername = 'owner') => {
+    const jamId = trimStr(rawJamId, 24).toUpperCase();
+    const targetNorm = normalizeTelpatUsername(rawNextHost);
+    const session = await getJamSession(jamId);
+    if (!session || session.status === 'closed') {
+      return { ok: false, error: 'اتاق تِلپَت یافت نشد.' };
+    }
+    const candidate = (session.members || []).find(
+      (m: any) => normalizeTelpatUsername(m.username) === targetNorm,
+    );
+    if (!candidate) {
+      return { ok: false, error: 'کاربر مقصد باید عضو فعال اتاق باشد.' };
+    }
+    session.hostId = candidate.socketId;
+    session.hostUsername = candidate.username;
+    session.hostName = candidate.displayName;
+    const controllers = new Set<string>(session.controllerUsernames || []);
+    controllers.add(candidate.username);
+    session.controllerUsernames = Array.from(controllers);
+    session.updatedAt = Date.now();
+    await saveJamSession(session);
+    const notice = `میزبانی اتاق توسط مدیر به ${candidate.displayName || candidate.username} منتقل شد.`;
+    emitJamNotification(jamId, notice);
+    await emitJamSystemMessage(session, notice, { fromAdmin: true });
+    await emitJamSession(jamId);
+    await pushSpotifyJamAudit('spotify_jam.admin_transfer_host', {
+      jamId,
+      actorUsername,
+      nextHostUsername: candidate.username,
+    });
+    return { ok: true };
+  };
+
+  const clearQueue = async (rawJamId: string, actorUsername = 'owner') => {
+    const jamId = trimStr(rawJamId, 24).toUpperCase();
+    const session = await getJamSession(jamId);
+    if (!session || session.status === 'closed') {
+      return { ok: false, error: 'اتاق تِلپَت یافت نشد.' };
+    }
+    const clearedCount = Array.isArray(session.queue) ? session.queue.length : 0;
+    session.queue = [];
+    session.updatedAt = Date.now();
+    await saveJamSession(session);
+    await emitJamSystemMessage(session, 'صف پخش این اتاق توسط مدیر پاک‌سازی شد.', { fromAdmin: true });
+    await emitJamSession(jamId);
+    await pushSpotifyJamAudit('spotify_jam.admin_clear_queue', { jamId, actorUsername, clearedCount });
+    return { ok: true, clearedCount };
+  };
+
+  const applyGlobalPolicyChange = async (
+    prev: TelpatPolicyConfig,
+    next: TelpatPolicyConfig,
+    actorUsername = 'owner',
+  ) => {
+    const becameUnavailable =
+      (prev.enabled && !next.enabled) ||
+      (prev.accessMode !== 'disabled' && next.accessMode === 'disabled') ||
+      (!prev.maintenanceMode && next.maintenanceMode);
+
+    let affectedRooms = 0;
+    if (becameUnavailable) {
+      const sessions = await getAllJamSessions();
+      const open = sessions.filter((s) => s.status !== 'closed');
+      affectedRooms = open.length;
+      if (next.shutdownPolicy === 'immediate') {
+        for (const s of open) {
+          await finalizeJamClose(s.id, next.unavailableMessage, 'spotify_jam.global_shutdown_immediate');
+        }
+      } else if (next.shutdownPolicy === 'graceful') {
+        for (const s of open) {
+          await setJamClosing(s.id, {
+            reason: next.unavailableMessage,
+            closingInSeconds: 60,
+            actorUsername,
+          });
+        }
+      } else {
+        for (const s of open) {
+          emitJamNotification(s.id, next.unavailableMessage);
+        }
+      }
+    }
+    await broadcastPublicJamList();
+    await emitSpotifyJamAdminUpdate();
+    await pushSpotifyJamAudit('spotify_jam.policy_updated', {
+      actorUsername,
+      enabled: next.enabled,
+      maintenanceMode: next.maintenanceMode,
+      accessMode: next.accessMode,
+      shutdownPolicy: next.shutdownPolicy,
+      affectedRooms,
+    });
+    return { affectedRooms };
   };
 
   const trackToHistory = (session: any, track: any) => {
@@ -858,10 +1140,10 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
   };
 
   const updateListeningDuration = async (username: string, songId: string, duration: number) => {
-    const d = Number(duration);
-    if (!Number.isFinite(d) || d <= 0) return;
-    await store.incrementListeningDuration(username, songId, Math.min(3600, d));
-    void bumpPlatformMetric(store, 'listenSeconds', Math.min(3600, Math.floor(d))).catch(() => undefined);
+    const d = normalizeDurationIncrement(duration);
+    if (d <= 0) return;
+    await store.incrementListeningDuration(username, songId, d);
+    void bumpPlatformMetric(store, 'listenSeconds', Math.floor(d)).catch(() => undefined);
   };
 
   // Reject connections exceeding memory limits
@@ -939,6 +1221,14 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
           return;
         }
 
+        const policy = getPolicy();
+        const access = evaluateTelpatAccess(policy, user.username, 'create');
+        if (!access.allowed) {
+          socket.emit('jam:error', { message: access.reason, code: access.code });
+          ack?.({ ok: false, message: access.reason, code: access.code });
+          return;
+        }
+
         const result = await withCreateLock(async () => {
           await leaveJamSession(socket.id);
           const openRooms = await countOpenJamRooms();
@@ -975,7 +1265,8 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
             },
             queue: [],
             history: [],
-            isPublic: Boolean(data?.isPublic),
+            isPublic: typeof data?.isPublic === 'boolean' ? data.isPublic : Boolean(policy.defaultIsPublic),
+            locked: false,
             status: 'active',
             lastActivityAt: now,
             closingReason: null,
@@ -990,6 +1281,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
           await saveJamSession(session);
           await setSocketJamRoom(socket.id, jamId);
           if (session.isPublic) await addPublicJam(jamId);
+          bumpRoomsCreatedToday();
           return { ok: true as const, session };
         });
 
@@ -1053,10 +1345,32 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
           ack?.({ ok: false, message: 'اتاق تِلپَت یافت نشد.', code: 'NOT_FOUND' });
           return;
         }
+        const policy = getPolicy();
+        const joinAccess = evaluateTelpatAccess(policy, user.username, 'join');
+        if (!joinAccess.allowed) {
+          socket.emit('jam:error', { message: joinAccess.reason, code: joinAccess.code });
+          ack?.({ ok: false, message: joinAccess.reason, code: joinAccess.code });
+          return;
+        }
         if (session.status === 'closed' || session.status === 'closing') {
           const msg = session.closingReason || 'این اتاق در حال بسته شدن است.';
           socket.emit('jam:error', { message: msg, code: 'ROOM_CLOSED' });
           ack?.({ ok: false, message: msg, code: 'ROOM_CLOSED' });
+          return;
+        }
+        if (session.locked) {
+          const msg = 'این اتاق توسط مدیر قفل شده است و امکان ورود عضو جدید وجود ندارد.';
+          socket.emit('jam:error', { message: msg, code: 'ROOM_LOCKED' });
+          ack?.({ ok: false, message: msg, code: 'ROOM_LOCKED' });
+          return;
+        }
+        const alreadyMember = (session.members || []).some(
+          (m: any) => normalizeTelpatUsername(m.username) === normalizeTelpatUsername(user.username),
+        );
+        if (!alreadyMember && (session.members || []).length >= policy.maxRoomParticipants) {
+          const msg = 'ظرفیت اعضای این اتاق تکمیل شده است.';
+          socket.emit('jam:error', { message: msg, code: 'ROOM_FULL' });
+          ack?.({ ok: false, message: msg, code: 'ROOM_FULL' });
           return;
         }
 
@@ -1212,6 +1526,11 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
         ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
         return;
       }
+      const mutateAccess = evaluateTelpatAccess(getPolicy(), user.username, 'mutate');
+      if (!mutateAccess.allowed) {
+        ack?.({ ok: false, error: mutateAccess.reason, code: mutateAccess.code });
+        return;
+      }
       if (!userCanControlJam(session, user.username)) {
         ack?.({ ok: false, error: 'در حال حاضر فقط میزبان اجازه کنترل پخش را دارد.' });
         return;
@@ -1310,6 +1629,13 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
         ack?.({ ok: false, error: 'اجازه ویرایش صف برای شما فعال نیست.' });
         return;
       }
+      const quPolicy = getPolicy();
+      const quAccess = evaluateTelpatAccess(quPolicy, user.username, 'mutate');
+      if (!quAccess.allowed) {
+        ack?.({ ok: false, error: quAccess.reason, code: quAccess.code });
+        return;
+      }
+      const quMax = Math.min(MAX_QUEUE_LENGTH, quPolicy.maxQueueSize || MAX_QUEUE_LENGTH);
 
       const existingByPath = new Map<string, { username: string; displayName: string; addedAt?: number }>();
       for (const item of session.queue || []) {
@@ -1324,7 +1650,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
 
       session.queue = Array.isArray(data?.queue)
         ? data.queue
-            .slice(0, MAX_QUEUE_LENGTH)
+            .slice(0, quMax)
             .map((t: any) => {
               const s = sanitizeTelpatTrack(t);
               if (!s) return null;
@@ -1361,8 +1687,15 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
         ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
         return;
       }
-      if (session.queue.length >= MAX_QUEUE_LENGTH) {
-        ack?.({ ok: false, error: `صف اتاق پر است (حداکثر ${MAX_QUEUE_LENGTH} قطعه).`, code: 'QUEUE_FULL' });
+      const queuePolicy = getPolicy();
+      const qAccess = evaluateTelpatAccess(queuePolicy, user.username, 'mutate');
+      if (!qAccess.allowed) {
+        ack?.({ ok: false, error: qAccess.reason, code: qAccess.code });
+        return;
+      }
+      const maxQ = Math.min(MAX_QUEUE_LENGTH, queuePolicy.maxQueueSize || MAX_QUEUE_LENGTH);
+      if (session.queue.length >= maxQ) {
+        ack?.({ ok: false, error: `صف اتاق پر است (حداکثر ${maxQ} قطعه).`, code: 'QUEUE_FULL' });
         return;
       }
       const track: Record<string, any> = {
@@ -1468,12 +1801,19 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
         ack?.({ ok: false, error: 'برای ارسال پیام ابتدا وارد اتاق شوید.', code: 'FORBIDDEN' });
         return;
       }
+      const chatPolicy = getPolicy();
+      const chatAccess = evaluateTelpatAccess(chatPolicy, user.username, 'chat');
+      if (!chatAccess.allowed) {
+        ack?.({ ok: false, error: chatAccess.reason, code: chatAccess.code });
+        return;
+      }
       if (!body) {
         ack?.({ ok: false, error: 'متن پیام خالی است.' });
         return;
       }
-      if (body.length > JAM_CHAT_BODY_MAX_LEN) {
-        ack?.({ ok: false, error: `متن پیام بیش از حد طولانی است (حداکثر ${JAM_CHAT_BODY_MAX_LEN} نویسه).` });
+      const maxChatLen = Math.min(JAM_CHAT_BODY_MAX_LEN, chatPolicy.chatMaxLength || JAM_CHAT_BODY_MAX_LEN);
+      if (body.length > maxChatLen) {
+        ack?.({ ok: false, error: `متن پیام بیش از حد طولانی است (حداکثر ${maxChatLen} نویسه).` });
         return;
       }
 
@@ -1585,11 +1925,19 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
 
   return {
     getSpotifyJamSummaries,
+    getRoomDetail,
     getPublicJamList,
     getPublicRoomPreview,
     finalizeJamClose,
     notifyJamRoom,
     setJamClosing,
+    setRoomLocked,
+    kickMember,
+    transferHost,
+    clearQueue,
+    applyGlobalPolicyChange,
+    getPolicy,
+    getRealMetrics,
     emitSpotifyJamAdminUpdate,
     broadcastPublicJamList,
     getTelpatMaxOpenRooms,

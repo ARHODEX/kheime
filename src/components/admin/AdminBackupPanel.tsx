@@ -1,399 +1,1027 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   Archive,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Database,
   Download,
+  FolderArchive,
   HardDrive,
-  Loader2,
+  History,
+  KeyRound,
+  Lock,
   Play,
   RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
-  Upload,
+  Unlock,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  createPlatformBackup,
+  deletePlatformBackup,
+  executePlatformRestore,
+  fetchBackupAudit,
+  fetchBackupJob,
+  fetchBackupList,
+  fetchBackupOverview,
+  previewPlatformRestore,
+  runBackupRetention,
+  updateBackupPolicy,
+  verifyPlatformBackup,
+  type ActiveBackupJob,
+  type BackupAuditEntry,
+  type BackupKind,
+  type BackupOverviewResponse,
+  type BackupPolicy,
+  type BackupRecordView,
+  type RestoreMode,
+  type RestorePreviewResponse,
+  type ScheduleCadence,
+} from '../../lib/adminBackupApi';
+import {
+  AdminButton,
+  AdminEmptyState,
+  AdminLoadingState,
+  AdminModal,
+  AdminPageHeader,
+  AdminSection,
+  AdminStatStrip,
+  adminInputClass,
+  adminSelectClass,
+} from './ui/AdminPrimitives';
 
-type BackupRow = {
-  filename: string;
-  sizeBytes: number;
-  sizeLabel: string;
-  createdAt: number;
+type SubTab = 'overview' | 'history' | 'restore' | 'policy' | 'destinations' | 'audit';
+
+const KIND_LABELS: Record<BackupKind, string> = {
+  full: 'کامل (Full)',
+  database: 'پایگاه داده',
+  media: 'رسانه‌ها (کامل)',
+  media_incremental: 'رسانه‌ها (افزایشی)',
+  config: 'پیکربندی غیرمحرمانه',
 };
 
-type BackupStatus = {
-  dir: string;
-  mongoUriConfigured: boolean;
-  toolsAvailable: boolean;
-  autoIntervalHours: number;
-  nextAutoAt: number;
-  manifest: {
-    lastRunAt: number | null;
-    lastSuccessAt: number | null;
-    lastError: string | null;
-    lastFilename: string | null;
-    lastReason: string | null;
-  };
-  backups: BackupRow[];
+const STATUS_LABELS: Record<string, { label: string; cls: string }> = {
+  verified: { label: 'تأیید شده', cls: 'text-emerald-300 bg-emerald-500/12 border-emerald-500/30' },
+  restored: { label: 'بازیابی شده', cls: 'text-teal-300 bg-teal-500/12 border-teal-500/30' },
+  encrypted: { label: 'رمزنگاری شده', cls: 'text-sky-300 bg-sky-500/12 border-sky-500/30' },
+  created: { label: 'ایجاد شده', cls: 'text-zinc-300 bg-white/[0.06] border-[var(--kh-border-default)]' },
+  failed: { label: 'ناموفق', cls: 'text-red-300 bg-red-500/12 border-red-500/30' },
+  interrupted: { label: 'متوقف‌شده', cls: 'text-amber-300 bg-amber-500/12 border-amber-500/30' },
+  expired: { label: 'منقضی‌شده', cls: 'text-amber-200 bg-amber-500/10 border-amber-500/25' },
 };
 
-type Props = {
-  adminFetch: (url: string, init?: RequestInit) => Promise<Response>;
-  isOwner: boolean;
+const MODE_LABELS: Record<RestoreMode, string> = {
+  full: 'بازیابی کامل (دیتابیس + رسانه + تنظیمات)',
+  database: 'فقط پایگاه داده',
+  media: 'فقط رسانه‌ها',
+  config: 'فقط تنظیمات غیرمحرمانه',
 };
 
-function formatWhen(ts: number | null | undefined): string {
-  if (!ts) return '—';
-  return new Date(ts).toLocaleString('fa-IR', { dateStyle: 'medium', timeStyle: 'short' });
+function formatBytes(bytes: number | null | undefined): string {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '۰ بایت';
+  if (n < 1024) return `${n.toLocaleString('fa-IR')} بایت`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-export function AdminBackupPanel({ adminFetch, isOwner }: Props) {
-  const [status, setStatus] = useState<BackupStatus | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [running, setRunning] = useState(false);
-  const [importBusy, setImportBusy] = useState(false);
-  const [jsonImportBusy, setJsonImportBusy] = useState(false);
+function formatDate(ts: number | null | undefined): string {
+  if (!ts) return '—';
+  try {
+    return new Date(ts).toLocaleString('fa-IR');
+  } catch {
+    return '—';
+  }
+}
 
-  const load = useCallback(async () => {
-    setLoading(true);
+export function AdminBackupPanel({
+  adminFetch,
+  isOwner = false,
+}: {
+  adminFetch: typeof fetch;
+  isOwner?: boolean;
+}) {
+  const [subTab, setSubTab] = useState<SubTab>('overview');
+  const [loading, setLoading] = useState(true);
+  const [overview, setOverview] = useState<BackupOverviewResponse | null>(null);
+  const [backups, setBackups] = useState<BackupRecordView[]>([]);
+  const [audit, setAudit] = useState<BackupAuditEntry[]>([]);
+  const [activeJob, setActiveJob] = useState<ActiveBackupJob | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [createKind, setCreateKind] = useState<BackupKind>('full');
+  const [createReason, setCreateReason] = useState('');
+  const [parentId, setParentId] = useState('');
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const [policyDraft, setPolicyDraft] = useState<BackupPolicy | null>(null);
+
+  const [restoreTargetId, setRestoreTargetId] = useState<string | null>(null);
+  const [restorePreview, setRestorePreview] = useState<RestorePreviewResponse | null>(null);
+  const [restoreMode, setRestoreMode] = useState<RestoreMode>('full');
+  const [restoreConfirm, setRestoreConfirm] = useState('');
+  const [createRecoveryPoint, setCreateRecoveryPoint] = useState(true);
+
+  const [deleteTarget, setDeleteTarget] = useState<BackupRecordView | null>(null);
+
+  const loadAll = useCallback(async () => {
+    if (!isOwner) {
+      setLoading(false);
+      return;
+    }
+    setError(null);
     try {
-      const res = await adminFetch('/api/admin/backups');
-      if (!res.ok) throw new Error(String(res.status));
-      setStatus((await res.json()) as BackupStatus);
-    } catch {
-      toast.error('بارگذاری وضعیت بکاپ ناموفق بود');
+      const [ov, list, au] = await Promise.all([
+        fetchBackupOverview(adminFetch),
+        fetchBackupList(adminFetch),
+        fetchBackupAudit(adminFetch, 100),
+      ]);
+      setOverview(ov);
+      setBackups(list.backups);
+      setAudit(au.audit);
+      setActiveJob(ov.activeJob);
+      setPolicyDraft(ov.policy);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'دریافت اطلاعات بکاپ ناموفق بود.');
     } finally {
       setLoading(false);
     }
-  }, [adminFetch]);
+  }, [adminFetch, isOwner]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadAll();
+  }, [loadAll]);
 
-  const runBackup = async () => {
-    setRunning(true);
-    try {
-      const res = await adminFetch('/api/admin/backups/run', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || data.error || 'failed');
-      toast.success(`بکاپ ساخته شد: ${data.filename}`);
-      await load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'بکاپ ناموفق بود');
-    } finally {
-      setRunning(false);
-    }
-  };
+  useEffect(() => {
+    if (!isOwner || !activeJob) return;
+    const timer = setInterval(async () => {
+      try {
+        const snap = await fetchBackupJob(adminFetch);
+        setActiveJob(snap.activeJob);
+        if (!snap.activeJob) {
+          void loadAll();
+        }
+      } catch {
+        /* ignore poll failure */
+      }
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [activeJob, adminFetch, isOwner, loadAll]);
 
-  const downloadBackup = (filename: string) => {
-    const a = document.createElement('a');
-    a.href = `/api/admin/backups/${encodeURIComponent(filename)}/download`;
-    a.download = filename;
-    a.click();
-  };
-
-  const deleteBackup = async (filename: string) => {
-    if (!window.confirm(`فایل «${filename}» حذف شود؟`)) return;
-    try {
-      const res = await adminFetch(`/api/admin/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error(String(res.status));
-      toast.success('بکاپ حذف شد');
-      await load();
-    } catch {
-      toast.error('حذف ناموفق بود');
-    }
-  };
-
-  const importArchive = async (file: File, dropExisting: boolean) => {
-    if (
-      !window.confirm(
-        dropExisting
-          ? 'بازیابی با جایگزینی کامل دیتابیس انجام می‌شود. ادامه می‌دهید؟'
-          : 'بازیابی روی دیتابیس فعلی merge می‌شود. ادامه می‌دهید؟',
-      )
-    ) {
-      return;
-    }
-    setImportBusy(true);
-    try {
-      const form = new FormData();
-      form.append('file', file);
-      form.append('dropExisting', dropExisting ? '1' : '0');
-      form.append('keepCopy', '1');
-      const res = await adminFetch('/api/admin/backups/import', { method: 'POST', body: form });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || data.error || 'restore_failed');
-      toast.success('بازیابی MongoDB انجام شد');
-      await load();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'بازیابی ناموفق بود');
-    } finally {
-      setImportBusy(false);
-    }
-  };
-
-  if (loading && !status) {
+  if (!isOwner) {
     return (
-      <div className="flex items-center justify-center py-24 text-slate-400">
-        <Loader2 className="animate-spin ml-2" size={20} />
-        در حال بارگذاری…
+      <div className="max-w-3xl mx-auto">
+        <AdminSection title="پلتفرم بکاپ و بازیابی" description="این بخش فقط در دسترس مالک کل سیستم است.">
+          <AdminEmptyState
+            icon={<Lock size={34} />}
+            title="دسترسی محدود شده است"
+            description="برای حفاظت از نسخه‌های پشتیبان، کلیدهای رمزنگاری و بازیابی داده‌ها، تنها حساب مالک کل اجازه مشاهده و مدیریت بکاپ‌ها را دارد."
+          />
+        </AdminSection>
       </div>
     );
   }
 
-  const manifest = status?.manifest;
-  const ready = Boolean(status?.mongoUriConfigured && status?.toolsAvailable);
+  if (loading) return <AdminLoadingState label="در حال بارگذاری پلتفرم بکاپ و بازیابی…" />;
+
+  const verifiedParents = backups.filter(
+    (b) => (b.kind === 'media' || b.kind === 'full') && b.status === 'verified' && !b.legacyUnencrypted,
+  );
+
+  const handleCreate = async () => {
+    setBusyAction('create');
+    try {
+      const res = await createPlatformBackup(adminFetch, {
+        kind: createKind,
+        reason: createReason.trim() || 'manual',
+        parentBackupId: createKind === 'media_incremental' ? parentId || null : null,
+      });
+      toast.success(`بکاپ ${res.backup.id} ایجاد و رمزنگاری شد.`);
+      setCreateReason('');
+      await loadAll();
+      setSubTab('history');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'ایجاد بکاپ ناموفق بود.');
+      await loadAll();
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleVerify = async (id: string) => {
+    setBusyAction(`verify:${id}`);
+    try {
+      const res = await verifyPlatformBackup(adminFetch, id);
+      if (res.ok) toast.success(`یکپارچگی بکاپ تأیید شد (${res.note}).`);
+      else toast.error(`بررسی ناموفق: ${res.note}`);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'بررسی یکپارچگی ناموفق بود.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenRestore = async (id: string) => {
+    setRestoreTargetId(id);
+    setRestoreConfirm('');
+    setRestorePreview(null);
+    try {
+      const preview = await previewPlatformRestore(adminFetch, id);
+      setRestorePreview(preview);
+      setRestoreMode(preview.supportedModes[0] || 'full');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'پیش‌نمایش بازیابی ناموفق بود.');
+      setRestoreTargetId(null);
+    }
+  };
+
+  const handleExecuteRestore = async () => {
+    if (!restoreTargetId) return;
+    setBusyAction('restore');
+    try {
+      const res = await executePlatformRestore(adminFetch, restoreTargetId, {
+        mode: restoreMode,
+        confirmText: restoreConfirm,
+        createRecoveryPoint,
+      });
+      toast.success(
+        `بازیابی کامل شد (${res.restoredUsers} کاربر، ${res.restoredMediaFiles} فایل رسانه).`,
+      );
+      setRestoreTargetId(null);
+      setRestorePreview(null);
+      setRestoreConfirm('');
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'بازیابی ناموفق بود.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setBusyAction(`del:${deleteTarget.id}`);
+    try {
+      await deletePlatformBackup(adminFetch, deleteTarget.id);
+      toast.success('بکاپ حذف شد.');
+      setDeleteTarget(null);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'حذف بکاپ ناموفق بود.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSavePolicy = async () => {
+    if (!policyDraft) return;
+    setBusyAction('policy');
+    try {
+      const res = await updateBackupPolicy(adminFetch, policyDraft);
+      setPolicyDraft(res.policy);
+      toast.success('سیاست زمان‌بندی و نگهداری ذخیره شد.');
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'ذخیره سیاست ناموفق بود.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRunRetention = async () => {
+    setBusyAction('retention');
+    try {
+      const res = await runBackupRetention(adminFetch);
+      toast.success(`سیاست نگهداری اجرا شد: ${res.expired.length} منقضی، ${res.deleted.length} حذف‌شده.`);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'اجرای سیاست نگهداری ناموفق بود.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const navItems: Array<{ id: SubTab; label: string }> = [
+    { id: 'overview', label: 'نمای کلی و ایجاد' },
+    { id: 'history', label: `تاریخچه و تأیید (${backups.length})` },
+    { id: 'restore', label: 'مرکز بازیابی' },
+    { id: 'policy', label: 'زمان‌بندی و نگهداری' },
+    { id: 'destinations', label: 'مقصدها و وابستگی‌ها' },
+    { id: 'audit', label: 'گزارش ممیزی' },
+  ];
 
   return (
-    <div className="space-y-6 max-w-5xl font-sans" dir="rtl">
-      <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 shadow-xl overflow-hidden p-6 sm:p-8">
-        <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
-          <div>
-            <h2 className="text-2xl font-black text-white flex items-center gap-2">
-              <Archive className="text-teal-400" size={24} />
-              بکاپ MongoDB
-            </h2>
-            <p className="text-sm text-slate-400 mt-2 leading-6">
-              هر {status?.autoIntervalHours ?? 3} ساعت یک‌بار بکاپ خودکار در مسیر سرور ذخیره می‌شود. از اینجا می‌توانید
-              دانلود، بازیابی یا بکاپ دستی بگیرید.
+    <div className="max-w-[1440px] mx-auto space-y-5">
+      <AdminPageHeader
+        title="پلتفرم بکاپ و بازیابی"
+        description="نسخه‌برداری رمزنگاری‌شده AES-256-GCM، بکاپ افزایشی رسانه‌ها، تأیید یکپارچگی و بازیابی کنترل‌شده."
+        actions={
+          <AdminButton size="sm" onClick={() => void loadAll()} disabled={Boolean(busyAction)}>
+            <RefreshCw size={14} className={busyAction ? 'animate-spin' : ''} />
+            بروزرسانی
+          </AdminButton>
+        }
+      />
+
+      {error ? (
+        <div className="rounded-[var(--kh-radius-md)] border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-200 flex items-center gap-2">
+          <ShieldAlert size={16} className="shrink-0" />
+          <span>{error}</span>
+        </div>
+      ) : null}
+
+      {overview && !overview.encryption.configured ? (
+        <div className="rounded-[var(--kh-radius-md)] border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex items-start gap-2.5">
+          <KeyRound size={16} className="shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-bold">کلید رمزنگاری بکاپ تنظیم نشده است</p>
+            <p className="text-amber-100/80">
+              متغیر محیطی <code className="kh-ltr font-mono">BACKUP_ENCRYPTION_KEY</code> در سرور مقداردهی نشده است. ایجاد بکاپ رمزنگاری‌شده جدید تا زمان تنظیم کلید مسدود است.
             </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => void load()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-white/10 text-slate-300 hover:bg-white/5 text-xs font-bold"
-            >
-              <RefreshCw size={14} />
-              به‌روزرسانی
-            </button>
-            <button
-              type="button"
-              disabled={!ready || running}
-              onClick={() => void runBackup()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] disabled:opacity-50 text-[var(--kh-accent-ink)] text-xs font-bold"
-            >
-              {running ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-              بکاپ الان
-            </button>
           </div>
         </div>
+      ) : null}
 
-        {!status?.mongoUriConfigured ? (
-          <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100 flex items-start gap-2">
-            <AlertTriangle size={16} className="shrink-0 mt-0.5" />
-            <span>MONGO_URI در `.env` تنظیم نشده — بکاپ MongoDB فعال نیست.</span>
+      {activeJob ? (
+        <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-[var(--kh-text-primary)]">
+            <RefreshCw size={15} className="animate-spin text-[var(--kh-accent)]" />
+            <div>
+              <p className="font-bold">{activeJob.message}</p>
+              <p className="text-[11px] text-[var(--kh-text-muted)] kh-num">
+                فاز: {activeJob.phase} · فایل‌ها: {activeJob.processedFiles.toLocaleString('fa-IR')} / {activeJob.totalFiles.toLocaleString('fa-IR')}
+              </p>
+            </div>
           </div>
-        ) : null}
+          <span className="text-[11px] font-mono kh-ltr text-[var(--kh-accent)]">{activeJob.id}</span>
+        </div>
+      ) : null}
 
-        {status?.mongoUriConfigured && !status.toolsAvailable ? (
-          <div className="mb-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-100 flex items-start gap-2">
-            <AlertTriangle size={16} className="shrink-0 mt-0.5" />
-            <span>ابزار `mongodump` / `mongorestore` روی سرور نصب نیست.</span>
-          </div>
-        ) : null}
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-xl bg-black/20 border border-white/5 p-4">
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1">آخرین بکاپ موفق</p>
-            <p className="text-sm font-bold text-[var(--kh-accent-ink)]">{formatWhen(manifest?.lastSuccessAt)}</p>
-            <p className="text-[11px] text-slate-400 mt-1 truncate">{manifest?.lastFilename || '—'}</p>
-          </div>
-          <div className="rounded-xl bg-black/20 border border-white/5 p-4">
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1 flex items-center gap-1">
-              <Clock size={12} /> بکاپ بعدی
-            </p>
-            <p className="text-sm font-bold text-white">{formatWhen(status?.nextAutoAt)}</p>
-            <p className="text-[11px] text-slate-400 mt-1">خودکار هر {status?.autoIntervalHours ?? 3} ساعت</p>
-          </div>
-          <div className="rounded-xl bg-black/20 border border-white/5 p-4">
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1 flex items-center gap-1">
-              <HardDrive size={12} /> مسیر ذخیره
-            </p>
-            <p className="text-xs font-mono text-teal-300 break-all leading-5" dir="ltr">
-              {status?.dir}
-            </p>
-          </div>
-          <div className="rounded-xl bg-black/20 border border-white/5 p-4">
-            <p className="text-[10px] font-black uppercase tracking-widest text-slate-500 mb-1">تعداد فایل‌ها</p>
-            <p className="text-2xl font-black text-white">{status?.backups.length ?? 0}</p>
-            {manifest?.lastError ? (
-              <p className="text-[10px] text-rose-300 mt-1 line-clamp-2">{manifest.lastError}</p>
+      {/* Internal sub-tabs */}
+      <div className="flex items-center gap-1 border-b border-[var(--kh-border-subtle)] overflow-x-auto">
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setSubTab(item.id)}
+            className={`relative px-3 py-2.5 text-[12.5px] whitespace-nowrap transition-colors cursor-pointer ${
+              subTab === item.id
+                ? 'text-[var(--kh-text-primary)] font-semibold'
+                : 'text-[var(--kh-text-muted)] hover:text-[var(--kh-text-secondary)]'
+            }`}
+          >
+            {item.label}
+            {subTab === item.id ? (
+              <span className="absolute bottom-0 right-2 left-2 h-[2px] rounded-full bg-[var(--kh-accent)]" />
             ) : null}
-          </div>
-        </div>
+          </button>
+        ))}
       </div>
 
-      <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 shadow-xl overflow-hidden">
-        <div className="p-5 border-b border-white/5">
-          <h3 className="text-lg font-black text-white">فایل‌های بکاپ</h3>
-          <p className="text-xs text-slate-400 mt-1">آرشیو gzip از mongodump — قابل دانلود برای نگهداری خارج از سرور.</p>
+      {subTab === 'overview' && overview ? (
+        <div className="space-y-5">
+          <AdminStatStrip
+            cols={4}
+            items={[
+              {
+                label: 'کل نسخه‌ها',
+                value: overview.stats.totalBackups.toLocaleString('fa-IR'),
+                hint: `${overview.stats.encryptedCount.toLocaleString('fa-IR')} رمزنگاری‌شده`,
+              },
+              {
+                label: 'نسخه‌های تأییدشده',
+                value: overview.stats.verifiedCount.toLocaleString('fa-IR'),
+                tone: overview.stats.verifiedCount > 0 ? 'accent' : 'warning',
+                hint: overview.stats.lastVerifiedAt ? `آخرین: ${formatDate(overview.stats.lastVerifiedAt)}` : 'هنوز تأیید نشده',
+              },
+              {
+                label: 'حجم کل آرشیوها',
+                value: <span dir="ltr" className="inline-block">{formatBytes(overview.stats.totalSizeBytes)}</span>,
+                hint: overview.stats.legacyUnencryptedCount > 0 ? `${overview.stats.legacyUnencryptedCount} نسخه قدیمی بدون رمز` : 'همه امن',
+              },
+              {
+                label: 'وضعیت رمزنگاری',
+                value: overview.encryption.configured ? 'AES-256-GCM' : 'تنظیم‌نشده',
+                tone: overview.encryption.configured ? 'accent' : 'danger',
+                hint: overview.encryption.fingerprint ? `FP: ${overview.encryption.fingerprint.slice(0, 12)}` : 'نیازمند BACKUP_ENCRYPTION_KEY',
+              },
+            ]}
+          />
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <AdminSection
+              title="ایجاد بکاپ جدید"
+              description="خروجی نهایی پیش از ذخیره با AES-256-GCM رمزنگاری و به‌صورت خودکار اعتبارسنجی می‌شود."
+              className="lg:col-span-2"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block space-y-1.5 text-xs">
+                  <span className="block text-[var(--kh-text-secondary)] font-medium">نوع بکاپ</span>
+                  <select
+                    value={createKind}
+                    onChange={(e) => setCreateKind(e.target.value as BackupKind)}
+                    className={`${adminSelectClass} w-full`}
+                  >
+                    <option value="full">کامل (دیتابیس + رسانه + تنظیمات)</option>
+                    <option value="database">فقط پایگاه داده</option>
+                    <option value="media">رسانه‌ها (کامل)</option>
+                    <option value="media_incremental">رسانه‌ها (افزایشی نسبت به پایه)</option>
+                    <option value="config">پیکربندی غیرمحرمانه</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1.5 text-xs">
+                  <span className="block text-[var(--kh-text-secondary)] font-medium">توضیح / دلیل (اختیاری)</span>
+                  <input
+                    type="text"
+                    value={createReason}
+                    onChange={(e) => setCreateReason(e.target.value)}
+                    placeholder="مثال: قبل از به‌روزرسانی کاتالوگ"
+                    className={adminInputClass}
+                    maxLength={120}
+                  />
+                </label>
+
+                {createKind === 'media_incremental' ? (
+                  <label className="block space-y-1.5 text-xs sm:col-span-2">
+                    <span className="block text-[var(--kh-text-secondary)] font-medium">بکاپ پایه (Full یا Media تأییدشده)</span>
+                    <select
+                      value={parentId}
+                      onChange={(e) => setParentId(e.target.value)}
+                      className={`${adminSelectClass} w-full`}
+                    >
+                      <option value="">جدیدترین بکاپ پایه تأییدشده</option>
+                      {verifiedParents.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.id} — {formatDate(p.createdAt)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-[11px] text-[var(--kh-text-muted)]">
+                  کلیدهای محرمانه محیطی، نشست‌ها و رمزها هرگز در فایل بکاپ ذخیره نمی‌شوند.
+                </p>
+                <AdminButton
+                  variant="primary"
+                  onClick={() => void handleCreate()}
+                  disabled={!overview.encryption.configured || Boolean(activeJob) || Boolean(busyAction)}
+                >
+                  <Play size={14} />
+                  {busyAction === 'create' ? 'در حال ایجاد…' : 'شروع بکاپ رمزنگاری‌شده'}
+                </AdminButton>
+              </div>
+            </AdminSection>
+
+            <AdminSection title="سلامت ابزارهای سرور" description="ابزارهای واقعی شناسایی‌شده در این محیط">
+              <div className="space-y-2.5 text-xs">
+                {[
+                  { label: 'tar / gzip', ok: overview.tools.tar && overview.tools.gzip, note: 'آرشیو و فشرده‌سازی' },
+                  { label: 'mongodump', ok: overview.tools.mongodump, note: overview.mongoUriConfigured ? 'برای MongoDB زنده' : 'MONGO_URI تنظیم نشده' },
+                  { label: 'mongorestore', ok: overview.tools.mongorestore, note: 'برای بازیابی آرشیو MongoDB' },
+                  { label: 'کلید رمزنگاری', ok: overview.encryption.configured, note: overview.encryption.keyId ? `keyId: ${overview.encryption.keyId}` : 'نیازمند تنظیم محیطی' },
+                ].map((row) => (
+                  <div
+                    key={row.label}
+                    className="flex items-center justify-between gap-2 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface-2)] px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[var(--kh-text-primary)] kh-ltr text-left">{row.label}</p>
+                      <p className="text-[11px] text-[var(--kh-text-muted)]">{row.note}</p>
+                    </div>
+                    <span
+                      className={`text-[11px] font-bold shrink-0 ${row.ok ? 'text-emerald-300' : 'text-amber-300'}`}
+                    >
+                      {row.ok ? 'آماده' : 'ناموجود'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </AdminSection>
+          </div>
         </div>
-        {status?.backups.length ? (
-          <div className="overflow-x-auto">
-            <table className="admin-stack w-full text-sm">
-              <thead>
-                <tr className="text-[10px] uppercase tracking-widest text-slate-500 border-b border-white/5">
-                  <th className="text-right px-5 py-3 font-black">فایل</th>
-                  <th className="text-right px-5 py-3 font-black">حجم</th>
-                  <th className="text-right px-5 py-3 font-black">تاریخ</th>
-                  <th className="text-left px-5 py-3 font-black">عملیات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {status.backups.map((row) => (
-                  <tr key={row.filename} className="border-b border-white/[0.04] hover:bg-white/[0.02]">
-                    <td className="px-5 py-3 font-mono text-xs text-slate-200" dir="ltr">
-                      {row.filename}
-                    </td>
-                    <td className="px-5 py-3 text-slate-300">{row.sizeLabel}</td>
-                    <td className="px-5 py-3 text-slate-400">{formatWhen(row.createdAt)}</td>
-                    <td className="px-5 py-3">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => downloadBackup(row.filename)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-600/20 text-teal-300 hover:bg-teal-600/30 text-xs font-bold"
+      ) : null}
+
+      {subTab === 'history' ? (
+        <AdminSection
+          title="تاریخچه بکاپ‌ها و تأیید یکپارچگی"
+          description="هر بکاپ پس از رمزنگاری با بررسی GCM Auth Tag، SHA-256 و خوانایی tar بررسی می‌شود."
+          noPadding
+        >
+          {backups.length === 0 ? (
+            <AdminEmptyState
+              icon={<Archive size={34} />}
+              title="هنوز بکاپی ثبت نشده است"
+              description="از تب «نمای کلی و ایجاد» نخستین نسخه پشتیبان رمزنگاری‌شده خود را تهیه کنید."
+            />
+          ) : (
+            <div className="divide-y divide-[var(--kh-border-subtle)]">
+              {backups.map((row) => {
+                const st = STATUS_LABELS[row.status] || STATUS_LABELS.created;
+                const expanded = expandedId === row.id;
+                return (
+                  <div key={row.id} className="px-4 py-3.5 sm:px-5 space-y-2.5">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs text-[var(--kh-text-primary)] kh-ltr break-all">
+                            {row.id}
+                          </span>
+                          <span className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-[var(--kh-radius-sm)] border ${st.cls}`}>
+                            {st.label}
+                          </span>
+                          <span className="text-[11px] text-[var(--kh-text-secondary)]">
+                            {KIND_LABELS[row.kind]}
+                          </span>
+                          {row.encrypted ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                              <ShieldCheck size={12} /> رمزنگاری‌شده
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[11px] text-amber-300">
+                              <Unlock size={12} /> بدون رمز (legacy)
+                            </span>
+                          )}
+                          {row.archiveState === 'key_unavailable' ? (
+                            <span className="text-[11px] font-semibold text-red-300">کلید در دسترس نیست</span>
+                          ) : null}
+                        </div>
+                        <p className="text-[11px] text-[var(--kh-text-muted)] kh-num">
+                          {formatDate(row.createdAt)} · {formatBytes(row.sizeBytes)} · فایل رسانه: {row.mediaFileCount.toLocaleString('fa-IR')} · توسط: {row.actor}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {!row.legacyUnencrypted ? (
+                          <>
+                            <AdminButton
+                              size="sm"
+                              onClick={() => void handleVerify(row.id)}
+                              disabled={Boolean(busyAction) || Boolean(activeJob)}
+                            >
+                              <CheckCircle2 size={13} />
+                              {busyAction === `verify:${row.id}` ? 'در حال بررسی…' : 'تأیید'}
+                            </AdminButton>
+                            <AdminButton
+                              size="sm"
+                              onClick={() => void handleOpenRestore(row.id)}
+                              disabled={Boolean(busyAction) || Boolean(activeJob)}
+                            >
+                              <RotateCcw size={13} />
+                              بازیابی
+                            </AdminButton>
+                            <a
+                              href={`/api/admin/backup-platform/backups/${encodeURIComponent(row.id)}/download`}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-default)] bg-[var(--adm-bg-surface-2)] px-3 py-1.5 text-xs font-semibold text-[var(--kh-text-primary)] hover:bg-[var(--kh-bg-hover)]"
+                            >
+                              <Download size={13} />
+                              دانلود
+                            </a>
+                            <AdminButton
+                              size="sm"
+                              variant="danger"
+                              onClick={() => setDeleteTarget(row)}
+                              disabled={Boolean(busyAction)}
+                            >
+                              <Trash2 size={13} />
+                            </AdminButton>
+                          </>
+                        ) : null}
+                        <AdminButton
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setExpandedId(expanded ? null : row.id)}
+                          aria-label="جزئیات فنی"
                         >
-                          <Download size={14} />
-                          دانلود
-                        </button>
-                        {isOwner ? (
-                          <button
-                            type="button"
-                            onClick={() => void deleteBackup(row.filename)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600/15 text-rose-300 hover:bg-rose-600/25 text-xs font-bold"
-                          >
-                            <Trash2 size={14} />
-                            حذف
-                          </button>
+                          {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                        </AdminButton>
+                      </div>
+                    </div>
+
+                    {expanded ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface-2)] p-3 text-[11px] kh-num">
+                        <div>
+                          <span className="text-[var(--kh-text-muted)] block">قالب پایگاه داده</span>
+                          <span className="font-mono kh-ltr">{row.dbDumpFormat} ({row.dbMode})</span>
+                        </div>
+                        <div>
+                          <span className="text-[var(--kh-text-muted)] block">نسخه برنامه</span>
+                          <span className="font-mono kh-ltr">{row.appVersion}</span>
+                        </div>
+                        <div>
+                          <span className="text-[var(--kh-text-muted)] block">اثرانگشت کلید</span>
+                          <span className="font-mono kh-ltr">{row.encryptionKeyFingerprint || '—'}</span>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <span className="text-[var(--kh-text-muted)] block">SHA-256 آرشیو رمزنگاری‌شده</span>
+                          <span className="font-mono kh-ltr break-all">{row.encryptedSha256 || '—'}</span>
+                        </div>
+                        <div>
+                          <span className="text-[var(--kh-text-muted)] block">والد افزایشی</span>
+                          <span className="font-mono kh-ltr">{row.parentBackupId || '—'}</span>
+                        </div>
+                        {row.verificationNote ? (
+                          <div className="sm:col-span-3">
+                            <span className="text-[var(--kh-text-muted)] block">یادداشت تأیید</span>
+                            <span>{row.verificationNote}</span>
+                          </div>
                         ) : null}
                       </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="p-10 text-center text-slate-500 text-sm">هنوز فایل بکاپی ثبت نشده است.</div>
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 p-6">
-          <h3 className="text-lg font-black text-white flex items-center gap-2 mb-2">
-            <Upload size={18} className="text-amber-400" />
-            بازیابی (Import)
-          </h3>
-          <p className="text-xs text-slate-400 mb-4 leading-6">
-            فایل `.archive.gz` از mongodump را آپلود کنید. فقط مالک سیستم می‌تواند بازیابی کند.
-          </p>
-          {isOwner ? (
-            <div className="space-y-3">
-              <label className="flex items-center justify-center gap-2 w-full py-3 rounded-xl border border-dashed border-white/15 bg-black/20 text-sm font-bold text-slate-300 hover:bg-black/30 cursor-pointer">
-                {importBusy ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
-                {importBusy ? 'در حال بازیابی…' : 'آپلود و بازیابی (merge)'}
-                <input
-                  type="file"
-                  accept=".gz,application/gzip,.archive.gz"
-                  className="hidden"
-                  disabled={importBusy || !ready}
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (file) void importArchive(file, false);
-                  }}
-                />
-              </label>
-              <label className="flex items-center justify-center gap-2 w-full py-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-sm font-bold text-rose-200 hover:bg-rose-500/15 cursor-pointer">
-                {importBusy ? <Loader2 size={16} className="animate-spin" /> : <AlertTriangle size={16} />}
-                {importBusy ? 'در حال بازیابی…' : 'جایگزینی کامل دیتابیس (--drop)'}
-                <input
-                  type="file"
-                  accept=".gz,application/gzip,.archive.gz"
-                  className="hidden"
-                  disabled={importBusy || !ready}
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (file) void importArchive(file, true);
-                  }}
-                />
-              </label>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
-          ) : (
-            <p className="text-xs text-slate-500">فقط مالک (owner) می‌تواند import انجام دهد.</p>
           )}
-        </div>
+        </AdminSection>
+      ) : null}
 
-        <div className="bg-[var(--kh-bg-elevated)] rounded-[var(--kh-radius-lg)] border border-white/5 p-6">
-          <h3 className="text-lg font-black text-white flex items-center gap-2 mb-2">
-            <Database size={18} className="text-[var(--kh-accent-hover)]" />
-            خروجی JSON (کاربران و تنظیمات)
-          </h3>
-          <p className="text-xs text-slate-400 mb-4 leading-6">
-            برای انتقال سبک‌تر داده‌های اپ — جدا از آرشیو MongoDB.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const res = await adminFetch('/api/admin/database/export');
-                  if (!res.ok) throw new Error(String(res.status));
-                  const blob = await res.blob();
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `khime-db-export-${Date.now()}.json`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                  toast.success('خروجی JSON دانلود شد');
-                } catch {
-                  toast.error('Export JSON ناموفق بود');
+      {subTab === 'restore' ? (
+        <AdminSection
+          title="مرکز بازیابی کنترل‌شده"
+          description="پیش از هر بازیابی، یک پیش‌نمایش سازگاری و زنجیره افزایشی نمایش داده شده و وارد کردن دقیق عبارت RESTORE الزامی است."
+        >
+          {backups.filter((b) => !b.legacyUnencrypted).length === 0 ? (
+            <AdminEmptyState
+              icon={<RotateCcw size={32} />}
+              title="بکاپ قابل بازیابی وجود ندارد"
+              description="فقط بکاپ‌های رمزنگاری‌شده و ثبت‌شده در پلتفرم در مرکز بازیابی قابل انتخاب هستند."
+            />
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {backups
+                .filter((b) => !b.legacyUnencrypted)
+                .map((b) => (
+                  <div
+                    key={b.id}
+                    className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface-2)] p-4 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <p className="font-mono text-xs text-[var(--kh-text-primary)] kh-ltr break-all">{b.id}</p>
+                      <p className="text-xs text-[var(--kh-text-secondary)]">
+                        {KIND_LABELS[b.kind]} · {formatBytes(b.sizeBytes)}
+                      </p>
+                      <p className="text-[11px] text-[var(--kh-text-muted)] kh-num">{formatDate(b.createdAt)}</p>
+                    </div>
+                    <AdminButton
+                      size="sm"
+                      variant="primary"
+                      onClick={() => void handleOpenRestore(b.id)}
+                      disabled={Boolean(activeJob)}
+                    >
+                      <RotateCcw size={13} />
+                      پیش‌نمایش و بازیابی
+                    </AdminButton>
+                  </div>
+                ))}
+            </div>
+          )}
+        </AdminSection>
+      ) : null}
+
+      {subTab === 'policy' && policyDraft ? (
+        <AdminSection
+          title="زمان‌بندی و سیاست نگهداری"
+          description="حذف خودکار بکاپ‌های منقضی‌شده به‌صورت پیش‌فرض غیرفعال است و فقط پس از فعال‌سازی صریح اعمال می‌شود."
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+            <label className="flex items-center gap-2.5 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface-2)] px-3 py-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={policyDraft.scheduleEnabled}
+                onChange={(e) => setPolicyDraft({ ...policyDraft, scheduleEnabled: e.target.checked })}
+                className="accent-[var(--kh-accent)]"
+              />
+              <span className="font-semibold text-[var(--kh-text-primary)]">فعال‌سازی بکاپ زمان‌بندی‌شده</span>
+            </label>
+
+            <label className="space-y-1.5">
+              <span className="text-[var(--kh-text-secondary)] font-medium">دوره تکرار</span>
+              <select
+                value={policyDraft.cadence}
+                onChange={(e) => setPolicyDraft({ ...policyDraft, cadence: e.target.value as ScheduleCadence })}
+                className={`${adminSelectClass} w-full`}
+              >
+                <option value="off">غیرفعال</option>
+                <option value="daily">روزانه</option>
+                <option value="weekly">هفتگی</option>
+                <option value="monthly">ماهانه</option>
+              </select>
+            </label>
+
+            <label className="space-y-1.5">
+              <span className="text-[var(--kh-text-secondary)] font-medium">نوع پیش‌فرض</span>
+              <select
+                value={policyDraft.defaultKind}
+                onChange={(e) =>
+                  setPolicyDraft({
+                    ...policyDraft,
+                    defaultKind: e.target.value as BackupPolicy['defaultKind'],
+                  })
                 }
-              }}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-bold"
-            >
-              <Download size={14} />
-              Export JSON
-            </button>
-            {isOwner ? (
-              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[var(--kh-accent-ink)] text-xs font-bold cursor-pointer">
-                {jsonImportBusy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-                {jsonImportBusy ? 'Import…' : 'Import JSON'}
-                <input
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  disabled={jsonImportBusy}
-                  onChange={async (e) => {
-                    const file = e.target.files?.[0];
-                    if (!file) return;
-                    if (!window.confirm('Import کاربران از JSON merge می‌شود. ادامه؟')) return;
-                    setJsonImportBusy(true);
-                    try {
-                      const form = new FormData();
-                      form.append('file', file);
-                      const res = await adminFetch('/api/admin/database/import', { method: 'POST', body: form });
-                      const data = await res.json();
-                      if (!res.ok) throw new Error(data.error || 'import failed');
-                      toast.success(`Import OK — ${data.importedUsers} کاربر`);
-                    } catch {
-                      toast.error('Import JSON ناموفق بود');
-                    } finally {
-                      setJsonImportBusy(false);
-                      e.target.value = '';
-                    }
-                  }}
-                />
-              </label>
-            ) : null}
+                className={`${adminSelectClass} w-full`}
+              >
+                <option value="full">کامل (Full)</option>
+                <option value="database">پایگاه داده</option>
+                <option value="media">رسانه‌ها</option>
+                <option value="config">تنظیمات</option>
+              </select>
+            </label>
+
+            <label className="space-y-1.5">
+              <span className="text-[var(--kh-text-secondary)] font-medium">تعداد نسخه‌های نگهداری‌شده</span>
+              <input
+                type="number"
+                min={1}
+                max={365}
+                value={policyDraft.retainCount}
+                onChange={(e) => setPolicyDraft({ ...policyDraft, retainCount: Number(e.target.value) })}
+                className={adminInputClass}
+              />
+            </label>
+
+            <label className="space-y-1.5">
+              <span className="text-[var(--kh-text-secondary)] font-medium">مدت نگهداری (روز)</span>
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                value={policyDraft.retainDays}
+                onChange={(e) => setPolicyDraft({ ...policyDraft, retainDays: Number(e.target.value) })}
+                className={adminInputClass}
+              />
+            </label>
+
+            <label className="space-y-1.5">
+              <span className="text-[var(--kh-text-secondary)] font-medium">ساعت اجرا (UTC)</span>
+              <input
+                type="number"
+                min={0}
+                max={23}
+                value={policyDraft.hourUtc}
+                onChange={(e) => setPolicyDraft({ ...policyDraft, hourUtc: Number(e.target.value) })}
+                className={adminInputClass}
+              />
+            </label>
+
+            <label className="flex items-center gap-2.5 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface-2)] px-3 py-3 cursor-pointer sm:col-span-2 lg:col-span-3">
+              <input
+                type="checkbox"
+                checked={policyDraft.autoDeleteExpired}
+                onChange={(e) => setPolicyDraft({ ...policyDraft, autoDeleteExpired: e.target.checked })}
+                className="accent-[var(--kh-accent)]"
+              />
+              <span className="text-[var(--kh-text-primary)]">
+                حذف خودکار آرشیوهای منقضی‌شده (پایه‌های دارای بکاپ افزایشی هرگز حذف نمی‌شوند)
+              </span>
+            </label>
           </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-[11px] text-[var(--kh-text-muted)] flex items-center gap-1.5 kh-num">
+              <Clock size={13} />
+              اجرای بعدی: {formatDate(policyDraft.nextScheduledAt)}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <AdminButton size="sm" onClick={() => void handleRunRetention()} disabled={Boolean(busyAction)}>
+                اجرای دستی نگهداری
+              </AdminButton>
+              <AdminButton variant="primary" size="sm" onClick={() => void handleSavePolicy()} disabled={Boolean(busyAction)}>
+                ذخیره سیاست
+              </AdminButton>
+            </div>
+          </div>
+        </AdminSection>
+      ) : null}
+
+      {subTab === 'destinations' && overview ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <AdminSection title="مقصدهای ذخیره‌سازی" description="بررسی سلامت، فضای آزاد و امنیت مسیر خارج از وب‌روت">
+            <div className="space-y-2.5 text-xs">
+              {overview.destinations.map((dest) => (
+                <div
+                  key={dest.id}
+                  className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface-2)] p-3.5 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[var(--kh-text-primary)] flex items-center gap-1.5">
+                      <HardDrive size={14} className="text-[var(--kh-accent)]" />
+                      {dest.label}
+                    </span>
+                    <span
+                      className={`text-[11px] font-semibold ${
+                        dest.writable && dest.safeOutsideWebRoot ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {dest.configured ? (dest.writable ? 'متصل' : 'غیرقابل نوشتن') : 'پیکربندی‌نشده'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[var(--kh-text-muted)]">{dest.note}</p>
+                  {dest.freeBytes != null ? (
+                    <p className="text-[11px] text-[var(--kh-text-secondary)] kh-num">
+                      فضای آزاد: {formatBytes(dest.freeBytes)}
+                    </p>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </AdminSection>
+
+          <AdminSection title="نقشه وابستگی داده‌ها" description="منابع داده‌ای خیمه و نحوه پوشش در بکاپ">
+            <div className="space-y-2 text-xs">
+              {overview.dependencyMap.map((dep) => (
+                <div
+                  key={dep.component}
+                  className="flex items-start justify-between gap-3 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface-2)] px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[var(--kh-text-primary)] flex items-center gap-1.5">
+                      {dep.component === 'Database' ? <Database size={13} /> : <FolderArchive size={13} />}
+                      {dep.component}
+                    </p>
+                    <p className="text-[11px] text-[var(--kh-text-muted)] mt-0.5">{dep.note}</p>
+                  </div>
+                  <span className="text-[11px] font-mono kh-ltr text-[var(--kh-text-secondary)] shrink-0">
+                    {dep.backupType}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </AdminSection>
         </div>
-      </div>
+      ) : null}
+
+      {subTab === 'audit' ? (
+        <AdminSection title="گزارش ممیزی عملیات بکاپ" description="تمام عملیات ایجاد، تأیید، دانلود، حذف، تغییر سیاست و بازیابی" noPadding>
+          {audit.length === 0 ? (
+            <AdminEmptyState icon={<History size={30} />} title="رویدادی ثبت نشده است" />
+          ) : (
+            <div className="divide-y divide-[var(--kh-border-subtle)] text-xs">
+              {audit.map((entry) => (
+                <div key={entry.id} className="px-4 py-3 sm:px-5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono kh-ltr font-semibold text-[var(--kh-text-primary)]">
+                        {entry.action}
+                      </span>
+                      <span className={entry.result === 'success' ? 'text-emerald-300 font-semibold' : 'text-red-300 font-semibold'}>
+                        {entry.result === 'success' ? 'موفق' : 'ناموفق'}
+                      </span>
+                      <span className="text-[var(--kh-text-muted)]">توسط {entry.actor}</span>
+                    </div>
+                    <p className="text-[11px] text-[var(--kh-text-muted)] kh-ltr text-right break-all">
+                      {entry.target}{entry.detail ? ` — ${entry.detail}` : ''}
+                    </p>
+                  </div>
+                  <span className="text-[11px] text-[var(--kh-text-muted)] kh-num shrink-0">
+                    {formatDate(entry.at)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </AdminSection>
+      ) : null}
+
+      {/* Restore Preview & Confirmation Modal */}
+      <AdminModal
+        open={Boolean(restoreTargetId)}
+        onClose={() => {
+          if (busyAction === 'restore') return;
+          setRestoreTargetId(null);
+          setRestorePreview(null);
+        }}
+        title="پیش‌نمایش و تأیید بازیابی"
+        subtitle={restoreTargetId || ''}
+        maxWidth="max-w-lg"
+        footer={
+          <>
+            <AdminButton
+              variant="ghost"
+              onClick={() => setRestoreTargetId(null)}
+              disabled={busyAction === 'restore'}
+            >
+              انصراف
+            </AdminButton>
+            <AdminButton
+              variant="danger"
+              onClick={() => void handleExecuteRestore()}
+              disabled={
+                !restorePreview?.canRestore ||
+                restoreConfirm.trim().toUpperCase() !== 'RESTORE' ||
+                busyAction === 'restore'
+              }
+            >
+              <RotateCcw size={14} />
+              {busyAction === 'restore' ? 'در حال بازیابی…' : 'اجرای بازیابی'}
+            </AdminButton>
+          </>
+        }
+      >
+        {!restorePreview ? (
+          <AdminLoadingState label="در حال بررسی سازگاری و زنجیره بکاپ…" />
+        ) : (
+          <div className="space-y-4 text-xs">
+            {restorePreview.warnings.length > 0 ? (
+              <div className="rounded-[var(--kh-radius-md)] border border-amber-500/35 bg-amber-500/10 p-3 space-y-1 text-amber-200">
+                <p className="font-bold">هشدارهای پیش از بازیابی:</p>
+                <ul className="list-disc pr-4 space-y-0.5">
+                  {restorePreview.warnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            <div className="space-y-1 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface-2)] p-3">
+              <p className="font-semibold text-[var(--kh-text-primary)]">دامنه اثر بازیابی</p>
+              {restorePreview.affectedData.database ? <p>• دیتابیس: {restorePreview.affectedData.database}</p> : null}
+              {restorePreview.affectedData.media ? <p>• رسانه: {restorePreview.affectedData.media}</p> : null}
+              {restorePreview.affectedData.config ? <p>• تنظیمات: {restorePreview.affectedData.config}</p> : null}
+              <p className="text-[11px] text-[var(--kh-text-muted)] kh-num pt-1">
+                زنجیره اجرا: {restorePreview.chain.chain.length} آرشیو
+              </p>
+            </div>
+
+            <label className="block space-y-1.5">
+              <span className="text-[var(--kh-text-secondary)] font-medium">حالت بازیابی</span>
+              <select
+                value={restoreMode}
+                onChange={(e) => setRestoreMode(e.target.value as RestoreMode)}
+                className={`${adminSelectClass} w-full`}
+              >
+                {restorePreview.supportedModes.map((m) => (
+                  <option key={m} value={m}>
+                    {MODE_LABELS[m]}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={createRecoveryPoint}
+                onChange={(e) => setCreateRecoveryPoint(e.target.checked)}
+                className="accent-[var(--kh-accent)]"
+              />
+              <span>ایجاد خودکار نقطه بازیابی (Pre-Restore Snapshot) پیش از اعمال تغییرات</span>
+            </label>
+
+            <label className="block space-y-1.5">
+              <span className="text-[var(--kh-text-secondary)] font-medium">
+                برای تأیید نهایی عبارت <code className="font-mono kh-ltr text-red-300 font-bold">RESTORE</code> را وارد کنید
+              </span>
+              <input
+                type="text"
+                value={restoreConfirm}
+                onChange={(e) => setRestoreConfirm(e.target.value)}
+                placeholder="RESTORE"
+                className={`${adminInputClass} kh-ltr font-mono`}
+                autoComplete="off"
+              />
+            </label>
+          </div>
+        )}
+      </AdminModal>
+
+      {/* Delete Confirmation Modal */}
+      <AdminModal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="حذف نسخه پشتیبان"
+        subtitle={deleteTarget?.id || ''}
+        footer={
+          <>
+            <AdminButton variant="ghost" onClick={() => setDeleteTarget(null)}>
+              انصراف
+            </AdminButton>
+            <AdminButton
+              variant="danger"
+              onClick={() => void handleDelete()}
+              disabled={Boolean(busyAction)}
+            >
+              <Trash2 size={14} />
+              حذف قطعی
+            </AdminButton>
+          </>
+        }
+      >
+        <p className="text-xs leading-relaxed text-[var(--kh-text-secondary)]">
+          آیا از حذف دائمی آرشیو <span className="font-mono kh-ltr text-[var(--kh-text-primary)]">{deleteTarget?.filename}</span> مطمئن هستید؟ در صورتی که بکاپ افزایشی به این نسخه وابسته باشد، سیستم از حذف آن جلوگیری خواهد کرد.
+        </p>
+      </AdminModal>
     </div>
   );
 }

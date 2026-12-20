@@ -2,23 +2,36 @@ import type { Express, RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import type { TelpatController } from '../realtime/socketHandlers';
+import {
+  appendTelpatPolicyAudit,
+  evaluateTelpatAccess,
+  getTelpatPolicy,
+  normalizeTelpatUsername,
+  validateAndMergeTelpatPolicy,
+} from '../services/telpatPolicy';
 
 export type TelpatRouteDeps = {
   store: MontiboxDataStore;
   adminAuthenticate: RequestHandler;
+  ownerAuthenticate: RequestHandler;
   telpat: TelpatController;
   logActivity?: (req: any, action: string, details?: string) => void;
 };
 
 /**
- * Registers public discovery/preview REST endpoints and Admin moderation/settings endpoints
+ * Registers public discovery/preview REST endpoints and Admin moderation/control endpoints
  * for the Telpat collaborative listening module.
  */
 export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void {
-  const { store, adminAuthenticate, telpat, logActivity } = deps;
+  const { store, adminAuthenticate, ownerAuthenticate, telpat, logActivity } = deps;
 
   const getActorUsername = (req: any): string =>
     String(req?.session?.adminUsername || req?.session?.user?.username || 'admin');
+
+  const getSessionUsername = (req: any): string | null => {
+    const raw = req?.user?.username || req?.session?.user?.username || req?.session?.adminUsername || null;
+    return raw ? String(raw) : null;
+  };
 
   const isAdminSession = (req: any): boolean =>
     Boolean(req?.session?.admin === true || req?.session?.user?.isAdmin === true);
@@ -39,16 +52,59 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
     message: { ok: false, message: 'تعداد بررسی کد اتاق زیاد است. کمی بعد دوباره تلاش کنید.' },
   });
 
-  // --- Public listener discovery & invite preview ---
+  // --- Public listener access status, discovery & invite preview ---
 
-  app.get('/api/telpat/public', publicDiscoveryLimiter, async (_req, res) => {
+  app.get('/api/telpat/access-status', publicDiscoveryLimiter, (req, res) => {
+    const policy = telpat.getPolicy();
+    const username = getSessionUsername(req);
+    const discover = evaluateTelpatAccess(policy, username, 'discover');
+    const create = evaluateTelpatAccess(policy, username, 'create');
+    const join = evaluateTelpatAccess(policy, username, 'join');
+    res.json({
+      ok: true,
+      enabled: policy.enabled && policy.accessMode !== 'disabled',
+      maintenanceMode: policy.maintenanceMode,
+      allowCreate: create.allowed,
+      allowJoin: join.allowed,
+      allowed: discover.allowed,
+      code: create.allowed ? 'OK' : create.code,
+      reason: create.allowed ? 'دسترسی مجاز است.' : create.reason,
+      unavailableMessage: policy.unavailableMessage,
+      chatEnabled: policy.chatEnabled,
+    });
+  });
+
+  app.get('/api/telpat/public', publicDiscoveryLimiter, async (req, res) => {
     try {
+      const policy = telpat.getPolicy();
+      const username = getSessionUsername(req);
+      const discover = evaluateTelpatAccess(policy, username, 'discover');
+      if (!discover.allowed) {
+        res.json({
+          ok: true,
+          discoveryEnabled: false,
+          telpatEnabled: policy.enabled && policy.accessMode !== 'disabled',
+          maintenanceMode: policy.maintenanceMode,
+          unavailableMessage: discover.reason,
+          rooms: [],
+          capacity: {
+            maxRooms: telpat.getTelpatMaxOpenRooms(),
+            activeRooms: 0,
+            openSlots: 0,
+          },
+        });
+        return;
+      }
       const rooms = await telpat.getPublicJamList();
       const maxRooms = telpat.getTelpatMaxOpenRooms();
       const activeRooms = await telpat.countOpenJamRooms();
       res.json({
         ok: true,
         discoveryEnabled: store.appConfig.publicTelpatDiscoveryEnabled !== false,
+        telpatEnabled: policy.enabled,
+        maintenanceMode: policy.maintenanceMode,
+        allowCreate: policy.allowCreate,
+        allowJoin: policy.allowJoin,
         rooms,
         capacity: {
           maxRooms,
@@ -64,7 +120,16 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
 
   app.get('/api/telpat/rooms/:jamId', roomPreviewLimiter, async (req, res) => {
     try {
-      const preview = await telpat.getPublicRoomPreview(String(req.params.jamId || ''), isAdminSession(req));
+      const admin = isAdminSession(req);
+      if (!admin) {
+        const policy = telpat.getPolicy();
+        const decision = evaluateTelpatAccess(policy, getSessionUsername(req), 'discover');
+        if (!decision.allowed) {
+          res.status(403).json({ ok: false, code: decision.code, message: decision.reason });
+          return;
+        }
+      }
+      const preview = await telpat.getPublicRoomPreview(String(req.params.jamId || ''), admin);
       if (!preview) {
         res.status(404).json({ ok: false, message: 'اتاق تِلپَت یافت نشد یا بسته شده است.' });
         return;
@@ -76,14 +141,18 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
     }
   });
 
-  // --- Admin monitoring, moderation & settings ---
+  // --- Admin monitoring, metrics & room details ---
 
   app.get('/api/admin/spotify-jams/rooms', adminAuthenticate, async (_req, res) => {
     try {
-      const rooms = await telpat.getSpotifyJamSummaries();
+      const [rooms, metrics] = await Promise.all([
+        telpat.getSpotifyJamSummaries(),
+        telpat.getRealMetrics(),
+      ]);
       const maxRooms = telpat.getTelpatMaxOpenRooms();
       res.json({
         rooms,
+        metrics,
         capacity: {
           maxRooms,
           activeRooms: rooms.length,
@@ -99,6 +168,38 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
     }
   });
 
+  app.get('/api/admin/telpat/rooms/:jamId', adminAuthenticate, async (req, res) => {
+    try {
+      const detail = await telpat.getRoomDetail(String(req.params.jamId || ''));
+      if (!detail) {
+        res.status(404).json({ message: 'اتاق تِلپَت یافت نشد یا بسته شده است.' });
+        return;
+      }
+      res.json({ room: detail });
+    } catch (error) {
+      console.error('[Telpat] GET room detail failed', error);
+      res.status(500).json({ message: 'دریافت جزئیات اتاق با خطا مواجه شد.' });
+    }
+  });
+
+  app.get('/api/admin/telpat/metrics', adminAuthenticate, async (_req, res) => {
+    try {
+      const metrics = await telpat.getRealMetrics();
+      const maxRooms = telpat.getTelpatMaxOpenRooms();
+      res.json({
+        ...metrics,
+        maxRooms,
+        openSlots: Math.max(0, maxRooms - metrics.totalActive),
+        policy: telpat.getPolicy(),
+        storageMode: telpat.getStorageMode(),
+        storeHealth: telpat.getStoreHealth(),
+      });
+    } catch (error) {
+      console.error('[Telpat] GET metrics failed', error);
+      res.status(500).json({ message: 'دریافت آمار تِلپَت با خطا مواجه شد.' });
+    }
+  });
+
   app.get('/api/admin/spotify-jams/audit', adminAuthenticate, async (req, res) => {
     try {
       const limit = Math.max(1, Math.min(300, Number(req.query.limit || 100)));
@@ -109,6 +210,8 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
       res.status(500).json({ message: 'دریافت گزارش رخدادهای تِلپَت با خطا مواجه شد.' });
     }
   });
+
+  // --- Room moderation actions ---
 
   app.post('/api/admin/spotify-jams/rooms/:jamId/notify', adminAuthenticate, async (req, res) => {
     try {
@@ -170,6 +273,85 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
     }
   });
 
+  app.post('/api/admin/spotify-jams/rooms/:jamId/lock', ownerAuthenticate, async (req, res) => {
+    try {
+      const jamId = String(req.params.jamId || '').toUpperCase().trim();
+      const locked = Boolean(req.body?.locked);
+      const actor = getActorUsername(req);
+      const outcome = await telpat.setRoomLocked(jamId, locked, actor);
+      if (!outcome.ok) {
+        res.status(404).json({ message: outcome.error || 'اتاق یافت نشد.' });
+        return;
+      }
+      logActivity?.(req, locked ? 'Telpat Room Locked' : 'Telpat Room Unlocked', `Room ${jamId}`);
+      res.json({ success: true, locked: outcome.locked });
+    } catch (error) {
+      console.error('[Telpat] POST lock failed', error);
+      res.status(500).json({ message: 'تغییر وضعیت قفل اتاق با خطا مواجه شد.' });
+    }
+  });
+
+  app.post('/api/admin/spotify-jams/rooms/:jamId/kick', ownerAuthenticate, async (req, res) => {
+    try {
+      const jamId = String(req.params.jamId || '').toUpperCase().trim();
+      const username = String(req.body?.username || '').trim();
+      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : undefined;
+      if (!username) {
+        res.status(400).json({ message: 'نام کاربری عضو الزامی است.' });
+        return;
+      }
+      const outcome = await telpat.kickMember(jamId, username, getActorUsername(req), reason);
+      if (!outcome.ok) {
+        res.status(404).json({ message: outcome.error || 'عملیات ناموفق بود.' });
+        return;
+      }
+      logActivity?.(req, 'Telpat Kick Member', `Room ${jamId}: ${username}`);
+      res.json({ success: true });
+    } catch (error) {
+      console.error('[Telpat] POST kick failed', error);
+      res.status(500).json({ message: 'اخراج عضو با خطا مواجه شد.' });
+    }
+  });
+
+  app.post('/api/admin/spotify-jams/rooms/:jamId/transfer-host', ownerAuthenticate, async (req, res) => {
+    try {
+      const jamId = String(req.params.jamId || '').toUpperCase().trim();
+      const nextHostUsername = String(req.body?.nextHostUsername || '').trim();
+      if (!nextHostUsername) {
+        res.status(400).json({ message: 'نام کاربری میزبان جدید الزامی است.' });
+        return;
+      }
+      const outcome = await telpat.transferHost(jamId, nextHostUsername, getActorUsername(req));
+      if (!outcome.ok) {
+        res.status(404).json({ message: outcome.error || 'انتقال میزبانی ناموفق بود.' });
+        return;
+      }
+      logActivity?.(req, 'Telpat Transfer Host', `Room ${jamId} -> ${nextHostUsername}`);
+      res.json({ success: true });
+    } catch (error) {
+      console.error('[Telpat] POST transfer-host failed', error);
+      res.status(500).json({ message: 'انتقال میزبانی با خطا مواجه شد.' });
+    }
+  });
+
+  app.post('/api/admin/spotify-jams/rooms/:jamId/clear-queue', ownerAuthenticate, async (req, res) => {
+    try {
+      const jamId = String(req.params.jamId || '').toUpperCase().trim();
+      const outcome = await telpat.clearQueue(jamId, getActorUsername(req));
+      if (!outcome.ok) {
+        res.status(404).json({ message: outcome.error || 'اتاق یافت نشد.' });
+        return;
+      }
+      logActivity?.(req, 'Telpat Clear Queue', `Room ${jamId} (${outcome.clearedCount || 0} tracks)`);
+      res.json({ success: true, clearedCount: outcome.clearedCount || 0 });
+    } catch (error) {
+      console.error('[Telpat] POST clear-queue failed', error);
+      res.status(500).json({ message: 'پاک‌سازی صف با خطا مواجه شد.' });
+    }
+  });
+
+  // --- Policy & Global Controls ---
+
   app.get('/api/admin/telpat/settings', adminAuthenticate, async (_req, res) => {
     try {
       const activeRooms = await telpat.countOpenJamRooms();
@@ -179,6 +361,7 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
         activeRooms,
         openSlots: Math.max(0, maxRooms - activeRooms),
         publicTelpatDiscoveryEnabled: store.appConfig.publicTelpatDiscoveryEnabled !== false,
+        policy: telpat.getPolicy(),
         storageMode: telpat.getStorageMode(),
         storeHealth: telpat.getStoreHealth(),
       });
@@ -188,7 +371,176 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
     }
   });
 
-  app.post('/api/admin/telpat-capacity', adminAuthenticate, async (req, res) => {
+  app.get('/api/admin/telpat/policy', adminAuthenticate, (_req, res) => {
+    res.json({
+      policy: telpat.getPolicy(),
+      publicTelpatDiscoveryEnabled: store.appConfig.publicTelpatDiscoveryEnabled !== false,
+      telpatMaxOpenRooms: telpat.getTelpatMaxOpenRooms(),
+    });
+  });
+
+  app.put('/api/admin/telpat/policy', ownerAuthenticate, async (req, res) => {
+    try {
+      const patch = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const prev = getTelpatPolicy(store.appConfig as Record<string, any>);
+      let next = validateAndMergeTelpatPolicy(prev, patch);
+      const actor = getActorUsername(req);
+      next = appendTelpatPolicyAudit(next, {
+        actor,
+        action: 'policy.update',
+        target: 'global',
+        reason: `enabled=${next.enabled}, maintenance=${next.maintenanceMode}, mode=${next.accessMode}, shutdown=${next.shutdownPolicy}`,
+      });
+      store.appConfig.telpatPolicy = next;
+      await store.saveAppConfigAsync();
+      const effect = await telpat.applyGlobalPolicyChange(prev, next, actor);
+      logActivity?.(req, 'Telpat Policy Updated', `enabled=${next.enabled}, mode=${next.accessMode}, affected=${effect.affectedRooms}`);
+      res.json({ success: true, policy: next, affectedRooms: effect.affectedRooms });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ذخیره سیاست تِلپَت با خطا مواجه شد.';
+      res.status(400).json({ message: msg });
+    }
+  });
+
+  // --- Selective User Access Management ---
+
+  app.get('/api/admin/telpat/access', adminAuthenticate, (_req, res) => {
+    const policy = telpat.getPolicy();
+    res.json({
+      accessMode: policy.accessMode,
+      allowlist: policy.allowlist,
+      denylist: policy.denylist,
+      userExpiry: policy.userExpiry,
+      accessAudit: policy.accessAudit,
+    });
+  });
+
+  app.get('/api/admin/telpat/access/check', adminAuthenticate, (req, res) => {
+    const username = normalizeTelpatUsername(req.query.username);
+    if (!username) {
+      res.status(400).json({ message: 'نام کاربری الزامی است.' });
+      return;
+    }
+    const policy = telpat.getPolicy();
+    const createDecision = evaluateTelpatAccess(policy, username, 'create');
+    const joinDecision = evaluateTelpatAccess(policy, username, 'join');
+    res.json({
+      username,
+      inAllowlist: policy.allowlist.includes(username),
+      inDenylist: policy.denylist.includes(username),
+      expiry: policy.userExpiry[username] || null,
+      create: createDecision,
+      join: joinDecision,
+    });
+  });
+
+  app.post('/api/admin/telpat/access/user', ownerAuthenticate, async (req, res) => {
+    try {
+      const username = normalizeTelpatUsername(req.body?.username);
+      const listAction = String(req.body?.action || '').trim();
+      const note = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 160) : undefined;
+      if (!username) {
+        res.status(400).json({ message: 'نام کاربری معتبر الزامی است.' });
+        return;
+      }
+      if (!['allow', 'deny', 'remove_allow', 'remove_deny', 'clear_expiry'].includes(listAction)) {
+        res.status(400).json({ message: 'عملیات دسترسی نامعتبر است.' });
+        return;
+      }
+      const prev = getTelpatPolicy(store.appConfig as Record<string, any>);
+      const allow = new Set(prev.allowlist);
+      const deny = new Set(prev.denylist);
+      const expiry = { ...prev.userExpiry };
+
+      if (listAction === 'allow') {
+        allow.add(username);
+        deny.delete(username);
+        if (req.body?.expiresAt !== undefined) {
+          const ts = Number(req.body.expiresAt);
+          if (Number.isFinite(ts) && ts > 0) expiry[username] = ts;
+          else delete expiry[username];
+        }
+      } else if (listAction === 'deny') {
+        deny.add(username);
+        allow.delete(username);
+        delete expiry[username];
+      } else if (listAction === 'remove_allow') {
+        allow.delete(username);
+        delete expiry[username];
+      } else if (listAction === 'remove_deny') {
+        deny.delete(username);
+      } else if (listAction === 'clear_expiry') {
+        delete expiry[username];
+      }
+
+      const actor = getActorUsername(req);
+      let next = {
+        ...prev,
+        allowlist: Array.from(allow),
+        denylist: Array.from(deny),
+        userExpiry: expiry,
+      };
+      next = appendTelpatPolicyAudit(next, {
+        actor,
+        action: `access.${listAction}`,
+        target: username,
+        reason: note,
+      });
+      store.appConfig.telpatPolicy = next;
+      await store.saveAppConfigAsync();
+      logActivity?.(req, 'Telpat User Access Updated', `${listAction} ${username}`);
+      res.json({
+        success: true,
+        accessMode: next.accessMode,
+        allowlist: next.allowlist,
+        denylist: next.denylist,
+        userExpiry: next.userExpiry,
+        accessAudit: next.accessAudit,
+      });
+    } catch (error) {
+      console.error('[Telpat] POST access/user failed', error);
+      res.status(500).json({ message: 'به‌روزرسانی دسترسی کاربر با خطا مواجه شد.' });
+    }
+  });
+
+  app.get('/api/admin/telpat/users/search', adminAuthenticate, async (req, res) => {
+    try {
+      const q = String(req.query.q || '').trim().toLowerCase();
+      if (!q) {
+        res.json({ users: [] });
+        return;
+      }
+      const policy = telpat.getPolicy();
+      const usernames = await store.listUsernames();
+      const matches = [];
+      for (const rawName of usernames) {
+        const row = await store.getUserRow(rawName).catch(() => null);
+        if (!row) continue;
+        const uname = normalizeTelpatUsername(row.username);
+        const displayName = String(row.profile?.displayName || row.username || '').trim();
+        if (!uname.includes(q) && !displayName.toLowerCase().includes(q)) continue;
+        const evalCreate = evaluateTelpatAccess(policy, uname, 'create');
+        matches.push({
+          username: row.username,
+          displayName,
+          isArtist: Boolean(row.profile?.isArtist),
+          inAllowlist: policy.allowlist.includes(uname),
+          inDenylist: policy.denylist.includes(uname),
+          expiry: policy.userExpiry[uname] || null,
+          eligible: evalCreate.allowed,
+          code: evalCreate.code,
+          reason: evalCreate.reason,
+        });
+        if (matches.length >= 25) break;
+      }
+      res.json({ users: matches });
+    } catch (error) {
+      console.error('[Telpat] GET users/search failed', error);
+      res.status(500).json({ message: 'جستجوی کاربران با خطا مواجه شد.' });
+    }
+  });
+
+  app.post('/api/admin/telpat-capacity', ownerAuthenticate, async (req, res) => {
     try {
       const raw = Number(req.body?.maxRooms);
       if (!Number.isFinite(raw) || raw < 1 || raw > 500) {
@@ -197,7 +549,7 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
       }
       const maxRooms = Math.floor(raw);
       store.appConfig.telpatMaxOpenRooms = maxRooms;
-      await store.saveAppConfig();
+      await store.saveAppConfigAsync();
       await telpat.emitSpotifyJamAdminUpdate();
       const activeRooms = await telpat.countOpenJamRooms();
       logActivity?.(req, 'Telpat Capacity Updated', `maxRooms=${maxRooms}`);
@@ -215,11 +567,11 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
     }
   });
 
-  app.post('/api/admin/telpat-discovery', adminAuthenticate, async (req, res) => {
+  app.post('/api/admin/telpat-discovery', ownerAuthenticate, async (req, res) => {
     try {
       const enabled = Boolean(req.body?.enabled);
       store.appConfig.publicTelpatDiscoveryEnabled = enabled;
-      await store.saveAppConfig();
+      await store.saveAppConfigAsync();
       await telpat.broadcastPublicJamList();
       await telpat.emitSpotifyJamAdminUpdate();
       logActivity?.(req, 'Telpat Discovery Updated', `enabled=${enabled}`);
@@ -230,3 +582,4 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
     }
   });
 }
+

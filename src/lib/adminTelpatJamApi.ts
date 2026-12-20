@@ -199,3 +199,206 @@ export async function setSpotifyJamClosing(
   });
   return parseJson<{ success: boolean; closingAt?: number | null }>(response);
 }
+
+export type TelpatAccessMode = 'everyone' | 'allowlist' | 'disabled';
+export type TelpatShutdownPolicy = 'graceful' | 'immediate' | 'readonly';
+
+export type TelpatAccessAuditEntry = {
+  id: string;
+  at: number;
+  actor: string;
+  action: string;
+  target: string;
+  reason?: string;
+};
+
+export type TelpatPolicyConfig = {
+  enabled: boolean;
+  allowCreate: boolean;
+  allowJoin: boolean;
+  maintenanceMode: boolean;
+  unavailableMessage: string;
+  shutdownPolicy: TelpatShutdownPolicy;
+  accessMode: TelpatAccessMode;
+  allowlist: string[];
+  denylist: string[];
+  userExpiry: Record<string, number>;
+  maxRoomParticipants: number;
+  maxQueueSize: number;
+  roomTtlMinutes: number;
+  inactivityTimeoutMinutes: number;
+  reconnectGraceSeconds: number;
+  defaultIsPublic: boolean;
+  chatEnabled: boolean;
+  chatMaxLength: number;
+  joinFailMaxPerMinute: number;
+  accessAudit: TelpatAccessAuditEntry[];
+};
+
+export type TelpatRealMetrics = {
+  totalActive: number;
+  activeUsers: number;
+  roomsCreatedToday: number;
+  byStatus: Record<string, number>;
+  maxRooms: number;
+  openSlots: number;
+  policy: TelpatPolicyConfig;
+  storageMode: 'redis' | 'memory';
+  storeHealth?: TelpatStoreHealth;
+};
+
+export type TelpatRoomDetail = TelpatAdminRoomSummary & {
+  effectiveStatus?: string;
+  locked?: boolean;
+  queue: Array<Record<string, any>>;
+  history: Array<Record<string, any>>;
+  controllerUsernames: string[];
+  playbackState: {
+    track: Record<string, any> | null;
+    progress: number;
+    isPlaying: boolean;
+    updatedAt: number | null;
+    updatedBy: string | null;
+  };
+  chatCount: number;
+  audit: Array<Record<string, any>>;
+};
+
+export type TelpatUserSearchRow = {
+  username: string;
+  displayName: string;
+  isArtist: boolean;
+  inAllowlist: boolean;
+  inDenylist: boolean;
+  expiry: number | null;
+  eligible: boolean;
+  code: string;
+  reason: string;
+};
+
+export async function fetchTelpatMetrics() {
+  const response = await fetch('/api/admin/telpat/metrics', {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: JSON_HEADERS,
+  });
+  return parseJson<TelpatRealMetrics>(response);
+}
+
+export async function fetchTelpatRoomDetail(roomId: string) {
+  const response = await fetch(`/api/admin/telpat/rooms/${encodeURIComponent(roomId)}`, {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: JSON_HEADERS,
+  });
+  return parseJson<{ room: TelpatRoomDetail }>(response);
+}
+
+export async function setTelpatRoomLocked(roomId: string, locked: boolean) {
+  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/lock`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ locked }),
+  });
+  return parseJson<{ success: boolean; locked: boolean }>(response);
+}
+
+export async function kickTelpatMember(roomId: string, username: string, reason?: string) {
+  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/kick`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ username, reason }),
+  });
+  return parseJson<{ success: boolean }>(response);
+}
+
+export async function transferTelpatHost(roomId: string, nextHostUsername: string) {
+  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/transfer-host`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ nextHostUsername }),
+  });
+  return parseJson<{ success: boolean }>(response);
+}
+
+export async function clearTelpatQueue(roomId: string) {
+  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/clear-queue`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: JSON_HEADERS,
+  });
+  return parseJson<{ success: boolean; clearedCount: number }>(response);
+}
+
+export async function fetchTelpatPolicy() {
+  const response = await fetch('/api/admin/telpat/policy', {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: JSON_HEADERS,
+  });
+  return parseJson<{
+    policy: TelpatPolicyConfig;
+    publicTelpatDiscoveryEnabled: boolean;
+    telpatMaxOpenRooms: number;
+  }>(response);
+}
+
+export async function updateTelpatPolicy(patch: Partial<TelpatPolicyConfig>) {
+  const response = await fetch('/api/admin/telpat/policy', {
+    method: 'PUT',
+    credentials: 'include',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(patch),
+  });
+  return parseJson<{ success: boolean; policy: TelpatPolicyConfig; affectedRooms: number }>(response);
+}
+
+export async function fetchTelpatAccessState() {
+  const response = await fetch('/api/admin/telpat/access', {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: JSON_HEADERS,
+  });
+  return parseJson<{
+    accessMode: TelpatAccessMode;
+    allowlist: string[];
+    denylist: string[];
+    userExpiry: Record<string, number>;
+    accessAudit: TelpatAccessAuditEntry[];
+  }>(response);
+}
+
+export async function updateTelpatUserAccess(payload: {
+  username: string;
+  action: 'allow' | 'deny' | 'remove_allow' | 'remove_deny' | 'clear_expiry';
+  reason?: string;
+  expiresAt?: number;
+}) {
+  const response = await fetch('/api/admin/telpat/access/user', {
+    method: 'POST',
+    credentials: 'include',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload),
+  });
+  return parseJson<{
+    success: boolean;
+    accessMode: TelpatAccessMode;
+    allowlist: string[];
+    denylist: string[];
+    userExpiry: Record<string, number>;
+    accessAudit: TelpatAccessAuditEntry[];
+  }>(response);
+}
+
+export async function searchTelpatUsers(q: string) {
+  const response = await fetch(`/api/admin/telpat/users/search?q=${encodeURIComponent(q)}`, {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: JSON_HEADERS,
+  });
+  return parseJson<{ users: TelpatUserSearchRow[] }>(response);
+}
+

@@ -37,7 +37,10 @@ export type CatalogBrowseItem = {
 };
 
 function adminFetch(input: string, init?: RequestInit): Promise<Response> {
-  return fetch(input, { ...init, credentials: 'include', cache: 'no-store' });
+  const headers = new Headers(init?.headers);
+  if (!headers.has('X-Khime-Client')) headers.set('X-Khime-Client', 'web');
+  if (!headers.has('X-Requested-With')) headers.set('X-Requested-With', 'XMLHttpRequest');
+  return fetch(input, { ...init, headers, credentials: 'include', cache: 'no-store' });
 }
 
 export async function fetchCatalogSummary() {

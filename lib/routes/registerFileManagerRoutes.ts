@@ -14,7 +14,7 @@ import {
     safeEntryName,
 } from '../utils/storagePath';
 import { hasHiddenStorageSegment, isAllowedPublicFile, type MediaKind } from '../utils/publicMedia';
-import { safeEqualString } from '../utils/secretEqual';
+import { hashFmPassword, verifyFmPassword } from '../utils/fmPassword';
 import { collectAudioPathsUnder } from '../services/trackReferences';
 import { purgeDeletedTracksFromSystem } from '../services/trackCatalogCleanup';
 import { UPLOADED_MUSICS_PLAYLIST_ID, isUploadedMusicsPlaylist } from '../../src/shared/uploadedPlaylist';
@@ -73,9 +73,22 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         res.json({ unlocked: isFileManagerUnlocked(req) });
     });
 
-    app.post('/api/file-manager/unlock', express.json(), (req, res) => {
+    const checkFmPasswordAndMigrate = async (candidate: unknown): Promise<boolean> => {
+        const { ok, needsMigration } = await verifyFmPassword(candidate, store.appConfig.fmPassword);
+        if (ok && needsMigration && typeof candidate === 'string' && candidate.length > 0) {
+            try {
+                store.appConfig.fmPassword = await hashFmPassword(candidate);
+                await store.saveAppConfigAsync();
+            } catch {
+                /* migration failure must not block legitimate unlock */
+            }
+        }
+        return ok;
+    };
+
+    app.post('/api/file-manager/unlock', express.json(), async (req, res) => {
         const pwd = String((req.body as { password?: string })?.password || '').trim();
-        if (!pwd || !safeEqualString(pwd, store.appConfig.fmPassword)) {
+        if (!pwd || !(await checkFmPasswordAndMigrate(pwd))) {
             return res.status(401).json({ ok: false, error: 'invalid_password' });
         }
         req.session.fileManagerUnlockedAt = Date.now();
@@ -224,11 +237,11 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         res.json({ success: true });
     });
 
-    app.post('/api/delete', (req, res) => {
+    app.post('/api/delete', async (req, res) => {
         const { dir, name, password } = req.body;
         const isAdmin = req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole);
 
-        if (!isAdmin && !isFileManagerUnlocked(req) && !safeEqualString(password, store.appConfig.fmPassword)) {
+        if (!isAdmin && !isFileManagerUnlocked(req) && !(await checkFmPasswordAndMigrate(password))) {
             return res.status(403).json({ success: false, message: 'Invalid password' });
         }
         const fullPath = resolveStorageChild(storageDir, dir, name);
@@ -287,11 +300,11 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         res.json({ success: true });
     });
 
-    app.post('/api/copy', (req, res) => {
+    app.post('/api/copy', async (req, res) => {
         const { dir, names, target, password } = req.body;
         const isAdmin = req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole);
 
-        if (!isAdmin && !isFileManagerUnlocked(req) && !safeEqualString(password, store.appConfig.fmPassword)) {
+        if (!isAdmin && !isFileManagerUnlocked(req) && !(await checkFmPasswordAndMigrate(password))) {
             return res.status(403).json({ success: false, message: 'Invalid password' });
         }
 
@@ -332,11 +345,11 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         res.json({ success: results.every((r: any) => r.success), results });
     });
 
-    app.post('/api/move', (req, res) => {
+    app.post('/api/move', async (req, res) => {
         const { dir, names, target, password } = req.body;
         const isAdmin = req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole);
 
-        if (!isAdmin && !isFileManagerUnlocked(req) && !safeEqualString(password, store.appConfig.fmPassword)) {
+        if (!isAdmin && !isFileManagerUnlocked(req) && !(await checkFmPasswordAndMigrate(password))) {
             return res.status(403).json({ success: false, message: 'Invalid password' });
         }
 

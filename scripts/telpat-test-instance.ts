@@ -12,6 +12,7 @@ async function main() {
   const store = {
     appConfig: { telpatMaxOpenRooms: 5, publicTelpatDiscoveryEnabled: true },
     saveAppConfig: async () => {},
+    saveAppConfigAsync: async () => {},
     incrementListeningDuration: async () => {},
   } as any;
 
@@ -46,7 +47,7 @@ async function main() {
   const io = new SocketIOServer(server, buildSocketServerOptions(['localhost', '127.0.0.1']));
   io.engine.use((req: any, res: any, next: any) => sess(req, res, next));
   const telpat = registerSocketHandlers(io, { store, getMusicIndex: () => [] });
-  registerTelpatRoutes(app, { store, adminAuthenticate: adminAuth, telpat });
+  registerTelpatRoutes(app, { store, adminAuthenticate: adminAuth, ownerAuthenticate: adminAuth, telpat });
 
   server.listen(0, '127.0.0.1', () => {
     const addr = server.address();

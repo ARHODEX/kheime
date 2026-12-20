@@ -4245,7 +4245,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     try {
       const res = await fetch(`/api/admin/users/${encodeURIComponent(username)}/password`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' },
         credentials: 'include',
         cache: 'no-store',
         body: JSON.stringify({ newPassword }),
@@ -4269,7 +4269,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     try {
       const res = await fetch(`/api/admin/users/${username}/update`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' },
         credentials: 'include',
         cache: 'no-store',
         body: JSON.stringify(updates)
@@ -6306,7 +6306,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     if (!user?.isAdmin) return;
                     setIsIndexingLyrics(true);
                     try {
-                      const res = await fetch('/api/admin/lyrics/generate-static', { method: 'POST' });
+                      const res = await fetch('/api/admin/lyrics/generate-static', {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: { 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' },
+                      });
                       if (!res.ok) throw new Error('Failed to index lyrics');
                       toast.success('Lyrics indexing completed successfully');
                     } catch (e: any) {

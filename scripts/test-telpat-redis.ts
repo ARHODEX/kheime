@@ -90,6 +90,7 @@ function makeFakeStore() {
   return {
     appConfig,
     saveAppConfig: async () => {},
+    saveAppConfigAsync: async () => {},
     incrementListeningDuration: async () => {},
     getAppDocument: async () => null,
     saveAppDocument: async () => {},

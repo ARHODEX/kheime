@@ -1303,7 +1303,8 @@ export default function AdminMusicCatalog() {
   const handleReindex = async () => {
     setReindexing(true);
     try {
-      const res = await fetch('/api/admin/music-reindex', { method: 'POST', credentials: 'include' });
+      const csrfHeaders = { 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' };
+      const res = await fetch('/api/admin/music-reindex', { method: 'POST', credentials: 'include', headers: csrfHeaders });
       if (!res.ok) throw new Error('reindex_failed');
       toast.success('بازسازی ایندکس شروع شد');
     } catch {
@@ -1316,8 +1317,9 @@ export default function AdminMusicCatalog() {
   const handleRefreshMetadata = async () => {
     setRefreshingMeta(true);
     try {
-      await fetch('/api/admin/music-reindex', { method: 'POST', credentials: 'include' });
-      const cleanRes = await fetch('/api/admin/catalog/cleanup-artists', { method: 'POST', credentials: 'include' });
+      const csrfHeaders = { 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' };
+      await fetch('/api/admin/music-reindex', { method: 'POST', credentials: 'include', headers: csrfHeaders });
+      const cleanRes = await fetch('/api/admin/catalog/cleanup-artists', { method: 'POST', credentials: 'include', headers: csrfHeaders });
       const cleanData = cleanRes.ok ? await cleanRes.json() as { removed?: number } : { removed: 0 };
       toast.success(`ایندکس بازسازی شد · ${cleanData.removed ?? 0} مداح خالی پاک شد`);
       const artists = await fetchAllCatalogArtistNames(500).catch(() => []);

@@ -9,6 +9,8 @@ import {
   type LyricsFetchStatsDoc,
 } from '../services/lyricsFetcher';
 import { mergeUserPreferences } from '../services/userPreferences';
+import type { TelpatPolicyConfig } from '../services/telpatPolicy';
+import { hashFmPassword, isBcryptHash } from '../utils/fmPassword';
 
 export type AppConfigState = {
   fmPassword: string;
@@ -18,6 +20,8 @@ export type AppConfigState = {
   publicTelpatDiscoveryEnabled: boolean;
   /** Max concurrent open Telpat rooms (active + idle, not closed). */
   telpatMaxOpenRooms: number;
+  /** Server-enforced Telpat feature switches, access modes, and operational policies. */
+  telpatPolicy?: TelpatPolicyConfig;
 };
 
 export type UserRow = {
@@ -38,11 +42,23 @@ export type UserRow = {
     historyCount: number;
     genres: Record<string, number>;
     artists: Record<string, number>;
+    calculationVersion?: number;
+    lastCalculatedAt?: number;
+    confidence?: number;
+    evidenceCount?: number;
+    [key: string]: unknown;
   } | null;
   profileFiles?: Record<string, Buffer>;
   recentlyPlayed?: unknown[];
   /** Download manifest only. Audio files are not stored on the user row. */
   offlineLibrary?: unknown[];
+  /** Optional per-user notification preferences & marketing opt-outs. */
+  notificationPreferences?: Record<string, unknown>;
+  /** Optional per-user in-app notification read/dismissed state. */
+  notificationState?: { readIds?: string[]; dismissedIds?: string[]; readAllBefore?: number };
+  /** Bounded ring of processed listening event IDs for deduplication. */
+  recentListeningEventIds?: string[];
+  lastListeningEventAt?: number;
 };
 
 const defaultAppConfig = (): AppConfigState => ({
@@ -185,6 +201,25 @@ export class MontiboxDataStore {
     }
     fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
     fs.writeFileSync(this.configPath, JSON.stringify(this.appConfig, null, 2));
+  }
+
+  /** Async variant that awaits MongoDB persistence when active. */
+  async saveAppConfigAsync(): Promise<void> {
+    if (this.mongo) {
+      await this.persistAppDocument('config', this.appConfig);
+      return;
+    }
+    fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
+    fs.writeFileSync(this.configPath, JSON.stringify(this.appConfig, null, 2));
+  }
+
+  /** Migrates a legacy plaintext appConfig.fmPassword to a bcrypt hash safely. */
+  async ensureFmPasswordHashed(): Promise<boolean> {
+    const raw = typeof this.appConfig.fmPassword === 'string' ? this.appConfig.fmPassword : '';
+    if (!raw || isBcryptHash(raw)) return false;
+    this.appConfig.fmPassword = await hashFmPassword(raw);
+    await this.saveAppConfigAsync();
+    return true;
   }
 
   /** Persists the in-memory notifications array to MongoDB or flat-file. */
@@ -393,6 +428,10 @@ export class MontiboxDataStore {
       profileFiles: {},
       recentlyPlayed: readJson(path.join(userPath, 'recently_played.json'), []),
       offlineLibrary: readJson(path.join(userPath, 'offline_library.json'), []),
+      notificationPreferences: readJson<Record<string, unknown> | undefined>(path.join(userPath, 'notification_preferences.json'), undefined),
+      notificationState: readJson<UserRow['notificationState']>(path.join(userPath, 'notification_state.json'), undefined),
+      recentListeningEventIds: readJson<string[]>(path.join(userPath, 'recent_listening_event_ids.json'), []),
+      lastListeningEventAt: readJson<number | undefined>(path.join(userPath, 'last_listening_event_at.json'), undefined),
     };
     row.preferences = mergeUserPreferences(row);
     // Backward compatibility: generate id if missing when loaded from file
@@ -445,6 +484,10 @@ export class MontiboxDataStore {
       if (row.profileFiles !== undefined) updatePayload.profileFiles = row.profileFiles;
       if (row.recentlyPlayed !== undefined) updatePayload.recentlyPlayed = row.recentlyPlayed;
       if (row.offlineLibrary !== undefined) updatePayload.offlineLibrary = row.offlineLibrary;
+      if (row.notificationPreferences !== undefined) updatePayload.notificationPreferences = row.notificationPreferences;
+      if (row.notificationState !== undefined) updatePayload.notificationState = row.notificationState;
+      if (row.recentListeningEventIds !== undefined) updatePayload.recentListeningEventIds = row.recentListeningEventIds;
+      if (row.lastListeningEventAt !== undefined) updatePayload.lastListeningEventAt = row.lastListeningEventAt;
 
       await this.db!.collection('users').updateOne(
         { username: row.username },
@@ -484,6 +527,18 @@ export class MontiboxDataStore {
       path.join(userPath, 'offline_library.json'),
       JSON.stringify(row.offlineLibrary || [], null, 2),
     );
+    if (row.notificationPreferences !== undefined) {
+      fs.writeFileSync(path.join(userPath, 'notification_preferences.json'), JSON.stringify(row.notificationPreferences, null, 2));
+    }
+    if (row.notificationState !== undefined) {
+      fs.writeFileSync(path.join(userPath, 'notification_state.json'), JSON.stringify(row.notificationState, null, 2));
+    }
+    if (row.recentListeningEventIds !== undefined) {
+      fs.writeFileSync(path.join(userPath, 'recent_listening_event_ids.json'), JSON.stringify(row.recentListeningEventIds, null, 2));
+    }
+    if (row.lastListeningEventAt !== undefined) {
+      fs.writeFileSync(path.join(userPath, 'last_listening_event_at.json'), JSON.stringify(row.lastListeningEventAt));
+    }
   }
 
   /**
