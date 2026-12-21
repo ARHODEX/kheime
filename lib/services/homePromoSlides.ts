@@ -12,6 +12,8 @@ export type HomePromoSlide = {
   redirectUrl: string;
   enabled: boolean;
   order: number;
+  startAt?: number | null;
+  endAt?: number | null;
 };
 
 export type HomePromoSlidesDoc = {
@@ -33,6 +35,30 @@ const DEFAULT_DOC = (): HomePromoSlidesDoc => ({
   slides: [],
 });
 
+export function normalizeOptionalTimestamp(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val > 0 ? Math.floor(val) : null;
+  }
+  const str = String(val).trim();
+  if (!str) return null;
+  if (/^\d+$/.test(str)) {
+    const n = Number(str);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+  }
+  const parsed = Date.parse(str);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+}
+
+export function isPromoSlideActiveAt(slide: HomePromoSlide, nowMs = Date.now()): boolean {
+  if (!slide.enabled || !slide.imagePath) return false;
+  const startAt = normalizeOptionalTimestamp(slide.startAt);
+  const endAt = normalizeOptionalTimestamp(slide.endAt);
+  if (startAt !== null && nowMs < startAt) return false;
+  if (endAt !== null && nowMs > endAt) return false;
+  return true;
+}
+
 export async function loadHomePromoSlidesDoc(store: MontiboxDataStore): Promise<HomePromoSlidesDoc> {
   const raw = await store.loadAppDocument<Partial<HomePromoSlidesDoc>>(HOME_PROMO_DOC_ID);
   if (!raw || raw.version !== 1) return DEFAULT_DOC();
@@ -46,6 +72,8 @@ export async function loadHomePromoSlidesDoc(store: MontiboxDataStore): Promise<
           redirectUrl: String((s as HomePromoSlide).redirectUrl || '').trim(),
           enabled: (s as HomePromoSlide).enabled !== false,
           order: Number((s as HomePromoSlide).order) || 0,
+          startAt: normalizeOptionalTimestamp((s as HomePromoSlide).startAt),
+          endAt: normalizeOptionalTimestamp((s as HomePromoSlide).endAt),
         }))
     : [];
   slides.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
@@ -84,15 +112,18 @@ export function promoSlideImageUrl(slide: HomePromoSlide): string | null {
   return `/api/cover?file=${encodeURIComponent(slide.imagePath)}`;
 }
 
-export function buildPublicPromoPayload(doc: HomePromoSlidesDoc) {
+export function buildPublicPromoPayload(doc: HomePromoSlidesDoc, nowMs = Date.now()) {
+  const maxSlots = doc.promoSlotCount > 0 ? doc.promoSlotCount : 6;
   const enabled = doc.slides
-    .filter((s) => s.enabled && s.imagePath && s.redirectUrl)
-    .slice(0, doc.promoSlotCount)
+    .filter((s) => isPromoSlideActiveAt(s, nowMs))
+    .slice(0, maxSlots)
     .map((s) => ({
       id: s.id,
       title: s.title,
       imageUrl: promoSlideImageUrl(s)!,
-      redirectUrl: s.redirectUrl,
+      redirectUrl: String(s.redirectUrl || '').trim(),
+      startAt: normalizeOptionalTimestamp(s.startAt),
+      endAt: normalizeOptionalTimestamp(s.endAt),
     }));
   return {
     autoplayEnabled: doc.autoplayEnabled,

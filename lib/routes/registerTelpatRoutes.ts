@@ -98,6 +98,7 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
       const rooms = await telpat.getPublicJamList();
       const maxRooms = telpat.getTelpatMaxOpenRooms();
       const activeRooms = await telpat.countOpenJamRooms();
+      const activeRoom = username ? await telpat.findActiveRoomForUsername(username) : null;
       res.json({
         ok: true,
         discoveryEnabled: store.appConfig.publicTelpatDiscoveryEnabled !== false,
@@ -105,6 +106,8 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
         maintenanceMode: policy.maintenanceMode,
         allowCreate: policy.allowCreate,
         allowJoin: policy.allowJoin,
+        activeRoomId: activeRoom?.id || null,
+        activeRoomIsHost: Boolean(activeRoom?.isHost),
         rooms,
         capacity: {
           maxRooms,

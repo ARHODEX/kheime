@@ -119,6 +119,11 @@ export class MontiboxDataStore {
     }
 
     try {
+      if (/^mongodb\+srv:\/\//i.test(uri) || /authMechanism=MONGODB-OIDC/i.test(uri)) {
+        console.warn(
+          '[security][MongoDB] mongodb+srv or MONGODB-OIDC detected while using mongodb 6.x; verify driver >= 7.9.0 in staging (GHSA-qmhq-mh7j-xr7c / GHSA-c5cf-gf4q-92vj).',
+        );
+      }
       const dbName = process.env.MONGO_DB_NAME || 'montibox';
       this.client = new MongoClientCtor(uri, {
         maxPoolSize: 20,

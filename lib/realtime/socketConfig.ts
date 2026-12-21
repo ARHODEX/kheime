@@ -7,12 +7,18 @@ function normalizeHost(raw: string): string {
     .replace(/:\d+$/, '');
 }
 
+function extractHeaderHost(raw: string | string[] | undefined): string {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  return normalizeHost(String(first || '').split(',')[0] || '');
+}
+
 /**
  * Checks whether a Socket.IO Origin header is allowed by host allowlist or same-origin rules.
  */
 export function isAllowedSocketOrigin(
   origin: string | undefined,
   allowedHosts: string[] = [],
+  requestHost?: string,
 ): boolean {
   // Non-browser / same-origin requests without Origin header are allowed; session auth still runs.
   if (!origin) return true;
@@ -26,6 +32,8 @@ export function isAllowedSocketOrigin(
     return false;
   }
   const hostname = normalizeHost(parsed.hostname);
+  const reqHost = normalizeHost(requestHost || '');
+  if (reqHost && hostname === reqHost) return true;
   const allowSet = new Set(allowedHosts.map(normalizeHost).filter(Boolean));
   if (allowSet.has(hostname)) return true;
   if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
@@ -47,7 +55,7 @@ export function isAllowedSocketOrigin(
 }
 
 /**
- * Socket.IO tuned for a single 2-core / 8GB node with strict CORS origin validation.
+ * Socket.IO tuned for a single 2-core / 8GB node with reverse-proxy safe same-origin + allowlist validation.
  */
 export function buildSocketServerOptions(allowedHosts: string[] = []): Partial<ServerOptions> {
   const pingInterval = Number(process.env.SOCKET_PING_INTERVAL_MS || 25_000);
@@ -55,22 +63,27 @@ export function buildSocketServerOptions(allowedHosts: string[] = []): Partial<S
 
   return {
     path: '/socket.io',
-    transports: ['websocket', 'polling'],
+    transports: ['polling', 'websocket'],
     allowUpgrades: true,
     pingInterval,
     pingTimeout,
     connectTimeout: 20_000,
     maxHttpBufferSize: 512 * 1024,
     perMessageDeflate: false,
+    allowRequest: (req, callback) => {
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      const reqHost =
+        extractHeaderHost(req.headers['x-forwarded-host']) ||
+        extractHeaderHost(req.headers.host);
+      if (isAllowedSocketOrigin(origin, allowedHosts, reqHost)) {
+        callback(null, true);
+        return;
+      }
+      callback('Origin not allowed by Socket.IO CORS policy', false);
+    },
     cors: {
       credentials: true,
-      origin: (origin, callback) => {
-        if (isAllowedSocketOrigin(origin, allowedHosts)) {
-          callback(null, true);
-          return;
-        }
-        callback(new Error('Origin not allowed by Socket.IO CORS policy'));
-      },
+      origin: true,
     },
   };
 }

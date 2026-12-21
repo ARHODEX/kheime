@@ -26,6 +26,7 @@ import {
   Key,
   Cpu,
   LayoutDashboard,
+  Bot,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -55,6 +56,7 @@ export type AdminTabId =
   | 'lyrics'
   | 'seo'
   | 'telpat'
+  | 'telegram-bot'
   | 'admins';
 
 export interface AdminNavTab {
@@ -270,6 +272,14 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         description: 'پلتفرم پشتیبان‌گیری رمزنگاری‌شده، زمان‌بندی و بازیابی کنترل‌شده',
         icon: Archive,
         keywords: 'backup database restore encrypted بکاپ پشتیبان بازیابی',
+      },
+      {
+        id: 'telegram-bot',
+        label: 'ربات تلگرام',
+        shortLabel: 'ربات تلگرام',
+        description: 'بکاپ خودکار به کانال، آپلودر هوشمند موزیک با هشتگ و هشدار منابع سرور',
+        icon: Bot,
+        keywords: 'telegram bot backup uploader status cpu ram تلگرام ربات',
       },
       {
         id: 'incidents',

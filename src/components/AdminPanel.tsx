@@ -71,6 +71,7 @@ import { AdminDonateLinkPanel } from './admin/AdminDonateLinkPanel';
 import { AdminSeoPanel } from './admin/AdminSeoPanel';
 import { AdminTelpatPanel } from './admin/AdminTelpatPanel';
 import { AdminNotificationsPanel } from './admin/AdminNotificationsPanel';
+import { AdminTelegramBotPanel } from './admin/AdminTelegramBotPanel';
 import AdminPlaylistsWorkspace, { type DailyPlaylistEditorRow } from './admin/AdminPlaylistsWorkspace';
 import {
   ALL_VALID_ADMIN_TABS,
@@ -739,6 +740,7 @@ export default function AdminPanel() {
     | 'lyrics'
     | 'seo'
     | 'telpat'
+    | 'telegram-bot'
     | 'admins';
 
   const location = useLocation();
@@ -3081,6 +3083,8 @@ export default function AdminPanel() {
             />
           ) : activeTab === 'backup' ? (
             <AdminBackupPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
+          ) : activeTab === 'telegram-bot' ? (
+            <AdminTelegramBotPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
           ) : activeTab === 'user-reports' ? (
             <AdminUserReportsPanel adminFetch={adminFetch} />
           ) : activeTab === 'namayeh' ? (

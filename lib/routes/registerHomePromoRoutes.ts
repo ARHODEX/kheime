@@ -8,6 +8,7 @@ import {
   buildPublicPromoPayload,
   ensurePromoMediaDir,
   loadHomePromoSlidesDoc,
+  normalizeOptionalTimestamp,
   promoSlideRelPath,
   removePromoSlideFiles,
   saveHomePromoSlidesDoc,
@@ -76,6 +77,14 @@ export function registerHomePromoRoutes(app: Express, deps: Deps) {
                 redirectUrl: String(s.redirectUrl || '').trim(),
                 enabled: s.enabled !== false,
                 order: Number.isFinite(Number(s.order)) ? Number(s.order) : idx,
+                startAt:
+                  s.startAt !== undefined
+                    ? normalizeOptionalTimestamp(s.startAt)
+                    : existing?.startAt ?? null,
+                endAt:
+                  s.endAt !== undefined
+                    ? normalizeOptionalTimestamp(s.endAt)
+                    : existing?.endAt ?? null,
               };
             })
           : prev.slides,

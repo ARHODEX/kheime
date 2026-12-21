@@ -120,6 +120,12 @@ import { NewReleasesHorizontalSection } from './components/home/NewReleasesHoriz
 import ForYouPromoSlider from './components/home/ForYouPromoSlider';
 import { HomeLikedSongsGrid } from './components/home/HomeLikedSongsGrid';
 import { HomeMyPlaylistsSection } from './components/home/HomeMyPlaylistsSection';
+import { CrossTabPlaybackBanner } from './components/playback/CrossTabPlaybackBanner';
+import {
+  TabPlaybackCoordinator,
+  type CrossTabPlaybackSnapshot,
+  type CrossTabTrackSnapshot,
+} from '../../lib/tabPlaybackSync';
 import { DailyPlaylistsAllModal } from './components/home/DailyPlaylistsAllModal';
 import { NamayehFeed } from './components/namayeh/NamayehFeed';
 import { NamayehUploadModal } from './components/namayeh/NamayehUploadModal';
@@ -356,6 +362,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [telpatLobbyError, setTelpatLobbyError] = useState<string | null>(null);
   const [telpatCreating, setTelpatCreating] = useState(false);
   const [telpatJoiningId, setTelpatJoiningId] = useState<string | null>(null);
+  const [serverActiveRoomId, setServerActiveRoomId] = useState<string | null>(null);
   const applyingRemoteJamRef = useRef(false);
   const pendingInviteCodeRef = useRef<string | null>(null);
   const [sharedTrack, setSharedTrack] = useState<SharedTrackData | null>(null);
@@ -522,6 +529,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   // played out — so the queue stays a clean "play next" stack instead of
   // getting fused into the playlist itself.
   const playlistAnchorRef = useRef<string | null>(null);
+  const playbackContextTracksRef = useRef<Track[]>([]);
+  const tabSyncRef = useRef<TabPlaybackCoordinator | null>(null);
+  const [remoteTabPlayback, setRemoteTabPlayback] = useState<CrossTabPlaybackSnapshot | null>(null);
+  const dismissedRemoteTabKeyRef = useRef<string | null>(null);
+  const pendingTransferSeekRef = useRef<number | null>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [notifsPanelLoading, setNotifsPanelLoading] = useState(false);
@@ -3029,18 +3041,19 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (queue.length > 0) {
       nextPath = queue[0]?.path;
     }
-    if (tracks.length > 0) {
+    const ctxTracks = playbackContextTracksRef.current.length > 0 ? playbackContextTracksRef.current : tracks;
+    if (ctxTracks.length > 0) {
       const anchorPath = playlistAnchorRef.current || currentTrack.path;
-      const idx = tracks.findIndex((t) => t.path === anchorPath);
+      const idx = ctxTracks.findIndex((t) => t.path === anchorPath);
       if (idx >= 0) {
         if (!nextPath) {
           const nextIdx = isShuffle
-            ? Math.floor(Math.random() * tracks.length)
-            : (idx + 1) % tracks.length;
-          nextPath = tracks[nextIdx]?.path;
+            ? Math.floor(Math.random() * ctxTracks.length)
+            : (idx + 1) % ctxTracks.length;
+          nextPath = ctxTracks[nextIdx]?.path;
         }
-        const prevIdx = (idx - 1 + tracks.length) % tracks.length;
-        prevPath = tracks[prevIdx]?.path;
+        const prevIdx = (idx - 1 + ctxTracks.length) % ctxTracks.length;
+        prevPath = ctxTracks[prevIdx]?.path;
       }
     }
 
@@ -4458,7 +4471,17 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (view === 'search' && searchResults.tracks.some((t) => t.path === track.path)) {
       setSearchPlayedTracks(rememberSearchPlayedTrack(track));
     }
-    if (tracks.some(t => t.path === track.path)) {
+    if (Array.isArray(_newQueue) && _newQueue.length > 0) {
+      const hasCurrent = _newQueue.some((t) => t.path === track.path);
+      playbackContextTracksRef.current = hasCurrent ? _newQueue : [track, ..._newQueue];
+      playlistAnchorRef.current = track.path;
+    } else if (tracks.some((t) => t.path === track.path)) {
+      playbackContextTracksRef.current = tracks;
+      playlistAnchorRef.current = track.path;
+    } else if (!playbackContextTracksRef.current.some((t) => t.path === track.path)) {
+      playbackContextTracksRef.current = [track];
+      playlistAnchorRef.current = track.path;
+    } else {
       playlistAnchorRef.current = track.path;
     }
     
@@ -4890,47 +4913,136 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       return;
     }
 
-    if (tracks.length === 0) {
+    const ctxTracks = playbackContextTracksRef.current.length > 0 ? playbackContextTracksRef.current : tracks;
+    if (ctxTracks.length === 0) {
       autoContinueFromExhaustedPlaylist();
       return;
     }
 
-    // Lowest priority — the playlist itself. Resume from the last anchored
-    // playlist track if the queue carried us off-list, otherwise advance
-    // from the current track.
+    // Lowest priority — the active list/context. Resume from the last anchored
+    // track if the user queue carried us off-list, otherwise advance sequentially.
     const anchorPath = playlistAnchorRef.current
       || (currentTrack ? currentTrack.path : null);
     const anchorIndex = anchorPath
-      ? tracks.findIndex(t => t.path === anchorPath)
+      ? ctxTracks.findIndex(t => t.path === anchorPath)
       : -1;
     
     let nextIndex = 0;
-      if (isShuffle) {
-        nextIndex = Math.floor(Math.random() * tracks.length);
-      if (nextIndex === anchorIndex && tracks.length > 1) {
-          nextIndex = (nextIndex + 1) % tracks.length;
-        }
+    if (isShuffle) {
+      nextIndex = Math.floor(Math.random() * ctxTracks.length);
+      if (nextIndex === anchorIndex && ctxTracks.length > 1) {
+        nextIndex = (nextIndex + 1) % ctxTracks.length;
+      }
     } else if (anchorIndex >= 0) {
-      nextIndex = (anchorIndex + 1) % tracks.length;
-        if (nextIndex === 0 && repeatMode === 'none') {
-        // Reached the end of the current playlist — try to glide into a
-        // related one instead of just stopping.
+      nextIndex = (anchorIndex + 1) % ctxTracks.length;
+      if (nextIndex === 0 && repeatMode === 'none') {
         autoContinueFromExhaustedPlaylist();
-          return;
+        return;
       }
     }
-    playTrack(tracks[nextIndex]);
+    playTrack(ctxTracks[nextIndex], ctxTracks);
   };
 
   const prevTrack = () => {
-    if (tracks.length === 0) return;
+    const ctxTracks = playbackContextTracksRef.current.length > 0 ? playbackContextTracksRef.current : tracks;
+    if (ctxTracks.length === 0) return;
     let prevIndex = 0;
     if (currentTrack) {
-      const currentIndex = tracks.findIndex(t => t.path === currentTrack.path);
-      prevIndex = (currentIndex - 1 + tracks.length) % tracks.length;
+      const currentIndex = ctxTracks.findIndex(t => t.path === currentTrack.path);
+      prevIndex = currentIndex >= 0 ? (currentIndex - 1 + ctxTracks.length) % ctxTracks.length : 0;
     }
-    playTrack(tracks[prevIndex]);
+    playTrack(ctxTracks[prevIndex], ctxTracks);
   };
+
+  const likedPathsSet = useMemo(() => new Set(favorites.map((f) => f.path)), [favorites]);
+
+  const transferPlaybackFromRemoteTab = useCallback(() => {
+    const snap = remoteTabPlayback;
+    if (!snap || !tabSyncRef.current) return;
+    tabSyncRef.current.requestTransferFrom(snap);
+    setRemoteTabPlayback(null);
+    dismissedRemoteTabKeyRef.current = null;
+    const restoredTrack = snap.track as Track;
+    const restoredContext = (snap.contextQueue && snap.contextQueue.length > 0
+      ? snap.contextQueue
+      : [snap.track]) as Track[];
+    const restoredQueue = Array.isArray(snap.queue) ? (snap.queue as Track[]) : [];
+    setQueue(restoredQueue);
+    setIsShuffle(Boolean(snap.shuffle));
+    setRepeatMode(snap.repeatMode === 'all' ? 'all' : snap.repeatMode === 'one' ? 'one' : 'none');
+    playbackContextTracksRef.current = restoredContext;
+    pendingTransferSeekRef.current = Math.max(0, Number(snap.currentTime || 0));
+    void playTrack(restoredTrack, restoredContext);
+    window.setTimeout(() => {
+      const targetSec = pendingTransferSeekRef.current;
+      if (targetSec != null && audioRef.current && targetSec > 0.25) {
+        try {
+          audioRef.current.currentTime = targetSec;
+          syncPlaybackClock(targetSec);
+        } catch {
+          // ignore if metadata not yet loaded
+        }
+        pendingTransferSeekRef.current = null;
+      }
+    }, 650);
+    toast.success('پخش به این تب منتقل شد');
+  }, [remoteTabPlayback]);
+
+  useEffect(() => {
+    const coordinator = new TabPlaybackCoordinator({
+      onRemotePlaybackChange: (snap) => {
+        if (!snap) {
+          setRemoteTabPlayback(null);
+          return;
+        }
+        const key = `${snap.tabId}:${snap.track.path}`;
+        if (dismissedRemoteTabKeyRef.current === key) return;
+        setRemoteTabPlayback(snap);
+      },
+      onTransferRequestedByOtherTab: () => {
+        if (audioRef.current && !audioRef.current.paused) {
+          audioRef.current.pause();
+        }
+        setIsPlaying(false);
+        coordinator.announcePaused();
+        toast.info('پخش به تب دیگری منتقل شد');
+      },
+    });
+    tabSyncRef.current = coordinator;
+    coordinator.start();
+    return () => {
+      coordinator.destroy();
+      tabSyncRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const coordinator = tabSyncRef.current;
+    if (!coordinator) return;
+    if (!isPlaying || !currentTrack) {
+      coordinator.announcePaused();
+      return;
+    }
+    const push = () => {
+      const curSec = audioRef.current?.currentTime ?? lastEmittedTimeRef.current ?? 0;
+      const durSec = audioRef.current?.duration || currentTrack.duration || 0;
+      coordinator.publishHeartbeat({
+        isPlaying: true,
+        currentTime: curSec,
+        duration: Number.isFinite(durSec) ? durSec : 0,
+        track: currentTrack as unknown as CrossTabTrackSnapshot,
+        queue: queue as unknown as CrossTabTrackSnapshot[],
+        contextQueue: playbackContextTracksRef.current as unknown as CrossTabTrackSnapshot[],
+        shuffle: isShuffle,
+        repeatMode: repeatMode === 'all' ? 'all' : repeatMode === 'one' ? 'one' : 'off',
+      });
+    };
+    push();
+    const timer = window.setInterval(push, 1500);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isPlaying, currentTrack, queue, isShuffle, repeatMode]);
 
   // --- Telpat lifecycle, helpers & event bindings ---
   const isJamHost = Boolean(jamSession && user && jamSession.hostUsername === user.username);
@@ -4951,6 +5063,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       setPublicTelpats(res.rooms || []);
       setTelpatDiscoveryEnabled(res.discoveryEnabled !== false);
       setTelpatCapacity(res.capacity || null);
+      setServerActiveRoomId(res.activeRoomId || null);
     } catch (err: any) {
       setTelpatLobbyError(err?.message || 'دریافت فهرست اتاق‌ها ناموفق بود.');
     } finally {
@@ -5002,6 +5115,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       sock.emit('jam:leave');
     }
     setJamSession(null);
+    setServerActiveRoomId(null);
     setJamChatMessages([]);
     setJamChatUnreadCount(0);
     setIsJamChatOpen(false);
@@ -5011,6 +5125,31 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       toast.info('از اتاق تِلپَت خارج شدید.');
     }
   }, []);
+
+  const closeActiveTelpat = useCallback(async () => {
+    const sess = jamSessionRef.current;
+    const sock = telpatSocketRef.current;
+    if (!sess) return;
+    try {
+      const res = await emitTelpatAck(sock, 'jam:close', { jamId: sess.id });
+      if (!res.ok) {
+        toast.error(res.message || res.error || 'بستن اتاق ناموفق بود.');
+        return;
+      }
+      setJamSession(null);
+      setServerActiveRoomId(null);
+      setJamChatMessages([]);
+      setJamChatUnreadCount(0);
+      setIsJamChatOpen(false);
+      setJamSyncBarOpen(false);
+      setJamOffsetSnapshot(null);
+      setView('home');
+      navigate('/');
+      toast.success('اتاق تِلپَت بسته شد.');
+    } catch (err: any) {
+      toast.error(err?.message || 'بستن اتاق ناموفق بود.');
+    }
+  }, [navigate]);
 
   const handleCreateTelpat = useCallback(
     async (isPublic: boolean) => {
@@ -5045,12 +5184,16 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             sock.once('connect_error', onErr);
           });
         }
-        const res = await emitTelpatAck<{ session?: JamSession }>(sock, 'jam:create', { isPublic });
+        const res = await emitTelpatAck<{ session?: JamSession; activeRoomId?: string; code?: string }>(sock, 'jam:create', { isPublic });
         if (!res.ok || !res.session) {
+          if ((res.code === 'ALREADY_IN_ROOM' || res.error === 'ALREADY_IN_ROOM') && res.activeRoomId) {
+            setServerActiveRoomId(res.activeRoomId);
+          }
           toast.error(res.message || res.error || 'ساخت اتاق ناموفق بود.');
           return;
         }
         setJamSession(res.session);
+        setServerActiveRoomId(res.session.id);
         setJamChatMessages([]);
         setJamChatUnreadCount(0);
         setIsAvailableTelpatOpen(false);
@@ -5103,12 +5246,16 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             sock.once('connect_error', onErr);
           });
         }
-        const res = await emitTelpatAck<{ session?: JamSession }>(sock, 'jam:join', { jamId });
+        const res = await emitTelpatAck<{ session?: JamSession; activeRoomId?: string; code?: string }>(sock, 'jam:join', { jamId });
         if (!res.ok || !res.session) {
+          if ((res.code === 'ALREADY_IN_ROOM' || res.error === 'ALREADY_IN_ROOM') && res.activeRoomId) {
+            setServerActiveRoomId(res.activeRoomId);
+          }
           toast.error(res.message || res.error || 'ورود به اتاق ناموفق بود.');
           return;
         }
         setJamSession(res.session);
+        setServerActiveRoomId(res.session.id);
         setJamChatUnreadCount(0);
         setIsAvailableTelpatOpen(false);
         setView('jam');
@@ -6328,7 +6475,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           {view === 'home' && !browseReady ? (
             <HomePageSkeleton />
           ) : view === 'home' ? (
-            <div className="relative z-10 px-4 py-5 sm:p-6 md:p-8 space-y-7 sm:space-y-10 pb-36 md:pb-44">
+            <div className="relative z-10 w-full max-w-[1440px] mx-auto px-4 py-5 sm:p-6 md:p-8 space-y-7 sm:space-y-10 pb-36 md:pb-44">
               {jamSession ? (
                 <section className="rounded-2xl border border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] p-4 sm:p-5 flex items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -6410,21 +6557,23 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   })()
                 : null}
 
-              {/* For You — horizontal promo slider (special suggestion + admin promo banners). */}
-              <ForYouPromoSlider
-                forYouLoading={forYouLoading}
-                forYou={forYou}
-                preferredGenres={preferredGenres}
-                showGenreEdit={forYou?.type === 'preferences'}
-                onOpenPlaylist={(pl) => openSuggestionPlaylist(pl as DailyPlaylist)}
-                onRetry={() => void loadForYouPlaylist()}
-                onEditGenres={() => {
-                  if (requireAuth('برای شخصی‌سازی سبک‌ها وارد شوید.')) {
-                    setIsGenrePickerOpen(true);
-                  }
-                }}
-                onNavigateInternal={handlePromoRedirect}
-              />
+              {/* For You — bounded promo slider so banners stay sharp on wide screens */}
+              <div className="max-w-5xl mx-auto w-full">
+                <ForYouPromoSlider
+                  forYouLoading={forYouLoading}
+                  forYou={forYou}
+                  preferredGenres={preferredGenres}
+                  showGenreEdit={forYou?.type === 'preferences'}
+                  onOpenPlaylist={(pl) => openSuggestionPlaylist(pl as DailyPlaylist)}
+                  onRetry={() => void loadForYouPlaylist()}
+                  onEditGenres={() => {
+                    if (requireAuth('برای شخصی‌سازی سبک‌ها وارد شوید.')) {
+                      setIsGenrePickerOpen(true);
+                    }
+                  }}
+                  onNavigateInternal={handlePromoRedirect}
+                />
+              </div>
 
               {/* Daily Suggestions — playlists rotate every day based on server seed. */}
               {dailySuggestions.length > 0 ? (
@@ -6470,10 +6619,101 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               <NewReleasesHorizontalSection
                 tracks={latestUploadsPreview}
                 currentTrackPath={currentTrack?.path}
-                onPlay={(track, queue) => playTrack(track as Track, queue as Track[])}
+                isPlaying={isPlaying}
+                isBuffering={isBuffering}
+                likedPaths={likedPathsSet}
+                onPlay={(track, queueList) => void playTrack(track as Track, queueList as Track[])}
+                onOpenArtist={(name) => goToArtistIfKnown(name, null)}
+                onToggleLike={(track) => void toggleFavorite(track as Track)}
+                onAddToQueue={(track) => addToQueue(track as Track)}
+                onShare={(track) => shareTrack(track as Track)}
                 onOpenAll={() => void openLatestUploadsPlaylist()}
                 className="mb-1"
               />
+
+              {featuredArtists.length > 0 ? (
+                <section dir="rtl">
+                  <div className="flex items-baseline justify-between gap-3 mb-3 sm:mb-4">
+                    <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">هنرمندان برگزیده</h2>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveExploreSection('artists');
+                        setView('genres_list');
+                        void loadAllCatalogArtists('');
+                      }}
+                      className="text-xs font-bold text-teal-300 hover:text-white hover:underline underline-offset-4 shrink-0 cursor-pointer"
+                    >
+                      مشاهده همه
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3 sm:gap-4">
+                    {featuredArtists.slice(0, 6).map((artist) => (
+                      <button
+                        key={`home-artist-${artist.username || artist.name}`}
+                        type="button"
+                        onClick={() => {
+                          returnViewRef.current = 'home';
+                          const u = (artist.username || '').trim();
+                          if (u) {
+                            openArtistProfile(u);
+                            return;
+                          }
+                          goToArtistIfKnown(artist.name, artist.username || undefined);
+                        }}
+                        className="group min-w-0 bg-[#121717] hover:bg-[#192221] border border-white/[0.06] hover:border-teal-500/35 rounded-2xl p-3 text-center transition cursor-pointer"
+                      >
+                        <div className="w-full aspect-square max-w-[110px] mx-auto rounded-full overflow-hidden bg-[#1e2424] mb-2.5 border border-white/10">
+                          <UserAvatar profilePic={artist.image} className="w-full h-full" iconClassName="w-[38%] h-[38%]" />
+                        </div>
+                        <p className="text-xs sm:text-sm font-bold text-white flex items-center justify-center gap-1 min-w-0">
+                          <span className="truncate">{artist.displayName || artist.name}</span>
+                          {artist.verified ? <VerifiedBadge size={12} className="shrink-0" /> : null}
+                        </p>
+                        <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                          {artist.count.toLocaleString('fa-IR')} نوا
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
+              {genres.length > 0 ? (
+                <section dir="rtl">
+                  <div className="flex items-baseline justify-between gap-3 mb-3 sm:mb-4">
+                    <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">سبک‌ها</h2>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveExploreSection('genres');
+                        setView('genres_list');
+                      }}
+                      className="text-xs font-bold text-teal-300 hover:text-white hover:underline underline-offset-4 shrink-0 cursor-pointer"
+                    >
+                      مشاهده همه
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
+                    {genres.slice(0, 6).map((genre) => (
+                      <button
+                        key={`home-genre-${genre.name}`}
+                        type="button"
+                        onClick={() => {
+                          returnViewRef.current = 'home';
+                          navigate(`/genre/${encodeURIComponent(genre.name)}`);
+                        }}
+                        className="min-h-[72px] rounded-2xl p-3.5 text-right bg-gradient-to-br from-teal-900/35 to-[#121717] border border-teal-500/15 hover:border-teal-400/40 transition flex flex-col justify-between cursor-pointer"
+                      >
+                        <span className="text-sm font-black text-white truncate">{genre.name}</span>
+                        <span className="text-[11px] text-teal-300/80 tabular-nums mt-1">
+                          {genre.count.toLocaleString('fa-IR')} نوا
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
 
               {user ? (
                 <>
@@ -6481,7 +6721,12 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     <HomeLikedSongsGrid
                       tracks={favorites}
                       currentTrackPath={currentTrack?.path}
-                      onPlay={(track, queue) => playTrack(track as Track, queue as Track[])}
+                      isPlaying={isPlaying}
+                      isBuffering={isBuffering}
+                      onPlay={(track, queueList) => void playTrack(track as Track, queueList as Track[])}
+                      onOpenArtist={(name) => goToArtistIfKnown(name, null)}
+                      onToggleLike={(track) => void toggleFavorite(track as Track)}
+                      onAddToQueue={(track) => addToQueue(track as Track)}
                       onOpenAll={() => {
                         setView('favorites');
                         navigate('/favorites');
@@ -6515,6 +6760,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               setJamSyncBarOpen={setJamSyncBarOpen}
               socket={telpatSocketRef.current}
               leaveActiveTelpat={leaveActiveTelpat}
+              closeActiveTelpat={() => void closeActiveTelpat()}
               setView={setView}
               toast={toast}
               jamOffsetSnapshot={jamOffsetSnapshot}
@@ -6574,8 +6820,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               userId={artistProfileId}
               viewerUsername={user?.username || null}
               isOwnProfile={Boolean(user && (user.id === artistProfileId || user.username === artistProfileId))}
+              currentTrackPath={currentTrack?.path}
+              isPlaying={isPlaying}
+              isBuffering={isBuffering}
+              likedPaths={likedPathsSet}
               onBack={() => { setView('home'); navigate('/'); }}
-              onPlayTrack={(t) => void playTrack(t as Track)}
+              onPlayTrack={(t, list) => void playTrack(t as Track, list as Track[] | undefined)}
+              onToggleLike={(t) => void toggleFavorite(t as Track)}
+              onAddToQueue={(t) => addToQueue(t as Track)}
+              onShareTrack={(t) => shareTrack(t as Track)}
               onOpenNamayeh={() => { setView('namayeh'); navigate('/namayeh'); }}
               onStartNamayehLinkedTrack={(t, ctx) => {
                 openNamayehLinkedContext({
@@ -6998,8 +7251,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     <TrackTable 
                       tracks={tracks} 
                       onPlay={(t) => {
-                        const index = tracks.findIndex(tr => tr.path === t.path);
-                        playTrack(t, tracks.slice(index + 1));
+                        playTrack(t, tracks);
                       }}
                       currentTrack={currentTrack}
                       isPlaying={isPlaying}
@@ -7297,8 +7549,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                         <TrackTable
                           tracks={titleTracks}
                           onPlay={(t) => {
-                            const idx = titleTracks.findIndex((tr) => tr.path === t.path);
-                            playTrack(t, titleTracks.slice(idx + 1));
+                            playTrack(t, titleTracks);
                           }}
                           currentTrack={currentTrack}
                           isPlaying={isPlaying}
@@ -7358,7 +7609,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               data={sharedTrack}
               currentTrack={currentTrack}
               isPlaying={isPlaying}
+              isBuffering={isBuffering}
               isLiked={favorites.some((f) => f.path === sharedTrack.track.path)}
+              likedPaths={likedPathsSet}
               isLoggedIn={Boolean(user)}
               onBackHome={() => {
                 setView('home');
@@ -7367,15 +7620,26 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               onOpenAuth={() => setIsAuthModalOpen(true)}
               onPlayTrack={(t, q) => void playTrack(t, q)}
               onTogglePlay={togglePlay}
+              onNextTrack={nextTrack}
+              onPrevTrack={prevTrack}
               onSeek={seekToTime}
               onToggleLike={(t) => void toggleFavorite(t)}
+              onAddToQueue={(t) => addToQueue(t)}
               onShare={shareTrack}
               onReportTrack={(t) => handleReportCurrentTrack(t)}
+              onOpenFeedback={() => setIsFeedbackOpen(true)}
               onOpenArtistUsername={openArtistProfile}
               onOpenArtistByName={(name) => goToArtistIfKnown(name, null)}
               onOpenRelatedTrack={(rt) => {
                 void playTrack(rt, sharedTrack.relatedTracks);
                 navigate(`/track/${encodeURIComponent(rt.slug || buildTrackSeoSlug(rt))}`);
+              }}
+              onOpenGenre={(genreName) => {
+                returnViewRef.current = 'track';
+                navigate(`/genre/${encodeURIComponent(genreName)}`);
+              }}
+              onOpenPlaylist={(pl) => {
+                openSuggestionPlaylist(pl as unknown as DailyPlaylist);
               }}
             />
           ) : view === 'user' && selectedUser ? (
@@ -7424,8 +7688,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 <TrackTable 
                   tracks={favorites} 
                   onPlay={(t) => {
-                    const index = favorites.findIndex(tr => tr.path === t.path);
-                    playTrack(t, favorites.slice(index + 1));
+                    playTrack(t, favorites);
                   }}
                   currentTrack={currentTrack}
                   isPlaying={isPlaying}
@@ -7656,8 +7919,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   <TrackTable 
                     tracks={tracks} 
                     onPlay={(t) => {
-                      const index = tracks.findIndex(tr => tr.path === t.path);
-                      playTrack(t, tracks.slice(index + 1));
+                      playTrack(t, tracks);
                     }}
                     currentTrack={currentTrack}
                     isPlaying={isPlaying}
@@ -7833,14 +8095,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   </>
                 </div>
 
-                {/* Next Up (From Playlist) */}
-                {tracks.length > 0 && currentTrack && (
+                {/* Next Up (From Active Playback Context) */}
+                {(playbackContextTracksRef.current.length > 0 || tracks.length > 0) && currentTrack && (
                   <div>
                     <h3 className="text-xs font-bold text-gray-500 uppercase mb-3">Next Up</h3>
                     <div className="space-y-1 opacity-60">
                       {(() => {
-                        const currentIndex = tracks.findIndex(t => t.path === currentTrack.path);
-                        const nextUp = tracks.slice(currentIndex + 1, currentIndex + 11); // Show next 10
+                        const ctxTracks = playbackContextTracksRef.current.length > 0 ? playbackContextTracksRef.current : tracks;
+                        const currentIndex = ctxTracks.findIndex(t => t.path === currentTrack.path);
+                        const nextUp = currentIndex >= 0 ? ctxTracks.slice(currentIndex + 1, currentIndex + 11) : ctxTracks.slice(0, 10);
                         if (nextUp.length === 0) return <p className="text-[10px] text-gray-500 italic">قطعه دیگری در لیست پخش وجود ندارد</p>;
                         return nextUp.map((track, i) => (
                           <div key={`nextup-${track.path}-${i}`} className="flex items-center gap-3 p-2 rounded-md group hover:bg-white/5 transition-colors">
@@ -7891,6 +8154,20 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           )}
         </AnimatePresence>
       </main>
+
+      {/* Cross-Tab Playback Detection Banner */}
+      {remoteTabPlayback && !immersiveNamayeh ? (
+        <div className="fixed left-0 right-0 bottom-[calc(8.75rem+env(safe-area-inset-bottom,0px))] md:bottom-[6.25rem] z-[60] pointer-events-auto">
+          <CrossTabPlaybackBanner
+            snapshot={remoteTabPlayback}
+            onTransfer={transferPlaybackFromRemoteTab}
+            onDismiss={() => {
+              dismissedRemoteTabKeyRef.current = `${remoteTabPlayback.tabId}:${remoteTabPlayback.track.path}`;
+              setRemoteTabPlayback(null);
+            }}
+          />
+        </div>
+      ) : null}
 
       {/* Player Bar - desktop & expanded mobile */}
       <footer className={`bg-black/95 backdrop-blur-xl border-t border-white/5 hidden md:flex fixed left-0 right-0 bottom-0 z-50 h-24 px-6 items-center justify-between shadow-[0_-8px_30px_rgba(0,0,0,0.5)] transition-[height,bottom,transform] duration-400 ease-out ${immersiveNamayeh ? '!hidden' : ''} ${isPlayerExpanded ? 'inset-0 !h-full flex-col py-12 px-8 bottom-0' : ''}`}>
@@ -9266,7 +9543,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           loading={telpatLobbyLoading}
           error={telpatLobbyError}
           connectionState={telpatConnState}
-          activeRoomId={jamSession?.id || null}
+          activeRoomId={jamSession?.id || serverActiveRoomId || null}
           creating={telpatCreating}
           joiningId={telpatJoiningId}
           onRefresh={() => void loadPublicTelpatsRest()}

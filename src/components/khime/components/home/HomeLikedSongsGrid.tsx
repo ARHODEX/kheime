@@ -1,43 +1,90 @@
 import React, { memo } from 'react';
-import { Play } from 'lucide-react';
+import { Heart, Play } from 'lucide-react';
 import type { Track } from '../../../../features/khime/types';
-import { CoverImage } from '../../../../features/khime/components/tracks/CoverImage';
+import { UnifiedTrackRow } from '../tracks/UnifiedTrackRow';
 
 type Props = {
   tracks: Track[];
   currentTrackPath?: string | null;
+  isPlaying?: boolean;
+  isBuffering?: boolean;
   onPlay: (track: Track, queue?: Track[]) => void;
   onOpenAll: () => void;
+  onOpenArtist?: (name: string) => void;
+  onToggleLike?: (track: Track) => void;
+  onAddToQueue?: (track: Track) => void;
   className?: string;
 };
 
 export const HomeLikedSongsGrid = memo(function HomeLikedSongsGrid({
   tracks,
+  currentTrackPath,
+  isPlaying = false,
+  isBuffering = false,
+  onPlay,
   onOpenAll,
+  onOpenArtist,
+  onToggleLike,
+  onAddToQueue,
   className = '',
 }: Props) {
   if (tracks.length === 0) return null;
+  const preview = tracks.slice(0, 6);
 
   return (
     <section dir="rtl" className={className}>
-      <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white mb-3 sm:mb-4">
-        نواهای پسندیده شده
-      </h2>
-      <button
-        type="button"
-        onClick={onOpenAll}
-        className="group text-right active:scale-[0.98] transition-transform w-[140px]"
-      >
-        <div className="relative w-full aspect-square bg-gradient-to-br from-purple-700 to-blue-500 rounded-xl overflow-hidden border border-white/5 mb-1.5 sm:mb-2 shadow-md flex flex-col items-center justify-center">
-          <svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 24 24" fill="white" stroke="white" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+      <div className="flex items-baseline justify-between gap-3 mb-3 sm:mb-4">
+        <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">نواهای پسندیده شده</h2>
+        <button
+          type="button"
+          onClick={onOpenAll}
+          className="text-xs font-bold text-teal-300 hover:text-white hover:underline underline-offset-4 shrink-0 cursor-pointer"
+        >
+          مشاهده همه ({tracks.length.toLocaleString('fa-IR')})
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-[220px_1fr] gap-3 sm:gap-4 items-stretch">
+        <button
+          type="button"
+          onClick={onOpenAll}
+          className="group relative rounded-2xl bg-gradient-to-br from-teal-700/70 via-teal-900/60 to-[#111515] border border-teal-400/20 p-5 text-right flex flex-col justify-between min-h-[160px] hover:border-teal-400/40 transition-colors cursor-pointer"
+        >
+          <div className="w-11 h-11 rounded-xl bg-white/15 flex items-center justify-center">
+            <Heart size={22} className="text-white fill-white" />
+          </div>
+          <div className="flex items-end justify-between gap-2 mt-4">
+            <div className="min-w-0">
+              <p className="text-base font-black text-white truncate">پسندیده‌های من</p>
+              <p className="text-xs text-teal-100/80 tabular-nums mt-0.5">
+                {tracks.length.toLocaleString('fa-IR')} نوا
+              </p>
+            </div>
+            <span className="w-10 h-10 rounded-full bg-teal-400 text-black flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+              <Play size={16} fill="black" className="mr-0.5" />
+            </span>
+          </div>
+        </button>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2 content-start">
+          {preview.map((track, idx) => (
+            <UnifiedTrackRow
+              key={track.path}
+              track={track}
+              index={idx}
+              variant="card"
+              isCurrent={currentTrackPath === track.path}
+              isPlaying={isPlaying}
+              isBuffering={isBuffering}
+              isLiked
+              onPlay={() => onPlay(track, tracks)}
+              onOpenArtist={onOpenArtist}
+              onToggleLike={onToggleLike ? () => onToggleLike(track) : undefined}
+              onAddToQueue={onAddToQueue ? () => onAddToQueue(track) : undefined}
+            />
+          ))}
         </div>
-        <p className="font-bold truncate text-[10px] sm:text-xs text-white leading-snug">
-          نواهای پسندیده شده
-        </p>
-        <p className="text-[10px] text-gray-400 mt-0.5">
-          {tracks.length} نوا
-        </p>
-      </button>
+      </div>
     </section>
   );
 });

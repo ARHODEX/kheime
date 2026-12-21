@@ -695,8 +695,16 @@ export async function resolveSsrSeoMeta(
 }
 
 export function injectSeoIntoHtml(html: string, meta: SsrSeoMeta): string {
-  // Remove any stale <title> tag first
-  let out = html.replace(/<title>[\s\S]*?<\/title>/i, '');
+  // Strip any existing/stale SEO, OpenGraph, Twitter, canonical, and JSON-LD tags to prevent duplicates
+  let out = html
+    .replace(/<title>[\s\S]*?<\/title>\s*/gi, '')
+    .replace(
+      /<meta\b[^>]*\bname\s*=\s*["'](?:description|keywords|robots|google-site-verification|msvalidate\.01|twitter:[^"']+)["'][^>]*>\s*/gi,
+      '',
+    )
+    .replace(/<meta\b[^>]*\bproperty\s*=\s*["']og:[^"']+["'][^>]*>\s*/gi, '')
+    .replace(/<link\b[^>]*\brel\s*=\s*["']canonical["'][^>]*>\s*/gi, '')
+    .replace(/<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>\s*/gi, '');
 
   const tags: string[] = [
     `<title>${escapeHtml(meta.title)}</title>`,

@@ -1,13 +1,14 @@
 import React, { memo, useMemo } from 'react';
-import { Play } from 'lucide-react';
 import { formatRelativeTimeFa, trackReleaseTimestamp } from '../../../../lib/relativeTimeFa';
-import { CoverImage } from '../../../../features/khime/components/tracks/CoverImage';
+import { UnifiedTrackRow } from '../tracks/UnifiedTrackRow';
 
 export type NewReleaseTrack = {
   path: string;
   name?: string;
   title?: string;
   artist?: string;
+  artists?: string[];
+  duration?: number;
   modified?: number | null;
   createdAt?: number | null;
   uploadDate?: number | string | null;
@@ -17,66 +18,36 @@ export type NewReleaseTrack = {
 type Props = {
   tracks: NewReleaseTrack[];
   currentTrackPath?: string | null;
+  isPlaying?: boolean;
+  isBuffering?: boolean;
+  likedPaths?: Set<string>;
   onPlay: (track: NewReleaseTrack, queue: NewReleaseTrack[]) => void;
   onOpenAll?: () => void;
+  onOpenArtist?: (name: string) => void;
+  onToggleLike?: (track: NewReleaseTrack) => void;
+  onAddToQueue?: (track: NewReleaseTrack) => void;
+  onShare?: (track: NewReleaseTrack) => void;
   className?: string;
-  /** Mobile grid cap (default 9). */
   mobileLimit?: number;
-  /** Desktop horizontal scroll cap (default 20). */
   desktopLimit?: number;
-  /** `grid` keeps cubic tiles on all breakpoints (explore). Default `responsive` = grid mobile + scroll desktop. */
   layout?: 'responsive' | 'grid';
 };
 
-const MOBILE_GRID_LIMIT = 9;
-const DESKTOP_SCROLL_LIMIT = 20;
-
-function NewReleaseRow({
-  track,
-  idx,
-  tracks,
-  isCurrent,
-  onPlay,
-}: {
-  track: NewReleaseTrack;
-  idx: number;
-  tracks: NewReleaseTrack[];
-  isCurrent: boolean;
-  onPlay: (track: NewReleaseTrack, queue: NewReleaseTrack[]) => void;
-}) {
-  const queue = tracks.slice(idx + 1);
-  const relative = formatRelativeTimeFa(trackReleaseTimestamp(track));
-
-  return (
-    <button
-      type="button"
-      onClick={() => onPlay(track, queue)}
-      className="group w-full flex flex-row items-center gap-3 px-3 py-2.5 text-right hover:bg-white/5 transition active:bg-white/10"
-    >
-      <div className="relative w-14 h-14 shrink-0 rounded-lg overflow-hidden bg-[#222] border border-white/5">
-        <CoverImage path={track.path} />
-        <span className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-          <Play fill="white" size={16} className="text-white ml-0.5" />
-        </span>
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className={`font-bold text-sm truncate leading-snug ${isCurrent ? 'text-teal-400' : 'text-white'}`}>
-          {track.title || track.name}
-        </p>
-        <p className="text-xs text-gray-400 truncate mt-0.5">{track.artist || 'نامشخص'}</p>
-      </div>
-      {relative ? (
-        <span className="shrink-0 text-[11px] font-bold text-gray-500 tabular-nums">{relative}</span>
-      ) : null}
-    </button>
-  );
-}
+const MOBILE_GRID_LIMIT = 10;
+const DESKTOP_SCROLL_LIMIT = 12;
 
 export const NewReleasesHorizontalSection = memo(function NewReleasesHorizontalSection({
   tracks,
   currentTrackPath,
+  isPlaying = false,
+  isBuffering = false,
+  likedPaths,
   onPlay,
   onOpenAll,
+  onOpenArtist,
+  onToggleLike,
+  onAddToQueue,
+  onShare,
   className = '',
   mobileLimit = MOBILE_GRID_LIMIT,
   desktopLimit = DESKTOP_SCROLL_LIMIT,
@@ -90,34 +61,44 @@ export const NewReleasesHorizontalSection = memo(function NewReleasesHorizontalS
     [tracks],
   );
 
-  const listTracks = sorted.slice(0, layout === 'grid' ? Math.min(mobileLimit, 12) : Math.min(desktopLimit, 12));
+  const listTracks = sorted.slice(
+    0,
+    layout === 'grid' ? Math.min(mobileLimit, 12) : Math.min(desktopLimit, 12),
+  );
 
   return (
     <section dir="rtl" className={`animate-in fade-in duration-300 ${className}`}>
       <div className="flex items-baseline justify-between mb-3 sm:mb-4 gap-3">
-        <h2 className="text-lg sm:text-2xl font-black tracking-tight">انتشارهای جدید</h2>
+        <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">انتشارهای جدید</h2>
         {sorted.length > 0 && onOpenAll ? (
           <button
             type="button"
             onClick={onOpenAll}
-            className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-teal-300 hover:text-white shrink-0"
+            className="text-xs font-bold text-teal-300 hover:text-white hover:underline underline-offset-4 shrink-0 cursor-pointer"
           >
-            همه
+            مشاهده همه
           </button>
         ) : null}
       </div>
       {sorted.length > 0 ? (
-        <div className="flex flex-col divide-y divide-white/5 rounded-2xl border border-white/5 bg-[#141414] overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
           {listTracks.map((track, idx) => (
-            <div key={track.path}>
-              <NewReleaseRow
-                track={track}
-                idx={idx}
-                tracks={listTracks}
-                isCurrent={currentTrackPath === track.path}
-                onPlay={onPlay}
-              />
-            </div>
+            <UnifiedTrackRow
+              key={track.path}
+              track={track}
+              index={idx}
+              variant="card"
+              isCurrent={currentTrackPath === track.path}
+              isPlaying={isPlaying}
+              isBuffering={isBuffering}
+              isLiked={likedPaths?.has(track.path)}
+              metaText={formatRelativeTimeFa(trackReleaseTimestamp(track))}
+              onPlay={() => onPlay(track, listTracks)}
+              onOpenArtist={onOpenArtist}
+              onToggleLike={onToggleLike ? () => onToggleLike(track) : undefined}
+              onAddToQueue={onAddToQueue ? () => onAddToQueue(track) : undefined}
+              onShare={onShare ? () => onShare(track) : undefined}
+            />
           ))}
         </div>
       ) : (

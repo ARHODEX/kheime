@@ -213,13 +213,24 @@ export function TelpatLobbyModal({
                 </button>
               </div>
 
+              {activeRoomId ? (
+                <p className="text-[11px] font-bold text-amber-300 leading-relaxed">
+                  هر کاربر همزمان فقط می‌تواند در یک اتاق تِلپَت حضور داشته باشد. ابتدا به اتاق فعال خود برگردید یا آن را ببندید.
+                </p>
+              ) : null}
+
               <button
                 type="button"
-                disabled={creating || (capacity !== null && capacity.openSlots <= 0)}
+                disabled={creating || Boolean(activeRoomId) || (capacity !== null && capacity.openSlots <= 0)}
                 onClick={() => {
                   if (!isAuthenticated) {
                     onClose();
                     onRequestAuth();
+                    return;
+                  }
+                  if (activeRoomId) {
+                    onOpenActiveRoom();
+                    onClose();
                     return;
                   }
                   onCreate(isPublic);
@@ -231,7 +242,7 @@ export function TelpatLobbyModal({
                 ) : (
                   <Plus size={18} />
                 )}
-                {creating ? 'در حال ساخت اتاق...' : 'شروع تِلپَت جدید'}
+                {creating ? 'در حال ساخت اتاق...' : activeRoomId ? 'شما اتاق فعال دارید' : 'شروع تِلپَت جدید'}
               </button>
             </div>
 

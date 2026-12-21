@@ -41,6 +41,7 @@ type JamViewProps = {
   setJamSyncBarOpen: React.Dispatch<React.SetStateAction<boolean>>;
   socket: any;
   leaveActiveTelpat: (opts?: { silent?: boolean }) => void;
+  closeActiveTelpat?: () => void;
   setView: (v: any) => void;
   toast: any;
   jamOffsetSnapshot: any;
@@ -83,6 +84,7 @@ export default function JamView({
   setJamSyncBarOpen,
   socket,
   leaveActiveTelpat,
+  closeActiveTelpat,
   setView,
   toast,
   jamOffsetSnapshot,
@@ -298,6 +300,18 @@ export default function JamView({
                     });
                   }}
                 />
+              ) : null}
+
+              {isJamHost && closeActiveTelpat ? (
+                <button
+                  type="button"
+                  onClick={() => closeActiveTelpat()}
+                  className="min-h-[38px] min-w-[38px] sm:min-w-0 sm:min-h-[44px] px-2 sm:px-3.5 inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-500/15 text-amber-200 hover:bg-amber-500 hover:text-black text-xs font-bold border border-amber-500/30 transition-colors cursor-pointer"
+                  aria-label="بستن اتاق"
+                >
+                  <X size={16} />
+                  <span className="hidden sm:inline">بستن اتاق</span>
+                </button>
               ) : null}
 
               <button

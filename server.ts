@@ -87,6 +87,8 @@ import { registerAdminUserReportsRoutes } from './lib/routes/registerAdminUserRe
 import { registerAdminBackupRoutes, startMongoBackupScheduler } from './lib/routes/registerAdminBackupRoutes';
 import { BackupPlatformService } from './lib/services/backupPlatform';
 import { registerBackupPlatformRoutes } from './lib/routes/registerBackupPlatformRoutes';
+import { TelegramBotService } from './lib/services/telegramBot';
+import { registerAdminTelegramBotRoutes } from './lib/routes/registerAdminTelegramBotRoutes';
 import { Server as SocketIOServer } from 'socket.io';
 import { initTelpatStore, closeTelpatStore } from './lib/persistence/telpatStore';
 import { buildSocketServerOptions } from './lib/realtime/socketConfig';
@@ -4354,6 +4356,66 @@ async function startServer() {
             (matched.id ? lyricsDoc.entries?.[String(matched.id)] : undefined);
         const lyricsText = String(lyricsEntry?.text || '').trim();
         const relatedTracks = pickRelatedPublicTracks(matched, 12);
+
+        const latestRaw = buildNewReleasesPlaylistPayload(musicIndex);
+        const latestTracks = (latestRaw.tracks || [])
+            .filter((t: any) => t && t.path !== matched.path)
+            .slice(0, 10)
+            .map((t: any) => ({
+                name: t.name,
+                path: t.path,
+                title: t.title,
+                artist: t.artist,
+                artists: t.artists,
+                album: t.album,
+                duration: t.duration,
+                hasCover: Boolean(t.hasCover),
+                coverBust: t.coverBust,
+                genres: t.genres,
+                slug: buildTrackSeoSlug(t),
+            }));
+
+        const genreCounts = new Map<string, number>();
+        for (const t of musicIndex) {
+            const gs = Array.isArray(t?.genres) ? t.genres : [];
+            for (const g of gs) {
+                const name = String(g || '').trim();
+                if (!name) continue;
+                genreCounts.set(name, (genreCounts.get(name) || 0) + 1);
+            }
+        }
+        const genres = [...genreCounts.entries()]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 12)
+            .map(([name, trackCount]) => ({ name, trackCount }));
+
+        const suggestionsCfg = await loadSuggestionsConfig().catch(() => null);
+        const rawPlaylists = Array.isArray(suggestionsCfg?.customDailyPlaylists)
+            ? suggestionsCfg.customDailyPlaylists
+                  .filter((p: any) => p && p.visible !== false && p.name)
+                  .slice(0, 8)
+            : [];
+        const curatedPlaylists = await Promise.all(
+            rawPlaylists.map(async (p: any) => {
+                const resolvedRes = await resolveDailyPlaylistTracks(
+                    store,
+                    () => musicIndex,
+                    String(p.id || p.name),
+                ).catch(() => ({ tracks: [] as any[] }));
+                const resolvedTracks = Array.isArray(resolvedRes?.tracks) ? resolvedRes.tracks : [];
+                return {
+                    id: String(p.id || p.name),
+                    name: String(p.name),
+                    description: String(p.description || ''),
+                    coverPath: p.coverPath || null,
+                    coverMosaic: resolvedTracks.slice(0, 4).map((x: any) => x.path),
+                    trackCount: resolvedTracks.length,
+                    kind: p.kind || 'daily',
+                    genre: p.genres?.[0] || undefined,
+                };
+            }),
+        );
+
         return {
             slug: canonicalSlug,
             track: {
@@ -4377,6 +4439,9 @@ async function startServer() {
             lyricsText: lyricsText || null,
             hasLyrics: Boolean(lyricsText),
             relatedTracks,
+            latestTracks,
+            genres,
+            curatedPlaylists,
         };
     };
 
@@ -5616,6 +5681,48 @@ async function startServer() {
     backupPlatform.startScheduler();
     registerBackupPlatformRoutes(app, {
         backupPlatform,
+        ownerAuthenticate,
+        logActivity: (req, action, details) => {
+            void logActivity(req, action, details);
+        },
+    });
+
+    const telegramBot = new TelegramBotService({
+        store,
+        storageDir,
+        backupPlatform,
+        getMusicIndex: () => musicIndex,
+        indexSingleTrackFromFile,
+        onTrackIndexed: async (track, relPath) => {
+            const existingIdx = musicIndex.findIndex((t) => t?.path === relPath);
+            if (existingIdx >= 0) {
+                musicIndex[existingIdx] = track;
+            } else {
+                musicIndex.unshift(track);
+            }
+            rebuildMusicIndexPathMap();
+            try {
+                const cached = await loadMusicIndexCache();
+                if (cached && cached.tracks && typeof cached.tracks === 'object') {
+                    cached.tracks[relPath] = {
+                        size: Number((track as any).size || 0),
+                        modified: Number((track as any).modified || Date.now()),
+                        track,
+                    } as any;
+                    cached.updatedAt = Date.now();
+                    saveMusicIndexCache(cached);
+                }
+            } catch {
+                // Best effort cache persistence; musicIndex in memory is already updated.
+            }
+        },
+    });
+    void telegramBot.start().catch((err) => {
+        console.warn('[TelegramBot] startup warning:', err instanceof Error ? err.message : err);
+    });
+    registerAdminTelegramBotRoutes(app, {
+        telegramBot,
+        adminAuthenticate,
         ownerAuthenticate,
         logActivity: (req, action, details) => {
             void logActivity(req, action, details);
@@ -8742,6 +8849,7 @@ async function startServer() {
 
     process.on('SIGTERM', () => {
         console.log('[server] SIGTERM received — closing gracefully');
+        void telegramBot.stop();
         telpat.cleanupTimers();
         io.close();
         void closeTelpatStore();

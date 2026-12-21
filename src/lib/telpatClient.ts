@@ -12,23 +12,26 @@ export type TelpatAckResponse<T = Record<string, unknown>> = T & {
   error?: string;
   message?: string;
   code?: string;
+  activeRoomId?: string;
 };
 
 /**
  * Creates a same-origin Socket.IO client configured for Khime Telpat.
- * Connects lazily (`autoConnect: false`) so guests can browse without opening idle sockets.
+ * Starts with HTTP long-polling and upgrades to WebSocket so strict reverse proxies succeed cleanly.
  */
 export function createTelpatSocket(): Socket {
   return io({
     path: '/socket.io',
     withCredentials: true,
-    transports: ['websocket', 'polling'],
+    transports: ['polling', 'websocket'],
+    tryAllTransports: true,
+    upgrade: true,
     autoConnect: false,
     reconnection: true,
     reconnectionAttempts: Infinity,
     reconnectionDelay: 1_200,
     reconnectionDelayMax: 10_000,
-    timeout: 15_000,
+    timeout: 20_000,
   });
 }
 

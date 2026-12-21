@@ -82,6 +82,7 @@ export type TelpatController = {
   broadcastPublicJamList: () => Promise<void>;
   getTelpatMaxOpenRooms: () => number;
   countOpenJamRooms: () => Promise<number>;
+  findActiveRoomForUsername: (username: string) => Promise<{ id: string; hostUsername: string; isHost: boolean } | null>;
   getAuditLogs: (limit?: number) => Promise<Record<string, any>[]>;
   getStorageMode: () => TelpatStorageMode;
   getStoreHealth: () => TelpatStoreHealth;
@@ -270,6 +271,29 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
   const countOpenJamRooms = async () => {
     const sessions = await getAllJamSessions();
     return sessions.filter((session) => session.status !== 'closed').length;
+  };
+
+  const findActiveRoomForUsername = async (
+    username: string,
+  ): Promise<{ id: string; hostUsername: string; isHost: boolean } | null> => {
+    const norm = normalizeTelpatUsername(username);
+    if (!norm) return null;
+    const sessions = await getAllJamSessions();
+    for (const session of sessions) {
+      if (session.status === 'closed') continue;
+      const isHost = normalizeTelpatUsername(session.hostUsername) === norm;
+      const isMember = (session.members || []).some(
+        (m: any) => normalizeTelpatUsername(m.username) === norm,
+      );
+      if (isHost || isMember) {
+        return {
+          id: String(session.id),
+          hostUsername: String(session.hostUsername || ''),
+          isHost,
+        };
+      }
+    }
+    return null;
   };
 
   const pushSpotifyJamAudit = async (action: string, metadata: Record<string, any> = {}) => {
@@ -1230,7 +1254,17 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
         }
 
         const result = await withCreateLock(async () => {
-          await leaveJamSession(socket.id);
+          const existingRoom = await findActiveRoomForUsername(user.username);
+          if (existingRoom) {
+            return {
+              ok: false as const,
+              code: 'ALREADY_IN_ROOM',
+              activeRoomId: existingRoom.id,
+              message: existingRoom.isHost
+                ? `شما هم‌اکنون مالک اتاق فعال ${existingRoom.id} هستید. برای ساخت اتاق جدید ابتدا آن را ببندید.`
+                : `شما هم‌اکنون عضو اتاق فعال ${existingRoom.id} هستید. برای ساخت اتاق جدید ابتدا از آن خارج شوید.`,
+            };
+          }
           const openRooms = await countOpenJamRooms();
           if (openRooms >= getTelpatMaxOpenRooms()) {
             return { ok: false as const, code: 'ROOM_CAPACITY_REACHED', message: 'ظرفیت اتاق‌های تِلپَت فعلاً پر است. کمی بعد دوباره تلاش کنید.' };
@@ -1286,8 +1320,10 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
         });
 
         if (!result.ok) {
-          socket.emit('jam:error', { message: result.message, code: result.code });
-          ack?.({ ok: false, message: result.message, code: result.code });
+          const errPayload: any = { message: result.message, code: result.code };
+          if ('activeRoomId' in result && result.activeRoomId) errPayload.activeRoomId = result.activeRoomId;
+          socket.emit('jam:error', errPayload);
+          ack?.({ ok: false, ...errPayload });
           return;
         }
 
@@ -1371,6 +1407,16 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
           const msg = 'ظرفیت اعضای این اتاق تکمیل شده است.';
           socket.emit('jam:error', { message: msg, code: 'ROOM_FULL' });
           ack?.({ ok: false, message: msg, code: 'ROOM_FULL' });
+          return;
+        }
+
+        const existingOther = await findActiveRoomForUsername(user.username);
+        if (existingOther && existingOther.id !== jamId) {
+          const msg = existingOther.isHost
+            ? `شما مالک اتاق فعال ${existingOther.id} هستید و همزمان نمی‌توانید وارد اتاق دیگری شوید.`
+            : `شما هم‌اکنون عضو اتاق فعال ${existingOther.id} هستید و ابتدا باید از آن خارج شوید.`;
+          socket.emit('jam:error', { message: msg, code: 'ALREADY_IN_ROOM', activeRoomId: existingOther.id });
+          ack?.({ ok: false, message: msg, code: 'ALREADY_IN_ROOM', activeRoomId: existingOther.id });
           return;
         }
 
@@ -1759,6 +1805,34 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
       if (typeof ack === 'function') ack({ ok: true });
     });
 
+    socket.on('jam:close', async (dataOrAck?: any, maybeAck?: (response: any) => void) => {
+      const ack = typeof dataOrAck === 'function' ? dataOrAck : maybeAck;
+      const data = typeof dataOrAck === 'object' && dataOrAck !== null ? dataOrAck : {};
+      const user = resolveVerifiedSocketUser(socket);
+      if (!user) {
+        ack?.({ ok: false, message: 'ابتدا وارد حساب کاربری شوید.', code: 'AUTH_REQUIRED' });
+        return;
+      }
+      const requestedId = trimStr(data?.jamId, 24).toUpperCase();
+      const targetId = requestedId || (await findActiveRoomForUsername(user.username))?.id || '';
+      if (!targetId) {
+        ack?.({ ok: false, message: 'اتاق فعالی برای بستن یافت نشد.', code: 'NOT_FOUND' });
+        return;
+      }
+      const session = await getJamSession(targetId);
+      if (!session) {
+        ack?.({ ok: true, alreadyClosed: true });
+        return;
+      }
+      const isHost = normalizeTelpatUsername(session.hostUsername) === normalizeTelpatUsername(user.username);
+      if (!isHost && !user.isAdmin) {
+        ack?.({ ok: false, message: 'فقط میزبان اتاق می‌تواند اتاق را ببندد.', code: 'FORBIDDEN' });
+        return;
+      }
+      await finalizeJamClose(targetId, 'اتاق تِلپَت توسط میزبان بسته شد.', 'spotify_jam.host_close');
+      ack?.({ ok: true, closedJamId: targetId });
+    });
+
     socket.on('jam:chat:history', async (data: any, ack?: (response: any) => void) => {
       const jamId = trimStr(data?.jamId, 24).toUpperCase();
       const user = resolveVerifiedSocketUser(socket);
@@ -1942,6 +2016,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
     broadcastPublicJamList,
     getTelpatMaxOpenRooms,
     countOpenJamRooms,
+    findActiveRoomForUsername,
     getAuditLogs: getJamAudit,
     getStorageMode: getTelpatStorageMode,
     getStoreHealth: getTelpatStoreHealth,

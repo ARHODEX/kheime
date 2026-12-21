@@ -102,6 +102,8 @@ export async function fetchPublicTelpats() {
     discoveryEnabled: boolean;
     rooms: TelpatPublicRoomSummary[];
     capacity: TelpatCapacitySnapshot;
+    activeRoomId?: string | null;
+    activeRoomIsHost?: boolean;
   }>(response);
 }
 

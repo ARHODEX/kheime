@@ -439,6 +439,8 @@ async function main() {
       }).then((x) => x.json());
       assert.equal(finalPreviewAdmin.ok, true);
       assert.equal(finalPreviewAdmin.room.hostName, 'رضا');
+      await emitAck(guest.socket, 'jam:leave');
+      await pause(50);
     });
 
     await check('Queue update preserves verified addedBy attribution and rejects spoofing', async () => {

@@ -1,5 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, Camera, Disc3, Loader2, Music2, Pencil, Save, Share2, Video } from 'lucide-react';
+import {
+  ArrowRight,
+  Camera,
+  Disc3,
+  Heart,
+  Loader2,
+  Music2,
+  Pencil,
+  Play,
+  Save,
+  Share2,
+  Shuffle,
+  Video,
+} from 'lucide-react';
 import { encodeProfileId } from '../../../../features/khime/utils/artistNavigation';
 import { toast } from 'sonner';
 import {
@@ -19,27 +32,38 @@ import {
 import { NamayehFeed, type NamayehLinkedTrack } from '../namayeh/NamayehFeed';
 import { VerifiedBadge } from '../../../VerifiedBadge';
 import { UserAvatar } from '../../../../features/khime/components/UserAvatar';
-import { applyCoverImageFallback, trackCoverSrc } from '../../../../lib/coverFallback';
+import { applyCoverImageFallback } from '../../../../lib/coverFallback';
 import { publicSafeUsername } from '../../../../lib/publicUser';
 import { normalizeUsernameInput, validateCustomUsername } from '../../../../shared/usernameValidation';
-
 import { safeSeoHandle } from '../../../../shared/seoSlug';
+import { UnifiedTrackRow } from '../tracks/UnifiedTrackRow';
 
 type TrackLike = {
   path: string;
   title?: string;
   name?: string;
   artist?: string;
+  artists?: string[];
+  album?: string;
   duration?: number;
   hasCover?: boolean;
+  genres?: string[];
+  slug?: string;
 };
 
 type Props = {
   userId: string;
   viewerUsername?: string | null;
   isOwnProfile: boolean;
+  currentTrackPath?: string | null;
+  isPlaying?: boolean;
+  isBuffering?: boolean;
+  likedPaths?: Set<string>;
   onBack: () => void;
-  onPlayTrack: (track: TrackLike) => void;
+  onPlayTrack: (track: TrackLike, queue?: TrackLike[]) => void;
+  onToggleLike?: (track: TrackLike) => void;
+  onAddToQueue?: (track: TrackLike) => void;
+  onShareTrack?: (track: TrackLike) => void;
   onOpenNamayeh?: () => void;
   onStartNamayehLinkedTrack?: (track: NamayehLinkedTrack, ctx: { itemId: string; scrollIndex: number }) => void;
   onOpenNamayehLinkedContext?: (ctx: { itemId: string; scrollIndex: number; track: NamayehLinkedTrack }) => void;
@@ -53,8 +77,15 @@ export function ArtistProfilePage({
   userId,
   viewerUsername,
   isOwnProfile,
+  currentTrackPath,
+  isPlaying = false,
+  isBuffering = false,
+  likedPaths,
   onBack,
   onPlayTrack,
+  onToggleLike,
+  onAddToQueue,
+  onShareTrack,
   onStartNamayehLinkedTrack,
   onOpenNamayehLinkedContext,
   onOpenArtist,
@@ -75,11 +106,10 @@ export function ArtistProfilePage({
   const [namayehOpen, setNamayehOpen] = useState(false);
   const [namayehStart, setNamayehStart] = useState(0);
   const [showTopAll, setShowTopAll] = useState(false);
-  const [filterAlbum, setFilterAlbum] = useState<string | null>(null);
   const [topTracks, setTopTracks] = useState<TrackLike[]>([]);
   const [albums, setAlbums] = useState<Array<{ name: string; coverUrl: string | null; trackCount: number }>>([]);
   const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
-  const [trackLimit, setTrackLimit] = useState(10);
+  const [trackLimit, setTrackLimit] = useState(12);
   const [followBusy, setFollowBusy] = useState(false);
   const [followState, setFollowState] = useState<{ followerCount: number; isFollowing: boolean } | null>(null);
   const [form, setForm] = useState({ username: '', stageName: '', headline: '', bio: '' });
@@ -116,7 +146,10 @@ export function ArtistProfilePage({
   const reload = async () => {
     setLoading(true);
     setError(false);
-    const tid = setTimeout(() => { setLoading(false); setError(true); }, 8000);
+    const tid = setTimeout(() => {
+      setLoading(false);
+      setError(true);
+    }, 8000);
     try {
       const p = await fetchArtistProfile(userId);
       clearTimeout(tid);
@@ -155,7 +188,9 @@ export function ArtistProfilePage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
 
-  useEffect(() => { setTrackLimit(10); }, [userId]);
+  useEffect(() => {
+    setTrackLimit(12);
+  }, [userId]);
 
   const currentSafeUsername = publicSafeUsername(data?.username) || '';
 
@@ -258,11 +293,22 @@ export function ArtistProfilePage({
         <p>{error ? 'خطا در بارگذاری پروفایل' : 'پروفایل یافت نشد'}</p>
         <div className="flex gap-3">
           {error && (
-            <button type="button" onClick={() => { setError(false); void reload(); }} className="text-teal-400 font-bold text-sm">
+            <button
+              type="button"
+              onClick={() => {
+                setError(false);
+                void reload();
+              }}
+              className="h-10 px-4 rounded-xl bg-teal-500/15 text-teal-300 font-bold text-sm cursor-pointer"
+            >
               تلاش مجدد
             </button>
           )}
-          <button type="button" onClick={onBack} className="text-gray-500 font-bold text-sm">
+          <button
+            type="button"
+            onClick={onBack}
+            className="h-10 px-4 rounded-xl bg-white/5 text-slate-300 font-bold text-sm cursor-pointer"
+          >
             بازگشت
           </button>
         </div>
@@ -273,8 +319,10 @@ export function ArtistProfilePage({
   const stage = (data.artistProfile.stageName || data.displayName || 'کاربر').trim();
   const displayHandle = publicSafeUsername(data.username);
   const showVerified = Boolean(data.verified);
+  const primaryList = topTracks.length > 0 ? topTracks : tracks;
+  const visibleTop = showTopAll ? topTracks.slice(0, 10) : topTracks.slice(0, 5);
+  const visibleTracks = tracks.slice(0, trackLimit);
 
-  // Share clean SEO handle URL (/artist/:handle) and fall back to opaque token if no safe handle exists.
   const shareProfile = async () => {
     const seoHandle = safeSeoHandle(displayHandle || data.username || userId);
     const url = seoHandle
@@ -297,18 +345,20 @@ export function ArtistProfilePage({
     }
   };
 
-  const shareButton = (
-    <button
-      type="button"
-      onClick={() => void shareProfile()}
-      title="اشتراک‌گذاری پروفایل"
-      aria-label="اشتراک‌گذاری پروفایل"
-      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-full text-xs sm:text-sm font-black bg-white/5 text-white border border-white/15 hover:bg-white/10 transition shrink-0"
-    >
-      <Share2 size={15} />
-      اشتراک
-    </button>
-  );
+  const handlePlayAll = () => {
+    if (!primaryList.length) return;
+    onPlayTrack(primaryList[0], primaryList);
+  };
+
+  const handleShufflePlay = () => {
+    if (!primaryList.length) return;
+    const shuffled = [...primaryList];
+    for (let i = shuffled.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    onPlayTrack(shuffled[0], shuffled);
+  };
 
   const followButton =
     !isOwnProfile && (viewerUsername || onRequireAuth) ? (
@@ -327,116 +377,187 @@ export function ArtistProfilePage({
             .then((d) => {
               setFollowState({ followerCount: d.followerCount, isFollowing: d.isFollowing });
             })
-            .catch(() => toast.error('عملیات فالو ناموفق بود'))
+            .catch(() => toast.error('عملیات دنبال کردن ناموفق بود'))
             .finally(() => setFollowBusy(false));
         }}
-        className={`inline-flex items-center justify-center px-3 py-1.5 rounded-full text-xs sm:text-sm font-black border transition shrink-0 ${
+        className={`inline-flex items-center justify-center h-11 px-5 rounded-xl text-sm font-black border transition shrink-0 cursor-pointer ${
           followState?.isFollowing
-            ? 'bg-white/5 text-white border-white/15 hover:bg-white/10'
-            : 'bg-teal-600 text-white border-teal-400/20 hover:bg-teal-500'
+            ? 'bg-white/8 text-white border-white/15 hover:bg-white/14'
+            : 'bg-white/10 text-teal-200 border-teal-400/35 hover:bg-teal-500/20'
         } disabled:opacity-50`}
       >
-        {followState?.isFollowing ? 'دنبال میکنی' : 'دنبال کردن'}
+        {followState?.isFollowing ? 'دنبال می‌کنید' : 'دنبال کردن'}
       </button>
     ) : isOwnProfile ? (
       <button
         type="button"
         onClick={() => (editing ? void save() : setEditing(true))}
-        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/10 text-xs sm:text-sm font-bold text-white border border-white/10 shrink-0"
+        className="inline-flex items-center gap-1.5 h-11 px-5 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-bold text-white border border-white/15 transition shrink-0 cursor-pointer"
       >
         {editing ? <Save size={16} /> : <Pencil size={16} />}
-        {editing ? 'ذخیره' : 'ویرایش'}
+        {editing ? 'ذخیره تغییرات' : 'ویرایش پروفایل'}
       </button>
     ) : null;
 
   return (
-    <div className="w-full min-h-full pb-32 animate-in fade-in relative" dir="rtl">
-      {/* Banner keeps the 3:1 aspect of the uploaded image (1200×400) so it shows
-          proportionally like a YouTube channel banner instead of being cropped by a
-          fixed height. max-h caps it on very wide screens. */}
-      <div className="relative w-full aspect-[3/1] max-h-56 bg-gradient-to-br from-teal-900/50 to-[#081210]/80 overflow-hidden">
-        {data.artistProfile.bannerUrl ? (
-          <img
-            src={data.artistProfile.bannerUrl}
-            alt=""
-            className="w-full h-full object-cover"
-            referrerPolicy="no-referrer"
-          />
-        ) : null}
-        {isOwnProfile ? (
-          <>
-            <button
-              type="button"
-              disabled={bannerUploading}
-              onClick={() => bannerInputRef.current?.click()}
-              className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/55 text-white text-xs font-bold border border-white/20"
-            >
-              {bannerUploading ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
-              بنر
-            </button>
-            <input
-              ref={bannerInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void onBannerPick(f);
-                e.target.value = '';
-              }}
+    <div className="w-full min-h-full pb-36 animate-in fade-in relative bg-[#0b0f0f]" dir="rtl">
+      {/* Editorial Hero Showcase */}
+      <div className="relative w-full overflow-hidden border-b border-white/[0.06]">
+        <div className="relative w-full aspect-[3/1] min-h-[168px] max-h-[280px] bg-gradient-to-br from-[#0e302c] via-[#0d1817] to-[#0b0f0f]">
+          {data.artistProfile.bannerUrl ? (
+            <img
+              src={data.artistProfile.bannerUrl}
+              alt={stage}
+              className="w-full h-full object-cover"
+              referrerPolicy="no-referrer"
             />
-          </>
-        ) : null}
-        <button
-          type="button"
-          onClick={onBack}
-          className="absolute top-4 right-4 w-10 h-10 rounded-full bg-black/50 flex items-center justify-center text-white"
-        >
-          <ArrowRight size={20} />
-        </button>
-      </div>
+          ) : (
+            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,rgba(20,184,166,0.28),transparent_60%),radial-gradient(ellipse_at_bottom_left,rgba(15,118,110,0.2),transparent_55%)]" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0b0f0f] via-[#0b0f0f]/45 to-black/25" />
 
-      <div className="px-3 sm:px-8 -mt-12 relative z-10 w-full max-w-3xl mx-auto min-w-0">
-        <div className="flex items-end gap-3 sm:gap-4">
-          <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full border-4 border-[#121212] overflow-hidden shrink-0">
-            <UserAvatar
-              profilePic={data.profilePic}
-              profileColor={data.profileColor}
-              className="w-full h-full"
-              iconClassName="w-[40%] h-[40%]"
-            />
-          </div>
-          <div className="min-w-0 flex-1 pb-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-              <h1 className="text-xl sm:text-3xl font-black text-white truncate max-w-full">{stage}</h1>
-              {showVerified ? <VerifiedBadge size={20} className="shrink-0" /> : null}
-              {followButton}
-              {shareButton}
-            </div>
-            {data.artistProfile.headline ? (
-              <p className="text-sm text-slate-400 mt-1 line-clamp-2">{data.artistProfile.headline}</p>
-            ) : null}
-            <div className="flex flex-wrap items-center gap-3 mt-1 text-[11px] text-slate-500">
-              {displayHandle ? (
-                <span dir="ltr" className="font-mono text-teal-400/80">
-                  @{displayHandle}
-                </span>
-              ) : null}
-              {followState ? (
-                <span>{followState.followerCount.toLocaleString('fa-IR')} دنبال‌کننده</span>
-              ) : null}
-            </div>
-          </div>
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="بازگشت"
+            className="absolute top-4 right-4 z-10 w-10 h-10 rounded-xl bg-black/55 hover:bg-black/75 border border-white/15 flex items-center justify-center text-white backdrop-blur-md transition cursor-pointer"
+          >
+            <ArrowRight size={20} />
+          </button>
+
+          {isOwnProfile ? (
+            <>
+              <button
+                type="button"
+                disabled={bannerUploading}
+                onClick={() => bannerInputRef.current?.click()}
+                className="absolute bottom-4 left-4 z-10 inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-black/60 hover:bg-black/80 text-white text-xs font-bold border border-white/20 backdrop-blur-md transition cursor-pointer"
+              >
+                {bannerUploading ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
+                تغییر بنر
+              </button>
+              <input
+                ref={bannerInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void onBannerPick(f);
+                  e.target.value = '';
+                }}
+              />
+            </>
+          ) : null}
         </div>
 
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 -mt-14 sm:-mt-16 pb-7 relative z-10">
+          <div className="flex flex-col sm:flex-row sm:items-end gap-4 sm:gap-6">
+            <div className="w-24 h-24 sm:w-32 sm:h-32 rounded-full border-4 border-[#0b0f0f] bg-[#141a19] overflow-hidden shadow-2xl shadow-black/60 shrink-0">
+              <UserAvatar
+                profilePic={data.profilePic}
+                profileColor={data.profileColor}
+                className="w-full h-full"
+                iconClassName="w-[40%] h-[40%]"
+              />
+            </div>
+
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-2xl sm:text-4xl lg:text-[42px] font-black text-white tracking-tight leading-tight">
+                  {stage}
+                </h1>
+                {showVerified ? <VerifiedBadge size={24} className="shrink-0" /> : null}
+              </div>
+
+              {data.artistProfile.headline ? (
+                <p className="text-sm sm:text-base text-slate-300 max-w-2xl line-clamp-2">
+                  {data.artistProfile.headline}
+                </p>
+              ) : null}
+
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm text-slate-400">
+                {displayHandle ? (
+                  <span dir="ltr" className="font-mono text-teal-400">
+                    @{displayHandle}
+                  </span>
+                ) : null}
+                {followState ? (
+                  <span className="tabular-nums">
+                    {followState.followerCount.toLocaleString('fa-IR')} دنبال‌کننده
+                  </span>
+                ) : null}
+                {data.trackCount > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 tabular-nums">
+                    <Music2 size={13} className="text-teal-400" />
+                    {data.trackCount.toLocaleString('fa-IR')} نوا
+                  </span>
+                ) : null}
+                {albums.length > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 tabular-nums">
+                    <Disc3 size={13} className="text-teal-400" />
+                    {albums.length.toLocaleString('fa-IR')} آلبوم
+                  </span>
+                ) : null}
+                {namayehs.length > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 tabular-nums">
+                    <Video size={13} className="text-teal-400" />
+                    {namayehs.length.toLocaleString('fa-IR')} نمایه
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          {/* Primary Action Bar */}
+          <div className="mt-6 flex flex-wrap items-center gap-2.5 sm:gap-3">
+            {primaryList.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handlePlayAll}
+                  className="inline-flex items-center justify-center gap-2 h-11 px-6 rounded-xl bg-teal-500 hover:bg-teal-400 active:scale-[0.98] text-[#041413] font-black text-sm transition cursor-pointer"
+                >
+                  <Play size={16} fill="currentColor" />
+                  پخش همه
+                </button>
+                <button
+                  type="button"
+                  onClick={handleShufflePlay}
+                  className="inline-flex items-center justify-center gap-2 h-11 px-5 rounded-xl bg-white/8 hover:bg-white/14 text-white border border-white/12 font-bold text-sm transition cursor-pointer"
+                >
+                  <Shuffle size={16} />
+                  پخش تصادفی
+                </button>
+              </>
+            ) : null}
+            {followButton}
+            <button
+              type="button"
+              onClick={() => void shareProfile()}
+              title="اشتراک‌گذاری پروفایل"
+              aria-label="اشتراک‌گذاری پروفایل"
+              className="inline-flex items-center justify-center gap-1.5 h-11 px-4 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 border border-white/12 text-sm font-bold transition cursor-pointer"
+            >
+              <Share2 size={15} />
+              اشتراک
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-10">
         {editing ? (
-          <div className="mt-4 space-y-3 bg-[#1e1e1e] rounded-2xl border border-white/10 p-3 sm:p-4 min-w-0">
-            <label className="block text-xs text-slate-500 min-w-0">
+          <div className="max-w-2xl space-y-3 bg-[#141919] rounded-2xl border border-white/10 p-4 sm:p-5 min-w-0">
+            <label className="block text-xs text-slate-400 min-w-0">
               نام کاربری (انگلیسی)
-              <div className="relative mt-1" dir="ltr">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-500 font-bold select-none">@</span>
+              <div className="relative mt-1.5" dir="ltr">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-slate-500 font-bold select-none">
+                  @
+                </span>
                 <input
-                  className="w-full min-w-0 box-border bg-black/40 border border-white/10 rounded-lg pl-7 pr-3 py-2.5 text-sm text-white font-mono text-left"
+                  className="w-full min-w-0 box-border bg-black/40 border border-white/10 rounded-xl pl-7 pr-3 py-2.5 text-sm text-white font-mono text-left focus:border-teal-500/60 focus:outline-none"
                   value={form.username}
                   maxLength={32}
                   autoCapitalize="none"
@@ -464,54 +585,127 @@ export function ArtistProfilePage({
                 </span>
               ) : null}
             </label>
-            <label className="block text-xs text-slate-500 min-w-0">
+            <label className="block text-xs text-slate-400 min-w-0">
               نام هنری (نمایش عمومی)
               <input
-                className="mt-1 w-full min-w-0 box-border bg-black/40 border border-white/10 rounded-lg px-3 py-2.5 text-sm text-white"
+                className="mt-1.5 w-full min-w-0 box-border bg-black/40 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white focus:border-teal-500/60 focus:outline-none"
                 value={form.stageName}
                 onChange={(e) => setForm((f) => ({ ...f, stageName: e.target.value }))}
               />
             </label>
-            <label className="block text-xs text-slate-500 min-w-0">
+            <label className="block text-xs text-slate-400 min-w-0">
               تیتر کوتاه
               <input
-                className="mt-1 w-full min-w-0 box-border bg-black/40 border border-white/10 rounded-lg px-3 py-2.5 text-sm text-white"
+                className="mt-1.5 w-full min-w-0 box-border bg-black/40 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white focus:border-teal-500/60 focus:outline-none"
                 value={form.headline}
                 onChange={(e) => setForm((f) => ({ ...f, headline: e.target.value }))}
               />
             </label>
-            <label className="block text-xs text-slate-500 min-w-0">
+            <label className="block text-xs text-slate-400 min-w-0">
               درباره
               <textarea
-                className="mt-1 w-full min-w-0 box-border bg-black/40 border border-white/10 rounded-lg px-3 py-2.5 text-sm text-white min-h-[5rem] max-h-[40vh] resize-y"
+                className="mt-1.5 w-full min-w-0 box-border bg-black/40 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white min-h-[5.5rem] max-h-[40vh] resize-y focus:border-teal-500/60 focus:outline-none"
                 value={form.bio}
                 onChange={(e) => setForm((f) => ({ ...f, bio: e.target.value }))}
               />
             </label>
           </div>
         ) : data.artistProfile.bio ? (
-          <p className="mt-4 text-sm text-slate-300 leading-relaxed whitespace-pre-wrap">{data.artistProfile.bio}</p>
+          <section className="max-w-3xl">
+            <h2 className="text-sm font-black text-slate-300 mb-2">درباره {stage}</h2>
+            <p className="text-sm sm:text-[15px] text-slate-300/90 leading-relaxed whitespace-pre-wrap">
+              {data.artistProfile.bio}
+            </p>
+          </section>
         ) : null}
 
-        {/* Stats row */}
-        <div className="mt-3 flex items-center gap-4 text-xs text-slate-500">
-          {data.trackCount > 0 && <span className="flex items-center gap-1"><Music2 size={12} className="text-teal-500" />{data.trackCount.toLocaleString('fa-IR')} نوا</span>}
-          {namayehs.length > 0 && <span className="flex items-center gap-1"><Video size={12} className="text-teal-500" />{namayehs.length.toLocaleString('fa-IR')} نمایه</span>}
-        </div>
+        {/* Popular Tracks */}
+        {topTracks.length > 0 && (
+          <section>
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-lg sm:text-xl font-black text-white">پرطرفدارترین نواها</h2>
+              {topTracks.length > 5 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowTopAll((v) => !v)}
+                  className="h-10 px-3 rounded-lg text-xs font-bold text-teal-400 hover:bg-teal-500/10 transition cursor-pointer"
+                >
+                  {showTopAll ? 'نمایش کمتر' : 'نمایش همه'}
+                </button>
+              ) : null}
+            </div>
+            <div className="space-y-1.5">
+              {visibleTop.map((t, i) => (
+                <UnifiedTrackRow
+                  key={t.path}
+                  track={t}
+                  index={i + 1}
+                  variant="list"
+                  isCurrent={currentTrackPath === t.path}
+                  isPlaying={isPlaying && currentTrackPath === t.path}
+                  isBuffering={isBuffering && currentTrackPath === t.path}
+                  isLiked={Boolean(likedPaths?.has(t.path))}
+                  onPlay={() => onPlayTrack(t, topTracks)}
+                  onOpenArtist={onOpenArtistByName || onOpenArtist}
+                  onToggleLike={onToggleLike ? () => onToggleLike(t) : undefined}
+                  onAddToQueue={onAddToQueue ? () => onAddToQueue(t) : undefined}
+                  onShare={onShareTrack ? () => onShareTrack(t) : undefined}
+                />
+              ))}
+            </div>
+          </section>
+        )}
 
-        {/* SECTION 1 — نمایه‌ها (horizontal scroll of square 130×130 thumbnails) */}
+        {/* Albums */}
+        {albums.length > 0 && (
+          <section>
+            <h2 className="text-lg sm:text-xl font-black text-white mb-4">آلبوم‌ها و مجموعه‌ها</h2>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+              {albums.map((album) => (
+                <button
+                  key={album.name}
+                  type="button"
+                  onClick={() => setSelectedAlbum(album.name)}
+                  className="group flex flex-col items-start text-right rounded-2xl p-2.5 bg-[#121717] hover:bg-[#172020] border border-white/[0.06] hover:border-teal-500/35 transition cursor-pointer"
+                >
+                  <div className="w-full aspect-square rounded-xl overflow-hidden bg-[#1a1f1f] relative border border-white/5">
+                    {album.coverUrl ? (
+                      <img
+                        src={album.coverUrl}
+                        alt={album.name}
+                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                        onError={applyCoverImageFallback}
+                      />
+                    ) : (
+                      <Disc3 size={44} className="text-teal-400/30 absolute inset-0 m-auto" />
+                    )}
+                  </div>
+                  <p className="text-sm font-bold text-white truncate w-full mt-2.5">{album.name}</p>
+                  <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                    {album.trackCount.toLocaleString('fa-IR')} نوا
+                  </p>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Namayehs */}
         {(namayehs.length > 0 || namayehsHasMore) && (
-          <section className="mt-6">
-            <h2 className="text-sm font-black text-white mb-3">نمایه‌ها</h2>
-            <div className="flex gap-3 overflow-x-auto pb-2 -mx-3 px-3 namayeh-feed-scroll">
+          <section>
+            <h2 className="text-lg sm:text-xl font-black text-white mb-3">نمایه‌ها</h2>
+            <div className="flex gap-3 overflow-x-auto pb-2 namayeh-feed-scroll">
               {namayehs.map((item, index) => (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => { setNamayehStart(index); setNamayehOpen(true); }}
-                  className="w-[130px] h-[130px] shrink-0 rounded-[12px] bg-[#1a1a1a] overflow-hidden relative border border-white/8 hover:border-teal-500/40 active:scale-95 transition-all"
+                  onClick={() => {
+                    setNamayehStart(index);
+                    setNamayehOpen(true);
+                  }}
+                  className="w-[152px] h-[196px] shrink-0 rounded-2xl bg-[#151a1a] overflow-hidden relative border border-white/10 hover:border-teal-500/50 active:scale-[0.98] transition-all cursor-pointer"
                 >
-                  <Video size={20} className="text-gray-700 absolute inset-0 m-auto z-0" />
+                  <Video size={22} className="text-slate-600 absolute inset-0 m-auto z-0" />
                   <video
                     src={item.videoUrl}
                     className="w-full h-full object-cover relative z-10"
@@ -519,123 +713,83 @@ export function ArtistProfilePage({
                     playsInline
                     preload="metadata"
                   />
-                  <div className="absolute inset-0 z-20 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                  <div className="absolute bottom-0 inset-x-0 z-30 p-1.5">
-                    <p className="text-[10px] text-white font-semibold truncate leading-tight">{item.title}</p>
-                    {item.likeCount > 0 && (
-                      <p className="text-[9px] text-teal-400 mt-0.5">{item.likeCount.toLocaleString('fa-IR')} ♥</p>
-                    )}
+                  <div className="absolute inset-0 z-20 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+                  <div className="absolute bottom-0 inset-x-0 z-30 p-2.5 text-right">
+                    <p className="text-xs text-white font-bold truncate leading-snug">{item.title}</p>
+                    {item.likeCount > 0 ? (
+                      <p className="text-[11px] text-teal-300 mt-0.5 tabular-nums">
+                        {item.likeCount.toLocaleString('fa-IR')} پسند
+                      </p>
+                    ) : null}
                   </div>
-                  {item.likedByMe && (
-                    <div className="absolute top-1.5 left-1.5 z-30 w-4 h-4 rounded-full bg-teal-500/80 flex items-center justify-center">
-                      <span className="text-[8px] text-white">♥</span>
-                    </div>
-                  )}
                 </button>
               ))}
             </div>
             {namayehsHasMore && (
-              <button type="button" onClick={() => void loadNamayehs(false)} className="mt-2 text-xs font-bold text-teal-400 px-3 hover:text-teal-300 transition-colors">
-                نمایش بیشتر
+              <button
+                type="button"
+                onClick={() => void loadNamayehs(false)}
+                className="mt-2 h-10 px-4 rounded-xl text-xs font-bold text-teal-400 bg-teal-500/10 hover:bg-teal-500/15 transition cursor-pointer"
+              >
+                نمایش نمایه‌های بیشتر
               </button>
             )}
           </section>
         )}
 
-        {/* SECTION 2 — پرطرفدارترین نواها (top tracks by playCount DESC) */}
-        {topTracks.length > 0 && (
-          <section className="mt-8">
-            <h2 className="text-sm font-black text-white mb-3">پرطرفدارترین نواها</h2>
-            <ul className="space-y-1">
-              {(showTopAll ? topTracks.slice(0, 10) : topTracks.slice(0, 5)).map((t, i) => (
-                <li key={t.path}>
-                  <button type="button" onClick={() => onPlayTrack(t)} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-white/5 text-right">
-                    <span className="text-xs text-slate-600 w-5 shrink-0 text-center tabular-nums">{i + 1}</span>
-                    <div className="w-10 h-10 rounded-lg bg-white/10 overflow-hidden relative shrink-0 flex items-center justify-center">
-                      <Music2 size={14} className="text-teal-400 absolute z-0" />
-                      <img src={trackCoverSrc(t.path)} alt="" className="w-full h-full object-cover relative z-10" referrerPolicy="no-referrer" onError={applyCoverImageFallback} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="font-bold text-white text-sm truncate">{t.title || t.name}</p>
-                      <p className="text-xs text-slate-500">
-                        {t.duration ? `${Math.floor(t.duration / 60)}:${String(Math.floor(t.duration % 60)).padStart(2, '0')}` : ''}
-                      </p>
-                    </div>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {!showTopAll && topTracks.length > 5 && (
-              <button type="button" onClick={() => setShowTopAll(true)} className="mt-2 text-xs font-bold text-teal-400 px-3">نمایش بیشتر</button>
-            )}
-          </section>
-        )}
-
-        {/* SECTION 3 — آلبوم‌ها (horizontal scroll, 160×160 square cards) */}
-        {albums.length > 0 && (
-          <section className="mt-8">
-            <h2 className="text-sm font-black text-white mb-3">آلبوم‌ها</h2>
-            <div className="flex gap-3 overflow-x-auto pb-2 -mx-3 px-3">
-              {albums.map((album) => (
-                <button
-                  key={album.name}
-                  type="button"
-                  onClick={() => setSelectedAlbum(album.name)}
-                  className="flex flex-col items-start shrink-0 w-40 transition-transform hover:scale-[1.03] duration-150"
-                >
-                  <div className="w-40 h-40 rounded-[12px] overflow-hidden bg-[#1a1a1a] relative border border-white/8">
-                    {album.coverUrl ? (
-                      <img src={album.coverUrl} alt={album.name} className="w-full h-full object-cover" onError={applyCoverImageFallback} />
-                    ) : <Disc3 size={40} className="text-teal-400/30 absolute inset-0 m-auto" />}
-                  </div>
-                  <p className="text-xs font-bold text-white truncate w-full mt-1.5">{album.name}</p>
-                  <p className="text-[10px] text-slate-500">{album.trackCount.toLocaleString('fa-IR')} نوا</p>
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* SECTION 4 — همه نواها (newest first, paginated) */}
-        <section className="mt-8">
+        {/* All Tracks */}
+        <section>
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-black text-white">همه نواها</h2>
-            {data.trackCount > 0 && <span className="text-xs text-slate-500">{data.trackCount.toLocaleString('fa-IR')} نوا</span>}
+            <h2 className="text-lg sm:text-xl font-black text-white">همه نواها</h2>
+            {data.trackCount > 0 ? (
+              <span className="text-xs text-slate-400 tabular-nums">
+                {data.trackCount.toLocaleString('fa-IR')} نوا
+              </span>
+            ) : null}
           </div>
           {tracks.length === 0 ? (
-            <p className="text-sm text-slate-500 py-6 text-center">هنوز نوحه‌ای ثبت نشده.</p>
+            <p className="text-sm text-slate-500 py-8 text-center rounded-2xl border border-white/[0.06] bg-[#111515]">
+              هنوز نوایی ثبت نشده است.
+            </p>
           ) : (
             <>
-              <ul className="space-y-1">
-                {tracks.slice(0, trackLimit).map((t) => (
-                  <li key={t.path}>
-                    <button type="button" onClick={() => onPlayTrack(t)} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-white/5 text-right">
-                      <div className="w-10 h-10 rounded-lg bg-white/10 overflow-hidden relative shrink-0 flex items-center justify-center">
-                        <Music2 size={14} className="text-teal-400 absolute z-0" />
-                        <img src={trackCoverSrc(t.path)} alt="" className="w-full h-full object-cover relative z-10" referrerPolicy="no-referrer" onError={applyCoverImageFallback} />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="font-bold text-white text-sm truncate">{t.title || t.name}</p>
-                        {(t as TrackLike & { album?: string }).album && (
-                          <span className="text-[10px] text-teal-400/70">{(t as TrackLike & { album?: string }).album}</span>
-                        )}
-                      </div>
-                    </button>
-                  </li>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+                {visibleTracks.map((t, i) => (
+                  <UnifiedTrackRow
+                    key={t.path}
+                    track={t}
+                    index={i + 1}
+                    variant="card"
+                    metaText={t.album || undefined}
+                    isCurrent={currentTrackPath === t.path}
+                    isPlaying={isPlaying && currentTrackPath === t.path}
+                    isBuffering={isBuffering && currentTrackPath === t.path}
+                    isLiked={Boolean(likedPaths?.has(t.path))}
+                    onPlay={() => onPlayTrack(t, tracks)}
+                    onOpenArtist={onOpenArtistByName || onOpenArtist}
+                    onToggleLike={onToggleLike ? () => onToggleLike(t) : undefined}
+                    onAddToQueue={onAddToQueue ? () => onAddToQueue(t) : undefined}
+                    onShare={onShareTrack ? () => onShareTrack(t) : undefined}
+                  />
                 ))}
-              </ul>
+              </div>
               {trackLimit < tracks.length && (
-                <button type="button" onClick={() => setTrackLimit((p) => p + 10)}
-                  className="mt-3 w-full py-2 rounded-xl text-sm font-bold text-teal-400 bg-teal-500/10 border border-teal-500/20"
+                <button
+                  type="button"
+                  onClick={() => setTrackLimit((p) => p + 12)}
+                  className="mt-4 w-full sm:w-auto h-11 px-6 rounded-xl text-sm font-bold text-teal-300 bg-teal-500/10 hover:bg-teal-500/15 border border-teal-500/25 transition cursor-pointer tabular-nums"
                 >
-                  نمایش ۱۰ نوا دیگر ({tracks.length - trackLimit} باقیمانده)
+                  نمایش بیشتر ({(tracks.length - trackLimit).toLocaleString('fa-IR')} باقیمانده)
                 </button>
               )}
               {trackLimit >= tracks.length && tracksHasMore && (
-                <button type="button" onClick={() => void loadMoreTracks()} disabled={loadingMoreTracks}
-                  className="mt-3 w-full py-2 rounded-xl text-sm font-bold text-teal-400 bg-teal-500/10 border border-teal-500/20"
+                <button
+                  type="button"
+                  onClick={() => void loadMoreTracks()}
+                  disabled={loadingMoreTracks}
+                  className="mt-4 w-full sm:w-auto h-11 px-6 rounded-xl text-sm font-bold text-teal-300 bg-teal-500/10 hover:bg-teal-500/15 border border-teal-500/25 transition cursor-pointer"
                 >
-                  {loadingMoreTracks ? 'در حال بارگذاری…' : 'نمایش بیشتر از سرور'}
+                  {loadingMoreTracks ? 'در حال بارگذاری…' : 'بارگذاری نواهای بیشتر'}
                 </button>
               )}
             </>
@@ -645,13 +799,21 @@ export function ArtistProfilePage({
 
       {/* Album page overlay */}
       {selectedAlbum && (
-        <div ref={albumOverlayRef} className="absolute inset-0 z-10 bg-[#0a0a0a] overflow-y-auto" dir="rtl">
+        <div ref={albumOverlayRef} className="absolute inset-0 z-20 bg-[#0b0f0f] overflow-y-auto" dir="rtl">
           <AlbumView
             albumName={selectedAlbum}
             artistName={data.displayName || userId}
             artistId={userId}
+            currentTrackPath={currentTrackPath}
+            isPlaying={isPlaying}
+            isBuffering={isBuffering}
+            likedPaths={likedPaths}
             onBack={() => setSelectedAlbum(null)}
             onPlayTrack={onPlayTrack}
+            onOpenArtist={onOpenArtistByName || onOpenArtist}
+            onToggleLike={onToggleLike}
+            onAddToQueue={onAddToQueue}
+            onShareTrack={onShareTrack}
           />
         </div>
       )}
@@ -681,11 +843,32 @@ type AlbumViewProps = {
   albumName: string;
   artistName: string;
   artistId: string;
+  currentTrackPath?: string | null;
+  isPlaying?: boolean;
+  isBuffering?: boolean;
+  likedPaths?: Set<string>;
   onBack: () => void;
-  onPlayTrack: (track: TrackLike) => void;
+  onPlayTrack: (track: TrackLike, queue?: TrackLike[]) => void;
+  onOpenArtist?: (name: string) => void;
+  onToggleLike?: (track: TrackLike) => void;
+  onAddToQueue?: (track: TrackLike) => void;
+  onShareTrack?: (track: TrackLike) => void;
 };
 
-function AlbumView({ albumName, artistName, onBack, onPlayTrack }: AlbumViewProps) {
+function AlbumView({
+  albumName,
+  artistName,
+  currentTrackPath,
+  isPlaying = false,
+  isBuffering = false,
+  likedPaths,
+  onBack,
+  onPlayTrack,
+  onOpenArtist,
+  onToggleLike,
+  onAddToQueue,
+  onShareTrack,
+}: AlbumViewProps) {
   const [data, setData] = useState<{ name: string; coverUrl: string | null; artistName: string; trackCount: number } | null>(null);
   const [tracks, setTracks] = useState<TrackLike[]>([]);
   const [loading, setLoading] = useState(true);
@@ -695,14 +878,16 @@ function AlbumView({ albumName, artistName, onBack, onPlayTrack }: AlbumViewProp
   useEffect(() => {
     setLoading(true);
     fetchAlbumTracks(albumName, artistName)
-      .then((r) => { setData(r.album); setTracks(r.tracks as TrackLike[]); })
+      .then((r) => {
+        setData(r.album);
+        setTracks(r.tracks as TrackLike[]);
+      })
       .catch(() => {})
       .finally(() => setLoading(false));
-    // Check if already saved
     fetch(`/api/user/favorites/albums`, { credentials: 'include' })
       .then((r) => r.json())
       .then((d) => {
-        const list = Array.isArray(d.savedAlbums) ? d.savedAlbums as Array<{ name: string; artistName: string }> : [];
+        const list = Array.isArray(d.savedAlbums) ? (d.savedAlbums as Array<{ name: string; artistName: string }>) : [];
         setSaved(list.some((a) => a.name === albumName && a.artistName === artistName));
       })
       .catch(() => {});
@@ -712,103 +897,129 @@ function AlbumView({ albumName, artistName, onBack, onPlayTrack }: AlbumViewProp
     if (saveBusy) return;
     setSaveBusy(true);
     const next = !saved;
-    setSaved(next); // optimistic
+    setSaved(next);
     try {
       const r = await fetch('/api/user/favorites/albums/toggle', {
-        method: 'POST', credentials: 'include',
+        method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ albumName, artistName }),
       });
-      const d = await r.json() as { saved?: boolean };
+      const d = (await r.json()) as { saved?: boolean };
       setSaved(Boolean(d.saved));
       toast.success(d.saved ? 'آلبوم به کتابخانه اضافه شد' : 'از کتابخانه حذف شد');
     } catch {
-      setSaved(!next); // revert
-      toast.error('خطا');
-    } finally { setSaveBusy(false); }
+      setSaved(!next);
+      toast.error('خطا در ذخیره آلبوم');
+    } finally {
+      setSaveBusy(false);
+    }
   };
 
   return (
-    <div className="w-full pb-32 animate-in fade-in">
-      <div className="px-4 pt-4 pb-2 flex items-center gap-3">
-        <button type="button" onClick={onBack} className="w-9 h-9 rounded-full bg-white/8 flex items-center justify-center text-white shrink-0">
+    <div className="w-full pb-36 animate-in fade-in">
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-5 pb-3 flex items-center gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="بازگشت"
+          className="w-10 h-10 rounded-xl bg-white/8 hover:bg-white/14 flex items-center justify-center text-white shrink-0 transition cursor-pointer"
+        >
           <ArrowRight size={18} />
         </button>
         <h2 className="text-base font-black text-white truncate">{albumName}</h2>
       </div>
 
       {loading ? (
-        <div className="flex justify-center py-16"><Loader2 className="animate-spin text-teal-400" size={32} /></div>
+        <div className="flex justify-center py-20">
+          <Loader2 className="animate-spin text-teal-400" size={32} />
+        </div>
       ) : (
-        <div className="px-4 sm:px-8 max-w-2xl mx-auto">
-          {/* Album hero */}
-          <div className="flex flex-col items-center gap-4 py-6">
-            <div className="w-48 h-48 rounded-2xl bg-[#1a1a1a] overflow-hidden border border-white/8 shadow-2xl">
+        <div className="px-4 sm:px-6 max-w-4xl mx-auto">
+          {/* Album Hero */}
+          <div className="flex flex-col sm:flex-row items-center sm:items-end gap-6 py-6 border-b border-white/[0.06]">
+            <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-2xl bg-[#161b1b] overflow-hidden border border-white/10 shadow-2xl shrink-0 relative">
               {data?.coverUrl ? (
                 <img
                   key={data.coverUrl}
-                  src={data.coverUrl.includes('?') ? data.coverUrl : `${data.coverUrl}?t=${Date.now()}`}
+                  src={data.coverUrl}
                   alt={albumName}
                   className="w-full h-full object-cover"
+                  onError={applyCoverImageFallback}
                 />
-              ) : <Disc3 size={64} className="text-teal-400/30 m-auto mt-16" />}
+              ) : (
+                <Disc3 size={64} className="text-teal-400/30 absolute inset-0 m-auto" />
+              )}
             </div>
-            <div className="text-center">
-              <h1 className="text-xl font-black text-white">{albumName}</h1>
-              <p className="text-sm text-slate-400 mt-1">{data?.artistName ?? artistName}</p>
-              <p className="text-xs text-slate-500 mt-0.5">{tracks.length.toLocaleString('fa-IR')} نوا</p>
-            </div>
-            <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={() => tracks[0] && onPlayTrack(tracks[0])}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-teal-500 text-black font-black text-sm"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                پخش همه
-              </button>
-              <button
-                type="button"
-                onClick={() => { const r = [...tracks].sort(() => Math.random() - 0.5); if (r[0]) onPlayTrack(r[0]); }}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-white/8 text-white font-black text-sm border border-white/10"
-              >
-                تصادفی
-              </button>
-              <button
-                type="button"
-                onClick={() => void toggleSave()}
-                disabled={saveBusy}
-                className={`w-10 h-10 rounded-full flex items-center justify-center border transition-colors ${saved ? 'bg-teal-500/20 border-teal-500/50 text-teal-400' : 'bg-white/8 border-white/10 text-slate-400 hover:text-white'}`}
-                aria-label={saved ? 'از کتابخانه حذف شود' : 'افزودن به کتابخانه'}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill={saved ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2">
-                  <path d="M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z"/>
-                </svg>
-              </button>
+            <div className="text-center sm:text-right min-w-0 flex-1 space-y-2">
+              <p className="text-xs font-bold text-teal-400">آلبوم</p>
+              <h1 className="text-2xl sm:text-3xl font-black text-white">{albumName}</h1>
+              <p className="text-sm text-slate-300">{data?.artistName ?? artistName}</p>
+              <p className="text-xs text-slate-400 tabular-nums">
+                {tracks.length.toLocaleString('fa-IR')} نوا
+              </p>
+              <div className="pt-2 flex flex-wrap justify-center sm:justify-start items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => tracks[0] && onPlayTrack(tracks[0], tracks)}
+                  className="inline-flex items-center gap-2 h-11 px-6 rounded-xl bg-teal-500 hover:bg-teal-400 text-[#041413] font-black text-sm transition cursor-pointer"
+                >
+                  <Play size={15} fill="currentColor" />
+                  پخش همه
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!tracks.length) return;
+                    const shuffled = [...tracks];
+                    for (let i = shuffled.length - 1; i > 0; i -= 1) {
+                      const j = Math.floor(Math.random() * (i + 1));
+                      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+                    }
+                    onPlayTrack(shuffled[0], shuffled);
+                  }}
+                  className="inline-flex items-center gap-2 h-11 px-5 rounded-xl bg-white/8 hover:bg-white/14 text-white font-bold text-sm border border-white/12 transition cursor-pointer"
+                >
+                  <Shuffle size={15} />
+                  تصادفی
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleSave()}
+                  disabled={saveBusy}
+                  className={`w-11 h-11 rounded-xl flex items-center justify-center border transition cursor-pointer ${
+                    saved
+                      ? 'bg-teal-500/20 border-teal-500/50 text-teal-300'
+                      : 'bg-white/8 border-white/12 text-slate-300 hover:text-white'
+                  }`}
+                  aria-label={saved ? 'حذف از کتابخانه' : 'افزودن به کتابخانه'}
+                >
+                  <Heart size={18} fill={saved ? 'currentColor' : 'none'} />
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Track list */}
-          <ul className="space-y-1">
+          {/* Track List */}
+          <div className="mt-5 space-y-1.5">
             {tracks.map((t, i) => (
-              <li key={t.path}>
-                <button type="button" onClick={() => onPlayTrack(t)} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl hover:bg-white/5 text-right">
-                  <span className="text-xs text-slate-600 w-5 shrink-0 text-center tabular-nums">{i + 1}</span>
-                  <div className="w-10 h-10 rounded-lg bg-white/10 overflow-hidden relative shrink-0 flex items-center justify-center">
-                    <Music2 size={14} className="text-teal-400 absolute z-0" />
-                    <img src={trackCoverSrc(t.path)} alt="" className="w-full h-full object-cover relative z-10" referrerPolicy="no-referrer" onError={applyCoverImageFallback} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="font-bold text-white text-sm truncate">{t.title || t.name}</p>
-                    <p className="text-xs text-slate-500">{t.artist}</p>
-                  </div>
-                  {t.duration ? (
-                    <span className="text-xs text-slate-600 shrink-0">{Math.floor(t.duration / 60)}:{String(Math.floor(t.duration % 60)).padStart(2, '0')}</span>
-                  ) : null}
-                </button>
-              </li>
+              <UnifiedTrackRow
+                key={t.path}
+                track={t}
+                index={i + 1}
+                variant="list"
+                isCurrent={currentTrackPath === t.path}
+                isPlaying={isPlaying && currentTrackPath === t.path}
+                isBuffering={isBuffering && currentTrackPath === t.path}
+                isLiked={Boolean(likedPaths?.has(t.path))}
+                onPlay={() => onPlayTrack(t, tracks)}
+                onOpenArtist={onOpenArtist}
+                onToggleLike={onToggleLike ? () => onToggleLike(t) : undefined}
+                onAddToQueue={onAddToQueue ? () => onAddToQueue(t) : undefined}
+                onShare={onShareTrack ? () => onShareTrack(t) : undefined}
+              />
             ))}
-          </ul>
+          </div>
         </div>
       )}
     </div>

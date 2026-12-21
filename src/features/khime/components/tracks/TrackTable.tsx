@@ -8,6 +8,7 @@ import { SwipeableRow } from './SwipeableRow';
 import { formatTrackPlayCount, resolveTrackPlayCounts } from '../../../../lib/trackPlayCounts';
 import { trackArtistUsername } from '../../utils/trackArtist';
 import { applyCoverImageFallback } from '../../../../lib/coverFallback';
+import { UnifiedTrackRow } from '../../../../components/khime/components/tracks/UnifiedTrackRow';
 
 function trackDurationLabel(track: Track): string {
   const d = track.duration;
@@ -173,13 +174,14 @@ export function TrackTable({
 
   return (
     <div className="relative" dir="rtl">
-      {/* Mobile */}
+      {/* Mobile — unified row with swipe-to-queue and overflow menu */}
       <ul className="md:hidden divide-y divide-white/5">
         {tracks.map((track, index) => {
           const isCurrent = currentTrack?.path === track.path;
           const rowLoading = (isCurrent && isBuffering) || pendingPlayPath === track.path;
           const isFav = favorites.some((f) => f.path === track.path);
           const playLabel = formatTrackPlayCount(playCounts[track.path]);
+          const metaText = playLabel ? `${trackDurationLabel(track)} · ${playLabel}` : trackDurationLabel(track);
           const playRow = () => onPlay(track);
           return (
             <React.Fragment key={track.path}>
@@ -191,66 +193,34 @@ export function TrackTable({
                 onTap={playRow}
               >
                 <li
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      playRow();
-                    }
-                  }}
                   onContextMenu={(e) => handleContextMenu(e, track)}
-                  className={`flex items-center gap-2 px-1 py-2.5 active:bg-white/5 rounded-lg cursor-pointer touch-manipulation ${isCurrent ? 'text-[#14b8a6]' : ''}`}
+                  className="py-0.5 touch-manipulation"
                 >
-                  <span
-                    className="w-7 shrink-0 text-center text-[12px] tabular-nums text-gray-500 font-bold order-first"
-                    title={playLabel ? `${playCounts[track.path]?.toLocaleString('fa-IR')} پخش` : undefined}
-                  >
-                    <span className={isCurrent ? 'text-[#14b8a6]' : ''}>{index + 1}</span>
-                  </span>
-                  {coverThumb(track, 'sm', isCurrent, rowLoading)}
-                  <div className="flex-1 min-w-0">
-                    <p className={`font-bold text-[15px] leading-snug truncate ${isCurrent ? 'text-[#14b8a6]' : 'text-white'}`}>
-                      {track.title || track.name}
-                    </p>
-                    <span className="hidden md:flex flex-wrap gap-x-1 items-center text-[12px] text-gray-400 truncate mt-0.5 w-full text-right">
-                      {trackAllArtists(track).length ? trackAllArtists(track).map((a, i, arr) => (
-                        <React.Fragment key={`${a}-${i}`}>
-                          <button type="button" className="hover:text-white hover:underline" onClick={(e) => { e.stopPropagation(); e.preventDefault(); goToArtistIfKnown(a); }}>{a}</button>
-                          {i < arr.length - 1 && <span className="text-gray-600">·</span>}
-                        </React.Fragment>
-                      )) : <span>هنرمند نامشخص</span>}
-                    </span>
-                    <span className="md:hidden text-[12px] text-gray-400 truncate mt-0.5 block w-full text-right">
-                      {trackAllArtists(track).join(' · ') || 'هنرمند نامشخص'}
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-gray-500 tabular-nums shrink-0 w-10 text-left">
-                    {trackDurationLabel(track)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      e.preventDefault();
-                      toggleFavorite(track);
-                    }}
-                    className={`p-1.5 shrink-0 ${isFav ? 'text-[#14b8a6]' : 'text-gray-400'}`}
-                    aria-label={isFav ? 'Unlike' : 'Like'}
-                  >
-                    <Heart size={18} fill={isFav ? 'currentColor' : 'none'} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleContextMenu(e, track);
-                    }}
-                    className="p-1.5 shrink-0 text-gray-400"
-                    aria-label="بیشتر"
-                  >
-                    <MoreVertical size={18} />
-                  </button>
+                  <UnifiedTrackRow
+                    track={track}
+                    index={index}
+                    isCurrent={isCurrent}
+                    isPlaying={isPlaying}
+                    isBuffering={rowLoading}
+                    isLiked={isFav}
+                    metaText={metaText}
+                    onPlay={playRow}
+                    onOpenArtist={(name) => goToArtistIfKnown(name)}
+                    onToggleLike={() => toggleFavorite(track)}
+                    trailing={
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleContextMenu(e, track);
+                        }}
+                        className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                        aria-label="بیشتر"
+                      >
+                        <MoreVertical size={18} />
+                      </button>
+                    }
+                  />
                 </li>
               </SwipeableRow>
             </React.Fragment>
@@ -262,7 +232,7 @@ export function TrackTable({
       <div className="hidden md:block">
         <div
           className="grid items-center gap-x-3 px-3 py-2.5 text-[10px] font-bold uppercase tracking-widest text-gray-500 border-b border-white/10"
-          style={{ gridTemplateColumns: '2.25rem minmax(0,1fr) minmax(5rem,9rem) 3.25rem 3.5rem 3rem' }}
+          style={{ gridTemplateColumns: '2.25rem minmax(0,1fr) minmax(5rem,9rem) 3.25rem 3.5rem 5.5rem' }}
         >
           <span className="text-center">#</span>
           <span>عنوان</span>
@@ -303,7 +273,7 @@ export function TrackTable({
                 className={`group grid items-center gap-x-3 gap-y-0 px-3 py-2 rounded-md cursor-pointer hover:bg-white/10 transition-colors touch-manipulation ${
                   isCurrent ? 'text-[#14b8a6]' : ''
                 }`}
-                style={{ gridTemplateColumns: '2.25rem minmax(0,1fr) minmax(5rem,9rem) 3.25rem 3.5rem 3rem' }}
+                style={{ gridTemplateColumns: '2.25rem minmax(0,1fr) minmax(5rem,9rem) 3.25rem 3.5rem 5.5rem' }}
               >
                 <div className="flex items-center justify-center text-sm text-gray-400 group-hover:text-white tabular-nums">
                   {rowLoading ? (
@@ -345,26 +315,42 @@ export function TrackTable({
                   {playLabel || '—'}
                 </span>
 
-                <div className="flex items-center justify-start gap-0.5 opacity-0 group-hover:opacity-100">
-                  <Heart
-                    size={16}
-                    className={`cursor-pointer transition-colors ${
-                      favorites.some((f) => f.path === track.path) ? 'text-[#14b8a6]' : 'text-gray-400 hover:text-white'
-                    }`}
-                    fill={favorites.some((f) => f.path === track.path) ? 'currentColor' : 'none'}
+                <div
+                  className={`flex items-center justify-end gap-0.5 transition-opacity ${
+                    isCurrent ? 'opacity-100' : 'opacity-70 group-hover:opacity-100 focus-within:opacity-100'
+                  }`}
+                >
+                  <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       e.preventDefault();
                       toggleFavorite(track);
                     }}
-                  />
+                    aria-label={
+                      favorites.some((f) => f.path === track.path)
+                        ? 'حذف از علاقه‌مندی‌ها'
+                        : 'افزودن به علاقه‌مندی‌ها'
+                    }
+                    className={`min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center cursor-pointer transition-colors hover:bg-white/10 ${
+                      favorites.some((f) => f.path === track.path)
+                        ? 'text-[#14b8a6]'
+                        : 'text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    <Heart
+                      size={16}
+                      fill={favorites.some((f) => f.path === track.path) ? 'currentColor' : 'none'}
+                    />
+                  </button>
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       handleContextMenu(e, track);
                     }}
-                    className="p-1 hover:text-white text-gray-400"
+                    aria-label="گزینه‌های بیشتر"
+                    className="min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center hover:bg-white/10 hover:text-white text-gray-400 cursor-pointer"
                   >
                     <MoreVertical size={18} />
                   </button>

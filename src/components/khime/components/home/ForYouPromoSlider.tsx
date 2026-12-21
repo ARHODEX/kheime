@@ -10,7 +10,7 @@ import {
 import { openSafeExternalUrl } from '../../../../lib/safeUrl';
 
 const SLIDE_SHELL =
-  'w-full aspect-[3/1] md:aspect-auto md:h-[188px] rounded-2xl overflow-hidden';
+  'w-full aspect-[16/6] sm:aspect-[3/1] md:aspect-auto md:h-[210px] lg:h-[230px] rounded-2xl overflow-hidden';
 
 type ForYouPlaylist = {
   kind?: string;
@@ -50,9 +50,6 @@ type Props = {
   onRetry: () => void;
   onEditGenres: () => void;
   showGenreEdit?: boolean;
-  /** Handle a banner redirect that points back into our own app (e.g. a shared playlist
-   *  link). Returns true if it navigated internally; false → caller falls back to opening
-   *  the URL externally. */
   onNavigateInternal?: (url: string) => boolean;
 };
 
@@ -63,22 +60,16 @@ function PromoBannerSlide({
   slide: PromoSlide;
   onNavigateInternal?: (url: string) => boolean;
 }) {
+  const url = String(slide.redirectUrl || '').trim();
+  const hasLink = Boolean(url);
   const open = () => {
-    const url = String(slide.redirectUrl || '').trim();
     if (!url) return;
-    // A playlist/artist share link from our own app must open in-app (the SPA deep-link
-    // handler resolves it) — window.open('_blank') would spawn a new tab or, in the mobile
-    // webview, fail to load the playlist at all.
     if (onNavigateInternal && onNavigateInternal(url)) return;
     openSafeExternalUrl(url);
   };
 
-  return (
-    <button
-      type="button"
-      onClick={open}
-      className={`${SLIDE_SHELL} group relative border border-white/10 bg-[#121717] text-right block focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400`}
-    >
+  const inner = (
+    <>
       <img
         src={slide.imageUrl}
         alt={slide.title || 'پیشنهاد ویژه'}
@@ -87,9 +78,27 @@ function PromoBannerSlide({
         referrerPolicy="no-referrer"
       />
       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-      <div className="relative z-10 h-full flex flex-col justify-end px-3 py-2 sm:px-3.5 sm:py-2.5">
-        {slide.title ? <p className="text-sm font-black text-white truncate">{slide.title}</p> : null}
+      <div className="relative z-10 h-full flex flex-col justify-end px-4 py-3 sm:px-5 sm:py-3.5">
+        {slide.title ? <p className="text-sm sm:text-base font-black text-white truncate">{slide.title}</p> : null}
       </div>
+    </>
+  );
+
+  if (!hasLink) {
+    return (
+      <div className={`${SLIDE_SHELL} relative border border-white/10 bg-[#121717] text-right block`}>
+        {inner}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={open}
+      className={`${SLIDE_SHELL} group relative border border-white/10 bg-[#121717] text-right block focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-400 cursor-pointer`}
+    >
+      {inner}
     </button>
   );
 }
