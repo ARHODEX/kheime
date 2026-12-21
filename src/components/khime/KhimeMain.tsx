@@ -174,20 +174,6 @@ import { buildTrackSeoSlug, buildLyricsSeoSlug, safeSeoHandle } from '../../shar
 import { parseAuthErrorResponse, validateAuthForm } from '../../lib/authApi';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { toast, Toaster } from 'sonner';
-import { 
-  BarChart, 
-  Bar, 
-  XAxis, 
-  YAxis, 
-  CartesianGrid, 
-  Tooltip, 
-  ResponsiveContainer, 
-  PieChart, 
-  Pie, 
-  Cell,
-  AreaChart,
-  Area
-} from 'recharts';
 import type { Track, Playlist, KhimeUser as User, PublicTrustDoc } from '../../features/khime/types';
 import { authFetchInit, clearStoredAccessToken, getStoredAccessToken, setStoredAccessToken, KHIME_SESSION_REOPEN_MOBILE_PLAYER } from '../../features/khime/constants';
 import { preloadAdjacentTracks, preloadPlaylistTracks, trackStreamUrl } from '../../lib/audioPreload';
@@ -198,7 +184,9 @@ import {
   setCachedPlaylistTracks,
 } from '../../lib/playlistTracksCache';
 import { TrustPageBody } from '../../features/khime/components/views/TrustPageBody';
-import { StatsView } from '../../features/khime/components/views/StatsView';
+const StatsView = React.lazy(() =>
+  import('../../features/khime/components/views/StatsView').then((m) => ({ default: m.StatsView })),
+);
 import { CoverMosaic } from '../../features/khime/components/tracks/CoverMosaic';
 import { PullToDismiss } from '../../features/khime/components/jam/PullToDismiss';
 import { formatDuration, formatTime } from '../../features/khime/utils/format';
@@ -217,7 +205,8 @@ import {
 } from '../../lib/searchHistory';
 import { checkTrackPresence, purgeMissingTrack } from '../../lib/trackPurge';
 import { isBenignPlaybackError } from '../../lib/playbackErrors';
-import { preparePushAlerts } from '../../lib/pushAlerts';
+import { preparePushAlerts, unsubscribePushAlerts } from '../../lib/pushAlerts';
+import { clearKhimeCaches } from '../../lib/cacheReset';
 import {
   cacheTrackAudio,
   dropCachedTrack,
@@ -3285,7 +3274,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         audioRef.current.load();
       }
     } catch {}
+    const pushUnsub = unsubscribePushAlerts().catch(() => undefined);
     const logoutCall = fetch('/api/auth/logout', authFetchInit({ method: 'POST' })).catch(() => null);
+    await pushUnsub;
     clearStoredAccessToken();
     writeCachedUser(null);
     try { localStorage.clear(); } catch {}
@@ -3299,12 +3290,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         })));
       }
     } catch {}
-    try {
-      if ('caches' in window) {
-        const keys = await caches.keys();
-        await Promise.all(keys.map((k) => caches.delete(k)));
-      }
-    } catch {}
+    await clearKhimeCaches();
     await logoutCall;
     window.location.href = '/';
   };
@@ -3462,7 +3448,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
     // Server-side session cleanup. Run in parallel with the local cleanups
     // but don't let a network failure block the wipe.
+    const pushUnsub = unsubscribePushAlerts().catch(() => undefined);
     const logoutCall = fetch('/api/auth/logout', authFetchInit({ method: 'POST' })).catch(() => null);
+    await pushUnsub;
     clearStoredAccessToken();
 
     try { localStorage.clear(); } catch {}
@@ -6628,28 +6616,36 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               <TrustPageBody loading={trustLoading} err={trustErr} doc={trustDoc} />
             </div>
           ) : view === 'stats' ? (
-            <StatsView
-              stats={userStats}
-              loading={isStatsLoading}
-              user={user}
-              onPlayTrack={(entry) => {
-                const p = String(entry.path || entry.songId || '').trim();
-                if (!p) return;
-                const t: Track = {
-                  name: entry.songName || entry.title || p,
-                  path: p,
-                  title: entry.title || entry.songName,
-                  artist: entry.artist,
-                  artists: entry.artists,
-                  album: entry.album,
-                  duration: entry.duration,
-                  hasCover: entry.hasCover,
-                  size: 0,
-                  modified: 0,
-                };
-                void playTrack(t);
-              }}
-            />
+            <React.Suspense
+              fallback={
+                <div className="flex min-h-[40vh] items-center justify-center text-xs font-semibold text-[var(--kh-text-secondary)]">
+                  در حال بارگذاری آمار...
+                </div>
+              }
+            >
+              <StatsView
+                stats={userStats}
+                loading={isStatsLoading}
+                user={user}
+                onPlayTrack={(entry) => {
+                  const p = String(entry.path || entry.songId || '').trim();
+                  if (!p) return;
+                  const t: Track = {
+                    name: entry.songName || entry.title || p,
+                    path: p,
+                    title: entry.title || entry.songName,
+                    artist: entry.artist,
+                    artists: entry.artists,
+                    album: entry.album,
+                    duration: entry.duration,
+                    hasCover: entry.hasCover,
+                    size: 0,
+                    modified: 0,
+                  };
+                  void playTrack(t);
+                }}
+              />
+            </React.Suspense>
           ) : view === 'genres_list' ? (
             <div className="px-4 py-5 sm:p-8 pb-32 animate-in fade-in duration-200 md:duration-300">
               <header className="mb-3 sm:mb-5">

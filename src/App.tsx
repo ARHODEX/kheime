@@ -1,14 +1,36 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
-import FileManager from './components/FileManager';
 import KhimeMain from './components/khime/KhimeMain';
-import AdminPanel from './components/AdminPanel';
 import { LegacyKhimeRedirect } from './components/LegacyKhimeRedirect';
 import { AppLoadingSplash } from './components/AppLoadingSplash';
 import { applyBrandDocumentTitle } from './lib/brand';
-import ManagerLogin from './components/manager/ManagerLogin';
-import ManagerPanel from './components/manager/ManagerPanel';
 import { OfflineIndicator } from './components/ui/OfflineIndicator';
+import { PwaUpdatePrompt } from './components/ui/PwaUpdatePrompt';
+
+const FileManager = lazy(() => import('./components/FileManager'));
+const AdminPanel = lazy(() => import('./components/AdminPanel'));
+const ManagerLogin = lazy(() => import('./components/manager/ManagerLogin'));
+const ManagerPanel = lazy(() => import('./components/manager/ManagerPanel'));
+
+function RouteLoadingFallback() {
+  return (
+    <div
+      className="flex min-h-[100dvh] w-full items-center justify-center bg-[var(--kh-bg-canvas)] text-[var(--kh-text-secondary)]"
+      dir="rtl"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="flex flex-col items-center gap-3">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-[var(--kh-border-default)] border-t-[var(--kh-accent)]" />
+        <span className="text-xs font-semibold">در حال بارگذاری بخش...</span>
+      </div>
+    </div>
+  );
+}
+
+function isChunkLoadError(message: string): boolean {
+  return /ChunkLoadError|Loading chunk|Failed to fetch dynamically imported module|Importing a module script failed/i.test(message);
+}
 
 class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean; message: string }> {
   props!: { children: React.ReactNode };
@@ -32,6 +54,7 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, {
 
   render() {
     if (this.state.hasError) {
+      const chunkErr = isChunkLoadError(this.state.message);
       return (
         <div
           className="min-h-[100dvh] bg-[var(--kh-bg-canvas)] text-[var(--kh-text-primary)] flex items-center justify-center p-6"
@@ -42,10 +65,12 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, {
             className="w-full max-w-lg rounded-2xl border border-red-500/25 bg-[var(--kh-bg-elevated)] p-6 sm:p-8 text-right shadow-2xl"
           >
             <h1 className="text-xl sm:text-2xl font-black text-[var(--kh-text-primary)]">
-              برنامه با خطا مواجه شد
+              {chunkErr ? 'به‌روزرسانی برنامه لازم است' : 'برنامه با خطا مواجه شد'}
             </h1>
             <p className="mt-3 text-sm text-[var(--kh-text-secondary)] leading-7">
-              {this.state.message}
+              {chunkErr
+                ? 'نسخه جدیدی از خیمه منتشر شده یا اتصال هنگام بارگذاری این بخش قطع شده است. برای دریافت فایل‌های جدید صفحه را بارگذاری مجدد کنید.'
+                : this.state.message}
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
@@ -83,25 +108,40 @@ export default function App() {
   useEffect(() => {
     let active = true;
     let finished = false;
+    let failedAttempts = 0;
     const started = Date.now();
     let interval = 0;
     let cap = 0;
 
-    const finish = () => {
+    const finish = (minWait = 400) => {
       if (!active || finished) return;
       finished = true;
       window.clearInterval(interval);
       window.clearTimeout(cap);
-      const wait = Math.max(0, 400 - (Date.now() - started));
+      const wait = Math.max(0, minWait - (Date.now() - started));
       window.setTimeout(() => {
         if (active) setIsLoading(false);
       }, wait);
     };
 
+    // Fast-path when browser reports offline: render cached shell immediately instead of polling for 8s.
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setLoadingProgress(100);
+      setLoadingStage('حالت آفلاین — باز کردن پوسته ذخیره‌شده...');
+      finish(180);
+      return () => {
+        active = false;
+      };
+    }
+
     const fetchStatus = async () => {
       try {
         const response = await fetch('/api/system/loading', { cache: 'no-store' });
-        if (!response.ok) return false;
+        if (!response.ok) {
+          failedAttempts += 1;
+          return failedAttempts >= 2;
+        }
+        failedAttempts = 0;
         const data = await response.json();
         if (!active) return false;
         const progress = Math.max(0, Math.min(100, Number(data.progress || 0)));
@@ -109,8 +149,10 @@ export default function App() {
         setLoadingStage(String(data.stage || 'در حال بارگذاری برنامه...'));
         return progress >= 100;
       } catch {
+        failedAttempts += 1;
         if (active) setLoadingStage('در حال بارگذاری پوسته برنامه...');
-        return false;
+        // Fail fast on network errors (offline / captive portal) instead of blocking for 8s.
+        return failedAttempts >= 2 || (typeof navigator !== 'undefined' && !navigator.onLine);
       }
     };
 
@@ -122,7 +164,7 @@ export default function App() {
         if (ready) finish();
       });
     }, 400);
-    cap = window.setTimeout(finish, 8000);
+    cap = window.setTimeout(() => finish(), 6000);
 
     return () => {
       active = false;
@@ -143,20 +185,23 @@ export default function App() {
   return (
     <RootErrorBoundary>
       <OfflineIndicator />
+      <PwaUpdatePrompt />
       <Router>
-        <Routes>
-          <Route path="/files" element={<FileManager />} />
-          <Route path="/files/*" element={<FileManager />} />
-          <Route path="/admin" element={<AdminPanel />} />
-          <Route path="/admin/*" element={<AdminPanel />} />
-          <Route path="/manager/login" element={<ManagerLogin />} />
-          <Route path="/manager" element={<ManagerPanel />} />
-          <Route path="/manager/*" element={<ManagerPanel />} />
-          <Route path="/share/*" element={<KhimeMain />} />
-          <Route path="/khime/*" element={<LegacyKhimeRedirect />} />
-          <Route path="/*" element={<KhimeMain />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <Routes>
+            <Route path="/files" element={<FileManager />} />
+            <Route path="/files/*" element={<FileManager />} />
+            <Route path="/admin" element={<AdminPanel />} />
+            <Route path="/admin/*" element={<AdminPanel />} />
+            <Route path="/manager/login" element={<ManagerLogin />} />
+            <Route path="/manager" element={<ManagerPanel />} />
+            <Route path="/manager/*" element={<ManagerPanel />} />
+            <Route path="/share/*" element={<KhimeMain />} />
+            <Route path="/khime/*" element={<LegacyKhimeRedirect />} />
+            <Route path="/*" element={<KhimeMain />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </Router>
     </RootErrorBoundary>
   );

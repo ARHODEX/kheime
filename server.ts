@@ -8646,6 +8646,22 @@ async function startServer() {
             etag: true,
             lastModified: true,
             setHeaders: (res, filePath) => {
+                const base = path.basename(filePath);
+                if (base === 'sw.js' || base === 'push-sw.js' || /^workbox-.*\.js$/.test(base)) {
+                    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+                    res.setHeader('Pragma', 'no-cache');
+                    res.setHeader('Service-Worker-Allowed', '/');
+                    return;
+                }
+                if (base === 'manifest.webmanifest') {
+                    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+                    res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+                    return;
+                }
+                if (base === 'index.html') {
+                    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+                    return;
+                }
                 if (filePath.includes('/assets/') || filePath.includes('\\assets\\')) {
                     res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
                 }
@@ -8670,7 +8686,10 @@ async function startServer() {
                 if (seoMeta) {
                     html = injectSeoIntoHtml(html, seoMeta);
                 }
-                res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).send(html);
+                res.status(200).set({
+                    'Content-Type': 'text/html; charset=utf-8',
+                    'Cache-Control': 'no-cache, must-revalidate',
+                }).send(html);
             } catch {
                 res.sendFile(distIndexPath);
             }

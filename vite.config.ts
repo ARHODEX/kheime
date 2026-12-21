@@ -37,70 +37,136 @@ export default defineConfig(({ mode }) => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
+        includeManifestIcons: false,
         workbox: {
-          clientsClaim: true,
-          skipWaiting: true,
           cleanupOutdatedCaches: true,
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
           importScripts: ['/push-sw.js'],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+          globPatterns: [
+            '**/*.{js,css,html,ico,svg,woff2}',
+            'pwa-192.png',
+            'pwa-512.png',
+            'pwa-maskable-192.png',
+            'pwa-maskable-512.png',
+            'apple-touch-icon.png',
+            'khime.png',
+            'push-sw.js',
+          ],
+          globIgnores: [
+            '**/google*.html',
+            '**/lyrics/**',
+            '**/playlist-default.png',
+            '**/pwa.png',
+            '**/logo.png',
+            '**/playlist.png',
+            '**/favicon.png',
+            '**/assets/AdminPanel-*.js',
+            '**/assets/charts-*.js',
+            '**/assets/ManagerPanel-*.js',
+            '**/assets/ManagerLogin-*.js',
+            '**/assets/FileManager-*.js',
+            '**/assets/FileManager-*.css',
+            '**/assets/managerApi-*.js',
+          ],
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [
             /^\/api\//,
+            /^\/socket\.io\//,
             /^\/admin/,
             /^\/manager/,
             /^\/files/,
             /^\/login/,
             /^\/register/,
+            /^\/auth\//,
+            /^\/logout/,
             /^\/sitemap.*\.xml$/i,
             /^\/robots\.txt$/i,
             /^\/lyrics\//i,
             /^\/ads\.txt$/i,
+            /^\/google[a-f0-9]+\.html$/i,
           ],
           runtimeCaching: [
             {
-              // Never cache authenticated, personal, or mutating API responses in SW storage.
-              urlPattern: /\/api\/(playlists|music|user|users|admin|manager|auth|analytics|notifications|offline|favorites|file-manager|download|upload|lyrics|reports)/,
+              // Realtime socket transport must always bypass SW cache.
+              urlPattern: ({ url }: { url: URL }) => url.pathname.startsWith('/socket.io/'),
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /\/api\/stream/,
+              // Audio/video streaming endpoints MUST remain NetworkOnly so HTTP Range / 206 Partial Content
+              // seeking, byte offsets, and browser media buffering work reliably.
+              urlPattern: ({ url }: { url: URL }) => url.pathname.startsWith('/api/stream'),
               handler: 'NetworkOnly',
             },
             {
-              // Public read-only catalog discovery shell only.
-              urlPattern: /\/api\/browse\/init/,
+              // Direct media file extensions stay NetworkOnly to preserve Range requests and protect storage quota.
+              urlPattern: ({ url }: { url: URL }) => /\.(?:mp3|m4a|aac|ogg|wav|flac|mp4|webm)$/i.test(url.pathname),
+              handler: 'NetworkOnly',
+            },
+            {
+              // Explicit allowlist: public read-only catalog discovery shell only.
+              urlPattern: ({ sameOrigin, url }: { sameOrigin: boolean; url: URL }) =>
+                sameOrigin && url.pathname === '/api/browse/init',
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'khime-public-browse',
-                expiration: { maxEntries: 10, maxAgeSeconds: 180 },
+                cacheableResponse: { statuses: [200] },
+                expiration: { maxEntries: 10, maxAgeSeconds: 180, purgeOnQuotaError: true },
               },
             },
             {
-              // StaleWhileRevalidate (not CacheFirst): covers are mutable — a re-uploaded
-              // playlist/track cover is written to the same path, and CacheFirst served the
-              // stale image for a full day. SWR shows the cached copy instantly but
-              // revalidates in the background so the new cover appears on the next view.
-              urlPattern: /\/api\/cover/,
+              // Explicit allowlist: public mutable covers (SWR ensures re-uploaded covers refresh cleanly).
+              urlPattern: ({ sameOrigin, url }: { sameOrigin: boolean; url: URL }) =>
+                sameOrigin && url.pathname === '/api/cover',
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'khime-covers',
-                expiration: { maxEntries: 300, maxAgeSeconds: 86400 },
+                cacheableResponse: { statuses: [200] },
+                expiration: { maxEntries: 250, maxAgeSeconds: 86400, purgeOnQuotaError: true },
               },
             },
             {
-              urlPattern: /\/lyrics\//,
+              // DEFAULT-DENY: Every other /api/* request (auth, user, admin, manager, telpat, jam,
+              // namayeh, notifications, push, backup, suggestions, analytics, file-manager, etc.)
+              // is strictly NetworkOnly to prevent private or cross-user cache leakage.
+              urlPattern: ({ url }: { url: URL }) => url.pathname.startsWith('/api/'),
+              handler: 'NetworkOnly',
+            },
+            {
+              // Public SSR lyrics pages for fast repeat reading & offline fallback.
+              urlPattern: ({ sameOrigin, url }: { sameOrigin: boolean; url: URL }) =>
+                sameOrigin && url.pathname.startsWith('/lyrics/'),
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'khime-lyrics',
-                expiration: { maxEntries: 500, maxAgeSeconds: 3600 },
+                cacheableResponse: { statuses: [200] },
+                expiration: { maxEntries: 300, maxAgeSeconds: 3600, purgeOnQuotaError: true },
+              },
+            },
+            {
+              // External font CSS stylesheet (Vazirmatn) with offline resilience.
+              urlPattern: ({ url }: { url: URL }) => url.origin === 'https://fonts.googleapis.com',
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'khime-fonts-css',
+                cacheableResponse: { statuses: [0, 200] },
+                expiration: { maxEntries: 10, maxAgeSeconds: 604800, purgeOnQuotaError: true },
+              },
+            },
+            {
+              // Immutable webfont binaries.
+              urlPattern: ({ url }: { url: URL }) => url.origin === 'https://fonts.gstatic.com',
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'khime-fonts-files',
+                cacheableResponse: { statuses: [0, 200] },
+                expiration: { maxEntries: 20, maxAgeSeconds: 2592000, purgeOnQuotaError: true },
               },
             },
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
         },
         manifest: {
           id: '/',
@@ -110,16 +176,42 @@ export default defineConfig(({ mode }) => {
           theme_color: '#0b0f0f',
           background_color: '#0b0f0f',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
           orientation: 'portrait',
           dir: 'rtl',
           lang: 'fa',
-          start_url: '/',
+          start_url: '/?source=pwa',
           scope: '/',
+          prefer_related_applications: false,
+          categories: ['music', 'entertainment'],
           icons: [
-            { src: '/pwa.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-            { src: '/pwa.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+            { src: '/pwa-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+            { src: '/pwa-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
             { src: '/pwa-maskable-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
             { src: '/pwa-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          ],
+          shortcuts: [
+            {
+              name: 'کاوش',
+              short_name: 'کاوش',
+              description: 'کشف نواها و مداحی‌های جدید',
+              url: '/explore',
+              icons: [{ src: '/pwa-192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'جستجو',
+              short_name: 'جستجو',
+              description: 'جستجوی سریع نوا، مداح و متن',
+              url: '/search',
+              icons: [{ src: '/pwa-192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'علاقه‌مندی‌ها',
+              short_name: 'علاقه‌مندی‌ها',
+              description: 'نواهای ذخیره شده شما',
+              url: '/favorites',
+              icons: [{ src: '/pwa-192.png', sizes: '192x192', type: 'image/png' }],
+            },
           ],
         },
       }),

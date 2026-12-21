@@ -45,7 +45,16 @@ export function PwaInstallSheet() {
       deferredPrompt.current = e as typeof deferredPrompt.current;
     };
     window.addEventListener('beforeinstallprompt', onBeforeInstall);
-    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+    const onInstalled = () => {
+      deferredPrompt.current = null;
+      setDismissed();
+      setVisible(false);
+    };
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
   }, []);
 
   useEffect(() => {
@@ -112,7 +121,7 @@ export function PwaInstallSheet() {
 
         {/* Logo + title */}
         <div className="flex flex-col items-center text-center gap-3 mb-6 pt-2">
-          <img src="/khime.png" alt="خیمه" className="w-12 h-12 rounded-2xl ring-1 ring-[var(--kh-border-default)]" />
+          <img src="/pwa-192.png" alt="خیمه" width={48} height={48} decoding="async" className="w-12 h-12 rounded-2xl ring-1 ring-[var(--kh-border-default)]" />
           <div>
             <h2 className="text-lg font-black text-[var(--kh-text-primary)]">خیمه رو نصب کن</h2>
             <p className="text-sm text-[var(--kh-text-secondary)] mt-1">دسترسی سریع‌تر، بدون مرورگر</p>
