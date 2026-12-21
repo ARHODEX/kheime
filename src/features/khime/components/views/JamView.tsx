@@ -134,7 +134,7 @@ export default function JamView({
             <Radio size={26} className="text-[var(--kh-accent)]" />
           </div>
           <h2 className="text-lg font-black text-[var(--kh-text-primary)]">
-            در اتاق تِلپَت فعالی نیستید
+            در اتاق محفل فعالی نیستید
           </h2>
           <p className="text-xs text-[var(--kh-text-muted)] leading-relaxed text-balance">
             یک اتاق جدید بسازید یا با کد دعوت به اتاق دوستانتان بپیوندید تا همزمان گوش دهید.
@@ -145,7 +145,7 @@ export default function JamView({
               onClick={() => setIsAvailableTelpatOpen(true)}
               className="min-h-[44px] px-5 rounded-xl bg-[var(--kh-accent)] text-[#061211] text-xs font-black hover:opacity-90 cursor-pointer"
             >
-              باز کردن تِلپَت
+              باز کردن محفل
             </button>
             <button
               type="button"
@@ -178,7 +178,7 @@ export default function JamView({
               <WifiOff size={16} className="shrink-0" />
               <span>
                 {connectionState === 'reconnecting' || connectionState === 'connecting'
-                  ? 'در حال برقراری مجدد اتصال زنده به اتاق تِلپَت...'
+                  ? 'در حال برقراری مجدد اتصال زنده به اتاق محفل...'
                   : 'اتصال زنده موقتاً قطع شده است. در حال تلاش برای بازیابی...'}
               </span>
             </div>
@@ -192,7 +192,7 @@ export default function JamView({
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 mb-0.5">
-                  <span className="text-[11px] font-black text-[var(--kh-accent)]">تِلپَت زنده</span>
+                  <span className="text-[11px] font-black text-[var(--kh-accent)]">محفل زنده</span>
                   {isPlaying ? (
                     <span className="flex gap-0.5 items-end h-2.5" aria-hidden>
                       <span className="w-0.5 bg-[var(--kh-accent)] h-2 animate-pulse" />
@@ -223,8 +223,8 @@ export default function JamView({
                 type="button"
                 onClick={() => setIsAvailableTelpatOpen(true)}
                 className="min-h-[38px] min-w-[38px] sm:min-w-0 sm:min-h-[44px] px-2 sm:px-3 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[var(--kh-accent-soft)] hover:bg-[var(--kh-accent)]/20 text-[var(--kh-accent)] text-xs font-black border border-[var(--kh-border-accent)] transition-colors cursor-pointer"
-                title="مشاهده اتاق‌های عمومی تِلپَت"
-                aria-label="اتاق‌های عمومی تِلپَت"
+                title="مشاهده اتاق‌های عمومی محفل"
+                aria-label="اتاق‌های عمومی محفل"
               >
                 <Radio size={15} className="shrink-0" />
                 <span className="hidden sm:inline">اتاق‌ها</span>
@@ -319,7 +319,7 @@ export default function JamView({
                 onClick={() => {
                   leaveActiveTelpat({ silent: true });
                   setView('home');
-                  toast.info('از اتاق تِلپَت خارج شدید.');
+                  toast.info('از اتاق محفل خارج شدید.');
                 }}
                 className="min-h-[38px] min-w-[38px] sm:min-w-0 sm:min-h-[44px] px-2 sm:px-4 inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-500/10 text-red-300 hover:bg-red-500 hover:text-white text-xs font-bold border border-red-500/25 transition-colors cursor-pointer"
                 aria-label="خروج از اتاق"
@@ -711,7 +711,7 @@ export default function JamView({
                     <MessageSquare size={16} />
                   </span>
                   <div className="min-w-0">
-                    <p className="text-[11px] font-black text-[var(--kh-accent)]">گفتگوی تِلپَت</p>
+                    <p className="text-[11px] font-black text-[var(--kh-accent)]">گفتگوی محفل</p>
                     <p className="text-sm font-bold text-[var(--kh-text-primary)] truncate">
                       اتاق <span dir="ltr" className="font-mono">{jamSession.id}</span>
                     </p>

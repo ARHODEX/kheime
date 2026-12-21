@@ -4,6 +4,10 @@ import {
   type BackupPlatformService,
   type RestoreMode,
 } from '../services/backupPlatform';
+import {
+  createSignedBackupDownloadUrl,
+  verifySignedBackupToken,
+} from '../services/backupDownloadLinks';
 
 export type BackupPlatformRouteDeps = {
   backupPlatform: BackupPlatformService;
@@ -26,11 +30,52 @@ function getActor(req: any): string {
 }
 
 /**
- * Registers Owner-only Backup & Recovery Platform REST endpoints under /api/admin/backup-platform/*.
- * Every endpoint enforces ownerAuthenticate and never exposes encryption keys, secrets, or arbitrary paths.
+ * Registers Owner-only Backup & Recovery Platform REST endpoints under /api/admin/backup-platform/*
+ * plus a signed, expiring HMAC download endpoint under /api/backup-platform/signed/:id.
  */
 export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformRouteDeps): void {
   const { backupPlatform, ownerAuthenticate, logActivity } = deps;
+
+  // Signed expiring download link (used by Telegram delivery when archive exceeds 50MB).
+  app.get('/api/backup-platform/signed/:id', (req, res) => {
+    const id = String(req.params.id || '').trim();
+    const check = verifySignedBackupToken(id, req.query.exp, req.query.sig);
+    if (!check.ok) {
+      const status = check.reason === 'expired' ? 410 : 403;
+      const msg =
+        check.reason === 'expired'
+          ? 'مهلت اعتبار لینک دانلود بکاپ به پایان رسیده است.'
+          : 'لینک دانلود بکاپ نامعتبر یا دست‌کاری شده است.';
+      res.status(status).json({ message: msg });
+      return;
+    }
+    const resolved = backupPlatform.resolveDownloadPath(id);
+    if (!resolved) {
+      res.status(404).json({ message: 'فایل بکاپ روی سرور یافت نشد.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.download(resolved.path, resolved.filename);
+  });
+
+  app.post('/api/admin/backup-platform/backups/:id/signed-link', ownerAuthenticate, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!SAFE_ID_RE.test(id)) {
+      res.status(400).json({ message: 'شناسه بکاپ نامعتبر است.' });
+      return;
+    }
+    const resolved = backupPlatform.resolveDownloadPath(id);
+    if (!resolved) {
+      res.status(404).json({ message: 'فایل بکاپ یافت نشد.' });
+      return;
+    }
+    const ttlHours = Math.max(1, Math.min(168, Number(req.body?.ttlHours || 24)));
+    const reqOrigin = `${req.protocol}://${req.get('host')}`;
+    const link = createSignedBackupDownloadUrl(id, reqOrigin, ttlHours);
+    logActivity?.(req, 'Backup Signed Link Created', `${id} (ttl=${ttlHours}h)`);
+    res.json({ success: true, ...link, filename: resolved.filename });
+  });
 
   app.get('/api/admin/backup-platform/overview', ownerAuthenticate, async (_req, res) => {
     try {

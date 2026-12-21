@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { UnifiedGenreCard } from './components/discovery/UnifiedGenreCard';
+import { UnifiedPlaylistCard } from './components/discovery/UnifiedPlaylistCard';
 import {
   ArrowRight,
   BadgeCheck,
@@ -565,17 +567,13 @@ export function SharedTrackView({
             </h2>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
               {browseGenres.map((g) => (
-                <button
+                <UnifiedGenreCard
                   key={g.name}
-                  type="button"
+                  name={g.name}
+                  count={g.trackCount}
+                  compact
                   onClick={() => onOpenGenre?.(g.name)}
-                  className="text-right rounded-xl border border-white/8 bg-[#141717] hover:bg-white/[0.07] hover:border-teal-400/35 px-4 py-3.5 transition-colors cursor-pointer"
-                >
-                  <p className="text-sm font-black text-white truncate">{g.name}</p>
-                  <p className="text-xs text-gray-400 tabular-nums mt-0.5">
-                    {g.trackCount.toLocaleString('fa-IR')} نوا
-                  </p>
-                </button>
+                />
               ))}
             </div>
           </section>
@@ -587,23 +585,18 @@ export function SharedTrackView({
             <h2 className="text-lg sm:text-xl font-black text-white">گلچین‌های مناسبتی و پلی‌لیست‌ها</h2>
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5 sm:gap-4">
               {curatedPlaylists.map((pl) => (
-                <button
+                <UnifiedPlaylistCard
                   key={pl.id}
-                  type="button"
+                  title={pl.name}
+                  subtitle={`${pl.trackCount.toLocaleString('fa-IR')} نوا`}
                   onClick={() => onOpenPlaylist?.(pl)}
-                  className="group text-right bg-[#141717] hover:bg-white/[0.07] border border-white/8 hover:border-teal-400/35 rounded-2xl p-3 transition-colors cursor-pointer"
-                >
-                  <div className="aspect-square rounded-xl overflow-hidden bg-gradient-to-br from-teal-900/50 to-slate-900 mb-2.5 relative">
+                  media={
                     <CoverMosaic
                       paths={pl.coverMosaic}
                       fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null}
                     />
-                  </div>
-                  <p className="text-sm font-bold text-white truncate">{pl.name}</p>
-                  <p className="text-xs text-gray-400 tabular-nums mt-0.5 truncate">
-                    {pl.trackCount.toLocaleString('fa-IR')} نوا
-                  </p>
-                </button>
+                  }
+                />
               ))}
             </div>
           </section>

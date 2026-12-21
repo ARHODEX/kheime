@@ -478,7 +478,7 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
                 <option value="release">انتشار جدید</option>
                 <option value="recommendation">پیشنهاد هوشمند</option>
                 <option value="marketing">کمپین / معرفی</option>
-                <option value="telpat">تلپات</option>
+                <option value="telpat">محفل</option>
                 <option value="system">سیستمی ضروری</option>
               </select>
             </div>

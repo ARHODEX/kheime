@@ -109,7 +109,7 @@ export function TelpatLobbyModal({
                 id="telpat-lobby-title"
                 className="text-base sm:text-lg font-black text-[var(--kh-text-primary)] truncate"
               >
-                تِلپَت · هم‌شنوی زنده
+                محفل · هم‌شنوی زنده
               </h2>
               <p className="text-xs text-[var(--kh-text-muted)] truncate">
                 با دوستانتان همزمان نوحه بشنوید، صف پخش بسازید و گفت‌وگو کنید.
@@ -120,7 +120,7 @@ export function TelpatLobbyModal({
             type="button"
             onClick={onClose}
             className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-[var(--kh-bg-hover)] text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)] flex items-center justify-center cursor-pointer"
-            aria-label="بستن پنجره تِلپَت"
+            aria-label="بستن پنجره محفل"
           >
             <X size={20} />
           </button>
@@ -153,7 +153,7 @@ export function TelpatLobbyModal({
             <div className="rounded-xl border border-[var(--kh-border-default)] bg-[var(--kh-bg-surface)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-sm font-bold text-[var(--kh-text-primary)]">
-                  برای ساخت یا ورود به اتاق تِلپَت وارد حساب کاربری شوید
+                  برای ساخت یا ورود به اتاق محفل وارد حساب کاربری شوید
                 </p>
                 <p className="text-xs text-[var(--kh-text-muted)] mt-1">
                   پخش عادی بدون نیاز به ورود همچنان برای شما آزاد است؛ اتاق‌های عمومی را می‌توانید همینجا ببینید.
@@ -215,7 +215,7 @@ export function TelpatLobbyModal({
 
               {activeRoomId ? (
                 <p className="text-[11px] font-bold text-amber-300 leading-relaxed">
-                  هر کاربر همزمان فقط می‌تواند در یک اتاق تِلپَت حضور داشته باشد. ابتدا به اتاق فعال خود برگردید یا آن را ببندید.
+                  هر کاربر همزمان فقط می‌تواند در یک اتاق محفل حضور داشته باشد. ابتدا به اتاق فعال خود برگردید یا آن را ببندید.
                 </p>
               ) : null}
 
@@ -242,7 +242,7 @@ export function TelpatLobbyModal({
                 ) : (
                   <Plus size={18} />
                 )}
-                {creating ? 'در حال ساخت اتاق...' : activeRoomId ? 'شما اتاق فعال دارید' : 'شروع تِلپَت جدید'}
+                {creating ? 'در حال ساخت اتاق...' : activeRoomId ? 'شما اتاق فعال دارید' : 'شروع محفل جدید'}
               </button>
             </div>
 
@@ -275,7 +275,7 @@ export function TelpatLobbyModal({
                   onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
                   placeholder="مثلاً A1B2C3D4E5F6"
                   maxLength={24}
-                  aria-label="کد اتاق تِلپَت"
+                  aria-label="کد اتاق محفل"
                   className="flex-1 min-h-[44px] rounded-xl bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] px-3.5 text-sm font-mono tracking-wider text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] focus:border-[var(--kh-accent)] outline-none"
                 />
                 <button

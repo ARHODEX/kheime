@@ -122,7 +122,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
       setAuditLogs(auditRes.auditLogs || []);
       setAccessAudit(accessRes.accessAudit || []);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'دریافت اطلاعات تِلپَت ناموفق بود.');
+      toast.error(err instanceof Error ? err.message : 'دریافت اطلاعات محفل ناموفق بود.');
     } finally {
       setLoading(false);
     }
@@ -192,7 +192,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
       toast.success(
         res.affectedRooms > 0
           ? `سیاست ذخیره شد (${res.affectedRooms} اتاق تحت تأثیر قرار گرفت).`
-          : 'سیاست‌های تِلپَت ذخیره و اعمال شد.',
+          : 'سیاست‌های محفل ذخیره و اعمال شد.',
       );
       await loadAll();
     } catch (err) {
@@ -267,7 +267,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
     }
   };
 
-  if (loading) return <AdminLoadingState label="در حال بارگذاری مرکز کنترل تِلپَت…" />;
+  if (loading) return <AdminLoadingState label="در حال بارگذاری مرکز کنترل محفل…" />;
 
   const navItems: Array<{ id: SubTab; label: string }> = [
     { id: 'overview', label: 'نمای کلی' },
@@ -282,7 +282,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
   return (
     <div className="max-w-[1440px] mx-auto space-y-5">
       <AdminPageHeader
-        title="مرکز کنترل تِلپَت"
+        title="مرکز کنترل محفل"
         description="پایش لحظه‌ای اتاق‌ها، کنترل سراسری سرویس، مدیریت دسترسی کاربران و سیاست‌های امنیتی سمت سرور."
         actions={
           <AdminButton size="sm" onClick={() => void loadAll()}>
@@ -297,8 +297,8 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
           <ShieldAlert size={16} className="shrink-0" />
           <span>
             {isGlobalOff
-              ? 'سرویس تِلپَت در سطح سرور غیرفعال است. کاربران جدید امکان ساخت یا ورود به اتاق ندارند.'
-              : 'حالت نگهداری تِلپَت فعال است. عملیات‌های ایجاد و تغییر توسط سرور متوقف شده‌اند.'}
+              ? 'سرویس محفل در سطح سرور غیرفعال است. کاربران جدید امکان ساخت یا ورود به اتاق ندارند.'
+              : 'حالت نگهداری محفل فعال است. عملیات‌های ایجاد و تغییر توسط سرور متوقف شده‌اند.'}
           </span>
         </div>
       ) : null}
@@ -355,7 +355,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <AdminSection
-              title="کلید سراسری سرویس تِلپَت"
+              title="کلید سراسری سرویس محفل"
               description="تغییرات بلافاصله در REST و Socket.IO سمت سرور اعمال می‌شوند."
             >
               <div className="space-y-3 text-xs">
@@ -363,7 +363,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
                   <div>
                     <p className="font-bold text-[var(--kh-text-primary)]">وضعیت کلی سرویس</p>
                     <p className="text-[11px] text-[var(--kh-text-muted)]">
-                      {policyDraft.enabled ? 'تِلپَت فعال و در دسترس است' : 'تِلپَت کاملاً خاموش است'}
+                      {policyDraft.enabled ? 'محفل فعال و در دسترس است' : 'محفل کاملاً خاموش است'}
                     </p>
                   </div>
                   {isOwner ? (
@@ -445,7 +445,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
 
       {subTab === 'rooms' ? (
         <AdminSection
-          title="اتاق‌های زنده تِلپَت"
+          title="اتاق‌های زنده محفل"
           description="جستجو، فیلتر و مدیریت کامل اتاق‌ها، اعضا و صف پخش"
           noPadding
           actions={
@@ -722,7 +722,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
       ) : null}
 
       {subTab === 'config' && policyDraft ? (
-        <AdminSection title="پیکربندی و سیاست‌های عملیاتی تِلپَت" description="تمام محدودیت‌ها در سرور اعتبارسنجی و ذخیره می‌شوند.">
+        <AdminSection title="پیکربندی و سیاست‌های عملیاتی محفل" description="تمام محدودیت‌ها در سرور اعتبارسنجی و ذخیره می‌شوند.">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
             <label className="space-y-1.5">
               <span className="text-[var(--kh-text-secondary)] font-medium">حداکثر اتاق‌های باز همزمان</span>
@@ -865,7 +865,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
       ) : null}
 
       {subTab === 'audit' ? (
-        <AdminSection title="گزارش ممیزی تِلپَت" noPadding>
+        <AdminSection title="گزارش ممیزی محفل" noPadding>
           {auditLogs.length === 0 ? (
             <AdminEmptyState icon={<MessageSquare size={28} />} title="رویدادی ثبت نشده است" />
           ) : (

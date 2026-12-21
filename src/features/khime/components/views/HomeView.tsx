@@ -621,7 +621,7 @@ export default function HomeView({
           {jamSession ? (
             <section className="rounded-2xl border border-teal-500/20 bg-teal-500/10 p-4 sm:p-5 flex items-center justify-between gap-3 sm:gap-4">
               <div className="min-w-0">
-                <p className="text-[10px] sm:text-xs uppercase tracking-[0.2em] text-teal-300 font-black">تلپات فعال</p>
+                <p className="text-[10px] sm:text-xs uppercase tracking-[0.2em] text-teal-300 font-black">محفل فعال</p>
                 <p className="text-sm sm:text-base text-white font-bold truncate">اتاق {jamSession.id}</p>
               </div>
               <button

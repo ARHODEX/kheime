@@ -10,7 +10,7 @@ export function copyTelpatCode(jamId: string) {
   if (!id) return Promise.resolve();
   if (navigator.clipboard?.writeText) {
     return navigator.clipboard.writeText(id).then(() => {
-      toast.success('کد تِلپَت کپی شد!');
+      toast.success('کد محفل کپی شد!');
     });
   }
   toast.message('Copy not available', { description: id });

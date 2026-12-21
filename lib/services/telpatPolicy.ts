@@ -229,7 +229,7 @@ export function evaluateTelpatAccess(
   now = Date.now(),
 ): TelpatAccessDecision {
   if (!policy || typeof policy !== 'object') {
-    return { allowed: false, code: 'INVALID_POLICY', reason: 'پیکربندی دسترسی تِلپَت نامعتبر است.' };
+    return { allowed: false, code: 'INVALID_POLICY', reason: 'پیکربندی دسترسی محفل نامعتبر است.' };
   }
 
   if (!policy.enabled) {
@@ -243,7 +243,7 @@ export function evaluateTelpatAccess(
   }
 
   if (action === 'chat' && !policy.chatEnabled) {
-    return { allowed: false, code: 'CHAT_DISABLED', reason: 'ارسال پیام در تِلپَت توسط مدیر غیرفعال شده است.' };
+    return { allowed: false, code: 'CHAT_DISABLED', reason: 'ارسال پیام در محفل توسط مدیر غیرفعال شده است.' };
   }
 
   if (action === 'create' && !policy.allowCreate) {
@@ -260,16 +260,16 @@ export function evaluateTelpatAccess(
 
   const normalized = normalizeTelpatUsername(username);
   if (normalized && policy.denylist.includes(normalized)) {
-    return { allowed: false, code: 'USER_DENYLISTED', reason: 'دسترسی شما به تِلپَت مسدود شده است.' };
+    return { allowed: false, code: 'USER_DENYLISTED', reason: 'دسترسی شما به محفل مسدود شده است.' };
   }
 
   if (policy.accessMode === 'allowlist') {
     if (!normalized || !policy.allowlist.includes(normalized)) {
-      return { allowed: false, code: 'NOT_IN_ALLOWLIST', reason: 'حساب شما در فهرست کاربران مجاز تِلپَت نیست.' };
+      return { allowed: false, code: 'NOT_IN_ALLOWLIST', reason: 'حساب شما در فهرست کاربران مجاز محفل نیست.' };
     }
     const exp = policy.userExpiry[normalized];
     if (typeof exp === 'number' && exp > 0 && now > exp) {
-      return { allowed: false, code: 'ACCESS_EXPIRED', reason: 'مدت مجوز دسترسی شما به تِلپَت به پایان رسیده است.' };
+      return { allowed: false, code: 'ACCESS_EXPIRED', reason: 'مدت مجوز دسترسی شما به محفل به پایان رسیده است.' };
     }
   } else if (normalized) {
     const exp = policy.userExpiry[normalized];

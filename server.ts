@@ -94,6 +94,8 @@ import { initTelpatStore, closeTelpatStore } from './lib/persistence/telpatStore
 import { buildSocketServerOptions } from './lib/realtime/socketConfig';
 import { registerSocketHandlers } from './lib/realtime/socketHandlers';
 import { registerTelpatRoutes } from './lib/routes/registerTelpatRoutes';
+import { registerMahfelApiRoutes } from './lib/routes/registerMahfelApiRoutes';
+import { registerAdminIntegrationsRoutes } from './lib/routes/registerAdminIntegrationsRoutes';
 import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoutes';
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { registerPlaylistPlayRoutes } from './lib/routes/registerPlaylistPlayRoutes';
@@ -5756,6 +5758,22 @@ async function startServer() {
         adminAuthenticate,
         ownerAuthenticate,
         telpat,
+        logActivity: (req, action, details) => {
+            void logActivity(req, action, details);
+        },
+    });
+
+    registerMahfelApiRoutes(app, {
+        store,
+        io,
+        telpat,
+        getMusicIndex: () => musicIndex,
+    });
+
+    registerAdminIntegrationsRoutes(app, {
+        store,
+        adminAuthenticate,
+        ownerAuthenticate,
         logActivity: (req, action, details) => {
             void logActivity(req, action, details);
         },

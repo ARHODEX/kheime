@@ -2,6 +2,7 @@ import React, { memo } from 'react';
 import { PlusSquare } from 'lucide-react';
 import type { Playlist } from '../../../../features/khime/types';
 import { PlaylistCoverThumb } from '../PlaylistCoverThumb';
+import { UnifiedPlaylistCard } from '../discovery/UnifiedPlaylistCard';
 
 type Props = {
   playlists: Playlist[];
@@ -25,7 +26,7 @@ export const HomeMyPlaylistsSection = memo(function HomeMyPlaylistsSection({
         <button
           type="button"
           onClick={onCreatePlaylist}
-          className="w-full max-w-[140px] aspect-square rounded-xl border border-dashed border-white/20 bg-white/[0.03] hover:bg-white/[0.06] flex flex-col items-center justify-center gap-2 text-teal-300 transition-colors active:scale-[0.98]"
+          className="w-full max-w-[152px] aspect-square rounded-2xl border border-dashed border-white/20 bg-white/[0.03] hover:bg-white/[0.06] flex flex-col items-center justify-center gap-2 text-teal-300 transition-colors active:scale-[0.98] cursor-pointer"
         >
           <PlusSquare size={28} />
           <span className="text-[11px] font-black">ایجاد پلی‌لیست</span>
@@ -42,28 +43,27 @@ export const HomeMyPlaylistsSection = memo(function HomeMyPlaylistsSection({
 
       <div className="flex flex-row gap-3 sm:gap-4 overflow-x-auto snap-x snap-mandatory no-scrollbar bleed-x-mobile pb-1">
         {playlists.map((playlist) => (
-          <button
-            key={playlist.id || playlist.path || playlist.name}
-            type="button"
-            onClick={() => onOpenPlaylist(playlist)}
-            className="group shrink-0 snap-start w-[132px] sm:w-[140px] text-right active:scale-[0.98] transition-transform"
-          >
-            <div className="relative w-full aspect-square bg-[#282828] rounded-xl overflow-hidden border border-white/5 mb-1.5 sm:mb-2 shadow-md">
-              <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={36} />
-            </div>
-            <p className="font-bold truncate text-[10px] sm:text-xs text-white leading-snug">
-              {playlist.name}
-            </p>
-          </button>
+          <div key={playlist.id || playlist.path || playlist.name} className="shrink-0 snap-start w-[148px] sm:w-[164px]">
+            <UnifiedPlaylistCard
+              title={playlist.name}
+              subtitle={
+                Array.isArray(playlist.tracks)
+                  ? `${playlist.tracks.length.toLocaleString('fa-IR')} نوا`
+                  : 'پلی‌لیست من'
+              }
+              onClick={() => onOpenPlaylist(playlist)}
+              media={<PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={36} />}
+            />
+          </div>
         ))}
 
         <button
           type="button"
           onClick={onCreatePlaylist}
-          className="shrink-0 snap-start w-[132px] sm:w-[140px] aspect-square rounded-xl border border-dashed border-white/20 bg-white/[0.03] hover:bg-white/[0.06] flex flex-col items-center justify-center gap-1.5 text-teal-300 transition-colors active:scale-[0.98]"
+          className="shrink-0 snap-start w-[148px] sm:w-[164px] rounded-2xl border border-dashed border-white/20 bg-white/[0.03] hover:bg-white/[0.06] flex flex-col items-center justify-center gap-2 text-teal-300 transition-colors active:scale-[0.98] cursor-pointer min-h-[180px]"
         >
           <PlusSquare size={24} />
-          <span className="text-[10px] font-black px-1 text-center leading-snug">ایجاد پلی‌لیست</span>
+          <span className="text-[11px] font-black px-1 text-center leading-snug">ایجاد پلی‌لیست</span>
         </button>
       </div>
     </section>

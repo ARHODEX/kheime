@@ -17,6 +17,7 @@ import {
 import { resolveArtistUsername, splitArtistCredits } from './artistIndex';
 import { resolveUserRowByIdentifier, safePublicUsername } from './usernameService';
 import { resolvePlaylistShortLink } from './playlistShortLinks';
+import { getIntegrationsConfig } from './platformIntegrations';
 
 export interface SeoSettingsDoc {
   version: 1;
@@ -37,6 +38,7 @@ export interface SeoSettingsDoc {
   robotsDisallowPaths: string[];
   googleSiteVerification: string;
   bingSiteVerification: string;
+  yandexSiteVerification: string;
   indexTracksInSitemap: boolean;
   indexArtistsInSitemap: boolean;
   indexLyricsInSitemap: boolean;
@@ -67,6 +69,7 @@ export const DEFAULT_SEO_SETTINGS: SeoSettingsDoc = {
   robotsDisallowPaths: ['/admin', '/api/', '/files', '/manager', '/login', '/register'],
   googleSiteVerification: '',
   bingSiteVerification: '',
+  yandexSiteVerification: '',
   indexTracksInSitemap: true,
   indexArtistsInSitemap: true,
   indexLyricsInSitemap: true,
@@ -85,10 +88,22 @@ export async function loadSeoSettings(store: MontiboxDataStore): Promise<SeoSett
     return seoSettingsCache.doc;
   }
   const raw = await store.loadAppDocument<Partial<SeoSettingsDoc> | null>(SEO_SETTINGS_DOC_ID).catch(() => null);
+  const integrations = await getIntegrationsConfig(store).catch(() => null);
   const merged: SeoSettingsDoc = {
     ...DEFAULT_SEO_SETTINGS,
     ...(raw && typeof raw === 'object' ? raw : {}),
     version: 1,
+    siteName: String(raw?.siteName || integrations?.siteName || DEFAULT_SEO_SETTINGS.siteName).trim() || 'خیمه',
+    siteUrl: String(raw?.siteUrl || integrations?.siteUrl || '').trim().replace(/\/+$/, ''),
+    googleSiteVerification: String(
+      raw?.googleSiteVerification || integrations?.googleSiteVerification || '',
+    ).trim(),
+    bingSiteVerification: String(
+      raw?.bingSiteVerification || integrations?.bingSiteVerification || '',
+    ).trim(),
+    yandexSiteVerification: String(
+      raw?.yandexSiteVerification || integrations?.yandexSiteVerification || '',
+    ).trim(),
     robotsDisallowPaths: Array.isArray(raw?.robotsDisallowPaths)
       ? raw.robotsDisallowPaths.map((p) => String(p || '').trim()).filter(Boolean)
       : DEFAULT_SEO_SETTINGS.robotsDisallowPaths,
@@ -218,6 +233,7 @@ export interface SsrSeoMeta {
   siteName: string;
   googleSiteVerification?: string;
   bingSiteVerification?: string;
+  yandexSiteVerification?: string;
   jsonLd: Record<string, unknown>[];
 }
 
@@ -255,6 +271,7 @@ export async function resolveSsrSeoMeta(
       siteName,
       googleSiteVerification: settings.googleSiteVerification || undefined,
       bingSiteVerification: settings.bingSiteVerification || undefined,
+      yandexSiteVerification: settings.yandexSiteVerification || undefined,
       jsonLd: [],
     };
   }
@@ -690,6 +707,7 @@ export async function resolveSsrSeoMeta(
     siteName,
     googleSiteVerification: settings.googleSiteVerification || undefined,
     bingSiteVerification: settings.bingSiteVerification || undefined,
+    yandexSiteVerification: settings.yandexSiteVerification || undefined,
     jsonLd: [webSiteSchema],
   };
 }
@@ -699,7 +717,7 @@ export function injectSeoIntoHtml(html: string, meta: SsrSeoMeta): string {
   let out = html
     .replace(/<title>[\s\S]*?<\/title>\s*/gi, '')
     .replace(
-      /<meta\b[^>]*\bname\s*=\s*["'](?:description|keywords|robots|google-site-verification|msvalidate\.01|twitter:[^"']+)["'][^>]*>\s*/gi,
+      /<meta\b[^>]*\bname\s*=\s*["'](?:description|keywords|robots|google-site-verification|msvalidate\.01|yandex-verification|twitter:[^"']+)["'][^>]*>\s*/gi,
       '',
     )
     .replace(/<meta\b[^>]*\bproperty\s*=\s*["']og:[^"']+["'][^>]*>\s*/gi, '')
@@ -731,6 +749,9 @@ export function injectSeoIntoHtml(html: string, meta: SsrSeoMeta): string {
   }
   if (meta.bingSiteVerification) {
     tags.push(`<meta name="msvalidate.01" content="${escapeAttr(meta.bingSiteVerification)}" />`);
+  }
+  if (meta.yandexSiteVerification) {
+    tags.push(`<meta name="yandex-verification" content="${escapeAttr(meta.yandexSiteVerification)}" />`);
   }
   for (const schema of meta.jsonLd) {
     tags.push(`<script type="application/ld+json">\n${safeJsonLd(schema)}\n</script>`);

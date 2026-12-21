@@ -57,6 +57,7 @@ export type AdminTabId =
   | 'seo'
   | 'telpat'
   | 'telegram-bot'
+  | 'integrations'
   | 'admins';
 
 export interface AdminNavTab {
@@ -237,11 +238,11 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
     tabs: [
       {
         id: 'telpat',
-        label: 'مرکز کنترل تِلپَت',
-        shortLabel: 'تِلپَت زنده',
-        description: 'مدیریت اتاق‌های زنده، کلید سراسری و دسترسی کاربران تِلپَت',
+        label: 'مرکز کنترل محفل',
+        shortLabel: 'محفل زنده',
+        description: 'مدیریت اتاق‌های زنده، کلید سراسری و دسترسی کاربران محفل',
         icon: Radio,
-        keywords: 'telpat jam live room هم‌شنوی تلپت کنترل',
+        keywords: 'mahfel telpat jam live room هم‌شنوی محفل کنترل',
       },
       {
         id: 'notifications',
@@ -332,6 +333,14 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         description: 'متاتگ‌ها، ایندکس‌سازی و ساختار جستجوی گوگل',
         icon: Globe,
         keywords: 'seo google sitemap robots متا سئو',
+      },
+      {
+        id: 'integrations',
+        label: 'پیکربندی و کلیدهای API',
+        shortLabel: 'کلیدهای API',
+        description: 'کدهای سرچ کنسول، آنالیتیکس، کلیدهای پوش، ایمیل، درگاه حمایت و دامنه بکاپ',
+        icon: Key,
+        keywords: 'api keys tokens search console google analytics vapid fcm smtp پیکربندی کلید توکن',
       },
       {
         id: 'donate',

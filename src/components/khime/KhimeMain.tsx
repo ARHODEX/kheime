@@ -2,6 +2,8 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMe
 import { AuthScreen } from '../AuthScreen';
 import { PlaylistTrackListSkeleton } from './components/PlaylistTrackListSkeleton';
 import { LyricsMainPanel } from './components/lyrics/LyricsMainPanel';
+import { UnifiedGenreCard } from './components/discovery/UnifiedGenreCard';
+import { UnifiedPlaylistCard } from './components/discovery/UnifiedPlaylistCard';
 import { createPortal } from 'react-dom';
 import { 
   Play, 
@@ -696,7 +698,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     } else if (view === 'namayeh') {
       document.title = `نمایه‌ها | ${BRAND_NAME}`;
     } else if (view === 'jam') {
-      document.title = jamSession ? `تِلپَت (${jamSession.id}) | ${BRAND_NAME}` : `تِلپَت | ${BRAND_NAME}`;
+      document.title = jamSession ? `محفل (${jamSession.id}) | ${BRAND_NAME}` : `محفل | ${BRAND_NAME}`;
     } else if (currentTrack && view === 'home') {
       document.title = `${currentTrack.title || currentTrack.name} · ${currentTrack.artist || BRAND_NAME} | ${BRAND_NAME}`;
     } else {
@@ -5122,7 +5124,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     setJamSyncBarOpen(false);
     setJamOffsetSnapshot(null);
     if (!opts?.silent) {
-      toast.info('از اتاق تِلپَت خارج شدید.');
+      toast.info('از اتاق محفل خارج شدید.');
     }
   }, []);
 
@@ -5145,7 +5147,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       setJamOffsetSnapshot(null);
       setView('home');
       navigate('/');
-      toast.success('اتاق تِلپَت بسته شد.');
+      toast.success('اتاق محفل بسته شد.');
     } catch (err: any) {
       toast.error(err?.message || 'بستن اتاق ناموفق بود.');
     }
@@ -5200,9 +5202,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         setView('jam');
         navigate('/telpat');
         void loadJamChatHistory(res.session.id);
-        toast.success(`اتاق تِلپَت ${res.session.id} ساخته شد.`);
+        toast.success(`اتاق محفل ${res.session.id} ساخته شد.`);
       } catch (err: any) {
-        toast.error(err?.message || 'خطا در ساخت اتاق تِلپَت.');
+        toast.error(err?.message || 'خطا در ساخت اتاق محفل.');
       } finally {
         setTelpatCreating(false);
       }
@@ -5261,9 +5263,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         setView('jam');
         navigate('/telpat');
         void loadJamChatHistory(res.session.id);
-        toast.success(`وارد اتاق تِلپَت ${res.session.id} شدید.`);
+        toast.success(`وارد اتاق محفل ${res.session.id} شدید.`);
       } catch (err: any) {
-        toast.error(err?.message || 'خطا در ورود به اتاق تِلپَت.');
+        toast.error(err?.message || 'خطا در ورود به اتاق محفل.');
       } finally {
         setTelpatJoiningId(null);
       }
@@ -5396,7 +5398,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       setJamChatMessages([]);
       setJamChatUnreadCount(0);
       setIsJamChatOpen(false);
-      toast.info(payload?.reason || 'اتاق تِلپَت بسته شد.');
+      toast.info(payload?.reason || 'اتاق محفل بسته شد.');
     };
     const onError = (payload: any) => {
       const msg = typeof payload === 'string' ? payload : payload?.message;
@@ -5864,13 +5866,6 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           </div>
 
           <div
-            onClick={() => { setView('trust'); navigate('/trust'); setIsMobileMenuOpen(false); }}
-            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'trust' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
-          >
-            <Shield size={24} />
-            <span className="font-bold">امنیت و حریم خصوصی</span>
-          </div>
-          <div
             onClick={() => { setView('namayeh'); navigate('/namayeh'); setIsMobileMenuOpen(false); }}
             className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'namayeh' ? 'text-teal-400' : 'text-gray-400 hover:text-white'}`}
           >
@@ -5890,7 +5885,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'jam' ? 'text-[var(--kh-accent)]' : 'text-gray-400 hover:text-white'}`}
           >
             <Radio size={24} />
-            <span className="font-bold flex-1">تِلپَت</span>
+            <span className="font-bold flex-1">محفل</span>
             {jamSession ? (
               <span className="w-2 h-2 rounded-full bg-[var(--kh-accent)]" aria-label="اتاق فعال" />
             ) : null}
@@ -6342,7 +6337,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     { icon: <Home size={16} />,       label: 'خانه',           onClick: () => { setView('home'); navigate('/'); } },
                     { icon: <Search size={16} />,     label: 'جستجو',         onClick: () => { setView('search'); navigate('/search'); } },
                     { icon: <Clapperboard size={16} />, label: 'نمایه‌ها',    onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
-                    { icon: <Radio size={16} />,        label: 'تِلپَت (هم‌شنوی)', onClick: () => { if (jamSession) { setView('jam'); navigate('/telpat'); } else { setIsAvailableTelpatOpen(true); } } },
+                    { icon: <Radio size={16} />,        label: 'محفل (هم‌شنوی)', onClick: () => { if (jamSession) { setView('jam'); navigate('/telpat'); } else { setIsAvailableTelpatOpen(true); } } },
                   ]).map((item) => (
                 <button 
                       key={item.label}
@@ -6479,7 +6474,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               {jamSession ? (
                 <section className="rounded-2xl border border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] p-4 sm:p-5 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-xs font-black text-[var(--kh-accent)]">تِلپَت فعال</p>
+                    <p className="text-xs font-black text-[var(--kh-accent)]">محفل فعال</p>
                     <p className="text-sm sm:text-base font-bold text-[var(--kh-text-primary)] truncate">
                       اتاق <span dir="ltr" className="font-mono">{jamSession.id}</span> · {jamSession.members.length.toLocaleString('fa-IR')} عضو
                     </p>
@@ -6582,25 +6577,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
                   <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
                     {dailySuggestions.map((pl) => (
-                      <button
+                      <UnifiedPlaylistCard
                         key={pl.id}
-                        type="button"
+                        title={suggestionDisplayName(pl.kind, pl.name)}
+                        subtitle={`${suggestionDisplayDescription(pl.kind, pl.description, pl.genre ? [pl.genre] : undefined) || 'گلچین روزانه'} • ${formatNoheCount(pl.trackCount ?? pl.tracks?.length ?? 0)}`}
                         onClick={() => openSuggestionPlaylist(pl)}
-                        className="text-center sm:text-right bg-[#151717] hover:bg-[#1c2020] active:bg-[#202424] active:scale-[0.98] transition-all rounded-2xl p-3 sm:p-3.5 shadow-lg group border border-white/[0.06] hover:border-teal-500/30 cursor-pointer"
-                      >
-                        <div className="aspect-square bg-gradient-to-br from-teal-500/30 to-cyan-500/20 rounded-xl mb-3 overflow-hidden relative shadow-xl mx-auto sm:mx-0">
-                          <CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />
-                          <span className="absolute bottom-2.5 right-2.5 w-10 h-10 sm:w-11 sm:h-11 bg-teal-400 rounded-full flex items-center justify-center text-black opacity-0 sm:group-hover:opacity-100 sm:group-hover:translate-y-0 sm:translate-y-2 transition-all shadow-xl">
-                            <Play fill="black" size={18} className="ml-0.5" />
-                          </span>
-                        </div>
-                        <h3 className="font-bold text-sm truncate leading-snug text-white">
-                          {suggestionDisplayName(pl.kind, pl.name)}
-                        </h3>
-                        <p className="text-xs text-gray-400 truncate mt-1 tabular-nums">
-                          {suggestionDisplayDescription(pl.kind, pl.description, pl.genre ? [pl.genre] : undefined) || 'گلچین روزانه'} • {formatNoheCount(pl.trackCount ?? pl.tracks?.length ?? 0)}
-                        </p>
-                      </button>
+                        media={<CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />}
+                      />
                     ))}
                   </div>
                 </section>
@@ -6704,20 +6687,16 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-3.5">
                     {genres.slice(0, 6).map((genre) => (
-                      <button
+                      <UnifiedGenreCard
                         key={`home-genre-${genre.name}`}
-                        type="button"
+                        name={genre.name}
+                        count={genre.count}
+                        compact
                         onClick={() => {
                           returnViewRef.current = 'home';
                           navigate(`/genre/${encodeURIComponent(genre.name)}`);
                         }}
-                        className="min-h-[72px] rounded-2xl p-3.5 text-right bg-gradient-to-br from-teal-900/35 to-[#121717] border border-teal-500/15 hover:border-teal-400/40 transition flex flex-col justify-between cursor-pointer"
-                      >
-                        <span className="text-sm font-black text-white truncate">{genre.name}</span>
-                        <span className="text-[11px] text-teal-300/80 tabular-nums mt-1">
-                          {genre.count.toLocaleString('fa-IR')} نوا
-                        </span>
-                      </button>
+                      />
                     ))}
                   </div>
                 </section>
@@ -7032,19 +7011,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                         <Loader2 size={28} className="animate-spin text-teal-400" />
                       </div>
                     ) : filteredExploreCurated.length > 0 ? (
-                      <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                         {filteredExploreCurated.map((pl) => (
-                          <button
+                          <UnifiedPlaylistCard
                             key={pl.id}
-                            type="button"
+                            title={suggestionDisplayName(pl.kind, pl.name)}
+                            subtitle={formatNoheCount(pl.trackCount ?? pl.tracks?.length ?? 0)}
                             onClick={() => openSuggestionPlaylist(pl)}
-                            className="text-right active:scale-[0.98] transition-transform"
-                          >
-                            <div className="relative w-full aspect-square bg-gradient-to-br from-teal-500/30 to-cyan-500/20 rounded-xl overflow-hidden mb-1.5 sm:mb-2 border border-white/5">
-                              <CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />
-                            </div>
-                            <p className="font-black truncate text-[10px] sm:text-xs">{suggestionDisplayName(pl.kind, pl.name)}</p>
-                          </button>
+                            media={<CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />}
+                          />
                         ))}
                       </div>
                     ) : (
@@ -7064,24 +7039,17 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     {genres.length > 0 ? (
                       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                         {genres.map((genre) => (
-                          <button
-                          key={genre.name}
-                            type="button"
-                              onClick={() => {
-                                returnViewRef.current = 'genres_list';
-                                navigate(`/genre/${encodeURIComponent(genre.name)}`);
-                              }}
-                            className="aspect-[16/9] sm:aspect-[16/10] bg-gradient-to-br from-teal-900/45 via-[#0f1419] to-cyan-950/50 rounded-2xl p-3 sm:p-5 flex flex-col justify-between text-right shadow-xl border border-teal-500/15 relative overflow-hidden active:scale-[0.98] transition-transform group hover:border-teal-400/30"
-                          >
-                            <Layers size={56} className="absolute -left-3 -bottom-3 text-teal-500/10 group-hover:text-teal-400/15 group-hover:-rotate-6 transition-transform duration-500" />
-                            <span className="text-base sm:text-xl font-black truncate relative z-10 text-white">{genre.name}</span>
-                            <span className="text-[9px] sm:text-[10px] font-bold text-teal-300/90 tracking-wide bg-black/35 w-fit px-2 py-0.5 rounded-md border border-teal-500/20">
-                              {genre.count.toLocaleString('fa-IR')}{' '}
-                              <span className="text-[8px] text-teal-400/70 font-normal">نوحه / نوا</span>
-                            </span>
-                          </button>
+                          <UnifiedGenreCard
+                            key={genre.name}
+                            name={genre.name}
+                            count={genre.count}
+                            onClick={() => {
+                              returnViewRef.current = 'genres_list';
+                              navigate(`/genre/${encodeURIComponent(genre.name)}`);
+                            }}
+                          />
                         ))}
-                        </div>
+                      </div>
                     ) : (
                       <div className="py-10 text-center bg-white/5 rounded-2xl border border-dashed border-white/10 text-gray-500 text-sm">سبکی یافت نشد.</div>
                     )}

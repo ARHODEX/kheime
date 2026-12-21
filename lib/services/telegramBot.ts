@@ -22,6 +22,8 @@ import {
   redactTelegramSecrets,
   resolveTelegramTokenKeyConfig,
 } from './telegramTokenCrypto';
+import { createSignedBackupDownloadUrl } from './backupDownloadLinks';
+import { getIntegrationsConfig } from './platformIntegrations';
 
 const execFileAsync = promisify(execFile);
 
@@ -1554,12 +1556,56 @@ export class TelegramBotService {
     }
   }
 
+  private findReusableBackupOnDisk(
+    kind: BackupKind,
+    maxAgeMs: number,
+  ): { id: string; path: string; filename: string; sizeBytes: number; createdAt: number } | null {
+    const now = Date.now();
+    const healthyStatuses = new Set(['verified', 'encrypted', 'created']);
+    const list = this.deps.backupPlatform
+      .listBackups()
+      .filter(
+        (b) =>
+          b.kind === kind &&
+          !b.expiredAt &&
+          healthyStatuses.has(b.status) &&
+          now - Number(b.createdAt || 0) <= maxAgeMs,
+      )
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+    for (const candidate of list) {
+      const resolved = this.deps.backupPlatform.resolveDownloadPath(candidate.id);
+      if (resolved && fs.existsSync(resolved.path)) {
+        const st = fs.statSync(resolved.path);
+        if (st.size > 0) {
+          return {
+            id: candidate.id,
+            path: resolved.path,
+            filename: resolved.filename,
+            sizeBytes: st.size,
+            createdAt: Number(candidate.createdAt || 0),
+          };
+        }
+      }
+    }
+    return null;
+  }
+
   public async runBackupToChannel(opts?: {
     kind?: TelegramBackupType;
     actor?: string;
     reason?: string;
     channelId?: string;
-  }): Promise<{ ok: boolean; filename?: string; sizeBytes?: number; note?: string; error?: string }> {
+    forceFresh?: boolean;
+  }): Promise<{
+    ok: boolean;
+    filename?: string;
+    sizeBytes?: number;
+    reusedExisting?: boolean;
+    downloadUrl?: string;
+    note?: string;
+    error?: string;
+  }> {
     const token = this.getEffectiveToken();
     const channelId = normalizeTelegramChatId(String(opts?.channelId || this.config.channelId || ''));
     const requestedType = this.normalizeBackupType(opts?.kind || this.config.backupType);
@@ -1573,87 +1619,184 @@ export class TelegramBotService {
     this.backupInFlight = true;
     let fallbackTempDir: string | null = null;
     try {
+      let backupId: string | null = null;
       let fileToSendPath = '';
       let sendFilename = '';
       let note = '';
+      let reusedExisting = false;
 
-      try {
-        const record = await this.deps.backupPlatform.createBackup({
-          kind,
-          reason: opts?.reason || 'telegram_manual',
-          actor,
-        });
-        const resolved = this.deps.backupPlatform.resolveDownloadPath(record.id);
-        if (resolved && fs.existsSync(resolved.path)) {
-          fileToSendPath = resolved.path;
-          sendFilename = resolved.filename;
-          note = `بکاپ رمزنگاری‌شده (${kind})`;
+      // 1) Reuse a recent healthy backup already stored on disk to avoid bloating server storage.
+      const reuseWindowMs = Math.min(Math.max(1, this.config.backupIntervalHours * 0.5), 6) * 3600_000;
+      const existing = !opts?.forceFresh ? this.findReusableBackupOnDisk(kind, reuseWindowMs) : null;
+      if (existing) {
+        backupId = existing.id;
+        fileToSendPath = existing.path;
+        sendFilename = existing.filename;
+        reusedExisting = true;
+        note = `استفاده مجدد از بکاپ سالم موجود روی سرور (${formatBytesFa(existing.sizeBytes)}) بدون اشغال فضای تکراری.`;
+      } else {
+        try {
+          const record = await this.deps.backupPlatform.createBackup({
+            kind,
+            reason: opts?.reason || 'telegram_manual',
+            actor,
+          });
+          const resolved = this.deps.backupPlatform.resolveDownloadPath(record.id);
+          if (resolved && fs.existsSync(resolved.path)) {
+            backupId = record.id;
+            fileToSendPath = resolved.path;
+            sendFilename = resolved.filename;
+            note = `بکاپ رمزنگاری‌شده جدید (${kind})`;
+          }
+        } catch (bkErr) {
+          fallbackTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'khime-tg-bk-'));
+          const snapDir = path.join(fallbackTempDir, 'snapshot');
+          fs.mkdirSync(snapDir, { recursive: true });
+          const dbData = {
+            generatedAt: Date.now(),
+            kind,
+            appConfig: (this.deps.store as any).appConfig || null,
+            telegramBotConfig: this.getPublicConfigPayload(),
+            trackCount: this.deps.getMusicIndex().length,
+          };
+          fs.writeFileSync(
+            path.join(snapDir, 'database-snapshot.json'),
+            JSON.stringify(dbData, null, 2),
+            { mode: 0o600 },
+          );
+          const archiveName = `khime-tg-${kind}-${new Date().toISOString().replace(/[:.]/g, '-')}.tar.gz`;
+          const archivePath = path.join(fallbackTempDir, archiveName);
+          await execFileAsync('tar', ['-czf', archivePath, '-C', snapDir, '.']);
+          fileToSendPath = archivePath;
+          sendFilename = archiveName;
+          note = `بکاپ اسنپ‌شات دیتابیس (${bkErr instanceof Error ? bkErr.message.slice(0, 60) : 'fallback'})`;
         }
-      } catch (bkErr) {
-        fallbackTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'khime-tg-bk-'));
-        const snapDir = path.join(fallbackTempDir, 'snapshot');
-        fs.mkdirSync(snapDir, { recursive: true });
-        const dbData = {
-          generatedAt: Date.now(),
-          kind,
-          appConfig: (this.deps.store as any).appConfig || null,
-          telegramBotConfig: this.getPublicConfigPayload(),
-          trackCount: this.deps.getMusicIndex().length,
-        };
-        fs.writeFileSync(
-          path.join(snapDir, 'database-snapshot.json'),
-          JSON.stringify(dbData, null, 2),
-          { mode: 0o600 },
-        );
-        const archiveName = `khime-tg-${kind}-${new Date().toISOString().replace(/[:.]/g, '-')}.tar.gz`;
-        const archivePath = path.join(fallbackTempDir, archiveName);
-        await execFileAsync('tar', ['-czf', archivePath, '-C', snapDir, '.']);
-        fileToSendPath = archivePath;
-        sendFilename = archiveName;
-        note = `بکاپ اسنپ‌شات دیتابیس (${bkErr instanceof Error ? bkErr.message.slice(0, 60) : 'fallback'})`;
       }
 
       if (!fileToSendPath || !fs.existsSync(fileToSendPath)) {
         throw new Error('فایل بکاپ جهت ارسال ساخته نشد.');
       }
 
-      let stat = fs.statSync(fileToSendPath);
-      if (stat.size > TELEGRAM_MAX_DOCUMENT_BYTES && kind !== 'database') {
-        fallbackTempDir = fallbackTempDir || fs.mkdtempSync(path.join(os.tmpdir(), 'khime-tg-dbonly-'));
-        const dbRecord = await this.deps.backupPlatform.createBackup({
-          kind: 'database',
-          reason: `${opts?.reason || 'telegram'}_size_fallback`,
-          actor,
-        });
-        const resolvedDb = this.deps.backupPlatform.resolveDownloadPath(dbRecord.id);
-        if (resolvedDb && fs.existsSync(resolvedDb.path)) {
-          fileToSendPath = resolvedDb.path;
-          sendFilename = resolvedDb.filename;
-          stat = fs.statSync(fileToSendPath);
-          note = `حجم بکاپ «${kind}» از سقف ۵۰ مگابایت تلگرام بیشتر بود؛ بکاپ کامل دیتابیس روی سرور ذخیره و نسخه دیتابیس ارسال شد.`;
-        }
-      }
+      const originalStat = fs.statSync(fileToSendPath);
+      const originalBackupId = backupId;
+      const originalFilename = sendFilename;
 
-      if (stat.size > TELEGRAM_MAX_DOCUMENT_BYTES) {
-        await this.callWithChatFallback(token, 'sendMessage', channelId, (cid) => ({
+      // Resolve public base URL for signed download links (used whenever archive > 50MB).
+      const integrations = await getIntegrationsConfig(this.deps.store).catch(() => null);
+      const baseUrlOverride = integrations?.publicBackupBaseUrl || integrations?.siteUrl || '';
+
+      // 2) Oversized archive (>50MB Telegram Bot API ceiling): always deliver an expiring signed download link to the channel!
+      if (originalStat.size > TELEGRAM_MAX_DOCUMENT_BYTES) {
+        let signedInfo: ReturnType<typeof createSignedBackupDownloadUrl> | null = null;
+        if (originalBackupId) {
+          signedInfo = createSignedBackupDownloadUrl(originalBackupId, baseUrlOverride, 24);
+        }
+
+        // If full/media backup exceeds limit, try also attaching a compact database backup (reusing existing on disk first).
+        let dbSentFilename = '';
+        let dbSentSize = 0;
+        if (kind !== 'database') {
+          let dbCandidate = this.findReusableBackupOnDisk('database', reuseWindowMs);
+          if (!dbCandidate) {
+            try {
+              const dbRecord = await this.deps.backupPlatform.createBackup({
+                kind: 'database',
+                reason: `${opts?.reason || 'telegram'}_size_fallback`,
+                actor,
+              });
+              const resolvedDb = this.deps.backupPlatform.resolveDownloadPath(dbRecord.id);
+              if (resolvedDb && fs.existsSync(resolvedDb.path)) {
+                const st = fs.statSync(resolvedDb.path);
+                dbCandidate = {
+                  id: dbRecord.id,
+                  path: resolvedDb.path,
+                  filename: resolvedDb.filename,
+                  sizeBytes: st.size,
+                  createdAt: Date.now(),
+                };
+              }
+            } catch {
+              /* fall back to link-only message */
+            }
+          }
+          if (dbCandidate && dbCandidate.sizeBytes <= TELEGRAM_MAX_DOCUMENT_BYTES) {
+            const dbCaption = [
+              `🛡 نسخه فشرده دیتابیس خیمه`,
+              `📏 حجم: ${formatBytesFa(dbCandidate.sizeBytes)}`,
+              `👤 اجرا: ${actor}`,
+              `🕒 ${new Date().toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' })}`,
+              `ℹ️ بکاپ اصلی «${kind}» بالای سقف ۵۰MB بود؛ لینک دانلود امن آن در پیام بعدی ارسال شد.`,
+            ].join('\n');
+            await this.sendDocumentWithChatFallback(
+              token,
+              channelId,
+              dbCandidate.path,
+              dbCandidate.filename,
+              dbCaption,
+            ).catch(() => {});
+            dbSentFilename = dbCandidate.filename;
+            dbSentSize = dbCandidate.sizeBytes;
+          }
+        }
+
+        const expiryText = signedInfo
+          ? new Date(signedInfo.expiresAtMs).toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' })
+          : '';
+        const linkLines = [
+          `📦 بکاپ خیمه آماده دانلود است`,
+          `🗂 نوع: ${kind}${reusedExisting ? ' (بکاپ سالم موجود روی سرور)' : ''}`,
+          `📄 فایل: ${originalFilename}`,
+          `📏 حجم: ${formatBytesFa(originalStat.size)} (بیش از سقف ۵۰MB آپلود مستقیم تلگرام)`,
+          dbSentFilename
+            ? `📎 نسخه دیتابیس (${formatBytesFa(dbSentSize)}) به‌صورت مستقیم ارسال شد.`
+            : '',
+          signedInfo
+            ? `🔗 لینک دانلود امن و دارای انقضا:\n${signedInfo.url}\n⏳ اعتبار لینک تا: ${expiryText}`
+            : `ℹ️ برای دریافت لینک مستقیم از پنل مدیریت بخش بکاپ اقدام کنید.`,
+          signedInfo && !signedInfo.hasAbsoluteBase
+            ? `⚠️ برای ساخت لینک کامل با دامنه، «نشانی سایت» را در منوی «پیکربندی و کلیدهای API» تنظیم کنید.`
+            : '',
+          `🕒 ${new Date().toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' })}`,
+        ]
+          .filter(Boolean)
+          .join('\n');
+
+        const { resolvedChatId } = await this.callWithChatFallback(token, 'sendMessage', channelId, (cid) => ({
           chat_id: cid,
-          text: `📦 بکاپ «${kind}» با موفقیت روی سرور ساخته شد (${formatBytesFa(stat.size)}).\n⚠️ به دلیل محدودیت ۵۰ مگابایتی ربات تلگرام، فایل مستقیماً قابل آپلود نبود؛ از پنل مدیریت دانلود کنید.`,
-        }));
+          text: linkLines,
+          disable_web_page_preview: true,
+        })).then(() => ({ resolvedChatId: channelId }));
+
         this.config.lastBackupAt = Date.now();
         this.config.nextBackupAt = this.config.backupEnabled
           ? this.config.lastBackupAt + this.config.backupIntervalHours * 3600_000
           : null;
         this.config.lastBackupStatus = 'success';
         this.config.lastBackupError = null;
-        this.appendLog('warn', 'backup', actor, `بکاپ روی سرور ساخته شد اما حجم (${formatBytesFa(stat.size)}) بالای ۵۰MB بود.`);
+        this.appendLog(
+          'info',
+          'backup',
+          actor,
+          `بکاپ ${originalFilename} (${formatBytesFa(originalStat.size)}) بالای ۵۰MB بود؛ لینک دانلود امضاشده به کانال ${resolvedChatId} ارسال شد.`,
+        );
         await this.saveConfig();
-        return { ok: true, filename: sendFilename, sizeBytes: stat.size, note: 'ساخته شد (بزرگ‌تر از سقف تلگرام)' };
+        return {
+          ok: true,
+          filename: originalFilename,
+          sizeBytes: originalStat.size,
+          reusedExisting,
+          downloadUrl: signedInfo?.url,
+          note: dbSentFilename
+            ? `لینک دانلود امن بکاپ «${kind}» و فایل دیتابیس به کانال ارسال شد.`
+            : `لینک دانلود امن (دارای انقضای ۲۴ ساعته) به کانال تلگرام ارسال شد.`,
+        };
       }
 
+      // 3) Archive fits <= 50MB: upload directly to the Telegram channel.
       const caption = [
         `🛡 بکاپ خودکار خیمه`,
-        `📦 نوع: ${kind}`,
-        `📏 حجم: ${formatBytesFa(stat.size)}`,
+        `📦 نوع: ${kind}${reusedExisting ? ' (موجود روی سرور)' : ''}`,
+        `📏 حجم: ${formatBytesFa(originalStat.size)}`,
         `👤 اجرا: ${actor}`,
         `🕒 ${new Date().toLocaleString('fa-IR', { timeZone: 'Asia/Tehran' })}`,
         note ? `ℹ️ ${note}` : '',
@@ -1665,7 +1808,7 @@ export class TelegramBotService {
         token,
         channelId,
         fileToSendPath,
-        sendFilename,
+        originalFilename,
         caption,
       );
 
@@ -1675,10 +1818,15 @@ export class TelegramBotService {
         : null;
       this.config.lastBackupStatus = 'success';
       this.config.lastBackupError = null;
-      this.appendLog('info', 'backup', actor, `بکاپ ${sendFilename} (${formatBytesFa(stat.size)}) به کانال ${resolvedChatId} ارسال شد.`);
+      this.appendLog(
+        'info',
+        'backup',
+        actor,
+        `بکاپ ${originalFilename} (${formatBytesFa(originalStat.size)})${reusedExisting ? ' [استفاده مجدد از دیسک]' : ''} به کانال ${resolvedChatId} ارسال شد.`,
+      );
       await this.saveConfig();
 
-      return { ok: true, filename: sendFilename, sizeBytes: stat.size, note };
+      return { ok: true, filename: originalFilename, sizeBytes: originalStat.size, reusedExisting, note };
     } catch (err) {
       const msg = this.redact(err);
       this.config.lastBackupStatus = 'failed';

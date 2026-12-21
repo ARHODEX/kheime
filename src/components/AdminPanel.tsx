@@ -72,6 +72,7 @@ import { AdminSeoPanel } from './admin/AdminSeoPanel';
 import { AdminTelpatPanel } from './admin/AdminTelpatPanel';
 import { AdminNotificationsPanel } from './admin/AdminNotificationsPanel';
 import { AdminTelegramBotPanel } from './admin/AdminTelegramBotPanel';
+import { AdminIntegrationsPanel } from './admin/AdminIntegrationsPanel';
 import AdminPlaylistsWorkspace, { type DailyPlaylistEditorRow } from './admin/AdminPlaylistsWorkspace';
 import {
   ALL_VALID_ADMIN_TABS,
@@ -708,7 +709,8 @@ const ADMIN_TAB_TITLE: Record<string, string> = {
   settings: 'تنظیمات',
   admins: 'نقش‌های مدیر',
   referrals: 'کد معرفی',
-  telpat: 'تِلپَت (هم‌شنوی زنده)',
+  integrations: 'پیکربندی و کلیدهای API',
+  telpat: 'محفل (هم‌شنوی زنده)',
 };
 
 const VALID_ADMIN_TABS = ALL_VALID_ADMIN_TABS;
@@ -727,6 +729,7 @@ export default function AdminPanel() {
     | 'requests'
     | 'incidents'
     | 'activity'
+    | 'integrations'
     | 'monitoring'
     | 'backup'
     | 'user-reports'
@@ -3099,6 +3102,8 @@ export default function AdminPanel() {
             <AdminDonateLinkPanel adminFetch={adminFetch} />
           ) : activeTab === 'music-catalog' ? (
             <AdminMusicCatalog />
+          ) : activeTab === 'integrations' ? (
+            <AdminIntegrationsPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
           ) : activeTab === 'seo' ? (
             <AdminSeoPanel adminFetch={adminFetch} />
           ) : activeTab === 'lyrics' ? (

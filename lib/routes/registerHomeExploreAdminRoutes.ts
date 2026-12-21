@@ -28,11 +28,13 @@ import {
   publicStageName,
 } from '../services/namayehStore';
 import { resolveUserRowByIdentifier, safePublicUsername } from '../services/usernameService';
+import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
 
 export type ExploreFeaturedArtist = {
   name: string;
   displayName: string;
   count: number;
+  playCount?: number;
   image: string | null;
   username: string | null;
   verified: boolean;
@@ -105,39 +107,64 @@ export async function buildFeaturedArtistsList(
   curation: HomeExploreCurationDoc,
 ): Promise<ExploreFeaturedArtist[]> {
   const catalogMap = buildCatalogArtistMap(musicIndex);
+  const playStats = await loadTrackPlayStats(store).catch(() => ({ version: 1 as const, tracks: {} }));
+
+  // Aggregate real play counts & track counts per normalized artist key.
+  const aggByKey = new Map<
+    string,
+    { displayName: string; trackCount: number; playCount: number; image: string | null }
+  >();
+  for (const t of musicIndex) {
+    const tKey = t.path ? trackStatsKey(t.path) : '';
+    const plays = tKey ? Math.max(0, Number(playStats.tracks[tKey]?.playCount || 0)) : 0;
+    const names = new Set<string>();
+    const primary = String(t.artist || '').trim();
+    if (primary && primary !== 'Unknown Artist') names.add(primary);
+    for (const raw of Array.isArray(t.artists) ? t.artists : []) {
+      const name = String(raw || '').trim();
+      if (name && name !== 'Unknown Artist') names.add(name);
+    }
+    for (const rawName of names) {
+      const aliasTarget =
+        resolveCatalogArtistDisplay(rawName, curation.catalogArtistAliases || {}) || rawName;
+      const key = normalizeCatalogArtistKey(aliasTarget);
+      if (!key) continue;
+      const existing = aggByKey.get(key) || {
+        displayName: aliasTarget,
+        trackCount: 0,
+        playCount: 0,
+        image: null,
+      };
+      existing.trackCount += 1;
+      existing.playCount += plays;
+      if (!existing.image && t.hasCover && t.path) {
+        existing.image = `/api/cover?file=${encodeURIComponent(t.path)}`;
+      }
+      aggByKey.set(key, existing);
+    }
+  }
+
   const out: ExploreFeaturedArtist[] = [];
   const seenUsernames = new Set<string>();
   const seenStageKeys = new Set<string>();
 
-  let artistIndex = await loadArtistIndex(store);
-  if (!Object.keys(artistIndex.byName).length) artistIndex = await rebuildArtistIndex(store);
-
-  const countForStage = (stage: string): number => {
+  const countForStage = (stage: string): { count: number; playCount: number; image: string | null } => {
     const sk = normalizeCatalogArtistKey(stage);
-    if (catalogMap[stage]?.count) return catalogMap[stage].count;
-    let total = 0;
-    for (const [name, data] of Object.entries(catalogMap)) {
-      if (normalizeCatalogArtistKey(name) === sk) total += data.count;
+    const agg = aggByKey.get(sk);
+    if (agg) {
+      return { count: agg.trackCount, playCount: agg.playCount, image: agg.image };
     }
-    return total;
+    if (catalogMap[stage]?.count) {
+      return { count: catalogMap[stage].count, playCount: 0, image: catalogMap[stage].image };
+    }
+    return { count: 0, playCount: 0, image: null };
   };
 
-  for (const ref of curation.featuredArtists) {
-    const rawRef =
-      ref.kind === 'username' ? String(ref.username || '').trim() : String(ref.name || '').trim();
-    if (!rawRef) continue;
-
-    // Resolve aliases, safe handles, catalog artist names, or stage names to the canonical user record
-    let row = await resolveUserRowByIdentifier(store, rawRef);
-    if (!row) {
-      const idxKey = normalizeCatalogArtistKey(rawRef);
-      const indexedUsername = artistIndex.byName[idxKey] || (await resolveArtistUsername(store, rawRef));
-      if (indexedUsername) {
-        row = await resolveUserRowByIdentifier(store, indexedUsername);
-      }
-    }
+  // Collect all verified artists and score them strictly by total play count.
+  const usernames = await store.listUsernames().catch(() => [] as string[]);
+  for (const uname of usernames) {
+    const row = await resolveUserRowByIdentifier(store, uname).catch(() => null);
     if (!row) continue;
-
     const canonical = row.username;
     const profile = (row.profile || {}) as Record<string, unknown>;
     if (!isArtistUser(profile) || !isVerifiedArtist(profile, canonical)) continue;
@@ -149,17 +176,45 @@ export async function buildFeaturedArtistsList(
     if (stageKey) seenStageKeys.add(stageKey);
 
     const safeUname = safePublicUsername(profile, canonical);
-    const pic = String(profile.profilePic || '').trim() || null;
+    const stats = countForStage(stage);
+    const pic = String(profile.profilePic || '').trim() || stats.image || null;
 
     out.push({
       name: stage,
       displayName: stage,
-      count: countForStage(stage),
+      count: stats.count,
+      playCount: stats.playCount,
       image: pic,
       username: safeUname,
       verified: true,
     });
   }
+
+  // Fallback to catalog artists only if there are zero verified artist accounts yet.
+  if (out.length === 0) {
+    for (const [key, agg] of aggByKey.entries()) {
+      if (seenStageKeys.has(key)) continue;
+      seenStageKeys.add(key);
+      out.push({
+        name: agg.displayName,
+        displayName: agg.displayName,
+        count: agg.trackCount,
+        playCount: agg.playCount,
+        image: agg.image,
+        username: null,
+        verified: false,
+      });
+    }
+  }
+
+  // Strict ranking: total playCount DESC -> track count DESC -> displayName ASC
+  out.sort((a, b) => {
+    const bp = Number(b.playCount || 0);
+    const ap = Number(a.playCount || 0);
+    if (bp !== ap) return bp - ap;
+    if (b.count !== a.count) return b.count - a.count;
+    return a.displayName.localeCompare(b.displayName, 'fa');
+  });
 
   return out;
 }
