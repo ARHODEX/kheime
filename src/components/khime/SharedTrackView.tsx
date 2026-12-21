@@ -195,7 +195,7 @@ export function SharedTrackView({
         <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-[var(--kh-bg-canvas)]/85 to-[var(--kh-bg-canvas)]" />
       </div>
 
-      <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-8 pt-5 sm:pt-8 space-y-8">
+      <div className="relative z-10 max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 pt-6 sm:pt-8 space-y-9 sm:space-y-12">
         {/* Top Navigation Row */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
@@ -498,7 +498,7 @@ export function SharedTrackView({
                 {related.length.toLocaleString('fa-IR')} قطعه
               </span>
             </div>
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-2.5 sm:gap-3">
               {related.map((rt, idx) => (
                 <UnifiedTrackRow
                   key={rt.path}
@@ -533,7 +533,7 @@ export function SharedTrackView({
                 {latest.length.toLocaleString('fa-IR')} قطعه
               </span>
             </div>
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-2.5 sm:gap-3">
               {latest.map((lt, idx) => (
                 <UnifiedTrackRow
                   key={lt.path}
@@ -563,7 +563,7 @@ export function SharedTrackView({
               <Compass size={18} className="text-teal-400" />
               سبک‌ها
             </h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
               {browseGenres.map((g) => (
                 <button
                   key={g.name}
@@ -585,7 +585,7 @@ export function SharedTrackView({
         {curatedPlaylists.length > 0 ? (
           <section className="space-y-4">
             <h2 className="text-lg sm:text-xl font-black text-white">گلچین‌های مناسبتی و پلی‌لیست‌ها</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5 sm:gap-4">
               {curatedPlaylists.map((pl) => (
                 <button
                   key={pl.id}

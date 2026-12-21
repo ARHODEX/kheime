@@ -262,6 +262,131 @@ export function normalizeTelegramIdList(input: unknown): string[] {
   return out;
 }
 
+const PERSIAN_DIGIT_MAP: Record<string, string> = {
+  '۰': '0',
+  '۱': '1',
+  '۲': '2',
+  '۳': '3',
+  '۴': '4',
+  '۵': '5',
+  '۶': '6',
+  '۷': '7',
+  '۸': '8',
+  '۹': '9',
+  '٠': '0',
+  '١': '1',
+  '٢': '2',
+  '٣': '3',
+  '٤': '4',
+  '٥': '5',
+  '٦': '6',
+  '٧': '7',
+  '٨': '8',
+  '٩': '9',
+};
+
+function toAsciiDigits(input: string): string {
+  return String(input || '').replace(/[۰-۹٠-٩]/g, (ch) => PERSIAN_DIGIT_MAP[ch] ?? ch);
+}
+
+/**
+ * Normalizes user-provided Telegram channel/chat identifiers:
+ * - converts Persian/Arabic digits to ASCII
+ * - strips spaces and zero-width characters
+ * - parses https://t.me/c/<id>(/<msg>)? -> -100<id>
+ * - parses https://t.me/<username> -> @<username>
+ */
+export function normalizeTelegramChatId(raw: string): string {
+  let clean = toAsciiDigits(String(raw || ''))
+    .replace(/[\u200c\u200f\u200e\ufeff\s]+/g, '')
+    .trim();
+  if (!clean) return '';
+
+  const privateLink = clean.match(/^(?:https?:\/\/)?(?:www\.)?t(?:elegram)?\.me\/c\/(\d+)(?:\/\d+)?/i);
+  if (privateLink) return `-100${privateLink[1]}`;
+
+  const publicLink = clean.match(/^(?:https?:\/\/)?(?:www\.)?t(?:elegram)?\.me\/([A-Za-z0-9_]{3,})(?:\/\d+)?/i);
+  if (publicLink && publicLink[1].toLowerCase() !== 'c') return `@${publicLink[1]}`;
+
+  if (clean.startsWith('@')) return clean;
+  if (/^-100\d+$/.test(clean)) return clean;
+  if (/^-\d+$/.test(clean)) return clean;
+  if (/^\d+$/.test(clean)) return clean;
+  return clean;
+}
+
+/**
+ * Returns ordered candidate chat_ids to try for Telegram Bot API calls.
+ * Handles private channel IDs entered without the mandatory `-100` prefix
+ * (e.g. `1234567890` or `-1234567890` -> tries `-1001234567890` as well).
+ */
+export function buildTelegramChatIdCandidates(raw: string): string[] {
+  const norm = normalizeTelegramChatId(raw);
+  if (!norm) return [];
+  const out: string[] = [];
+  const push = (val: string) => {
+    if (val && !out.includes(val)) out.push(val);
+  };
+
+  if (norm.startsWith('@')) {
+    push(norm);
+    return out;
+  }
+  if (/^-100\d+$/.test(norm)) {
+    push(norm);
+    return out;
+  }
+  if (/^-\d+$/.test(norm)) {
+    const digits = norm.slice(1);
+    push(norm);
+    if (digits.length >= 6) push(`-100${digits}`);
+    return out;
+  }
+  if (/^\d+$/.test(norm)) {
+    // Large bare numeric IDs entered for private channels usually need -100 prefix.
+    if (norm.length >= 8) {
+      push(`-100${norm}`);
+      push(`-${norm}`);
+      push(norm);
+    } else {
+      push(norm);
+      if (norm.length >= 6) push(`-100${norm}`);
+    }
+    return out;
+  }
+  push(norm);
+  return out;
+}
+
+function isTelegramChatNotFoundError(err: unknown): boolean {
+  const msg = String(err instanceof Error ? err.message : err || '').toLowerCase();
+  return msg.includes('chat not found') || msg.includes('peer_id_invalid') || msg.includes('chat_id is empty');
+}
+
+function extractTelegramMigrateChatId(err: unknown): string | null {
+  const msg = String(err instanceof Error ? err.message : err || '');
+  const m = msg.match(/migrate_to_chat_id["']?\s*[:=]\s*(-?\d+)/i);
+  if (m) return m[1];
+  const upgraded = msg.match(/upgraded to a supergroup chat.*?(-100\d+)/i);
+  if (upgraded) return upgraded[1];
+  return null;
+}
+
+function formatTelegramChannelErrorFa(chatIdRaw: string, err: unknown): string {
+  const base = err instanceof Error ? err.message : String(err || 'خطای ناشناخته');
+  if (isTelegramChatNotFoundError(err)) {
+    return (
+      `کانال مقصد (${chatIdRaw}) توسط تلگرام پیدا نشد (chat not found).\n` +
+      `نکات بررسی برای کانال خصوصی:\n` +
+      `۱) شناسه عددی کانال‌های خصوصی در تلگرام باید با -100 شروع شود (مثلاً -1001234567890 یا لینک https://t.me/c/1234567890/1).\n` +
+      `۲) مطمئن شوید همین ربات با همین توکن در آن کانال عضو و مدیر (Admin) است و حذف/مسدود نشده.\n` +
+      `۳) اگر کانال تازه به سوپرگروه تبدیل شده، شناسه جدید -100 را وارد کنید.\n` +
+      `جزئیات تلگرام: ${base}`
+    );
+  }
+  return base;
+}
+
 export function maskBotToken(token: string): string {
   const clean = String(token || '').trim();
   if (!clean) return '';
@@ -276,13 +401,108 @@ export function extractHashtags(text: string): string[] {
 }
 
 function normalizeMatchText(s: string): string {
-  return String(s || '')
+  return toAsciiDigits(String(s || ''))
     .trim()
     .toLowerCase()
+    .replace(/[\u200c\u200f\u200e\ufeff]/g, ' ')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
     .replace(/ي/g, 'ی')
     .replace(/ك/g, 'ک')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\s+/g, ' ');
+    .replace(/[_\-–—/\\|،,؛;:.!?()[\]{}"'«»]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Persian religious/cultural synonym clusters so hashtags like
+ * `#امام_حسین #محرم #عاشورا` or `#امام_علی #غدیر #حضرت_علی`
+ * accurately score and match the closest EXISTING playlist.
+ */
+const PERSIAN_THEME_CLUSTERS: string[][] = [
+  [
+    'امام حسین', 'حسین', 'اباعبدالله', 'سیدالشهدا', 'ثارالله', 'محرم', 'عاشورا', 'تاسوعا',
+    'کربلا', 'اربعین', 'نینوا', 'طف', 'شام غریبان', 'شب عاشورا', 'شب سوم', 'شب اول',
+    'حضرت عباس', 'ابالفضل', 'ابوالفضل', 'عباس', 'علمدار', 'سقا', 'قمر بنی هاشم',
+    'علی اکبر', 'علی اصغر', 'حضرت رقیه', 'رقیه', 'زینب', 'حضرت زینب', 'صفر', 'زیارت عاشورا',
+    'حسینی', 'حسینیه', 'محرمی', 'عاشورایی', 'اربعینی', 'imam hossein', 'muharram', 'moharram',
+    'ashura', 'karbala', 'arbaeen', 'hossein', 'hussain',
+  ],
+  [
+    'امام علی', 'حضرت علی', 'علی', 'امیرالمومنین', 'حیدر', 'حیدر کرار', 'مرتضی', 'نجف',
+    'غدیر', 'عید غدیر', 'غدیر خم', 'ایوان نجف', 'مولی', 'اسدالله', 'علوی', 'علویه',
+    'شهادت امیرالمومنین', 'ضربت خوردن', 'شب قدر', 'لیالی قدر', '19 رمضان', '21 رمضان',
+    'imam ali', 'ghadir', 'najaf', 'heydar',
+  ],
+  [
+    'حضرت زهرا', 'فاطمه زهرا', 'فاطمه', 'زهرا', 'صدیقه طاهره', 'فاطمیه', 'مادری', 'مادر',
+    'کوثر', 'فدک', 'ام ابیها', 'دهه فاطمیه', 'شهادت حضرت زهرا', 'بیت الاحزان', 'fatemiyeh',
+    'zahra', 'fatima',
+  ],
+  [
+    'امام حسن', 'حسن مجتبی', 'امام مجتبی', 'کریم اهل بیت', 'کریم', 'بقیع', 'مدینه',
+    'سبط اکبر', 'imam hasan', 'hassan',
+  ],
+  [
+    'امام رضا', 'حضرت رضا', 'علی بن موسی', 'مشهد', 'ثامن الحجج', 'شمس الشموس', 'ضامن آهو',
+    'سلطان خراسان', 'امام رئوف', 'امام هشتم', 'دهه کرامت', 'حضرت معصومه', 'قم', 'شاهچراغ',
+    'imam reza', 'mashhad', 'razavi',
+  ],
+  [
+    'امام زمان', 'حضرت مهدی', 'مهدی', 'مهدویت', 'صاحب الزمان', 'ولی عصر', 'بقیه الله',
+    'قائم', 'منتظر', 'انتظار', 'ظهور', 'فرج', 'غیبت', 'نیمه شعبان', 'جمکران', 'ندبه',
+    'دعای فرج', 'دعای عهد', 'امام عصر', 'mahdi', 'imam zaman', 'shaban',
+  ],
+  [
+    'پیامبر', 'رسول الله', 'حضرت محمد', 'محمد', 'نبوی', 'بعثت', 'مبعث', 'معراج', 'هفته وحدت',
+    'رحلت پیامبر', '28 صفر', 'میلاد پیامبر', 'صلی الله',
+  ],
+  ['امام سجاد', 'زین العابدین', 'سجاد', 'صحیفه سجادیه'],
+  ['امام باقر', 'باقر العلوم', 'باقر'],
+  ['امام صادق', 'جعفر صادق', 'صادق', 'رئیس مذهب'],
+  ['امام کاظم', 'موسی بن جعفر', 'کاظمین', 'باب الحوائج'],
+  ['امام جواد', 'جوادالائمه', 'تقی'],
+  ['امام هادی', 'هادی', 'سامرا'],
+  ['امام حسن عسکری', 'عسکری', 'سامرا'],
+  [
+    'مناجات', 'دعا', 'توبه', 'استغفار', 'رمضان', 'ماه رمضان', 'سحر', 'افطار', 'قدر',
+    'کمیل', 'دعای کمیل', 'توسل', 'دعای توسل', 'افتتاح', 'مجیر', 'جوشن', 'ابوحمزه',
+    'شب زنده داری', 'monajat', 'dua', 'ramadan',
+  ],
+  [
+    'مولودی', 'ولادت', 'جشن', 'شادی', 'سرود', 'عید', 'میلاد', 'شعبانیه', 'اعیاد',
+    'مولودیه', 'فرح', 'mowlodi', 'molodi', 'milad',
+  ],
+  ['روضه', 'مقتل', 'گریه', 'سوگواری', 'تعزیه', 'روزه خوانی', 'rowzeh', 'rozeh', 'roze'],
+  ['شور', 'هروله', 'شورش', 'shoor', 'shor'],
+  ['واحد', 'vahed'],
+  ['زمینه', 'zamineh', 'zamine'],
+  ['سنگین', 'تک', 'دمام', 'سینه زنی', 'عزاداری', 'نوحه', 'مداحی', 'sangin', 'nohe', 'madahi'],
+  ['مدافع حرم', 'شهدا', 'شهید', 'دفاع مقدس', 'انقلاب', 'مقاومت', 'فلسطین', 'قدس'],
+];
+
+function extractMatchTokens(s: string): string[] {
+  const norm = normalizeMatchText(s);
+  if (!norm) return [];
+  const stopWords = new Set(['و', 'در', 'به', 'از', 'با', 'برای', 'یا', 'که', 'این', 'آن', 'ها', 'های', 'را', 'تا', 'بر', 'بی']);
+  return norm.split(' ').filter((w) => w.length >= 2 && !stopWords.has(w));
+}
+
+function getClusterIndices(textNorm: string): Set<number> {
+  const matched = new Set<number>();
+  if (!textNorm) return matched;
+  const padded = ` ${textNorm} `;
+  for (let i = 0; i < PERSIAN_THEME_CLUSTERS.length; i += 1) {
+    for (const term of PERSIAN_THEME_CLUSTERS[i]) {
+      const tNorm = normalizeMatchText(term);
+      if (!tNorm) continue;
+      if (tNorm.includes(' ') ? textNorm.includes(tNorm) : padded.includes(` ${tNorm} `) || (tNorm.length >= 4 && textNorm.includes(tNorm))) {
+        matched.add(i);
+        break;
+      }
+    }
+  }
+  return matched;
 }
 
 export function matchHashtagsAndCaption(opts: {
@@ -291,43 +511,131 @@ export function matchHashtagsAndCaption(opts: {
   availablePlaylists: string[];
   knownGenres: string[];
   hashtagMap: Record<string, string>;
-}): { playlist: string; genres: string[] } {
-  const tagsNorm = opts.hashtags.map(normalizeMatchText);
+}): { playlist: string; genres: string[]; matchedReason?: string; score?: number } {
+  const existingPlaylists = opts.availablePlaylists.filter((p) => String(p || '').trim().length > 0);
+  const tagsNorm = opts.hashtags.map(normalizeMatchText).filter(Boolean);
   const captionNorm = normalizeMatchText(opts.caption);
+  const tagTextJoined = tagsNorm.join(' ');
+  const combinedTextNorm = [tagTextJoined, captionNorm].filter(Boolean).join(' ');
 
-  let matchedPlaylist = '';
-  for (const rawTag of opts.hashtags) {
-    const mapped = opts.hashtagMap[rawTag] || opts.hashtagMap[normalizeMatchText(rawTag)];
-    if (mapped) {
-      const exactPl = opts.availablePlaylists.find(
-        (p) => normalizeMatchText(p) === normalizeMatchText(mapped),
-      );
-      matchedPlaylist = exactPl || mapped;
-      break;
+  const tagTokens = new Set(extractMatchTokens(tagTextJoined));
+  const captionTokens = new Set(extractMatchTokens(captionNorm));
+  const tagClusters = new Set<number>();
+  for (const t of tagsNorm) {
+    for (const idx of getClusterIndices(t)) tagClusters.add(idx);
+  }
+  // Also scan combined tag phrase in case multi-word hashtags were split (e.g. #امام #حسین)
+  for (const idx of getClusterIndices(tagTextJoined)) tagClusters.add(idx);
+  const captionClusters = getClusterIndices(captionNorm);
+
+  let bestPlaylist = '';
+  let bestScore = 0;
+  let bestReason = '';
+
+  const findExisting = (target: string): string | null => {
+    const tNorm = normalizeMatchText(target);
+    if (!tNorm) return null;
+    const exact = existingPlaylists.find((p) => normalizeMatchText(p) === tNorm);
+    if (exact) return exact;
+    const fuzzy = existingPlaylists.find((p) => {
+      const pNorm = normalizeMatchText(p);
+      return pNorm && (pNorm.includes(tNorm) || tNorm.includes(pNorm));
+    });
+    return fuzzy || null;
+  };
+
+  for (const pl of existingPlaylists) {
+    const plNorm = normalizeMatchText(pl);
+    if (!plNorm) continue;
+    const plTokens = extractMatchTokens(pl);
+    const plClusters = getClusterIndices(plNorm);
+    let score = 0;
+    const reasons: string[] = [];
+
+    // 1) Explicit admin hashtagMap match — ONLY valid when target exists in existingPlaylists
+    for (const rawTag of opts.hashtags) {
+      const rawNorm = normalizeMatchText(rawTag);
+      const mapped =
+        opts.hashtagMap[rawTag] ||
+        opts.hashtagMap[rawNorm] ||
+        opts.hashtagMap[rawTag.replace(/\s+/g, '_')];
+      if (mapped) {
+        const mappedExisting = findExisting(mapped);
+        if (mappedExisting && normalizeMatchText(mappedExisting) === plNorm) {
+          score += 100;
+          reasons.push(`نگاشت #${rawTag}`);
+        }
+      }
+    }
+
+    // 2) Exact or substring hashtag match against existing playlist name
+    for (const t of tagsNorm) {
+      if (t === plNorm) {
+        score += 90;
+        reasons.push(`تطبیق دقیق #${t}`);
+      } else if (t.length >= 3 && (plNorm.includes(t) || t.includes(plNorm))) {
+        score += 55;
+        reasons.push(`تطبیق #${t}`);
+      }
+    }
+
+    // 3) Full playlist name present in caption description
+    if (plNorm.length >= 3 && captionNorm.includes(plNorm)) {
+      score += 45;
+      reasons.push('نام در توضیحات');
+    }
+
+    // 4) Token overlap between playlist name and hashtags/caption
+    let matchedTagTok = 0;
+    let matchedCapTok = 0;
+    for (const tok of plTokens) {
+      if (tagTokens.has(tok)) matchedTagTok += 1;
+      else if (captionTokens.has(tok)) matchedCapTok += 1;
+    }
+    if (matchedTagTok > 0) {
+      score += matchedTagTok * 30;
+      reasons.push('کلمات هشتگ');
+    }
+    if (matchedCapTok > 0) {
+      score += matchedCapTok * 14;
+      reasons.push('کلمات توضیحات');
+    }
+
+    // 5) Semantic Persian religious theme cluster overlap (hashtags > caption)
+    let tagClusterHits = 0;
+    let capClusterHits = 0;
+    for (const cIdx of plClusters) {
+      if (tagClusters.has(cIdx)) tagClusterHits += 1;
+      else if (captionClusters.has(cIdx)) capClusterHits += 1;
+    }
+    if (tagClusterHits > 0) {
+      score += tagClusterHits * 42;
+      reasons.push('موضوع هشتگ');
+    }
+    if (capClusterHits > 0) {
+      score += capClusterHits * 20;
+      reasons.push('موضوع توضیحات');
+    }
+
+    // Prefer more specific playlist names on ties when matched via tokens/clusters
+    const bonusSpecificity = score > 0 ? Math.min(3, plTokens.length * 0.5) : 0;
+    const totalScore = score + bonusSpecificity;
+    if (totalScore > bestScore) {
+      bestScore = totalScore;
+      bestPlaylist = pl;
+      bestReason = [...new Set(reasons)].slice(0, 2).join(' + ');
     }
   }
-  if (!matchedPlaylist) {
-    for (const pl of opts.availablePlaylists) {
-      const plNorm = normalizeMatchText(pl);
-      if (!plNorm) continue;
-      if (tagsNorm.some((t) => t === plNorm || plNorm.includes(t) || t.includes(plNorm))) {
-        matchedPlaylist = pl;
-        break;
-      }
-      if (captionNorm.includes(plNorm)) {
-        matchedPlaylist = pl;
-        break;
-      }
-    }
-  }
 
+  // Fallback: if nothing matched by keyword/cluster AND hashtags reference a genre/theme in caption,
+  // still return '' so caller asks admin to choose from EXISTING playlists only (never create new).
   const matchedGenres: string[] = [];
   for (const g of opts.knownGenres) {
     const gNorm = normalizeMatchText(g);
     if (!gNorm) continue;
     if (
       tagsNorm.some((t) => t === gNorm || gNorm.includes(t) || t.includes(gNorm)) ||
-      captionNorm.includes(gNorm)
+      combinedTextNorm.includes(gNorm)
     ) {
       matchedGenres.push(g);
     }
@@ -343,8 +651,10 @@ export function matchHashtagsAndCaption(opts: {
   }
 
   return {
-    playlist: matchedPlaylist,
+    playlist: bestPlaylist,
     genres: [...new Set(matchedGenres)],
+    matchedReason: bestReason || undefined,
+    score: bestScore || 0,
   };
 }
 
@@ -527,7 +837,7 @@ export class TelegramBotService {
         botTokenEncrypted: enc || '',
         ownerIds: normalizeTelegramIdList(raw.ownerIds),
         adminIds: normalizeTelegramIdList(raw.adminIds),
-        channelId: String(raw.channelId || '').trim(),
+        channelId: normalizeTelegramChatId(String(raw.channelId || '')),
         backupEnabled: Boolean(raw.backupEnabled),
         backupIntervalHours: this.clampHours(raw.backupIntervalHours),
         backupType: this.normalizeBackupType(raw.backupType),
@@ -708,7 +1018,9 @@ export class TelegramBotService {
     }
 
     if (typeof patch.enabled === 'boolean') this.config.enabled = patch.enabled;
-    if (typeof patch.channelId === 'string') this.config.channelId = patch.channelId.trim();
+    if (typeof patch.channelId === 'string') {
+      this.config.channelId = normalizeTelegramChatId(patch.channelId);
+    }
     if (typeof patch.backupEnabled === 'boolean') this.config.backupEnabled = patch.backupEnabled;
     if (patch.backupIntervalHours !== undefined) {
       this.config.backupIntervalHours = this.clampHours(patch.backupIntervalHours);
@@ -790,7 +1102,6 @@ export class TelegramBotService {
     } catch {
       /* ignore */
     }
-    out.add(this.config.defaultUploadPlaylist || 'Users-Musics');
     return [...out].sort((a, b) => a.localeCompare(b, 'fa'));
   }
 
@@ -902,10 +1213,116 @@ export class TelegramBotService {
     this.running = false;
   }
 
+  private async callWithChatFallback<T>(
+    token: string,
+    method: string,
+    rawChatId: string,
+    makeBody: (chatId: string) => Record<string, unknown>,
+  ): Promise<{ result: T; resolvedChatId: string }> {
+    const candidates = buildTelegramChatIdCandidates(rawChatId);
+    if (candidates.length === 0) {
+      throw new Error('آیدی یا یوزرنیم کانال مقصد تنظیم نشده است.');
+    }
+    const queue = [...candidates];
+    const tried = new Set<string>();
+    let lastErr: unknown;
+
+    while (queue.length > 0) {
+      const candidate = queue.shift()!;
+      if (tried.has(candidate)) continue;
+      tried.add(candidate);
+      try {
+        const result = await this.transport.callJson<T>(token, method, makeBody(candidate));
+        if (
+          candidate !== rawChatId &&
+          normalizeTelegramChatId(rawChatId) === normalizeTelegramChatId(this.config.channelId) &&
+          this.config.channelId !== candidate
+        ) {
+          this.config.channelId = candidate;
+          this.appendLog(
+            'info',
+            'bot',
+            'system',
+            `شناسه کانال مقصد به صورت خودکار به ${candidate} اصلاح شد.`,
+          );
+          await this.saveConfig().catch(() => {});
+        }
+        return { result, resolvedChatId: candidate };
+      } catch (err) {
+        lastErr = err;
+        const migrated = extractTelegramMigrateChatId(err);
+        if (migrated && !tried.has(migrated)) {
+          queue.unshift(migrated);
+          continue;
+        }
+        if (isTelegramChatNotFoundError(err)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error(formatTelegramChannelErrorFa(rawChatId, lastErr));
+  }
+
+  private async sendDocumentWithChatFallback(
+    token: string,
+    rawChatId: string,
+    filePath: string,
+    filename: string,
+    caption?: string,
+  ): Promise<{ resolvedChatId: string }> {
+    const candidates = buildTelegramChatIdCandidates(rawChatId);
+    if (candidates.length === 0) {
+      throw new Error('آیدی یا یوزرنیم کانال مقصد تنظیم نشده است.');
+    }
+    const queue = [...candidates];
+    const tried = new Set<string>();
+    let lastErr: unknown;
+
+    while (queue.length > 0) {
+      const candidate = queue.shift()!;
+      if (tried.has(candidate)) continue;
+      tried.add(candidate);
+      try {
+        await this.transport.sendDocument(token, candidate, filePath, filename, caption);
+        if (
+          candidate !== rawChatId &&
+          normalizeTelegramChatId(rawChatId) === normalizeTelegramChatId(this.config.channelId) &&
+          this.config.channelId !== candidate
+        ) {
+          this.config.channelId = candidate;
+          this.appendLog(
+            'info',
+            'bot',
+            'system',
+            `شناسه کانال مقصد به صورت خودکار به ${candidate} اصلاح شد.`,
+          );
+          await this.saveConfig().catch(() => {});
+        }
+        return { resolvedChatId: candidate };
+      } catch (err) {
+        lastErr = err;
+        const migrated = extractTelegramMigrateChatId(err);
+        if (migrated && !tried.has(migrated)) {
+          queue.unshift(migrated);
+          continue;
+        }
+        if (isTelegramChatNotFoundError(err)) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error(formatTelegramChannelErrorFa(rawChatId, lastErr));
+  }
+
   public async testConnection(opts?: { sendTestToChannel?: boolean }): Promise<{
     ok: boolean;
     bot?: { username?: string; firstName?: string; id?: number };
     channelTested?: boolean;
+    resolvedChannelId?: string;
+    channelTitle?: string;
+    channelType?: string;
     error?: string;
   }> {
     const token = this.getEffectiveToken();
@@ -918,17 +1335,42 @@ export class TelegramBotService {
       this.botUsername = me?.username || null;
       this.lastError = null;
       let channelTested = false;
+      let resolvedChannelId: string | undefined;
+      let channelTitle: string | undefined;
+      let channelType: string | undefined;
+
       if (opts?.sendTestToChannel && this.config.channelId) {
-        await this.transport.callJson(token, 'sendMessage', {
-          chat_id: this.config.channelId,
+        let targetId = this.config.channelId;
+        try {
+          const info = await this.callWithChatFallback<{ id?: number | string; title?: string; type?: string }>(
+            token,
+            'getChat',
+            this.config.channelId,
+            (cid) => ({ chat_id: cid }),
+          );
+          targetId = info.resolvedChatId;
+          resolvedChannelId = info.resolvedChatId;
+          channelTitle = info.result?.title;
+          channelType = info.result?.type;
+        } catch (chatErr) {
+          // Only abort immediately on chat-not-found; otherwise still try sendMessage in case transport lacks getChat
+          if (isTelegramChatNotFoundError(chatErr)) throw chatErr;
+        }
+
+        const sent = await this.callWithChatFallback(token, 'sendMessage', targetId, (cid) => ({
+          chat_id: cid,
           text: `✅ اتصال ربات خیمه (@${me?.username || 'khime_bot'}) به این کانال با موفقیت برقرار شد.`,
-        });
+        }));
+        resolvedChannelId = sent.resolvedChatId;
         channelTested = true;
       }
       return {
         ok: true,
         bot: { id: me?.id, username: me?.username, firstName: me?.first_name },
         channelTested,
+        resolvedChannelId,
+        channelTitle,
+        channelType,
       };
     } catch (err) {
       const msg = this.redact(err);
@@ -1016,9 +1458,13 @@ export class TelegramBotService {
     ].join('\n');
     let sent = false;
     for (const chatId of targets) {
-      if (!/^-?\d+$/.test(chatId) && !chatId.startsWith('@')) continue;
-      await this.transport
-        .callJson(token, 'sendMessage', { chat_id: chatId, text, parse_mode: 'Markdown' })
+      const norm = normalizeTelegramChatId(chatId);
+      if (!/^-?\d+$/.test(norm) && !norm.startsWith('@')) continue;
+      await this.callWithChatFallback(token, 'sendMessage', norm, (cid) => ({
+        chat_id: cid,
+        text,
+        parse_mode: 'Markdown',
+      }))
         .then(() => {
           sent = true;
         })
@@ -1074,8 +1520,12 @@ export class TelegramBotService {
       if (alerts.length > 0) {
         const text = `⚠️ هشدار منابع سرور (${m.hostname})\n\n${alerts.join('\n')}\n⏱ آپتایم: ${formatDurationFa(m.uptimeSeconds)}`;
         for (const chatId of targets) {
-          if (!/^-?\d+$/.test(chatId) && !chatId.startsWith('@')) continue;
-          await this.transport.callJson(token, 'sendMessage', { chat_id: chatId, text }).catch(() => {});
+          const norm = normalizeTelegramChatId(chatId);
+          if (!/^-?\d+$/.test(norm) && !norm.startsWith('@')) continue;
+          await this.callWithChatFallback(token, 'sendMessage', norm, (cid) => ({
+            chat_id: cid,
+            text,
+          })).catch(() => {});
         }
         this.appendLog('warn', 'monitor', 'system', alerts.join(' | '));
         await this.saveConfig();
@@ -1111,7 +1561,7 @@ export class TelegramBotService {
     channelId?: string;
   }): Promise<{ ok: boolean; filename?: string; sizeBytes?: number; note?: string; error?: string }> {
     const token = this.getEffectiveToken();
-    const channelId = String(opts?.channelId || this.config.channelId || '').trim();
+    const channelId = normalizeTelegramChatId(String(opts?.channelId || this.config.channelId || ''));
     const requestedType = this.normalizeBackupType(opts?.kind || this.config.backupType);
     const kind: BackupKind = requestedType === 'incremental' ? 'media_incremental' : requestedType;
     const actor = opts?.actor || 'admin';
@@ -1185,10 +1635,10 @@ export class TelegramBotService {
       }
 
       if (stat.size > TELEGRAM_MAX_DOCUMENT_BYTES) {
-        await this.transport.callJson(token, 'sendMessage', {
-          chat_id: channelId,
+        await this.callWithChatFallback(token, 'sendMessage', channelId, (cid) => ({
+          chat_id: cid,
           text: `📦 بکاپ «${kind}» با موفقیت روی سرور ساخته شد (${formatBytesFa(stat.size)}).\n⚠️ به دلیل محدودیت ۵۰ مگابایتی ربات تلگرام، فایل مستقیماً قابل آپلود نبود؛ از پنل مدیریت دانلود کنید.`,
-        });
+        }));
         this.config.lastBackupAt = Date.now();
         this.config.nextBackupAt = this.config.backupEnabled
           ? this.config.lastBackupAt + this.config.backupIntervalHours * 3600_000
@@ -1211,7 +1661,13 @@ export class TelegramBotService {
         .filter(Boolean)
         .join('\n');
 
-      await this.transport.sendDocument(token, channelId, fileToSendPath, sendFilename, caption);
+      const { resolvedChatId } = await this.sendDocumentWithChatFallback(
+        token,
+        channelId,
+        fileToSendPath,
+        sendFilename,
+        caption,
+      );
 
       this.config.lastBackupAt = Date.now();
       this.config.nextBackupAt = this.config.backupEnabled
@@ -1219,7 +1675,7 @@ export class TelegramBotService {
         : null;
       this.config.lastBackupStatus = 'success';
       this.config.lastBackupError = null;
-      this.appendLog('info', 'backup', actor, `بکاپ ${sendFilename} (${formatBytesFa(stat.size)}) به کانال ${channelId} ارسال شد.`);
+      this.appendLog('info', 'backup', actor, `بکاپ ${sendFilename} (${formatBytesFa(stat.size)}) به کانال ${resolvedChatId} ارسال شد.`);
       await this.saveConfig();
 
       return { ok: true, filename: sendFilename, sizeBytes: stat.size, note };
@@ -1531,6 +1987,9 @@ export class TelegramBotService {
     if (combinedGenres.length === 0) missingSteps.push('genres');
     if (!matched.playlist) missingSteps.push('playlist');
 
+    // Rule 1: Album metadata is ALWAYS cleared for Telegram bot uploads.
+    void id3Album;
+
     const session: PendingUploadSession = {
       id: sessionId,
       userId: String(msg.from?.id || ''),
@@ -1543,9 +2002,9 @@ export class TelegramBotService {
       extracted: {
         title: id3Title || path.basename(originalName, ext),
         artist: isBlankOrUnknown(id3Artist, 'artist') ? 'Unknown Artist' : id3Artist,
-        album: id3Album,
+        album: '',
         genres: combinedGenres,
-        playlist: matched.playlist || this.config.defaultUploadPlaylist || 'Users-Musics',
+        playlist: matched.playlist || '',
         hasCover,
       },
       missingSteps,
@@ -1606,7 +2065,8 @@ export class TelegramBotService {
       `🔎 *پیش‌نمایش و تأیید نهایی انتشار*`,
       `🎵 عنوان: ${session.extracted.title}`,
       `🎙 مداح: ${session.extracted.artist}`,
-      `📂 پلی‌لیست: ${session.extracted.playlist}`,
+      `💿 آلبوم: حذف‌شده (خالی)`,
+      `📂 پلی‌لیست موجود: ${session.extracted.playlist}`,
       session.extracted.genres.length ? `🏷 سبک: ${session.extracted.genres.join('، ')}` : '',
       `🖼 کاور داخل فایل: ${session.extracted.hasCover ? 'دارد' : 'ندارد'}`,
     ].filter(Boolean);
@@ -1665,15 +2125,21 @@ export class TelegramBotService {
         );
       }
     } else if (step === 'playlist') {
-      promptText = `📂 *پلی‌لیست مقصد* از هشتگ‌ها تشخیص داده نشد.\nیکی از پلی‌لیست‌های زیر را انتخاب کنید یا نام پلی‌لیست را تایپ کنید:`;
-      const pls = this.listAvailablePlaylists().slice(0, 6);
-      for (let i = 0; i < pls.length; i += 2) {
-        keyboardRows.push(
-          pls.slice(i, i + 2).map((p) => ({
-            text: `📁 ${p}`,
-            callback_data: `up:val:${p.slice(0, 48)}`,
-          })),
-        );
+      const pls = this.listAvailablePlaylists();
+      if (pls.length === 0) {
+        promptText = `⚠️ در حال حاضر هیچ پلی‌لیست موجودی در سرور پیدا نشد. ربات اجازه ساخت پلی‌لیست جدید را ندارد.`;
+      } else {
+        promptText =
+          `📂 *پلی‌لیست مقصد* از هشتگ‌ها و توضیحات تشخیص داده نشد.\n` +
+          `لطفاً فقط یکی از *پلی‌لیست‌های موجود* زیر را انتخاب کنید (ربات پلی‌لیست جدید نمی‌سازد):`;
+        for (let i = 0; i < Math.min(pls.length, 10); i += 2) {
+          keyboardRows.push(
+            pls.slice(i, i + 2).map((p) => ({
+              text: `📁 ${p}`,
+              callback_data: `up:val:${p.slice(0, 48)}`,
+            })),
+          );
+        }
       }
     }
 
@@ -1709,7 +2175,45 @@ export class TelegramBotService {
           .map((g) => g.trim())
           .filter(Boolean);
       } else if (step === 'playlist') {
-        session.extracted.playlist = sanitizeSafeSegment(clean) || session.extracted.playlist;
+        const available = this.listAvailablePlaylists();
+        const exact = available.find((p) => normalizeMatchText(p) === normalizeMatchText(clean));
+        const thematic = exact
+          ? exact
+          : matchHashtagsAndCaption({
+              hashtags: extractHashtags(clean).length ? extractHashtags(clean) : [clean],
+              caption: clean,
+              availablePlaylists: available,
+              knownGenres: [],
+              hashtagMap: this.config.hashtagPlaylistMap,
+            }).playlist;
+        if (!thematic) {
+          await this.sendText(
+            token,
+            session.chatId,
+            `⚠️ پلی‌لیست «${clean}» وجود ندارد. ربات فقط از پلی‌لیست‌های موجود استفاده می‌کند و پلی‌لیست جدید نمی‌سازد.`,
+          );
+          await this.promptCurrentUploadStep(token, session);
+          return;
+        }
+        session.extracted.playlist = thematic;
+      }
+    }
+
+    if (step === 'playlist' && !session.extracted.playlist) {
+      const available = this.listAvailablePlaylists();
+      const defMatch = available.find(
+        (p) => normalizeMatchText(p) === normalizeMatchText(this.config.defaultUploadPlaylist || ''),
+      );
+      if (defMatch) {
+        session.extracted.playlist = defMatch;
+      } else {
+        await this.sendText(
+          token,
+          session.chatId,
+          `⚠️ انتخاب یک پلی‌لیست موجود الزامی است (رد کردن مجاز نیست مگر اینکه پلی‌لیست پیش‌فرض روی سرور موجود باشد).`,
+        );
+        await this.promptCurrentUploadStep(token, session);
+        return;
       }
     }
 
@@ -1728,10 +2232,26 @@ export class TelegramBotService {
     session: PendingUploadSession,
   ): Promise<void> {
     try {
-      const playlistDirName = sanitizeSafeSegment(session.extracted.playlist || 'Users-Musics') || 'Users-Musics';
-      const relDir = `Playlists/${playlistDirName}`;
+      const availablePlaylists = this.listAvailablePlaylists();
+      const requestedPl = String(session.extracted.playlist || '').trim();
+      const resolvedPlaylist =
+        availablePlaylists.find((p) => normalizeMatchText(p) === normalizeMatchText(requestedPl)) ||
+        availablePlaylists.find(
+          (p) => normalizeMatchText(p) === normalizeMatchText(this.config.defaultUploadPlaylist || ''),
+        ) ||
+        '';
+
+      if (!resolvedPlaylist) {
+        throw new Error(
+          `پلی‌لیست مقصد «${requestedPl || 'نامشخص'}» در سرور وجود ندارد و ربات مجاز به ساخت پلی‌لیست جدید نیست.`,
+        );
+      }
+
+      const relDir = `Playlists/${resolvedPlaylist}`;
       const destDir = path.join(this.deps.storageDir, relDir);
-      fs.mkdirSync(destDir, { recursive: true });
+      if (!fs.existsSync(destDir) || !fs.statSync(destDir).isDirectory()) {
+        throw new Error(`پوشه پلی‌لیست «${resolvedPlaylist}» یافت نشد. ساخت پلی‌لیست جدید غیرفعال است.`);
+      }
 
       const cleanBase = sanitizeSafeSegment(session.extracted.title || path.basename(session.originalName, session.ext)) || 'track';
       const finalFileName = `${Date.now().toString(36)}_${cleanBase}${session.ext}`;
@@ -1746,23 +2266,27 @@ export class TelegramBotService {
       const relativePath = `${relDir}/${finalFileName}`.replace(/\\/g, '/');
       let track = await this.deps.indexSingleTrackFromFile(destPath, relativePath);
 
+      // Rule 1: ALWAYS clear album metadata permanently for Telegram bot uploads.
       const metaPatch: TrackMetadataOverride = {
         title: session.extracted.title,
         artist: session.extracted.artist,
         artists: [session.extracted.artist],
-        category: playlistDirName,
+        album: '',
+        category: resolvedPlaylist,
       };
-      if (session.extracted.album) metaPatch.album = session.extracted.album;
       if (session.extracted.genres.length > 0) metaPatch.genres = session.extracted.genres;
 
       await setTrackOverride(this.deps.store, relativePath, metaPatch);
       track = applyOverrideToTrack(track, metaPatch);
+      track.album = '';
       await syncArtistsForSingleTrack(this.deps.store, track);
 
       if (this.deps.onTrackIndexed) {
         await this.deps.onTrackIndexed(track, relativePath, destPath);
       }
       await bumpCatalogVersion(this.deps.store);
+
+      const playlistDirName = resolvedPlaylist;
 
       this.appendLog(
         'info',

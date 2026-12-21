@@ -10,7 +10,10 @@ import { io as ioClient, type Socket } from 'socket.io-client';
 import {
   TELEGRAM_BOT_DOC_ID,
   TelegramBotService,
+  buildTelegramChatIdCandidates,
   maskBotToken,
+  matchHashtagsAndCaption,
+  normalizeTelegramChatId,
   type TelegramTransport,
 } from '../lib/services/telegramBot';
 import {
@@ -203,9 +206,15 @@ async function testTelegramBot(tmpDir: string) {
       },
     ];
 
+    const storageDir = path.join(tmpDir, 'storage');
+    fs.mkdirSync(path.join(storageDir, 'Playlists', 'محرم و عاشورا'), { recursive: true });
+    fs.mkdirSync(path.join(storageDir, 'Playlists', 'مدح امام علی'), { recursive: true });
+    fs.mkdirSync(path.join(storageDir, 'Playlists', 'مناجات و دعا'), { recursive: true });
+
+    const indexedFullTracks: Array<Record<string, unknown>> = [];
     const bot = new TelegramBotService({
       store,
-      storageDir: path.join(tmpDir, 'storage'),
+      storageDir,
       backupPlatform: mockBackupPlatform,
       getMusicIndex: () => existingCatalog,
       indexSingleTrackFromFile: async (_fullPath, rel) => ({
@@ -213,10 +222,12 @@ async function testTelegramBot(tmpDir: string) {
         title: path.basename(rel, path.extname(rel)),
         name: path.basename(rel),
         artist: '',
+        album: 'Embedded Album Should Be Cleared',
         genres: [],
       }),
       onTrackIndexed: (track, rel) => {
         indexedTracks.push({ rel, title: String(track.title || '') });
+        indexedFullTracks.push(track);
       },
       transport,
     });
@@ -417,12 +428,70 @@ async function testTelegramBot(tmpDir: string) {
     });
 
     assert.equal(indexedTracks.length, 1, 'Uploader must publish and index track after up:confirm');
+    assert.equal(
+      indexedFullTracks[0]?.album,
+      '',
+      'Uploader must ALWAYS clear album metadata even when file tags contain one',
+    );
+    const metaOverrides = store.docs.get('music-metadata-overrides') || {};
+    const savedOverride =
+      metaOverrides[indexedTracks[0].rel] ||
+      metaOverrides?.overrides?.[indexedTracks[0].rel] ||
+      Object.values(metaOverrides?.overrides || {})[0];
+    if (savedOverride) {
+      assert.equal(savedOverride.album, '', 'Persisted metadata override must explicitly clear album to empty string');
+    }
     const publishedMsg = sentMessages.find((m) => m.text.includes('منتشر شد'));
     assert.ok(publishedMsg, 'Uploader must confirm publication');
     assert.ok(
       publishedMsg!.text.includes('https://khime.example.test/track/') && !publishedMsg!.text.includes('/track?path='),
       `Published share link must use canonical /track/:slug format; got: ${publishedMsg!.text}`,
     );
+
+    // Non-existent playlist typed by user must be rejected without creating a directory
+    const playlistsBefore = fs.readdirSync(path.join(storageDir, 'Playlists'));
+    sentMessages.length = 0;
+    await bot.handleUpdate({
+      update_id: 6,
+      message: {
+        message_id: 6,
+        from: { id: 2002, username: 'uploader_admin' },
+        chat: { id: 2002, type: 'private' },
+        audio: {
+          file_id: 'file_abc_2',
+          file_name: 'nohe-02.mp3',
+          mime_type: 'audio/mpeg',
+          file_size: 1200,
+          title: 'اثر تستی',
+          performer: 'مداح تست',
+        },
+        caption: '#سبک_ناشناخته_تست',
+      },
+    });
+    await bot.handleUpdate({
+      update_id: 7,
+      message: {
+        message_id: 7,
+        from: { id: 2002, username: 'uploader_admin' },
+        chat: { id: 2002, type: 'private' },
+        text: 'پلی_لیست_جعلی_نباید_ساخته_شود',
+      },
+    });
+    const playlistsAfter = fs.readdirSync(path.join(storageDir, 'Playlists'));
+    assert.deepEqual(playlistsAfter, playlistsBefore, 'Bot must NEVER create a brand-new playlist directory');
+    assert.ok(
+      sentMessages.some((m) => m.text.includes('وجود ندارد') || m.text.includes('پلی‌لیست جدید نمی‌سازد')),
+      'Bot must inform admin that only existing playlists are allowed',
+    );
+    await bot.handleUpdate({
+      update_id: 8,
+      callback_query: {
+        id: 'cb_cancel_2',
+        from: { id: 2002, username: 'uploader_admin' },
+        message: { message_id: 11, chat: { id: 2002 } },
+        data: 'up:cancel',
+      },
+    });
 
     // Server metrics snapshot (CPU, RAM, disk, network, load, services)
     const metrics = await bot.getServerMetricsSnapshot();
@@ -717,6 +786,113 @@ function testCrossTabSync() {
   console.log('   Cross-tab sync & epochs OK');
 }
 
+async function testTelegramPeerIdAndExistingPlaylists(tmpDir: string) {
+  console.log('8) Testing Telegram private channel peer ID normalization, -100 fallback & Persian hashtag matcher...');
+  assert.equal(normalizeTelegramChatId('۱۲۳۴۵۶۷۸۹۰'), '1234567890');
+  assert.equal(normalizeTelegramChatId('https://t.me/c/1234567890/5'), '-1001234567890');
+  assert.equal(normalizeTelegramChatId('https://t.me/khime_backups'), '@khime_backups');
+  assert.equal(normalizeTelegramChatId(' -100 1234567890 '), '-1001234567890');
+
+  const bareCandidates = buildTelegramChatIdCandidates('1234567890');
+  assert.ok(bareCandidates.includes('-1001234567890'), 'Bare private channel ID must try -100 prefix first');
+  const negCandidates = buildTelegramChatIdCandidates('-1234567890');
+  assert.ok(negCandidates.includes('-1001234567890'), 'Negative ID without -100 must include -100 fallback');
+
+  // Verify Persian thematic scoring matches ONLY existing playlists
+  const existing = ['محرم و عاشورا', 'مدح امام علی', 'مناجات و دعا'];
+  const husseinMatch = matchHashtagsAndCaption({
+    hashtags: ['امام_حسین', 'محرم', 'عاشورا'],
+    caption: 'نوحه شب عاشورا کربلا #امام_حسین #محرم #عاشورا',
+    availablePlaylists: existing,
+    knownGenres: ['شور', 'روضه'],
+    hashtagMap: {},
+  });
+  assert.equal(husseinMatch.playlist, 'محرم و عاشورا');
+
+  const aliMatch = matchHashtagsAndCaption({
+    hashtags: ['امام_علی', 'غدیر', 'حضرت_علی'],
+    caption: 'مدح امیرالمومنین حیدر کرار #امام_علی #غدیر #حضرت_علی',
+    availablePlaylists: existing,
+    knownGenres: ['مولودی'],
+    hashtagMap: {},
+  });
+  assert.equal(aliMatch.playlist, 'مدح امام علی');
+
+  const unknownMapped = matchHashtagsAndCaption({
+    hashtags: ['روضه'],
+    caption: '#روضه',
+    availablePlaylists: existing,
+    knownGenres: ['روضه'],
+    hashtagMap: { روضه: 'پلی_لیست_ناموجود' },
+  });
+  assert.equal(
+    unknownMapped.playlist,
+    '',
+    'hashtagMap pointing to a non-existent playlist must NEVER return that non-existent playlist',
+  );
+
+  // Verify testConnection retries -100<id> on chat not found and auto-saves resolved ID
+  const prevKey = process.env.TELEGRAM_TOKEN_ENCRYPTION_KEY;
+  process.env.TELEGRAM_TOKEN_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+  try {
+    const store = createMockStore();
+    const seenChatIds: string[] = [];
+    const transport: TelegramTransport = {
+      async callJson(_token, method, body) {
+        if (method === 'getMe') return { id: 1, username: 'khime_bot', first_name: 'Khime' } as any;
+        if (method === 'getChat') {
+          const cid = String(body?.chat_id || '');
+          seenChatIds.push(`getChat:${cid}`);
+          if (cid !== '-1001234567890') throw new Error('Bad Request: chat not found');
+          return { id: -1001234567890, title: 'کانال بکاپ خصوصی', type: 'channel' } as any;
+        }
+        if (method === 'sendMessage') {
+          const cid = String(body?.chat_id || '');
+          seenChatIds.push(`sendMessage:${cid}`);
+          if (cid !== '-1001234567890') throw new Error('Bad Request: chat not found');
+          return { message_id: 99 } as any;
+        }
+        return {} as any;
+      },
+      async sendDocument() {
+        return {};
+      },
+      async downloadFile(_t, _f, dest) {
+        return dest;
+      },
+    };
+    const bot = new TelegramBotService({
+      store,
+      storageDir: path.join(tmpDir, 'peer-test'),
+      backupPlatform: {} as any,
+      getMusicIndex: () => [],
+      indexSingleTrackFromFile: async (_f, rel) => ({ path: rel }),
+      transport,
+    });
+    await bot.loadConfig();
+    await bot.updateConfig(
+      {
+        enabled: true,
+        botToken: '111222333:AAH_TEST_TOKEN_PEER_ID_CHECK',
+        channelId: '-1234567890',
+        ownerIds: ['1001'],
+      },
+      { isOwner: true, actor: 'owner' },
+    );
+    const res = await bot.testConnection({ sendTestToChannel: true });
+    assert.equal(res.ok, true, `Expected -100 fallback to succeed; got error: ${res.error}`);
+    assert.equal(res.resolvedChannelId, '-1001234567890');
+    assert.equal(res.channelTitle, 'کانال بکاپ خصوصی');
+    assert.equal(bot.getPublicConfigPayload().channelId, '-1001234567890', 'Resolved -100 ID must be auto-saved');
+    assert.ok(seenChatIds.includes('getChat:-1001234567890'));
+    await bot.stop();
+  } finally {
+    if (prevKey === undefined) delete process.env.TELEGRAM_TOKEN_ENCRYPTION_KEY;
+    else process.env.TELEGRAM_TOKEN_ENCRYPTION_KEY = prevKey;
+  }
+  console.log('   Telegram peer ID & existing-playlist matcher OK');
+}
+
 async function run() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'khime-upgrade-test-'));
   try {
@@ -727,7 +903,8 @@ async function run() {
     testSocketConfig();
     await testTelpatSingleRoomRule();
     testCrossTabSync();
-    console.log('\nALL PLATFORM UPGRADE TESTS PASSED (7/7)');
+    await testTelegramPeerIdAndExistingPlaylists(tmpDir);
+    console.log('\nALL PLATFORM UPGRADE TESTS PASSED (8/8)');
     process.exit(0);
   } catch (err) {
     console.error('\nTEST FAILED:', err);

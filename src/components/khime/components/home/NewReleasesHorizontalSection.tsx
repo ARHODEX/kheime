@@ -68,7 +68,7 @@ export const NewReleasesHorizontalSection = memo(function NewReleasesHorizontalS
 
   return (
     <section dir="rtl" className={`animate-in fade-in duration-300 ${className}`}>
-      <div className="flex items-baseline justify-between mb-3 sm:mb-4 gap-3">
+      <div className="flex items-baseline justify-between mb-4 sm:mb-5 gap-3">
         <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">انتشارهای جدید</h2>
         {sorted.length > 0 && onOpenAll ? (
           <button
@@ -81,7 +81,7 @@ export const NewReleasesHorizontalSection = memo(function NewReleasesHorizontalS
         ) : null}
       </div>
       {sorted.length > 0 ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-2.5 sm:gap-3">
           {listTracks.map((track, idx) => (
             <UnifiedTrackRow
               key={track.path}

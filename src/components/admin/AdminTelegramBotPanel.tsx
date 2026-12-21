@@ -260,7 +260,7 @@ export function AdminTelegramBotPanel({ adminFetch, isOwner }: Props) {
       if (!res.ok || !data.ok) throw new Error(data.error || 'آزمایش اتصال ناموفق بود');
       toast.success(
         sendTestToChannel && data.channelTested
-          ? `اتصال به @${data.bot?.username || 'bot'} و ارسال پیام تست به کانال موفق بود.`
+          ? `اتصال به @${data.bot?.username || 'bot'} و ارسال پیام تست به «${data.channelTitle || data.resolvedChannelId || channelId}» موفق بود.`
           : `اتصال به ربات @${data.bot?.username || 'bot'} برقرار است.`,
       );
       void loadAll();
@@ -435,8 +435,8 @@ export function AdminTelegramBotPanel({ adminFetch, isOwner }: Props) {
                 placeholder="@khime_backups یا -1001234567890"
                 className={adminInputClass}
               />
-              <span className="text-[11px] text-gray-500 block">
-                ربات باید در این کانال مدیر (Admin) با مجوز ارسال فایل و پیام باشد.
+              <span className="text-[11px] text-gray-500 block leading-5">
+                ربات باید در این کانال مدیر (Admin) با مجوز ارسال فایل و پیام باشد. برای کانال خصوصی می‌توانید آیدی عددی (با یا بدون پیشوند <span dir="ltr" className="font-mono">-100</span>) یا لینک <span dir="ltr" className="font-mono">t.me/c/...</span> را وارد کنید؛ سیستم به صورت خودکار آن را استاندارد می‌کند.
               </span>
             </label>
           </div>
@@ -569,7 +569,7 @@ export function AdminTelegramBotPanel({ adminFetch, isOwner }: Props) {
       {/* 3. Smart Music Uploader */}
       <AdminSection
         title="آپلودر هوشمند موزیک با هشتگ"
-        description="فایل صوتی ارسالی در تلگرام بررسی می‌شود؛ متادیتا از تگ فایل خوانده شده و هشتگ‌های کپشن (مثل #محرم یا #شور) به پلی‌لیست مربوطه نگاشت می‌شوند. برای اطلاعات ناقص، ربات سؤال می‌پرسد (/skip و /cancel)."
+        description="متادیتای آلبوم تمامی فایل‌های ارسالی از طریق ربات به صورت خودکار پاک می‌شود. ربات هشتگ‌ها و توضیحات (مثل #امام_حسین، #محرم، #امام_علی، #غدیر) را با پلی‌لیست‌های موجود تطبیق می‌دهد و هرگز پلی‌لیست جدید نمی‌سازد."
       >
         <div className="space-y-4">
           <label className="flex items-center gap-3 cursor-pointer">

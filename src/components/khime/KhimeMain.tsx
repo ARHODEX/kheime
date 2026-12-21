@@ -6475,7 +6475,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           {view === 'home' && !browseReady ? (
             <HomePageSkeleton />
           ) : view === 'home' ? (
-            <div className="relative z-10 w-full max-w-[1440px] mx-auto px-4 py-5 sm:p-6 md:p-8 space-y-7 sm:space-y-10 pb-36 md:pb-44">
+            <div className="relative z-10 w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 py-6 sm:py-8 lg:py-10 space-y-9 sm:space-y-12 lg:space-y-14 pb-36 md:pb-44">
               {jamSession ? (
                 <section className="rounded-2xl border border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] p-4 sm:p-5 flex items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -6526,7 +6526,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                               localStorage.setItem(`lastReadNotif_${user.username}`, String(now));
                               updatePreference({ lastReadNotificationTime: now });
                             }}
-                            className="shrink-0 text-[11px] font-black uppercase tracking-wider text-teal-300 hover:text-white px-3 py-2 rounded-xl bg-black/30 border border-teal-500/25"
+                            className="shrink-0 text-xs font-bold text-teal-300 hover:text-white px-3.5 py-2 rounded-xl bg-black/30 border border-teal-500/25 min-h-[36px] cursor-pointer"
                           >
                             بستن
                           </button>
@@ -6548,7 +6548,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                             setIsNotificationsOpen(true);
                             void loadNotifications().finally(() => setNotifsPanelLoading(false));
                           }}
-                          className="mt-4 shrink-0 w-full py-3 rounded-2xl text-xs font-black uppercase tracking-[0.15em] bg-teal-500/15 hover:bg-teal-500/25 text-teal-200 border border-teal-500/30 transition-colors"
+                          className="mt-4 shrink-0 w-full py-3 rounded-2xl text-xs font-black bg-teal-500/15 hover:bg-teal-500/25 text-teal-200 border border-teal-500/30 transition-colors cursor-pointer"
                         >
                           صندوق ورودی کامل
                         </button>
@@ -6557,8 +6557,72 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   })()
                 : null}
 
-              {/* For You — bounded promo slider so banners stay sharp on wide screens */}
-              <div className="max-w-5xl mx-auto w-full">
+              {/* 1. Daily Suggestions — curated collections lead the page for immediate discovery. */}
+              {dailySuggestions.length > 0 ? (
+                <section className="pt-1">
+                  <header className="flex items-end justify-between gap-3 mb-4 sm:mb-5" dir="rtl">
+                    <div className="min-w-0 flex-1 text-right">
+                      <p className="home-suggestion-kicker text-[11px] sm:text-xs font-bold text-teal-400 leading-relaxed">
+                        گلچینی از کتابخانه خیمه
+                      </p>
+                      <h2 className="text-xl sm:text-2xl lg:text-[26px] font-black tracking-tight text-white mt-0.5">
+                        انتخاب‌های روز
+                      </h2>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void openDailyAllModal()}
+                        className="inline-flex items-center gap-1 text-xs font-bold text-teal-300 hover:text-white hover:underline underline-offset-4 min-h-[36px] px-1 cursor-pointer"
+                      >
+                        مشاهده همه
+                      </button>
+                    </div>
+                  </header>
+
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
+                    {dailySuggestions.map((pl) => (
+                      <button
+                        key={pl.id}
+                        type="button"
+                        onClick={() => openSuggestionPlaylist(pl)}
+                        className="text-center sm:text-right bg-[#151717] hover:bg-[#1c2020] active:bg-[#202424] active:scale-[0.98] transition-all rounded-2xl p-3 sm:p-3.5 shadow-lg group border border-white/[0.06] hover:border-teal-500/30 cursor-pointer"
+                      >
+                        <div className="aspect-square bg-gradient-to-br from-teal-500/30 to-cyan-500/20 rounded-xl mb-3 overflow-hidden relative shadow-xl mx-auto sm:mx-0">
+                          <CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />
+                          <span className="absolute bottom-2.5 right-2.5 w-10 h-10 sm:w-11 sm:h-11 bg-teal-400 rounded-full flex items-center justify-center text-black opacity-0 sm:group-hover:opacity-100 sm:group-hover:translate-y-0 sm:translate-y-2 transition-all shadow-xl">
+                            <Play fill="black" size={18} className="ml-0.5" />
+                          </span>
+                        </div>
+                        <h3 className="font-bold text-sm truncate leading-snug text-white">
+                          {suggestionDisplayName(pl.kind, pl.name)}
+                        </h3>
+                        <p className="text-xs text-gray-400 truncate mt-1 tabular-nums">
+                          {suggestionDisplayDescription(pl.kind, pl.description, pl.genre ? [pl.genre] : undefined) || 'گلچین روزانه'} • {formatNoheCount(pl.trackCount ?? pl.tracks?.length ?? 0)}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
+              {/* 2. New Releases — immediately playable tracks right after curated collections */}
+              <NewReleasesHorizontalSection
+                tracks={latestUploadsPreview}
+                currentTrackPath={currentTrack?.path}
+                isPlaying={isPlaying}
+                isBuffering={isBuffering}
+                likedPaths={likedPathsSet}
+                onPlay={(track, queueList) => void playTrack(track as Track, queueList as Track[])}
+                onOpenArtist={(name) => goToArtistIfKnown(name, null)}
+                onToggleLike={(track) => void toggleFavorite(track as Track)}
+                onAddToQueue={(track) => addToQueue(track as Track)}
+                onShare={(track) => shareTrack(track as Track)}
+                onOpenAll={() => void openLatestUploadsPlaylist()}
+              />
+
+              {/* 3. For You & 3:1 Promo Slider — bounded width so 3:1 banners stay crisp across 10"–30" */}
+              <div className="max-w-[1200px] mx-auto w-full pt-1">
                 <ForYouPromoSlider
                   forYouLoading={forYouLoading}
                   forYou={forYou}
@@ -6575,66 +6639,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 />
               </div>
 
-              {/* Daily Suggestions — playlists rotate every day based on server seed. */}
-              {dailySuggestions.length > 0 ? (
-                <section>
-                  <header className="flex items-end justify-between gap-3 mb-3 sm:mb-5" dir="rtl">
-                    <div className="min-w-0 flex-1 text-right">
-                      <p className="home-suggestion-kicker text-[10px] sm:text-xs font-black text-teal-400 leading-relaxed">گلچینی از کتابخانه خیمه</p>
-                      <h2 className="text-lg sm:text-2xl font-black tracking-tight mt-0.5">انتخاب‌های روز</h2>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void openDailyAllModal()}
-                        className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-black uppercase tracking-wider text-teal-300 hover:text-white px-2.5 py-1 rounded-full border border-teal-500/30"
-                      >
-                        همه
-                      </button>
-                    </div>
-                  </header>
-
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-                    {dailySuggestions.map((pl) => (
-                      <button
-                        key={pl.id}
-                        type="button"
-                        onClick={() => openSuggestionPlaylist(pl)}
-                        className="text-center sm:text-right bg-[#121212] hover:bg-[#181818] active:bg-[#1a1a1a] active:scale-[0.98] transition-all rounded-xl p-2.5 sm:p-3 shadow-lg group border border-white/5"
-                      >
-                        <div className="aspect-square bg-gradient-to-br from-teal-500/30 to-cyan-500/20 rounded-lg mb-2 sm:mb-3 overflow-hidden relative shadow-xl mx-auto sm:mx-0">
-                          <CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />
-                          <span className="absolute bottom-2 right-2 w-10 h-10 sm:w-11 sm:h-11 bg-teal-500 rounded-full flex items-center justify-center text-black opacity-0 sm:group-hover:opacity-100 sm:group-hover:translate-y-0 sm:translate-y-2 transition-all shadow-xl">
-                            <Play fill="black" size={18} className="ml-0.5" />
-                          </span>
-                        </div>
-                        <h3 className="font-bold text-[13px] sm:text-sm truncate leading-snug">{suggestionDisplayName(pl.kind, pl.name)}</h3>
-                        <p className="text-[11px] sm:text-xs text-gray-400 truncate mt-0.5 line-clamp-2">{suggestionDisplayDescription(pl.kind, pl.description, pl.genre ? [pl.genre] : undefined) || 'گلچین روزانه'} • {formatNoheCount(pl.trackCount ?? pl.tracks?.length ?? 0)}</p>
-                      </button>
-                  ))}
-                </div>
-              </section>
-              ) : null}
-
-              <NewReleasesHorizontalSection
-                tracks={latestUploadsPreview}
-                currentTrackPath={currentTrack?.path}
-                isPlaying={isPlaying}
-                isBuffering={isBuffering}
-                likedPaths={likedPathsSet}
-                onPlay={(track, queueList) => void playTrack(track as Track, queueList as Track[])}
-                onOpenArtist={(name) => goToArtistIfKnown(name, null)}
-                onToggleLike={(track) => void toggleFavorite(track as Track)}
-                onAddToQueue={(track) => addToQueue(track as Track)}
-                onShare={(track) => shareTrack(track as Track)}
-                onOpenAll={() => void openLatestUploadsPlaylist()}
-                className="mb-1"
-              />
-
               {featuredArtists.length > 0 ? (
                 <section dir="rtl">
-                  <div className="flex items-baseline justify-between gap-3 mb-3 sm:mb-4">
-                    <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">هنرمندان برگزیده</h2>
+                  <div className="flex items-baseline justify-between gap-3 mb-4 sm:mb-5">
+                    <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">هنرمندان برگزیده</h2>
                     <button
                       type="button"
                       onClick={() => {
@@ -6647,7 +6655,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                       مشاهده همه
                     </button>
                   </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3 sm:gap-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3.5 sm:gap-4">
                     {featuredArtists.slice(0, 6).map((artist) => (
                       <button
                         key={`home-artist-${artist.username || artist.name}`}
@@ -6681,8 +6689,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
               {genres.length > 0 ? (
                 <section dir="rtl">
-                  <div className="flex items-baseline justify-between gap-3 mb-3 sm:mb-4">
-                    <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">سبک‌ها</h2>
+                  <div className="flex items-baseline justify-between gap-3 mb-4 sm:mb-5">
+                    <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">سبک‌ها</h2>
                     <button
                       type="button"
                       onClick={() => {
@@ -6694,7 +6702,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                       مشاهده همه
                     </button>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-3.5">
                     {genres.slice(0, 6).map((genre) => (
                       <button
                         key={`home-genre-${genre.name}`}
@@ -6900,25 +6908,25 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               />
             </React.Suspense>
           ) : view === 'genres_list' ? (
-            <div className="px-4 py-5 sm:p-8 pb-32 animate-in fade-in duration-200 md:duration-300">
-              <header className="mb-3 sm:mb-5">
-                  <div>
-                  <h1 className="text-2xl sm:text-4xl md:text-5xl font-black tracking-tight italic leading-none">کاوش</h1>
-                  <p className="text-gray-400 text-[10px] sm:text-xs font-bold mt-1 uppercase tracking-widest flex items-center gap-2">
-                    <span className="w-1.5 h-1.5 rounded-full bg-teal-500 md:animate-pulse"></span>
+            <div dir="rtl" className="w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 py-6 sm:py-8 pb-36 animate-in fade-in duration-200 md:duration-300">
+              <header className="mb-4 sm:mb-6">
+                <div>
+                  <h1 className="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight leading-tight text-white">کاوش</h1>
+                  <p className="text-gray-400 text-xs font-bold mt-2 flex items-center gap-2 tabular-nums">
+                    <span className="w-1.5 h-1.5 rounded-full bg-teal-400" />
                     {genres.length.toLocaleString('fa-IR')} سبک · {featuredArtists.length.toLocaleString('fa-IR')} هنرمند
-                    </p>
-                  </div>
+                  </p>
+                </div>
               </header>
 
               {/* Sticky chip filter */}
-              <div className="sticky top-0 z-10 -mx-4 sm:mx-0 px-4 sm:px-0 py-2 bg-[#121212] mb-4 sm:mb-6">
+              <div className="sticky top-0 z-10 -mx-4 sm:mx-0 px-4 sm:px-0 py-2.5 bg-[#121212]/95 backdrop-blur-sm mb-6 sm:mb-8">
                 <div className="flex gap-2 overflow-x-auto no-scrollbar">
                   {[
-                    { id: 'all', label: 'همه', icon: <Activity size={13} /> },
-                    { id: 'playlists', label: 'پلی‌لیست‌ها', icon: <ListMusic size={13} /> },
-                    { id: 'genres', label: 'سبک‌ها', icon: <Music size={13} /> },
-                    { id: 'artists', label: 'هنرمندان', icon: <Users size={13} /> },
+                    { id: 'all', label: 'همه', icon: <Activity size={14} /> },
+                    { id: 'playlists', label: 'پلی‌لیست‌ها', icon: <ListMusic size={14} /> },
+                    { id: 'genres', label: 'سبک‌ها', icon: <Music size={14} /> },
+                    { id: 'artists', label: 'هنرمندان', icon: <Users size={14} /> },
                 ].map((tab) => (
                   <button
                     key={tab.id}
@@ -6928,7 +6936,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                       if (tab.id === 'all' || tab.id === 'playlists') void loadExploreCuratedAll();
                       if (tab.id === 'artists') void loadAllCatalogArtists('');
                     }}
-                      className={`shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-[11px] font-black uppercase tracking-wider transition-colors border ${activeExploreSection === tab.id ? 'bg-teal-500 text-black border-teal-400' : 'text-gray-300 bg-white/5 border-white/10 hover:bg-white/10'}`}
+                    className={`shrink-0 inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-full text-xs font-black transition-colors border cursor-pointer ${activeExploreSection === tab.id ? 'bg-teal-500 text-black border-teal-400' : 'text-gray-300 bg-white/5 border-white/10 hover:bg-white/10'}`}
                   >
                     {tab.icon}
                     {tab.label}
@@ -6937,7 +6945,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 </div>
               </div>
 
-              <div className="space-y-7 sm:space-y-10 max-md:[content-visibility:auto]">
+              <div className="space-y-9 sm:space-y-12 max-md:[content-visibility:auto]">
                 {activeExploreSection === 'all' && (
                   <>
                     <NewReleasesHorizontalSection
@@ -7276,7 +7284,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               </div>
             </div>
           ) : view === 'search' ? (
-            <div className="px-4 py-4 sm:p-8 pb-32">
+            <div className="w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 py-5 sm:py-8 pb-36">
               {/* Mobile inline search bar */}
               <div className="md:hidden mb-4 flex flex-col gap-1.5">
                 <div className="relative">
@@ -7300,7 +7308,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     <button
                       type="button"
                       onClick={() => { handleSearch(''); searchInputRef.current?.focus(); }}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-gray-400 hover:text-white hover:bg-white/10"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center rounded-full text-gray-400 hover:text-white hover:bg-white/10"
                       aria-label="پاک کردن جستجو"
                     >
                       <X size={16} />
@@ -7342,12 +7350,14 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   });
                 };
                 return !searchQuery.trim() ? (
-                <div className="space-y-7" dir="rtl">
+                <div className="space-y-8 sm:space-y-10" dir="rtl">
                   {searchRecent.length > 0 && (
                     <section>
-                      <div className="flex items-center justify-between mb-3">
-                        <h3 className="text-[11px] font-black text-gray-400">جستجوهای اخیر</h3>
-                        <button type="button" onClick={clearSearchRecent} className="text-[10px] font-bold text-gray-400 hover:text-white">پاک کردن</button>
+                      <div className="flex items-center justify-between mb-3.5">
+                        <h3 className="text-sm font-black text-gray-200">جستجوهای اخیر</h3>
+                        <button type="button" onClick={clearSearchRecent} className="text-xs font-bold text-gray-400 hover:text-white min-h-[36px] px-1 cursor-pointer">
+                          پاک کردن
+                        </button>
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {searchRecent.map((s) => (
@@ -7355,9 +7365,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                             key={s}
                             type="button"
                             onClick={() => commitSearchQuery(s)}
-                            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 text-sm text-white border border-white/10"
+                            className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[38px] rounded-full bg-white/[0.06] hover:bg-white/12 text-sm text-white border border-white/10 cursor-pointer"
                           >
-                            <Search size={12} className="text-gray-400" /> {s}
+                            <Search size={13} className="text-gray-400" /> {s}
                           </button>
                         ))}
                       </div>
@@ -7365,22 +7375,27 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   )}
 
                   <section>
-                    <h3 className="text-[11px] uppercase tracking-[0.2em] font-black text-gray-400 mb-3">گشت و گذار</h3>
-                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <h3 className="text-lg sm:text-xl font-black text-white mb-4 sm:mb-5">گشت و گذار</h3>
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
                       {([
-                        { label: 'سبک‌ها', icon: <Music size={20} />, color: 'from-purple-600 to-indigo-700', onClick: () => { setActiveExploreSection('genres'); setView('genres_list'); } },
-                        { label: 'هنرمندان', icon: <Users size={20} />, color: 'from-blue-600 to-cyan-700', onClick: () => { setActiveExploreSection('artists'); setView('genres_list'); void loadAllCatalogArtists(''); } },
-                        { label: 'نمایه‌ها', icon: <Clapperboard size={20} />, color: 'from-violet-600 to-teal-700', onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
-                        { label: 'پسندیده‌ها', icon: <Heart size={20} />, color: 'from-red-600 to-orange-700', onClick: () => { setView('favorites'); navigate('/favorites'); } },
+                        { label: 'سبک‌ها', desc: 'مرور موضوعی نواها', icon: <Music size={22} />, color: 'from-purple-600/90 to-indigo-800', onClick: () => { setActiveExploreSection('genres'); setView('genres_list'); } },
+                        { label: 'هنرمندان', desc: 'مداحان و ذاکرین', icon: <Users size={22} />, color: 'from-blue-600/90 to-cyan-800', onClick: () => { setActiveExploreSection('artists'); setView('genres_list'); void loadAllCatalogArtists(''); } },
+                        { label: 'نمایه‌ها', desc: 'محتوای تصویری و کوتاه', icon: <Clapperboard size={22} />, color: 'from-teal-600/90 to-emerald-800', onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
+                        { label: 'پسندیده‌ها', desc: 'نواهای نشان‌شده شما', icon: <Heart size={22} />, color: 'from-rose-600/90 to-orange-800', onClick: () => { setView('favorites'); navigate('/favorites'); } },
                       ] as const).map((card) => (
                         <button
                           key={card.label}
                           type="button"
                           onClick={card.onClick}
-                          className={`aspect-[16/9] sm:aspect-[16/10] rounded-2xl bg-gradient-to-br ${card.color} p-3 sm:p-4 flex items-end justify-between font-black text-white text-sm sm:text-base shadow-xl active:scale-[0.98] transition-transform`}
+                          className={`min-h-[112px] sm:min-h-[132px] rounded-2xl bg-gradient-to-br ${card.color} p-4 sm:p-5 flex flex-col justify-between text-right font-black text-white shadow-xl border border-white/10 hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer`}
                         >
-                          <span className="uppercase tracking-wide">{card.label}</span>
-                          <span className="opacity-80">{card.icon}</span>
+                          <span className="w-10 h-10 rounded-xl bg-black/20 flex items-center justify-center self-end">
+                            {card.icon}
+                          </span>
+                          <div>
+                            <p className="text-base sm:text-lg font-black">{card.label}</p>
+                            <p className="text-xs font-medium text-white/80 mt-0.5 hidden sm:block">{card.desc}</p>
+                          </div>
                         </button>
                       ))}
                     </div>

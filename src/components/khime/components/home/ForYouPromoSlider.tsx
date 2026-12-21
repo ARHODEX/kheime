@@ -9,8 +9,7 @@ import {
 } from '../../../../lib/suggestionLabels';
 import { openSafeExternalUrl } from '../../../../lib/safeUrl';
 
-const SLIDE_SHELL =
-  'w-full aspect-[16/6] sm:aspect-[3/1] md:aspect-auto md:h-[210px] lg:h-[230px] rounded-2xl overflow-hidden';
+const SLIDE_SHELL = 'w-full aspect-[3/1] rounded-2xl overflow-hidden';
 
 type ForYouPlaylist = {
   kind?: string;
@@ -73,14 +72,18 @@ function PromoBannerSlide({
       <img
         src={slide.imageUrl}
         alt={slide.title || 'پیشنهاد ویژه'}
-        className="absolute inset-0 w-full h-full object-cover"
+        className="absolute inset-0 w-full h-full object-cover object-center"
         loading="lazy"
         referrerPolicy="no-referrer"
       />
-      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-      <div className="relative z-10 h-full flex flex-col justify-end px-4 py-3 sm:px-5 sm:py-3.5">
-        {slide.title ? <p className="text-sm sm:text-base font-black text-white truncate">{slide.title}</p> : null}
-      </div>
+      {slide.title ? (
+        <>
+          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+          <div className="relative z-10 h-full flex flex-col justify-end px-3.5 py-2.5 sm:px-6 sm:py-4 lg:px-7 lg:py-5">
+            <p className="text-xs sm:text-base lg:text-lg font-black text-white truncate drop-shadow">{slide.title}</p>
+          </div>
+        </>
+      ) : null}
     </>
   );
 
@@ -186,10 +189,10 @@ function ForYouPromoSlider({
         <button
           type="button"
           onClick={() => onOpenPlaylist(pl)}
-          className={`${SLIDE_SHELL} group text-right px-3 sm:px-3.5 border border-teal-400/35 bg-gradient-to-br from-teal-500/40 via-cyan-400/25 to-teal-700/45 hover:from-teal-400/50 hover:via-cyan-300/30 hover:to-teal-600/55 transition-all block w-full`}
+          className={`${SLIDE_SHELL} group text-right px-3 sm:px-6 lg:px-8 border border-teal-400/35 bg-gradient-to-br from-teal-600/35 via-cyan-600/20 to-[#0f1f1f] hover:from-teal-500/45 hover:via-cyan-500/25 hover:to-[#132929] transition-all block w-full cursor-pointer`}
         >
-          <div className="flex items-center h-full gap-2.5 sm:gap-3 flex-row-reverse">
-            <div className="relative w-[76px] h-[76px] sm:w-20 sm:h-20 md:w-[84px] md:h-[84px] shrink-0 rounded-lg overflow-hidden bg-gradient-to-br from-teal-600 to-teal-900 border border-white/10">
+          <div className="flex items-center h-full gap-2.5 sm:gap-5 lg:gap-6 flex-row-reverse">
+            <div className="relative h-[74%] aspect-square max-h-[210px] shrink-0 rounded-xl overflow-hidden bg-gradient-to-br from-teal-600 to-teal-900 border border-white/15 shadow-xl">
               {adminCoverUrl ? (
                 <img
                   src={adminCoverUrl}
@@ -201,28 +204,28 @@ function ForYouPromoSlider({
               ) : (
                 <CoverMosaic paths={pl.coverMosaic} fallbackCover={null} />
               )}
-              <div className="absolute top-1 right-1 text-teal-200">
-                <Sparkles size={12} />
+              <div className="absolute top-1.5 right-1.5 text-teal-200 hidden sm:block">
+                <Sparkles size={14} />
               </div>
             </div>
-            <div className="flex-1 min-w-0 text-right">
-              <h3 className="text-sm sm:text-base font-black tracking-tight truncate">
+            <div className="flex-1 min-w-0 text-right space-y-0.5 sm:space-y-1.5">
+              <p className="text-[10px] sm:text-xs font-bold text-teal-200/90 hidden sm:block">پیشنهاد ویژه شما</p>
+              <h3 className="text-xs sm:text-lg lg:text-2xl font-black tracking-tight text-white truncate">
                 {suggestionDisplayName(forYou.playlist.kind || forYou.type, forYou.playlist.name)}
               </h3>
-              <p className="text-[11px] sm:text-xs text-gray-300 line-clamp-2 mt-0.5">
+              <p className="text-[10px] sm:text-xs lg:text-sm text-gray-200/90 line-clamp-1 sm:line-clamp-2 leading-relaxed">
                 {suggestionDisplayDescription(
                   forYou.playlist.kind || forYou.type,
                   forYou.playlist.description,
                   preferredGenres,
                 )}
               </p>
-              <p className="text-[10px] text-gray-400 mt-0.5">
-                {formatNoheCount(forYou.playlist.trackCount ?? forYou.playlist.tracks?.length ?? 0)} • هر روز
-                به‌روز می‌شود
+              <p className="text-[10px] sm:text-xs text-teal-100/75 tabular-nums truncate">
+                {formatNoheCount(forYou.playlist.trackCount ?? forYou.playlist.tracks?.length ?? 0)} • هر روز به‌روز می‌شود
               </p>
             </div>
-            <span className="w-8 h-8 sm:w-9 sm:h-9 self-center rounded-full bg-teal-400 text-black flex items-center justify-center group-hover:scale-105 transition-transform shrink-0">
-              <Play fill="black" size={14} className="ml-0.5" />
+            <span className="w-8 h-8 sm:w-11 sm:h-11 lg:w-12 lg:h-12 self-center rounded-full bg-teal-400 text-black flex items-center justify-center group-hover:scale-105 transition-transform shrink-0 shadow-lg">
+              <Play fill="black" size={16} className="ml-0.5" />
             </span>
           </div>
         </button>
@@ -231,24 +234,24 @@ function ForYouPromoSlider({
     if (preferredGenres.length > 0) {
       return (
         <div
-          className={`${SLIDE_SHELL} border border-teal-400/30 bg-gradient-to-br from-teal-500/30 via-cyan-500/15 to-teal-900/45 px-3 py-2.5 sm:px-3.5 sm:py-3 text-right flex flex-col justify-center`}
+          className={`${SLIDE_SHELL} border border-teal-400/30 bg-gradient-to-br from-teal-600/25 via-cyan-600/15 to-[#0f1f1f] px-4 sm:px-7 py-2 sm:py-4 text-right flex flex-col justify-center`}
         >
-          <h3 className="text-sm sm:text-base font-black text-white">در حال آماده‌سازی نوحه‌های شما...</h3>
-          <p className="text-[11px] sm:text-xs text-gray-300 mt-1.5 leading-5">
+          <h3 className="text-xs sm:text-lg font-black text-white truncate">در حال آماده‌سازی نوحه‌های شما...</h3>
+          <p className="text-[10px] sm:text-xs lg:text-sm text-gray-300 mt-1 line-clamp-2">
             {forYou?.message || 'در حال ساخت لیست‌پخش امروز بر اساس سبک‌های شما. معمولاً چند ثانیه طول می‌کشد.'}
           </p>
-          <div className="flex flex-wrap gap-2 mt-3">
+          <div className="flex flex-wrap gap-2 mt-2 sm:mt-4">
             <button
               type="button"
               onClick={onRetry}
-              className="inline-flex items-center gap-2 text-xs font-black bg-teal-500 text-black hover:bg-teal-400 px-4 py-2 rounded-full"
+              className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-black bg-teal-500 text-black hover:bg-teal-400 px-3 sm:px-4 py-1.5 sm:py-2 rounded-full cursor-pointer"
             >
               تلاش مجدد
             </button>
             <button
               type="button"
               onClick={onEditGenres}
-              className="inline-flex items-center gap-2 text-xs font-black text-teal-200 hover:text-white px-4 py-2 rounded-full border border-teal-500/30"
+              className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-black text-teal-200 hover:text-white px-3 sm:px-4 py-1.5 sm:py-2 rounded-full border border-teal-500/35 cursor-pointer"
             >
               ویرایش سبک‌ها
             </button>
@@ -259,17 +262,23 @@ function ForYouPromoSlider({
     if (forYou?.type === 'onboarding') {
       return (
         <div
-          className={`${SLIDE_SHELL} border border-teal-400/35 bg-gradient-to-br from-teal-500/35 via-cyan-400/20 to-teal-800/40 px-3 py-2.5 sm:px-3.5 sm:py-3 text-right flex flex-col justify-center`}
+          className={`${SLIDE_SHELL} border border-teal-400/35 bg-gradient-to-br from-teal-600/30 via-cyan-600/15 to-[#0f1f1f] px-4 sm:px-7 py-2 sm:py-4 text-right flex flex-col justify-center`}
         >
-          <h3 className="text-sm sm:text-base font-black tracking-tight">دریافت پیشنهادات شخصی‌سازی شده</h3>
-          <p className="text-[11px] sm:text-xs text-gray-300 mt-1.5 leading-5">{forYou.message}</p>
-          <button
-            type="button"
-            onClick={onEditGenres}
-            className="mt-3 inline-flex items-center gap-2 text-xs sm:text-sm font-black bg-teal-500 text-black hover:bg-teal-400 px-4 py-2 rounded-full"
-          >
-            انتخاب سبک‌ها <ChevronRight size={14} />
-          </button>
+          <h3 className="text-xs sm:text-lg lg:text-xl font-black tracking-tight text-white truncate">
+            دریافت پیشنهادات شخصی‌سازی شده
+          </h3>
+          <p className="text-[10px] sm:text-xs lg:text-sm text-gray-300 mt-1 line-clamp-1 sm:line-clamp-2">
+            {forYou.message}
+          </p>
+          <div className="mt-2 sm:mt-4">
+            <button
+              type="button"
+              onClick={onEditGenres}
+              className="inline-flex items-center gap-1.5 text-[11px] sm:text-sm font-black bg-teal-500 text-black hover:bg-teal-400 px-3.5 sm:px-5 py-1.5 sm:py-2.5 rounded-full cursor-pointer"
+            >
+              انتخاب سبک‌ها <ChevronRight size={14} />
+            </button>
+          </div>
         </div>
       );
     }
@@ -374,21 +383,24 @@ function ForYouPromoSlider({
 
   return (
     <section className="w-full">
-      <header className="flex items-end justify-between gap-3 mb-3 sm:mb-4 md:hidden" dir="rtl">
-        <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">پیشنهاد ویژه</h2>
+      <header className="flex items-end justify-between gap-3 mb-3.5 sm:mb-4" dir="rtl">
+        <div className="min-w-0 text-right">
+          <p className="text-[11px] sm:text-xs font-bold text-teal-400 mb-0.5">منتخب و رویدادها</p>
+          <h2 className="text-lg sm:text-2xl font-black tracking-tight text-white">پیشنهاد ویژه</h2>
+        </div>
         {showGenreEdit ? (
           <button
             type="button"
             onClick={onEditGenres}
-            className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-gray-300 hover:text-white"
+            className="text-xs font-bold text-teal-300 hover:text-white hover:underline underline-offset-4 shrink-0 min-h-[36px] px-1 cursor-pointer"
           >
-            ویرایش
+            ویرایش سبک‌ها
           </button>
         ) : null}
       </header>
 
       <div
-        className="relative w-full overflow-hidden touch-pan-y rounded-2xl p-1.5 sm:p-2 bg-[#121212]/40 border border-white/[0.06]"
+        className="relative w-full overflow-hidden touch-pan-y rounded-2xl bg-[#121212]/40 border border-white/[0.06] shadow-xl"
         dir="rtl"
         onTouchStart={onTouchStart}
         onTouchEnd={onTouchEnd}
