@@ -57,8 +57,13 @@ export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformR
     res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', 'application/octet-stream');
-    res.download(resolved.path, resolved.filename);
+    res.download(resolved.path, resolved.filename, (err) => {
+      if (err && !res.headersSent) {
+        res.status(500).json({ message: 'خطا در ارسال فایل بکاپ.' });
+      }
+    });
   });
 
   app.post('/api/admin/backup-platform/backups/:id/signed-link', ownerAuthenticate, (req, res) => {
@@ -213,8 +218,13 @@ export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformR
     res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', 'application/octet-stream');
-    res.download(resolved.path, resolved.filename);
+    res.download(resolved.path, resolved.filename, (err) => {
+      if (err && !res.headersSent) {
+        res.status(500).json({ message: 'خطا در ارسال فایل بکاپ.' });
+      }
+    });
   });
 
   app.delete('/api/admin/backup-platform/backups/:id', ownerAuthenticate, (req, res) => {

@@ -22,10 +22,14 @@ DATA_DIR="${KHIME_DATA_DIR:-/var/lib/khime}"
 DOMAIN="${KHIME_DOMAIN:-_}"
 EMAIL="${KHIME_SSL_EMAIL:-}"
 PORT="${KHIME_PORT:-3000}"
+NGINX_PORT="${KHIME_NGINX_PORT:-80}"
+SHARED_IPV4=0
+PUBLIC_URL_OVERRIDE="${KHIME_PUBLIC_URL:-}"
 SERVICE_USER="${KHIME_USER:-khime}"
 MONGO_URI="${KHIME_MONGO_URI:-}"
 MONGO_DB_NAME="${KHIME_MONGO_DB_NAME:-khime}"
 MONGO_MIRROR="${KHIME_MONGO_MIRROR:-}"
+MONGO_DOCKER_IMAGE="${KHIME_MONGO_DOCKER_IMAGE:-mongo:7}"
 FORCE_MONGO_DOCKER=0
 WITH_MONGO=1
 WITH_REDIS=0
@@ -47,14 +51,18 @@ Options:
   --branch <name>      Git branch or tag to deploy (default: main)
   --dir <path>         Application install directory (default: /opt/khime)
   --data-dir <path>    Persistent data directory (default: /var/lib/khime)
-  --domain <domain>    Public domain name for Nginx (e.g. khime.ir)
-  --email <email>      Email for Let's Encrypt SSL (used with --domain)
-  --port <port>        Internal Node.js port (default: 3000)
-  --user <user>        System user to run Khime (default: khime)
+  --domain <domains>         Domain(s) for Nginx, comma or space separated (e.g. "khime.app,web.khime.app")
+  --email <email>            Email for Let's Encrypt SSL (dedicated IPv4 mode only)
+  --port <port>              Internal Node.js port (default: 3000)
+  --nginx-port <port>        Public Nginx listen port (default: 80; use provider port on shared IPv4)
+  --shared-ipv4              Shared IPv4/NAT mode (no ports 80/443; skips Certbot, preserves edge HTTPS proto)
+  --public-url <url>         Override APP_URL / PUBLIC_URL written to .env (e.g. https://web.khime.app)
+  --user <user>              System user to run Khime (default: khime)
   --mongo-uri <uri>    External MongoDB URI (skips local MongoDB install)
   --mongo-db <name>    MongoDB database name (default: khime)
-  --mongo-mirror <url> Custom apt mirror base URL for MongoDB (if repo.mongodb.org returns 403)
-  --mongo-docker       Install local MongoDB 7 via Docker (bound to 127.0.0.1:27017)
+  --mongo-mirror <url>       Custom apt mirror base URL for MongoDB (if repo.mongodb.org returns 403)
+  --mongo-docker             Install local MongoDB 7 via Docker (bound to 127.0.0.1:27017)
+  --mongo-docker-image <img> Custom Docker image for MongoDB (default: mongo:7)
   --no-mongo           Do not install local MongoDB
   --with-redis         Install and enable local Redis server
   --skip-ssl           Do not run Certbot SSL provisioning
@@ -70,22 +78,39 @@ while [[ $# -gt 0 ]]; do
     --branch)     BRANCH="${2:-}"; shift 2 ;;
     --dir)        APP_DIR="${2:-}"; shift 2 ;;
     --data-dir)   DATA_DIR="${2:-}"; shift 2 ;;
-    --domain)     DOMAIN="${2:-}"; shift 2 ;;
-    --email)      EMAIL="${2:-}"; shift 2 ;;
-    --port)       PORT="${2:-}"; shift 2 ;;
-    --user)       SERVICE_USER="${2:-}"; shift 2 ;;
-    --mongo-uri)    MONGO_URI="${2:-}"; WITH_MONGO=0; shift 2 ;;
-    --mongo-db)     MONGO_DB_NAME="${2:-}"; shift 2 ;;
-    --mongo-mirror) MONGO_MIRROR="${2:-}"; shift 2 ;;
-    --mongo-docker) FORCE_MONGO_DOCKER=1; shift ;;
-    --no-mongo)     WITH_MONGO=0; shift ;;
-    --with-redis)   WITH_REDIS=1; shift ;;
-    --skip-ssl)     SKIP_SSL=1; shift ;;
-    --skip-ufw)     SKIP_UFW=1; shift ;;
-    -h|--help)      usage; exit 0 ;;
-    *)              die "Unknown option: $1 (use --help for usage)" ;;
+    --domain)             if [[ "${DOMAIN}" == "_" || -z "${DOMAIN}" ]]; then DOMAIN="${2:-}"; else DOMAIN="${DOMAIN} ${2:-}"; fi; shift 2 ;;
+    --email)              EMAIL="${2:-}"; shift 2 ;;
+    --port)               PORT="${2:-}"; shift 2 ;;
+    --nginx-port)         NGINX_PORT="${2:-}"; shift 2 ;;
+    --shared-ipv4)        SHARED_IPV4=1; SKIP_SSL=1; shift ;;
+    --public-url)         PUBLIC_URL_OVERRIDE="${2:-}"; shift 2 ;;
+    --user)               SERVICE_USER="${2:-}"; shift 2 ;;
+    --mongo-uri)          MONGO_URI="${2:-}"; WITH_MONGO=0; shift 2 ;;
+    --mongo-db)           MONGO_DB_NAME="${2:-}"; shift 2 ;;
+    --mongo-mirror)       MONGO_MIRROR="${2:-}"; shift 2 ;;
+    --mongo-docker)       FORCE_MONGO_DOCKER=1; shift ;;
+    --mongo-docker-image) MONGO_DOCKER_IMAGE="${2:-mongo:7}"; shift 2 ;;
+    --no-mongo)           WITH_MONGO=0; shift ;;
+    --with-redis)         WITH_REDIS=1; shift ;;
+    --skip-ssl)           SKIP_SSL=1; shift ;;
+    --skip-ufw)           SKIP_UFW=1; shift ;;
+    -h|--help)            usage; exit 0 ;;
+    *)                    die "Unknown option: $1 (use --help for usage)" ;;
   esac
 done
+
+# Normalize comma/space separated domain list (e.g. "khime.app,web.khime.app" -> "khime.app web.khime.app")
+NGINX_SERVER_NAMES="$(printf '%s' "${DOMAIN}" | tr ',' ' ' | xargs)"
+if [[ -z "${NGINX_SERVER_NAMES}" ]]; then
+  NGINX_SERVER_NAMES="_"
+fi
+PRIMARY_DOMAIN="$(printf '%s' "${NGINX_SERVER_NAMES}" | awk '{print $1}')"
+
+if [[ "${NGINX_PORT}" != "80" && "${SHARED_IPV4}" -eq 0 ]]; then
+  log_info "Custom --nginx-port ${NGINX_PORT} detected; enabling shared IPv4 mode (skipping Certbot 80/443)."
+  SHARED_IPV4=1
+  SKIP_SSL=1
+fi
 
 # ---- Pre-flight checks ----
 if [[ "${EUID}" -ne 0 ]]; then
@@ -98,6 +123,14 @@ fi
 
 if [[ ! "${PORT}" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
   die "Invalid --port value: ${PORT}"
+fi
+
+if [[ ! "${NGINX_PORT}" =~ ^[0-9]+$ ]] || (( NGINX_PORT < 1 || NGINX_PORT > 65535 )); then
+  die "Invalid --nginx-port value: ${NGINX_PORT}"
+fi
+
+if [[ "${NGINX_PORT}" -eq "${PORT}" ]]; then
+  die "--nginx-port (${NGINX_PORT}) must be different from internal --port (${PORT})."
 fi
 
 if [[ -z "${REPO_URL}" && ! -d "${APP_DIR}/.git" ]]; then
@@ -156,6 +189,16 @@ cleanup_broken_mongo_apt() {
   rm -f /usr/share/keyrings/mongodb-server-7.0.gpg
 }
 
+wait_for_mongo() {
+  for _ in $(seq 1 15); do
+    if (echo > /dev/tcp/127.0.0.1/27017) >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 start_mongo_docker() {
   local mongo_data="${DATA_DIR}/mongodb"
   mkdir -p "${mongo_data}"
@@ -168,15 +211,20 @@ start_mongo_docker() {
   fi
   if docker ps -a --format '{{.Names}}' | grep -qx 'khime-mongo'; then
     docker start khime-mongo >/dev/null
+    wait_for_mongo || log_warn "khime-mongo started, waiting for port 27017 timed out."
     return 0
   fi
-  log_info "Starting MongoDB 7 container bound strictly to 127.0.0.1:27017..."
-  docker run -d \
+  log_info "Starting MongoDB container (${MONGO_DOCKER_IMAGE}) bound strictly to 127.0.0.1:27017..."
+  if ! docker run -d \
     --name khime-mongo \
     --restart unless-stopped \
     -p 127.0.0.1:27017:27017 \
     -v "${mongo_data}:/data/db" \
-    mongo:7 >/dev/null
+    "${MONGO_DOCKER_IMAGE}" >/dev/null; then
+    return 1
+  fi
+  wait_for_mongo || log_warn "khime-mongo started, waiting for port 27017 timed out."
+  return 0
 }
 
 if [[ "${WITH_MONGO}" -eq 1 ]]; then
@@ -287,7 +335,8 @@ fi
 log_info "Preparing persistent storage directories under ${DATA_DIR}..."
 mkdir -p "${DATA_DIR}/media/Playlists" "${DATA_DIR}/media/Singles" "${DATA_DIR}/backups" "${DATA_DIR}/users"
 mkdir -p "${APP_DIR}"
-chown -R "${SERVICE_USER}:${SERVICE_USER}" "${DATA_DIR}"
+# Do not chown ${DATA_DIR}/mongodb so Docker/mongod keeps ownership of its db files
+chown -R "${SERVICE_USER}:${SERVICE_USER}" "${DATA_DIR}/media" "${DATA_DIR}/backups" "${DATA_DIR}/users"
 
 # ---- 6. Clone or update repository ----
 if [[ -d "${APP_DIR}/.git" ]]; then
@@ -309,13 +358,19 @@ ENV_FILE="${APP_DIR}/.env"
 if [[ ! -f "${ENV_FILE}" ]]; then
   log_info "Generating ${ENV_FILE} with fresh random secrets (values are not logged)..."
   gen_hex() { openssl rand -hex 32; }
-  APP_PUBLIC_URL="http://127.0.0.1:${PORT}"
-  if [[ "${DOMAIN}" != "_" && -n "${DOMAIN}" ]]; then
-    if [[ "${SKIP_SSL}" -eq 0 && -n "${EMAIL}" ]]; then
-      APP_PUBLIC_URL="https://${DOMAIN}"
+  if [[ -n "${PUBLIC_URL_OVERRIDE}" ]]; then
+    APP_PUBLIC_URL="${PUBLIC_URL_OVERRIDE%/}"
+  elif [[ "${PRIMARY_DOMAIN}" != "_" && -n "${PRIMARY_DOMAIN}" ]]; then
+    if [[ "${SHARED_IPV4}" -eq 1 ]]; then
+      # Behind edge proxy/CDN (Cloudflare/ArvanCloud) terminating HTTPS on 443
+      APP_PUBLIC_URL="https://${PRIMARY_DOMAIN}"
+    elif [[ "${SKIP_SSL}" -eq 0 && -n "${EMAIL}" ]]; then
+      APP_PUBLIC_URL="https://${PRIMARY_DOMAIN}"
     else
-      APP_PUBLIC_URL="http://${DOMAIN}"
+      APP_PUBLIC_URL="http://${PRIMARY_DOMAIN}"
     fi
+  else
+    APP_PUBLIC_URL="http://127.0.0.1:${PORT}"
   fi
   umask 077
   cat > "${ENV_FILE}" <<EOF
@@ -346,14 +401,17 @@ fi
 # ---- 8. Install npm dependencies & build frontend ----
 log_info "Installing Node.js dependencies..."
 if [[ -f "${APP_DIR}/package-lock.json" ]]; then
-  su - "${SERVICE_USER}" -c "cd '${APP_DIR}' && npm ci --no-audit --no-fund" || \
-    su - "${SERVICE_USER}" -c "cd '${APP_DIR}' && npm install --no-audit --no-fund"
+  su -s /bin/bash "${SERVICE_USER}" -c "cd '${APP_DIR}' && npm ci --no-audit --no-fund" || \
+    su -s /bin/bash "${SERVICE_USER}" -c "cd '${APP_DIR}' && npm install --no-audit --no-fund"
 else
-  su - "${SERVICE_USER}" -c "cd '${APP_DIR}' && npm install --no-audit --no-fund"
+  su -s /bin/bash "${SERVICE_USER}" -c "cd '${APP_DIR}' && npm install --no-audit --no-fund"
 fi
 
 log_info "Building production assets..."
-su - "${SERVICE_USER}" -c "cd '${APP_DIR}' && npm run build"
+if ! su -s /bin/bash "${SERVICE_USER}" -c "cd '${APP_DIR}' && npm run build"; then
+  log_warn "Build failed with default memory limit; retrying with NODE_OPTIONS=--max-old-space-size=1536..."
+  su -s /bin/bash "${SERVICE_USER}" -c "cd '${APP_DIR}' && NODE_OPTIONS='--max-old-space-size=1536' npm run build"
+fi
 log_ok "Build completed."
 
 # ---- 9. Install & start hardened systemd unit ----
@@ -366,8 +424,8 @@ fi
 cat > /etc/systemd/system/khime.service <<EOF
 [Unit]
 Description=Khime Media Platform
-After=network.target mongod.service redis-server.service
-Wants=network-online.target
+After=network.target mongod.service docker.service redis-server.service
+Wants=network-online.target docker.service
 
 [Service]
 Type=simple
@@ -400,11 +458,15 @@ log_info "Configuring hardened Nginx reverse proxy aligned with Khime APIs..."
 mkdir -p /etc/nginx/snippets /etc/nginx/conf.d
 
 cat > /etc/nginx/conf.d/khime-security.conf <<EOF
-server_tokens off;
-
 map \$http_upgrade \$connection_upgrade {
     default upgrade;
-    ''      close;
+    ''      "";
+}
+
+# Preserve upstream HTTPS protocol when running behind a CDN/edge proxy (shared IPv4 mode)
+map \$http_x_forwarded_proto \$khime_forwarded_proto {
+    default \$http_x_forwarded_proto;
+    ''      \$scheme;
 }
 
 # Only rate-limit mutating auth requests tightly; allow session status GET checks freely
@@ -433,9 +495,11 @@ proxy_http_version 1.1;
 proxy_set_header Host $host;
 proxy_set_header X-Real-IP $remote_addr;
 proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-Proto $khime_forwarded_proto;
 proxy_set_header X-Forwarded-Host $host;
 proxy_set_header X-Forwarded-Port $server_port;
+proxy_set_header Range $http_range;
+proxy_set_header If-Range $http_if_range;
 proxy_set_header Upgrade $http_upgrade;
 proxy_set_header Connection $connection_upgrade;
 proxy_hide_header X-Powered-By;
@@ -453,9 +517,9 @@ EOF
 NGINX_SITE="/etc/nginx/sites-available/khime"
 cat > "${NGINX_SITE}" <<EOF
 server {
-    listen 80;
-    listen [::]:80;
-    server_name ${DOMAIN};
+    listen ${NGINX_PORT};
+    listen [::]:${NGINX_PORT};
+    server_name ${NGINX_SERVER_NAMES};
 
     server_tokens off;
     merge_slashes on;
@@ -630,17 +694,23 @@ systemctl enable --now nginx
 systemctl reload nginx
 log_ok "Hardened Nginx configured and reloaded."
 
-# ---- 11. Optional SSL via Let's Encrypt ----
-if [[ "${SKIP_SSL}" -eq 0 && "${DOMAIN}" != "_" && -n "${EMAIL}" ]]; then
-  log_info "Requesting SSL certificate for ${DOMAIN}..."
-  if certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${EMAIL}" --redirect; then
+# ---- 11. Optional SSL via Let's Encrypt (dedicated IPv4 on ports 80/443 only) ----
+if [[ "${SHARED_IPV4}" -eq 1 ]]; then
+  log_info "Shared IPv4 mode active (Nginx listening on port ${NGINX_PORT}). Skipping Certbot SSL — terminate HTTPS at your CDN/edge proxy and forward to port ${NGINX_PORT}."
+elif [[ "${SKIP_SSL}" -eq 0 && "${PRIMARY_DOMAIN}" != "_" && -n "${EMAIL}" ]]; then
+  CERTBOT_DOMAIN_ARGS=()
+  for d in ${NGINX_SERVER_NAMES}; do
+    CERTBOT_DOMAIN_ARGS+=(-d "${d}")
+  done
+  log_info "Requesting SSL certificate for: ${NGINX_SERVER_NAMES} ..."
+  if certbot --nginx "${CERTBOT_DOMAIN_ARGS[@]}" --non-interactive --agree-tos -m "${EMAIL}" --redirect; then
     # Add HSTS once HTTPS is active
     if ! grep -q 'Strict-Transport-Security' /etc/nginx/snippets/khime-security-headers.conf; then
       echo 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;' \
         >> /etc/nginx/snippets/khime-security-headers.conf
       nginx -t && systemctl reload nginx
     fi
-    log_ok "HTTPS and HSTS enabled for ${DOMAIN}."
+    log_ok "HTTPS and HSTS enabled for: ${NGINX_SERVER_NAMES}."
   else
     log_warn "Certbot could not obtain a certificate yet (verify DNS points to this server and rerun certbot)."
   fi
@@ -649,14 +719,21 @@ fi
 # ---- 12. Optional UFW firewall ----
 if [[ "${SKIP_UFW}" -eq 0 ]] && command -v ufw >/dev/null 2>&1; then
   ufw allow OpenSSH >/dev/null 2>&1 || true
-  ufw allow 'Nginx Full' >/dev/null 2>&1 || true
+  if [[ "${NGINX_PORT}" == "80" ]]; then
+    ufw allow 'Nginx Full' >/dev/null 2>&1 || true
+  else
+    ufw allow "${NGINX_PORT}/tcp" >/dev/null 2>&1 || true
+  fi
 fi
 
 # ---- 13. Health check ----
-log_info "Checking application health on http://127.0.0.1:${PORT}/ ..."
+log_info "Checking application health on http://127.0.0.1:${PORT}/api/health ..."
 HEALTH_OK=0
 for _ in $(seq 1 20); do
-  CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${PORT}/" || true)"
+  CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${PORT}/api/health" || true)"
+  if [[ "${CODE}" != "200" ]]; then
+    CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:${PORT}/" || true)"
+  fi
   if [[ "${CODE}" == "200" || "${CODE}" == "301" || "${CODE}" == "302" ]]; then
     HEALTH_OK=1
     log_ok "Khime responded with HTTP ${CODE}."
@@ -675,14 +752,17 @@ cat <<EOF
 ====================================================================
  Khime installation finished!
 --------------------------------------------------------------------
+ Mode          : $( [[ "${SHARED_IPV4}" -eq 1 ]] && echo "Shared IPv4 (Nginx port ${NGINX_PORT})" || echo "Dedicated IPv4 (Nginx 80/443)" )
+ Domains       : ${NGINX_SERVER_NAMES}
+ Nginx port    : ${NGINX_PORT} -> http://127.0.0.1:${PORT}
  App directory : ${APP_DIR}
  Data directory: ${DATA_DIR}
  Config file   : ${ENV_FILE} (mode 600)
  Service status: systemctl status khime
  Live logs     : journalctl -u khime -f
 --------------------------------------------------------------------
- Remaining step:
-   1. If migrating from an existing server, copy your original
+ Next steps:
+   $( [[ "${SHARED_IPV4}" -eq 1 ]] && printf '0. Point CDN/proxy origin for (%s) to YOUR_VPS_IP:%s (HTTP).\n   ' "${NGINX_SERVER_NAMES}" "${NGINX_PORT}" || true )1. If migrating from an existing server, copy your original
       BACKUP_ENCRYPTION_KEY, TELEGRAM_TOKEN_ENCRYPTION_KEY, and
       SESSION_SECRET into ${ENV_FILE}, then run:
         systemctl restart khime

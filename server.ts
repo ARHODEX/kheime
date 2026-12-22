@@ -553,15 +553,27 @@ async function startServer() {
                 p.startsWith('/api/artist/banner') ||
                 p.startsWith('/api/artist-banner') ||
                 p.startsWith('/api/artist-photo') ||
-                p.startsWith('/api/namayeh/media')
+                p.startsWith('/api/namayeh/media') ||
+                p.startsWith('/api/backup-platform/signed')
             );
         },
     });
     app.use('/api/', apiLimiter);
 
-    // 30-second request timeout — skip for audio streaming endpoints
+    // 30-second request timeout — skip for streaming, backup, and large upload endpoints
     app.use((req, res, next) => {
-        if (req.path.startsWith('/api/stream') || req.path.startsWith('/api/music/download') || req.path.startsWith('/api/file/')) {
+        const p = req.originalUrl ? req.originalUrl.split('?')[0] : req.path;
+        if (
+            p.startsWith('/api/stream') ||
+            p.startsWith('/api/music/download') ||
+            p.startsWith('/api/file/') ||
+            p.startsWith('/api/backup-platform/') ||
+            p.startsWith('/api/admin/backup-platform/') ||
+            p.startsWith('/api/admin/backups') ||
+            p.startsWith('/api/manager/uploads/') ||
+            p.startsWith('/api/manager/music/upload') ||
+            p.startsWith('/api/manager/namayeh/upload')
+        ) {
             return next();
         }
         timeout('30s')(req, res, next);

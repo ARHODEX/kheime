@@ -283,6 +283,15 @@ export function AdminBackupPanel({
 
   const handleDownload = async (row: BackupRecordView) => {
     setBusyAction(`download:${row.id}`);
+    const triggerAnchor = (href: string, filename: string) => {
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = filename;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    };
     try {
       const res = await adminFetch(
         `/api/admin/backup-platform/backups/${encodeURIComponent(row.id)}/signed-link`,
@@ -299,16 +308,27 @@ export function AdminBackupPanel({
           filename?: string;
         };
         const dlHref = data.relativePath || data.url;
-        if (!dlHref) throw new Error('آدرس دانلود بکاپ دریافت نشد.');
-        const a = document.createElement('a');
-        a.href = dlHref;
-        a.download = data.filename || row.filename;
-        a.rel = 'noopener';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        toast.success('دانلود فایل بکاپ آغاز شد.');
-        return;
+        if (dlHref) {
+          // Probe only the first byte so upstream proxy/CDN errors (like 402) are caught cleanly
+          // without pulling multi-GB archives into browser memory.
+          const probe = await fetch(dlHref, {
+            method: 'GET',
+            headers: { Range: 'bytes=0-0' },
+            credentials: 'include',
+          }).catch(() => null);
+
+          if (probe && (probe.ok || probe.status === 206)) {
+            void probe.body?.cancel?.().catch(() => {});
+            triggerAnchor(dlHref, data.filename || row.filename);
+            toast.success('دانلود فایل بکاپ آغاز شد.');
+            return;
+          }
+          if (probe && probe.status === 402) {
+            throw new Error(
+              'خطای 402 Payment Required از هاست/CDN/پروکسی جلوی دامنه دریافت شد (مربوط به سهمیه ترافیک یا محدودیت سرویس است، نه کد خیمه). می‌توانید فایل بکاپ را مستقیم از پوشه بکاپ سرور از طریق SSH/SCP دریافت کنید.',
+            );
+          }
+        }
       }
 
       // Fallback: authenticated fetch -> blob download
@@ -316,17 +336,17 @@ export function AdminBackupPanel({
         `/api/admin/backup-platform/backups/${encodeURIComponent(row.id)}/download`,
       );
       if (!fallbackRes.ok) {
+        if (fallbackRes.status === 402) {
+          throw new Error(
+            'خطای 402 Payment Required از هاست/CDN/پروکسی جلوی دامنه دریافت شد (مربوط به سهمیه ترافیک یا محدودیت سرویس است، نه کد خیمه). می‌توانید فایل بکاپ را مستقیم از سرور از طریق SSH/SCP دانلود کنید.',
+          );
+        }
         const errBody = await fallbackRes.json().catch(() => ({} as { message?: string }));
         throw new Error(errBody?.message || `خطای دانلود بکاپ (${fallbackRes.status})`);
       }
       const blob = await fallbackRes.blob();
       const objUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = row.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      triggerAnchor(objUrl, row.filename);
       setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
       toast.success('دانلود فایل بکاپ آغاز شد.');
     } catch (err) {
