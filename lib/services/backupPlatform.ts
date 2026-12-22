@@ -311,6 +311,7 @@ export class BackupPlatformService {
     this.manifestsDir = path.join(this.baseDir, 'manifests');
     this.registry = this.loadRegistry();
     this.recoverInterruptedJobs();
+    this.reconcileDiskBackups();
   }
 
   getBackupDir(): string {
@@ -524,7 +525,139 @@ export class BackupPlatformService {
     return path.resolve(this.baseDir, path.basename(row.filename));
   }
 
+  /**
+   * Auto-discovers encrypted backup archives (*.tar.gz.enc / *.enc) placed directly
+   * in the server backup directory so migrated or manually uploaded archives appear
+   * immediately in the Admin Panel for verification and restore.
+   */
+  reconcileDiskBackups(): number {
+    if (!fs.existsSync(this.baseDir)) return 0;
+    const knownFiles = new Set(
+      this.registry.backups.map((row) => path.basename(String(row.filename || ''))),
+    );
+    const knownIds = new Set(this.registry.backups.map((row) => row.id));
+    const basePrefix = this.baseDir.endsWith(path.sep) ? this.baseDir : `${this.baseDir}${path.sep}`;
+    const activeFilename =
+      this.activeJob && this.activeJob.operation === 'backup'
+        ? `${this.activeJob.id}.tar.gz.enc`
+        : null;
+
+    let added = 0;
+    let entries: string[] = [];
+    try {
+      entries = fs.readdirSync(this.baseDir);
+    } catch {
+      return 0;
+    }
+
+    const SAFE_FILENAME_RE = /^[A-Za-z0-9._-]+$/;
+    for (const rawName of entries) {
+      if (!rawName || rawName.startsWith('.') || rawName.endsWith('.tmp')) continue;
+      if (!/\.(tar\.gz\.enc|enc)$/i.test(rawName)) continue;
+      if (!SAFE_FILENAME_RE.test(rawName)) continue;
+      if (knownFiles.has(rawName)) continue;
+      if (activeFilename && rawName === activeFilename) continue;
+
+      const resolved = path.resolve(this.baseDir, rawName);
+      if (!resolved.startsWith(basePrefix)) continue;
+
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(resolved);
+      } catch {
+        continue;
+      }
+      // Strictly skip symlinks, directories, and empty/partial uploads
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size <= 0) continue;
+
+      const envInfo = inspectEncryptedEnvelope(resolved);
+      const keyInfo = envInfo.isEncryptedEnvelope
+        ? isKeyAvailableForEnvelope(resolved)
+        : { available: false, keyId: null, fingerprint: null };
+
+      const baseIdRaw = rawName
+        .replace(/\.(tar\.gz\.enc|enc)$/i, '')
+        .replace(/[^A-Za-z0-9_-]/g, '_');
+      const normalizedBase = baseIdRaw.startsWith('khime-bk-')
+        ? baseIdRaw.slice(0, 120)
+        : `khime-bk-imported-${baseIdRaw || Date.now()}`.slice(0, 120);
+      let candidateId = SAFE_BACKUP_ID_RE.test(normalizedBase)
+        ? normalizedBase
+        : `khime-bk-imported-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      while (knownIds.has(candidateId)) {
+        candidateId = `${normalizedBase.slice(0, 108)}-${crypto.randomBytes(2).toString('hex')}`;
+      }
+
+      const kindMatch = rawName.match(/^khime-bk-(media_incremental|full|database|media|config)-/i);
+      const kind: BackupKind = kindMatch
+        ? (kindMatch[1].toLowerCase() as BackupKind)
+        : 'full';
+
+      // Extract ISO timestamp from standard filename when present (e.g. 2026-12-22T01-02-03)
+      let createdAt = Math.floor(stat.mtimeMs) || Date.now();
+      const tsMatch = rawName.match(/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})/);
+      if (tsMatch) {
+        const parsedMs = Date.parse(`${tsMatch[1]}T${tsMatch[2]}:${tsMatch[3]}:${tsMatch[4]}Z`);
+        if (Number.isFinite(parsedMs) && parsedMs > 0) createdAt = parsedMs;
+      }
+
+      const record: BackupRecord = {
+        id: candidateId,
+        kind,
+        filename: rawName,
+        destinationId: 'local',
+        status: 'created',
+        reason: 'discovered_on_disk',
+        createdAt,
+        completedAt: createdAt,
+        durationMs: null,
+        sizeBytes: stat.size,
+        payloadSizeBytes: stat.size,
+        payloadSha256: null,
+        encryptedSha256: null,
+        encrypted: envInfo.isEncryptedEnvelope,
+        encryptionKeyId: envInfo.isEncryptedEnvelope ? (keyInfo.keyId || null) : null,
+        encryptionKeyFingerprint: envInfo.isEncryptedEnvelope
+          ? (envInfo.fingerprint || keyInfo.fingerprint || null)
+          : null,
+        parentBackupId: null,
+        components: {
+          database: kind === 'full' || kind === 'database',
+          media: kind === 'full' || kind === 'media',
+          config: kind === 'full' || kind === 'config',
+          incrementalMedia: kind === 'media_incremental',
+        },
+        dbMode: this.store.mongo ? 'mongo' : 'filesystem',
+        dbDumpFormat: 'none',
+        appVersion: readAppVersion(),
+        mediaFileCount: 0,
+        mediaTotalBytes: 0,
+        deletedMediaCount: 0,
+        verifiedAt: null,
+        verificationNote: envInfo.isEncryptedEnvelope
+          ? 'شناسایی‌شده از پوشه بکاپ سرور — آماده تأیید یکپارچگی و بازیابی'
+          : 'فایل بدون هدر رمزنگاری معتبر خیمه',
+        error: null,
+        lastRestoredAt: null,
+        expiredAt: null,
+        actor: 'disk_discovery',
+      };
+
+      this.registry.backups.unshift(record);
+      knownFiles.add(rawName);
+      knownIds.add(candidateId);
+      added += 1;
+      this.pushAudit('disk_discovery', 'backup.discovered', candidateId, 'success', rawName);
+    }
+
+    if (added > 0) {
+      this.saveRegistry();
+    }
+    return added;
+  }
+
   listBackups(): Array<BackupRecord & { keyAvailable: boolean; archiveState: 'encrypted' | 'unencrypted_legacy' | 'key_unavailable' | 'integrity_failed' | 'missing' }> {
+    this.reconcileDiskBackups();
     const out = this.registry.backups.map((row) => {
       const full = this.getBackupFilePath(row);
       const exists = fs.existsSync(full);
@@ -1226,6 +1359,31 @@ export class BackupPlatformService {
         },
       );
       const manifest = JSON.parse(fs.readFileSync(path.join(extractDir, 'manifest.json'), 'utf8')) as BackupManifest;
+      if (!record.encryptedSha256) {
+        const diskHash = await sha256File(full);
+        record.encryptedSha256 = diskHash.sha256;
+        record.sizeBytes = diskHash.sizeBytes;
+      }
+      if (!record.payloadSha256) {
+        record.payloadSha256 = decHash.sha256;
+        record.payloadSizeBytes = decHash.sizeBytes;
+      }
+      if (record.reason === 'discovered_on_disk' && manifest) {
+        if (manifest.kind) record.kind = manifest.kind;
+        if (manifest.components) record.components = manifest.components;
+        if (manifest.dbMode) record.dbMode = manifest.dbMode;
+        if (manifest.dbDumpFormat) record.dbDumpFormat = manifest.dbDumpFormat;
+        if (manifest.appVersion) record.appVersion = manifest.appVersion;
+        if (typeof manifest.mediaFileCount === 'number') record.mediaFileCount = manifest.mediaFileCount;
+        if (typeof manifest.mediaTotalBytes === 'number') record.mediaTotalBytes = manifest.mediaTotalBytes;
+        if (manifest.parentBackupId !== undefined) record.parentBackupId = manifest.parentBackupId;
+        if (manifest.createdAt) record.createdAt = manifest.createdAt;
+        const keyInfo = isKeyAvailableForEnvelope(full, explicitKey);
+        if (keyInfo.keyId) record.encryptionKeyId = keyInfo.keyId;
+        if (envCheck.fingerprint || keyInfo.fingerprint) {
+          record.encryptionKeyFingerprint = envCheck.fingerprint || keyInfo.fingerprint || null;
+        }
+      }
       record.status = 'verified';
       record.verifiedAt = Date.now();
       record.verificationNote = `تأیید کامل شد (AES-256-GCM + SHA-256 + خوانایی ${entries.length} ورودی).`;
@@ -1244,6 +1402,7 @@ export class BackupPlatformService {
   }
 
   async verifyBackup(backupId: string, actor: string, explicitKey?: string) {
+    this.reconcileDiskBackups();
     const record = this.registry.backups.find((b) => b.id === backupId);
     if (!record) throw new Error('بکاپ یافت نشد.');
     if (this.activeJob) throw new Error('یک عملیات دیگر هم‌اکنون در حال اجرا است.');
