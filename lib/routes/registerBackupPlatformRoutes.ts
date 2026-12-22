@@ -54,8 +54,10 @@ export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformR
       res.status(404).json({ message: 'فایل بکاپ روی سرور یافت نشد.' });
       return;
     }
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Content-Type', 'application/octet-stream');
     res.download(resolved.path, resolved.filename);
   });
 
@@ -71,7 +73,9 @@ export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformR
       return;
     }
     const ttlHours = Math.max(1, Math.min(168, Number(req.body?.ttlHours || 24)));
-    const reqOrigin = `${req.protocol}://${req.get('host')}`;
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+    const safeProto = forwardedProto === 'https' || forwardedProto === 'http' ? forwardedProto : req.protocol;
+    const reqOrigin = `${safeProto}://${req.get('host')}`;
     const link = createSignedBackupDownloadUrl(id, reqOrigin, ttlHours);
     logActivity?.(req, 'Backup Signed Link Created', `${id} (ttl=${ttlHours}h)`);
     res.json({ success: true, ...link, filename: resolved.filename });
@@ -206,6 +210,10 @@ export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformR
       return;
     }
     logActivity?.(req, 'Backup Downloaded', id);
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('Content-Type', 'application/octet-stream');
     res.download(resolved.path, resolved.filename);
   });
 

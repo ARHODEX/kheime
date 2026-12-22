@@ -25,6 +25,8 @@ PORT="${KHIME_PORT:-3000}"
 SERVICE_USER="${KHIME_USER:-khime}"
 MONGO_URI="${KHIME_MONGO_URI:-}"
 MONGO_DB_NAME="${KHIME_MONGO_DB_NAME:-khime}"
+MONGO_MIRROR="${KHIME_MONGO_MIRROR:-}"
+FORCE_MONGO_DOCKER=0
 WITH_MONGO=1
 WITH_REDIS=0
 SKIP_SSL=0
@@ -51,6 +53,8 @@ Options:
   --user <user>        System user to run Khime (default: khime)
   --mongo-uri <uri>    External MongoDB URI (skips local MongoDB install)
   --mongo-db <name>    MongoDB database name (default: khime)
+  --mongo-mirror <url> Custom apt mirror base URL for MongoDB (if repo.mongodb.org returns 403)
+  --mongo-docker       Install local MongoDB 7 via Docker (bound to 127.0.0.1:27017)
   --no-mongo           Do not install local MongoDB
   --with-redis         Install and enable local Redis server
   --skip-ssl           Do not run Certbot SSL provisioning
@@ -70,14 +74,16 @@ while [[ $# -gt 0 ]]; do
     --email)      EMAIL="${2:-}"; shift 2 ;;
     --port)       PORT="${2:-}"; shift 2 ;;
     --user)       SERVICE_USER="${2:-}"; shift 2 ;;
-    --mongo-uri)  MONGO_URI="${2:-}"; WITH_MONGO=0; shift 2 ;;
-    --mongo-db)   MONGO_DB_NAME="${2:-}"; shift 2 ;;
-    --no-mongo)   WITH_MONGO=0; shift ;;
-    --with-redis) WITH_REDIS=1; shift ;;
-    --skip-ssl)   SKIP_SSL=1; shift ;;
-    --skip-ufw)   SKIP_UFW=1; shift ;;
-    -h|--help)    usage; exit 0 ;;
-    *)            die "Unknown option: $1 (use --help for usage)" ;;
+    --mongo-uri)    MONGO_URI="${2:-}"; WITH_MONGO=0; shift 2 ;;
+    --mongo-db)     MONGO_DB_NAME="${2:-}"; shift 2 ;;
+    --mongo-mirror) MONGO_MIRROR="${2:-}"; shift 2 ;;
+    --mongo-docker) FORCE_MONGO_DOCKER=1; shift ;;
+    --no-mongo)     WITH_MONGO=0; shift ;;
+    --with-redis)   WITH_REDIS=1; shift ;;
+    --skip-ssl)     SKIP_SSL=1; shift ;;
+    --skip-ufw)     SKIP_UFW=1; shift ;;
+    -h|--help)      usage; exit 0 ;;
+    *)              die "Unknown option: $1 (use --help for usage)" ;;
   esac
 done
 
@@ -144,12 +150,56 @@ if [[ "${NEED_NODE}" -eq 1 ]]; then
   log_ok "Installed Node.js $(node -v)."
 fi
 
-# ---- 3. Optional local MongoDB ----
+# ---- 3. Optional local MongoDB (with automatic 403/geo-block fallbacks) ----
+cleanup_broken_mongo_apt() {
+  rm -f /etc/apt/sources.list.d/mongodb-org-7.0.list /etc/apt/sources.list.d/mongodb-org.list
+  rm -f /usr/share/keyrings/mongodb-server-7.0.gpg
+}
+
+start_mongo_docker() {
+  local mongo_data="${DATA_DIR}/mongodb"
+  mkdir -p "${mongo_data}"
+  if ! command -v docker >/dev/null 2>&1; then
+    log_info "Installing docker.io for MongoDB container fallback..."
+    if ! (apt-get update -y && apt-get install -y --no-install-recommends docker.io); then
+      return 1
+    fi
+    systemctl enable --now docker || true
+  fi
+  if docker ps -a --format '{{.Names}}' | grep -qx 'khime-mongo'; then
+    docker start khime-mongo >/dev/null
+    return 0
+  fi
+  log_info "Starting MongoDB 7 container bound strictly to 127.0.0.1:27017..."
+  docker run -d \
+    --name khime-mongo \
+    --restart unless-stopped \
+    -p 127.0.0.1:27017:27017 \
+    -v "${mongo_data}:/data/db" \
+    mongo:7 >/dev/null
+}
+
 if [[ "${WITH_MONGO}" -eq 1 ]]; then
+  MONGO_READY=0
   if command -v mongod >/dev/null 2>&1; then
     log_ok "MongoDB already installed."
-  else
-    log_info "Installing MongoDB 7.0..."
+    systemctl enable --now mongod || true
+    MONGO_READY=1
+  elif command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' | grep -qx 'khime-mongo'; then
+    log_ok "MongoDB Docker container (khime-mongo) already running."
+    MONGO_READY=1
+  fi
+
+  if [[ "${MONGO_READY}" -eq 0 && "${FORCE_MONGO_DOCKER}" -eq 1 ]]; then
+    if start_mongo_docker; then
+      log_ok "MongoDB 7 is running via Docker on 127.0.0.1:27017."
+      MONGO_READY=1
+    else
+      log_warn "Docker MongoDB setup failed."
+    fi
+  fi
+
+  if [[ "${MONGO_READY}" -eq 0 ]]; then
     . /etc/os-release
     MONGO_SERIES="jammy"
     case "${VERSION_CODENAME:-}" in
@@ -162,20 +212,59 @@ if [[ "${WITH_MONGO}" -eq 1 ]]; then
     else
       MONGO_REPO_DIST="ubuntu"
     fi
-    curl -fsSL https://www.mongodb.org/static/pgp/server-7.0.asc \
-      | gpg --dearmor --yes -o /usr/share/keyrings/mongodb-server-7.0.gpg
-    echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-7.0.gpg ] https://repo.mongodb.org/apt/${MONGO_REPO_DIST} ${MONGO_SERIES}/mongodb-org/7.0 multiverse" \
-      > /etc/apt/sources.list.d/mongodb-org-7.0.list
-    if apt-get update -y && apt-get install -y mongodb-org; then
-      systemctl enable --now mongod
-      log_ok "MongoDB installed and running."
+    MONGO_REPO_BASE="${MONGO_MIRROR:-https://repo.mongodb.org/apt/${MONGO_REPO_DIST}}"
+    MONGO_REPO_BASE="${MONGO_REPO_BASE%/}"
+
+    # Pre-check reachability so a 403/geo-block does not leave a broken apt source behind
+    MONGO_KEY_URL="https://www.mongodb.org/static/pgp/server-7.0.asc"
+    MONGO_HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 8 --max-time 12 "${MONGO_REPO_BASE}/${MONGO_SERIES}/mongodb-org/7.0/Release" || echo "000")"
+    if [[ "${MONGO_HTTP_CODE}" == "200" ]]; then
+      log_info "Installing MongoDB 7.0 from ${MONGO_REPO_BASE}..."
+      if curl -fsSL --connect-timeout 10 --max-time 30 "${MONGO_KEY_URL}" | gpg --dearmor --yes -o /usr/share/keyrings/mongodb-server-7.0.gpg; then
+        echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-7.0.gpg ] ${MONGO_REPO_BASE} ${MONGO_SERIES}/mongodb-org/7.0 multiverse" \
+          > /etc/apt/sources.list.d/mongodb-org-7.0.list
+        if apt-get update -y && apt-get install -y mongodb-org mongodb-database-tools; then
+          systemctl enable --now mongod
+          log_ok "MongoDB 7.0 and database tools installed and running."
+          MONGO_READY=1
+        else
+          log_warn "MongoDB apt install failed; removing broken apt source entry."
+          cleanup_broken_mongo_apt
+          apt-get update -y >/dev/null 2>&1 || true
+        fi
+      else
+        cleanup_broken_mongo_apt
+      fi
     else
-      log_warn "MongoDB package install failed for ${ID:-unknown}/${VERSION_CODENAME:-unknown}. Continuing; configure MONGO_URI in ${APP_DIR}/.env if using an external DB."
+      log_warn "MongoDB repository returned HTTP ${MONGO_HTTP_CODE} (possible geo-block/403). Cleaning apt list and trying fallbacks..."
+      cleanup_broken_mongo_apt
     fi
   fi
-  if systemctl list-unit-files | grep -q '^mongod\.service'; then
-    systemctl enable --now mongod || true
+
+  # Fallback A: native distro mongodb package (if present in configured mirrors)
+  if [[ "${MONGO_READY}" -eq 0 ]]; then
+    if apt-cache show mongodb >/dev/null 2>&1; then
+      log_info "Trying distro native mongodb package..."
+      if apt-get install -y mongodb; then
+        systemctl enable --now mongodb || true
+        log_ok "Native MongoDB package installed."
+        MONGO_READY=1
+      fi
+    fi
   fi
+
+  # Fallback B: Docker mongo:7 container bound strictly to 127.0.0.1:27017
+  if [[ "${MONGO_READY}" -eq 0 ]]; then
+    log_info "Trying MongoDB 7 Docker fallback..."
+    if start_mongo_docker; then
+      log_ok "MongoDB 7 is running via Docker on 127.0.0.1:27017."
+      MONGO_READY=1
+    else
+      log_warn "Automatic MongoDB install did not succeed (repo returned 403/unreachable and Docker fallback failed)."
+      log_warn "Options: (1) pass --mongo-uri <EXTERNAL_URI>, (2) pass --mongo-mirror <MIRROR_URL>, (3) run with https_proxy=... or install MongoDB manually and set MONGO_URI in ${APP_DIR}/.env."
+    fi
+  fi
+
   if [[ -z "${MONGO_URI}" ]]; then
     MONGO_URI="mongodb://127.0.0.1:27017/${MONGO_DB_NAME}"
   fi
@@ -306,8 +395,61 @@ systemctl daemon-reload
 systemctl enable khime.service
 systemctl restart khime.service
 
-# ---- 10. Configure Nginx reverse proxy (350MB uploads + streaming + WS) ----
-log_info "Configuring Nginx reverse proxy..."
+# ---- 10. Hardened, API-aligned Nginx reverse proxy ----
+log_info "Configuring hardened Nginx reverse proxy aligned with Khime APIs..."
+mkdir -p /etc/nginx/snippets /etc/nginx/conf.d
+
+cat > /etc/nginx/conf.d/khime-security.conf <<EOF
+server_tokens off;
+
+map \$http_upgrade \$connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# Only rate-limit mutating auth requests tightly; allow session status GET checks freely
+map \$request_method \$khime_auth_limit_key {
+    default "";
+    POST    \$binary_remote_addr;
+    PUT     \$binary_remote_addr;
+    PATCH   \$binary_remote_addr;
+    DELETE  \$binary_remote_addr;
+}
+
+limit_req_zone  \$binary_remote_addr       zone=khime_api:20m  rate=30r/s;
+limit_req_zone  \$khime_auth_limit_key     zone=khime_auth:10m rate=15r/m;
+limit_conn_zone \$binary_remote_addr       zone=khime_conn:10m;
+limit_req_status  429;
+limit_conn_status 429;
+
+upstream khime_backend {
+    server 127.0.0.1:${PORT};
+    keepalive 32;
+}
+EOF
+
+cat > /etc/nginx/snippets/khime-proxy-params.conf <<'EOF'
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-Host $host;
+proxy_set_header X-Forwarded-Port $server_port;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection $connection_upgrade;
+proxy_hide_header X-Powered-By;
+proxy_hide_header Server;
+proxy_connect_timeout 60s;
+EOF
+
+cat > /etc/nginx/snippets/khime-security-headers.conf <<'EOF'
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "SAMEORIGIN" always;
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+EOF
+
 NGINX_SITE="/etc/nginx/sites-available/khime"
 cat > "${NGINX_SITE}" <<EOF
 server {
@@ -315,29 +457,168 @@ server {
     listen [::]:80;
     server_name ${DOMAIN};
 
-    client_max_body_size 350M;
+    server_tokens off;
+    merge_slashes on;
+    client_header_timeout 30s;
     client_body_timeout 300s;
+    keepalive_timeout 65s;
     send_timeout 300s;
+    client_max_body_size 50M;
 
-    location / {
-        proxy_pass http://127.0.0.1:${PORT};
-        proxy_http_version 1.1;
+    limit_conn khime_conn 60;
 
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
+    include /etc/nginx/snippets/khime-security-headers.conf;
 
-        # WebSocket / Socket.IO support
-        proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection "upgrade";
+    # Allow only standard REST methods used by Khime
+    if (\$request_method !~ ^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$) {
+        return 405;
+    }
 
-        # Smooth streaming & large chunked uploads
+    # Block path traversal, double-encoding, backslashes, and null-byte attacks
+    # (Preserves legitimate Persian UTF-8 URLs and filenames.)
+    if (\$request_uri ~* "((^|/)\.\.(/|\?|\$|&)|(\.\.%2f|%2e%2e/|\.\.%5c|%2e%2e%2f|%2e%2e%5c|%2e\.%2f|\.%2e%2f|%252e%252e|%252f|%255c|%5c|%00|%2500|\\\\))") {
+        return 400;
+    }
+
+    # Block absolute paths / traversal inside ?file= query parameter (stream/download/cover)
+    if (\$query_string ~* "(^|&)file=(/|%2f|\\\\|%5c|\.\.|%2e%2e|%252e|%00)") {
+        return 400;
+    }
+
+    # Allow Let's Encrypt ACME HTTP-01 challenges
+    location ^~ /.well-known/acme-challenge/ {
+        allow all;
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+    }
+
+    # Block all dotfiles (.env, .git, .htaccess, .ssh, etc.)
+    location ~ /\.(?!well-known(/|$)) {
+        deny all;
+        access_log off;
+        log_not_found off;
+        return 404;
+    }
+
+    # Block common exploit probes before hitting Node.js
+    location ~* ^/(wp-admin|wp-login\.php|xmlrpc\.php|phpmyadmin|pma|actuator|server-status|server-info|vendor/|\.aws/|\.ssh/) {
+        access_log off;
+        log_not_found off;
+        return 404;
+    }
+
+    # Unthrottled lightweight health check
+    location = /api/health {
+        access_log off;
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+        proxy_read_timeout 15s;
+    }
+
+    # Socket.IO real-time WebSocket transport
+    location ^~ /socket.io/ {
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # Backup import (matches backend 4GB multer limit)
+    location = /api/admin/backups/import {
+        client_max_body_size 4096M;
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
         proxy_request_buffering off;
         proxy_buffering off;
-        proxy_read_timeout 300s;
-        proxy_connect_timeout 60s;
-        proxy_send_timeout 300s;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 1800s;
+        proxy_send_timeout 1800s;
+    }
+
+    # Signed backup downloads (no proxy buffering/caching/transformation)
+    location ^~ /api/backup-platform/signed/ {
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+        include /etc/nginx/snippets/khime-security-headers.conf;
+        add_header Cache-Control "no-store, no-transform" always;
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 1800s;
+        proxy_send_timeout 1800s;
+    }
+
+    # Admin backup APIs (large archive upload/download streaming)
+    location ~ ^/api/admin/(backups|backup-platform)(/|$) {
+        client_max_body_size 4096M;
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+        include /etc/nginx/snippets/khime-security-headers.conf;
+        add_header Cache-Control "no-store, no-transform" always;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 1800s;
+        proxy_send_timeout 1800s;
+    }
+
+    # Auth & login brute-force protection (mutating methods only)
+    location ~ ^/api/(auth(/|$)|manager/auth/login/?$|admin/login/?$) {
+        limit_req zone=khime_auth burst=20 nodelay;
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+    }
+
+    # Music / Namayeh / chunked uploads (150MB / 300MB + 2MB chunks)
+    location ~ ^/api/(manager/(uploads|music/upload|namayeh/upload)|upload|uploads)(/|$) {
+        client_max_body_size 350M;
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+
+    # Audio/video/image streaming with HTTP Range support
+    location ~ ^/api/(stream|download|cover|thumbnail|artist-photo|artist-banner)(/|$) {
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+        proxy_buffering off;
+        proxy_force_ranges on;
+        proxy_max_temp_file_size 0;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+
+    # All remaining Khime APIs (no ^~ so specialized /api/* regex blocks above match first)
+    location /api/ {
+        limit_req zone=khime_api burst=80 nodelay;
+        client_max_body_size 50M;
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+        proxy_buffering off;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+
+    # Block direct requests for sensitive file extensions outside /api/
+    location ~* ^(?!/api/).*\.(env|bak|old|orig|swp|sql|sqlite|db|log|ini|conf|sh|yml|yaml|toml|pem|key|crt|csr|enc|archive\.gz)$ {
+        deny all;
+        access_log off;
+        log_not_found off;
+        return 404;
+    }
+
+    # Frontend SPA, SSR SEO pages (/lyrics/:slug), sitemaps, robots.txt & static assets
+    location / {
+        client_max_body_size 16M;
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
     }
 }
 EOF
@@ -347,13 +628,19 @@ rm -f /etc/nginx/sites-enabled/default
 nginx -t
 systemctl enable --now nginx
 systemctl reload nginx
-log_ok "Nginx configured and reloaded."
+log_ok "Hardened Nginx configured and reloaded."
 
 # ---- 11. Optional SSL via Let's Encrypt ----
 if [[ "${SKIP_SSL}" -eq 0 && "${DOMAIN}" != "_" && -n "${EMAIL}" ]]; then
   log_info "Requesting SSL certificate for ${DOMAIN}..."
   if certbot --nginx -d "${DOMAIN}" --non-interactive --agree-tos -m "${EMAIL}" --redirect; then
-    log_ok "HTTPS enabled for ${DOMAIN}."
+    # Add HSTS once HTTPS is active
+    if ! grep -q 'Strict-Transport-Security' /etc/nginx/snippets/khime-security-headers.conf; then
+      echo 'add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;' \
+        >> /etc/nginx/snippets/khime-security-headers.conf
+      nginx -t && systemctl reload nginx
+    fi
+    log_ok "HTTPS and HSTS enabled for ${DOMAIN}."
   else
     log_warn "Certbot could not obtain a certificate yet (verify DNS points to this server and rerun certbot)."
   fi
