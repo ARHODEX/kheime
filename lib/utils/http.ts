@@ -13,7 +13,11 @@ export type ApiErrorCode =
   | 'rate_limited'
   | 'internal'
   | 'scope_disabled'
-  | 'artist_not_verified';
+  | 'artist_not_verified'
+  | 'payload_too_large'
+  | 'upload_error'
+  | 'missing_chunk'
+  | 'size_mismatch';
 
 export type ApiErrorBody = {
   error: {

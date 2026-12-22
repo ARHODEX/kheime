@@ -1059,14 +1059,46 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       return res.status(404).json({ error: 'not_found' });
     }
     const username = row.username;
+    const profile = (row.profile || {}) as Record<string, unknown>;
     const query = parseListQuery(req, { defaultLimit: 12, maxLimit: 50 });
     const doc = await loadNamayehCatalog(store);
+
+    // Build normalized lookup of track paths belonging to this artist so reels created by
+    // any account using this artist's tracks also appear on their profile.
+    const artistTracks = await mergeArtistTracks(username, profile, row);
+    const artistTrackPaths = new Set<string>();
+    for (const t of artistTracks) {
+      const p = String(t.path || '').replace(/\\/g, '/').replace(/^\/+/, '').trim().toLowerCase();
+      if (p) artistTrackPaths.add(p);
+    }
+
+    const ownershipFlag = new Map<string, boolean>();
     const sorted = doc.items
-      .filter((i) => (row.id && i.artistId === row.id) || i.artistUsername === username)
+      .filter((i) => {
+        const isOwned = Boolean((row.id && i.artistId === row.id) || i.artistUsername === username);
+        if (isOwned) {
+          ownershipFlag.set(i.id, false);
+          return true;
+        }
+        const linkedRaw = String(i.linkedTrackPath || '')
+          .replace(/\\/g, '/')
+          .replace(/^\/+/, '')
+          .trim()
+          .toLowerCase();
+        if (linkedRaw && artistTrackPaths.has(linkedRaw)) {
+          ownershipFlag.set(i.id, true);
+          return true;
+        }
+        return false;
+      })
       .sort((a, b) => b.createdAt - a.createdAt);
+
     const page = paginateArray(sorted, query);
     const viewer = getRequestUser(req)?.username;
-    const enriched = await enrichFeedItems(page.items, viewer);
+    const enriched = (await enrichFeedItems(page.items, viewer)).map((item) => ({
+      ...item,
+      isLinkedOnly: ownershipFlag.get(item.id) === true,
+    }));
     res.json({
       items: enriched,
       total: page.total,

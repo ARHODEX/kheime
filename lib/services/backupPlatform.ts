@@ -681,28 +681,130 @@ export class BackupPlatformService {
     }
   }
 
-  private async buildSanitizedDbSnapshot(outPath: string): Promise<{ userCount: number }> {
+  private async buildSanitizedDbSnapshot(outPath: string): Promise<{
+    userCount: number;
+    appDocumentCount: number;
+    sessionCount: number;
+  }> {
     const usernames = await this.store.listUsernames();
-    const users: UserRow[] = [];
+    const users: Array<Record<string, unknown>> = [];
     for (const u of usernames) {
       const row = await this.store.getUserRow(u);
       if (!row) continue;
-      const { profileFiles: _pf, profile, ...rest } = row;
+      // Encode profileFiles (avatars/banners/thumbs) safely as base64 inside the AES-256-GCM encrypted bundle.
+      const encodedProfileFiles: Record<string, string> = {};
+      if (row.profileFiles && typeof row.profileFiles === 'object') {
+        for (const [k, v] of Object.entries(row.profileFiles)) {
+          if (Buffer.isBuffer(v)) {
+            encodedProfileFiles[k] = v.toString('base64');
+          }
+        }
+      }
+      if (!this.store.mongo) {
+        const userDir = path.join(this.store.usersDir, u);
+        if (fs.existsSync(userDir) && fs.statSync(userDir).isDirectory()) {
+          for (const entry of fs.readdirSync(userDir, { withFileTypes: true })) {
+            if (!entry.isFile()) continue;
+            if (/\.(webp|jpg|jpeg|png)$/i.test(entry.name) && !(entry.name in encodedProfileFiles)) {
+              encodedProfileFiles[entry.name] = fs.readFileSync(path.join(userDir, entry.name)).toString('base64');
+            }
+          }
+        }
+      }
+      // Preserve password hashes, 2FA secrets, playlists, history, and profileFiles inside the ENCRYPTED snapshot.
+      // (config-snapshot.json remains strictly sanitized without secrets.)
+      const { profileFiles: _pf, ...rest } = row;
       users.push({
         ...rest,
-        profile: sanitizeUserProfileForExport(profile),
-      } as UserRow);
+        profile: row.profile && typeof row.profile === 'object' ? { ...row.profile } : {},
+        ...(Object.keys(encodedProfileFiles).length > 0 ? { profileFilesBase64: encodedProfileFiles } : {}),
+      });
     }
+
+    // Collect ALL app_documents (namayeh_catalog, platform_integrations, telegram_bot_config, lyrics,
+    // catalog_genre_registry, music_metadata_overrides, track_play_stats, home_explore_curation, etc.)
+    const appDocuments: Record<string, unknown> = {};
+    const skipFlatDocs = new Set([
+      'config.json',
+      'notifications.json',
+      'activity.json',
+      'music_index_cache.json',
+      'platform-registry.json',
+    ]);
+    if (this.store.mongo) {
+      const dbName = process.env.MONGO_DB_NAME || 'montibox';
+      const db = this.store.getClient().db(dbName);
+      const docs = await db.collection('app_documents').find({}).toArray();
+      for (const doc of docs as Array<{ _id?: unknown; payload?: unknown }>) {
+        const id = String(doc?._id || '').trim();
+        if (!id || id === 'config' || id === 'notifications') continue;
+        appDocuments[id] = doc.payload ?? null;
+      }
+    } else if (fs.existsSync(this.store.usersDir)) {
+      for (const entry of fs.readdirSync(this.store.usersDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        if (skipFlatDocs.has(entry.name) || entry.name.startsWith('.')) continue;
+        const id = entry.name.slice(0, -5);
+        try {
+          appDocuments[id] = JSON.parse(fs.readFileSync(path.join(this.store.usersDir, entry.name), 'utf8'));
+        } catch {
+          /* skip unreadable file */
+        }
+      }
+    }
+
+    // Collect active user sessions so users stay signed in after disaster recovery on a new server
+    // (assuming the same SESSION_SECRET is configured on the target server).
+    const sessions: Array<{ id: string; data: unknown }> = [];
+    if (this.store.mongo) {
+      try {
+        const dbName = process.env.MONGO_DB_NAME || 'montibox';
+        const db = this.store.getClient().db(dbName);
+        const sessDocs = await db.collection('sessions').find({}).toArray();
+        for (const s of sessDocs as Array<{ _id?: unknown; [key: string]: unknown }>) {
+          const id = String(s?._id || '').trim();
+          if (!id) continue;
+          const { _id: _ignore, ...rest } = s;
+          sessions.push({ id, data: rest });
+        }
+      } catch {
+        /* sessions collection may not exist yet */
+      }
+    } else {
+      const sessDir = path.join(this.store.usersDir, 'sessions');
+      if (fs.existsSync(sessDir) && fs.statSync(sessDir).isDirectory()) {
+        for (const entry of fs.readdirSync(sessDir, { withFileTypes: true })) {
+          if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+          const id = entry.name.slice(0, -5);
+          try {
+            sessions.push({
+              id,
+              data: JSON.parse(fs.readFileSync(path.join(sessDir, entry.name), 'utf8')),
+            });
+          } catch {
+            /* skip corrupt session file */
+          }
+        }
+      }
+    }
+
     const payload = {
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       mongo: this.store.mongo,
+      includesSecretsEncrypted: true,
       users,
-      appConfig: sanitizeAppConfigForExport(this.store.appConfig as unknown as Record<string, unknown>),
+      appDocuments,
+      sessions,
+      appConfig: this.store.appConfig,
       notifications: this.store.notifications,
     };
     fs.writeFileSync(outPath, JSON.stringify(payload, null, 2), { mode: 0o600 });
-    return { userCount: users.length };
+    return {
+      userCount: users.length,
+      appDocumentCount: Object.keys(appDocuments).length,
+      sessionCount: sessions.length,
+    };
   }
 
   private buildConfigSnapshot(outPath: string): {
@@ -1304,7 +1406,20 @@ export class BackupPlatformService {
         const tarPath = path.join(workDir, `step-${extractedDirs.length}.tar.gz`);
         fs.mkdirSync(stepDir, { recursive: true, mode: 0o700 });
         await decryptFileAesGcm(this.getBackupFilePath(rec), tarPath, opts.explicitEncryptionKey);
-        await execFileAsync('tar', ['-xzf', tarPath, '-C', stepDir], {
+        // Validate archive entries strictly before extraction to prevent path traversal / symlink escapes.
+        const { stdout: tarList } = await execFileAsync('tar', ['-tzf', tarPath], {
+          timeout: 60_000,
+          maxBuffer: 16 * 1024 * 1024,
+        });
+        for (const rawLine of tarList.split('\n')) {
+          const entry = rawLine.trim();
+          if (!entry) continue;
+          const normalized = path.posix.normalize(entry.replace(/^\.\//, ''));
+          if (entry.startsWith('/') || normalized === '..' || normalized.startsWith('../')) {
+            throw new Error(`مسیر ناامن درون آرشیو بکاپ شناسایی شد: ${entry.slice(0, 80)}`);
+          }
+        }
+        await execFileAsync('tar', ['-xzf', tarPath, '-C', stepDir, '--no-same-owner'], {
           timeout: 45 * 60 * 1000,
           maxBuffer: 16 * 1024 * 1024,
         });
@@ -1343,7 +1458,10 @@ export class BackupPlatformService {
           }
         } else if (fs.existsSync(snapPath)) {
           const parsed = JSON.parse(fs.readFileSync(snapPath, 'utf8')) as {
-            users?: UserRow[];
+            version?: number;
+            users?: Array<UserRow & { profileFilesBase64?: Record<string, string> }>;
+            appDocuments?: Record<string, unknown>;
+            sessions?: Array<{ id: string; data: Record<string, unknown> }>;
             appConfig?: Record<string, unknown>;
             notifications?: unknown[];
           };
@@ -1352,8 +1470,9 @@ export class BackupPlatformService {
             fs.writeFileSync(path.join(targetRootUsers, 'store-snapshot.restored.json'), JSON.stringify(parsed, null, 2), { mode: 0o600 });
             restoredUsers = Array.isArray(parsed.users) ? parsed.users.length : 0;
           } else {
-            for (const row of parsed.users || []) {
-              if (!row?.username) continue;
+            for (const rawRow of parsed.users || []) {
+              if (!rawRow?.username) continue;
+              const { profileFilesBase64, ...row } = rawRow;
               const existing = await this.store.getUserRow(row.username).catch(() => null);
               const incomingProfile = { ...(row.profile || {}) } as Record<string, unknown>;
               const existingProfile = { ...(existing?.profile || {}) } as Record<string, unknown>;
@@ -1363,9 +1482,88 @@ export class BackupPlatformService {
               if (incomingProfile.twoFactorSecret === undefined && existingProfile.twoFactorSecret !== undefined) {
                 incomingProfile.twoFactorSecret = existingProfile.twoFactorSecret;
               }
-              await this.store.saveUserRow({ ...row, profile: incomingProfile });
+              const restoredProfileFiles: Record<string, Buffer> = {};
+              if (profileFilesBase64 && typeof profileFilesBase64 === 'object') {
+                for (const [fk, fv] of Object.entries(profileFilesBase64)) {
+                  const safeKey = path.basename(String(fk || '').trim());
+                  if (!safeKey || safeKey !== fk || typeof fv !== 'string') continue;
+                  restoredProfileFiles[safeKey] = Buffer.from(fv, 'base64');
+                }
+              }
+              await this.store.saveUserRow({
+                ...row,
+                profile: incomingProfile,
+                ...(Object.keys(restoredProfileFiles).length > 0 && this.store.mongo
+                  ? { profileFiles: restoredProfileFiles }
+                  : {}),
+              });
+              if (!this.store.mongo && Object.keys(restoredProfileFiles).length > 0) {
+                const userDir = path.join(this.store.usersDir, path.basename(row.username));
+                fs.mkdirSync(userDir, { recursive: true });
+                for (const [fk, buf] of Object.entries(restoredProfileFiles)) {
+                  fs.writeFileSync(path.join(userDir, fk), buf);
+                }
+              }
               restoredUsers += 1;
             }
+
+            // Restore ALL appDocuments (encrypted secrets, catalog metadata, namayeh, lyrics, stats, integrations, bot config)
+            if (parsed.appDocuments && typeof parsed.appDocuments === 'object') {
+              for (const [docId, docPayload] of Object.entries(parsed.appDocuments)) {
+                const cleanId = String(docId || '').trim();
+                if (!cleanId || !/^[A-Za-z0-9._-]+$/.test(cleanId)) continue;
+                await this.store.saveAppDocument(cleanId, docPayload);
+              }
+            }
+
+            // Restore full appConfig (preserving fmPassword bcrypt hash from encrypted snapshot)
+            if (parsed.appConfig && typeof parsed.appConfig === 'object' && parsed.version && parsed.version >= 2) {
+              const incomingCfg = { ...parsed.appConfig };
+              let nextFmPassword = this.store.appConfig.fmPassword;
+              if (typeof incomingCfg.fmPassword === 'string' && incomingCfg.fmPassword.trim()) {
+                nextFmPassword = isBcryptHash(incomingCfg.fmPassword)
+                  ? incomingCfg.fmPassword
+                  : await hashFmPassword(incomingCfg.fmPassword);
+              }
+              delete incomingCfg.fmPassword;
+              this.store.appConfig = {
+                ...this.store.appConfig,
+                ...incomingCfg,
+                fmPassword: nextFmPassword,
+              };
+              await this.store.saveAppConfigAsync();
+            }
+
+            // Restore active sessions so users stay logged in after full server migration
+            if (Array.isArray(parsed.sessions) && parsed.sessions.length > 0) {
+              if (this.store.mongo) {
+                try {
+                  const dbName = process.env.MONGO_DB_NAME || 'montibox';
+                  const db = this.store.getClient().db(dbName);
+                  const coll = db.collection('sessions');
+                  for (const s of parsed.sessions) {
+                    const cleanId = String(s?.id || '').trim();
+                    if (!cleanId || !s.data || typeof s.data !== 'object') continue;
+                    await coll.replaceOne(
+                      { _id: cleanId as any },
+                      { _id: cleanId as any, ...s.data },
+                      { upsert: true },
+                    );
+                  }
+                } catch {
+                  /* ignore if sessions collection unavailable */
+                }
+              } else {
+                const sessDir = path.join(this.store.usersDir, 'sessions');
+                fs.mkdirSync(sessDir, { recursive: true, mode: 0o700 });
+                for (const s of parsed.sessions) {
+                  const cleanId = String(s?.id || '').trim();
+                  if (!cleanId || !/^[A-Za-z0-9._-]+$/.test(cleanId)) continue;
+                  fs.writeFileSync(path.join(sessDir, `${cleanId}.json`), JSON.stringify(s.data, null, 2), { mode: 0o600 });
+                }
+              }
+            }
+
             if (Array.isArray(parsed.notifications)) {
               this.store.notifications = parsed.notifications;
               await this.store.saveNotifications();

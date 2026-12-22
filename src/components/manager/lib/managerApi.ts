@@ -220,15 +220,105 @@ export function uploadWithProgress<T = unknown>(
       } else {
         const body = xhr.response as Record<string, unknown> | null;
         const errObj = body?.error;
-        const msg = typeof errObj === 'string' ? errObj
-          : (errObj as Record<string, unknown> | null)?.message as string | undefined
-          ?? `HTTP ${xhr.status}`;
+        const parsedMsg =
+          typeof errObj === 'string'
+            ? errObj
+            : ((errObj as Record<string, unknown> | null)?.message as string | undefined) ||
+              (typeof body?.message === 'string' ? body.message : undefined);
+        const msg =
+          parsedMsg ||
+          (xhr.status === 413
+            ? 'حجم فایل بیشتر از حد مجاز پراکسی یا سرور است (خطای ۴۱۳).'
+            : `خطای HTTP ${xhr.status}`);
         reject(Object.assign(new Error(msg), { status: xhr.status }));
       }
     };
-    xhr.onerror = () => reject(new Error('network_error'));
+    xhr.onerror = () => reject(new Error('خطا در ارتباط با سرور هنگام آپلود'));
     xhr.send(formData);
   });
+}
+
+/**
+ * Chunked upload helper (2MB pieces by default) that bypasses strict reverse-proxy
+ * 413 body-size limits (Nginx, Cloudflare, Cloud Run, etc.) while keeping live progress.
+ */
+export async function uploadChunkedWithProgress<T = unknown>(
+  kind: 'music' | 'namayeh',
+  file: File,
+  metadata: Record<string, string>,
+  onProgress: (pct: number) => void,
+): Promise<T> {
+  // Small files (<2MB) still go through direct fast path.
+  if (file.size <= 2 * 1024 * 1024) {
+    const fd = new FormData();
+    fd.append(kind === 'music' ? 'file' : 'video', file);
+    for (const [k, v] of Object.entries(metadata)) {
+      if (v) fd.append(k, v);
+    }
+    return uploadWithProgress<T>(
+      kind === 'music' ? '/api/manager/music/upload' : '/api/manager/namayeh/upload',
+      fd,
+      onProgress,
+    );
+  }
+
+  const initRes = await mfetch('/api/manager/uploads/chunk/init', {
+    method: 'POST',
+    body: JSON.stringify({
+      kind,
+      filename: file.name,
+      totalSize: file.size,
+      metadata,
+    }),
+  });
+  const initData = (await initRes.json().catch(() => ({}))) as {
+    uploadId?: string;
+    chunkSize?: number;
+    totalChunks?: number;
+    error?: { message?: string } | string;
+  };
+  if (!initRes.ok || !initData.uploadId || !initData.chunkSize || !initData.totalChunks) {
+    throw new Error(apiErrorMessage(initData, initRes.status === 413 ? 'حجم فایل بیشتر از سقف مجاز است.' : 'شروع آپلود ناموفق بود.'));
+  }
+
+  const { uploadId, chunkSize, totalChunks } = initData;
+  for (let idx = 0; idx < totalChunks; idx += 1) {
+    const start = idx * chunkSize;
+    const end = Math.min(file.size, start + chunkSize);
+    const blob = file.slice(start, end);
+    const fd = new FormData();
+    fd.append('uploadId', uploadId);
+    fd.append('index', String(idx));
+    fd.append('chunk', blob, `${file.name}.part${idx}`);
+
+    let attempt = 0;
+    while (true) {
+      try {
+        const res = await mfetchForm('/api/manager/uploads/chunk/append', fd);
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(apiErrorMessage(errJson, `خطا در ارسال بخش ${idx + 1} (HTTP ${res.status})`));
+        }
+        break;
+      } catch (err) {
+        attempt += 1;
+        if (attempt >= 2) throw err;
+        await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+    onProgress(Math.min(99, Math.round(((idx + 1) / totalChunks) * 99)));
+  }
+
+  const completeRes = await mfetch('/api/manager/uploads/chunk/complete', {
+    method: 'POST',
+    body: JSON.stringify({ uploadId }),
+  });
+  const completeData = (await completeRes.json().catch(() => ({}))) as T & { error?: unknown };
+  if (!completeRes.ok) {
+    throw new Error(apiErrorMessage(completeData, 'تکمیل و ثبت فایل با خطا مواجه شد.'));
+  }
+  onProgress(100);
+  return completeData;
 }
 
 export const managerApi = {

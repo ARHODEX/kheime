@@ -1887,6 +1887,125 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
             </div>
           </Panel>
 
+          {/* Media Views Analytics — Professional Executive Section */}
+          {(() => {
+            const totalTrackPlays = data.catalog?.totalCatalogPlays ?? 0;
+            const totalNamViews = data.catalog?.namayehViews ?? 0;
+            const totalNamLikes = data.catalog?.namayehLikes ?? 0;
+            const totalNamSaves = data.catalog?.namayehSaves ?? 0;
+            const namEngagementPct =
+              totalNamViews > 0 ? (((totalNamLikes + totalNamSaves) / totalNamViews) * 100).toFixed(1) : '0.0';
+
+            const artistMap = new Map<
+              string,
+              { name: string; trackPlays: number; namayehViews: number; likes: number; saves: number; total: number }
+            >();
+            for (const t of data.topTracks || []) {
+              const name = (t.artist || 'نامشخص').trim();
+              const key = name.toLowerCase();
+              const cur = artistMap.get(key) || { name, trackPlays: 0, namayehViews: 0, likes: 0, saves: 0, total: 0 };
+              cur.trackPlays += Number(t.playCount || 0);
+              cur.total = cur.trackPlays + cur.namayehViews;
+              artistMap.set(key, cur);
+            }
+            for (const n of data.topNamayehs || []) {
+              const name = (n.artistDisplayName || n.artistUsername || 'نامشخص').trim();
+              const key = name.toLowerCase();
+              const cur = artistMap.get(key) || { name, trackPlays: 0, namayehViews: 0, likes: 0, saves: 0, total: 0 };
+              cur.namayehViews += Number(n.views || 0);
+              cur.likes += Number(n.likes || 0);
+              cur.saves += Number(n.saves || 0);
+              cur.total = cur.trackPlays + cur.namayehViews;
+              artistMap.set(key, cur);
+            }
+            const topArtists = [...artistMap.values()].sort((a, b) => b.total - a.total).slice(0, 10);
+            const maxArtistTotal = Math.max(1, ...topArtists.map((a) => a.total));
+
+            return (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="rounded-xl border border-teal-500/20 bg-gradient-to-bl from-teal-500/10 to-[var(--adm-bg-surface)] p-4">
+                    <p className="text-[11px] font-semibold text-teal-300">کل پخش نواها</p>
+                    <p className="mt-1.5 text-2xl font-black text-white tabular-nums">{faNum(totalTrackPlays)}</p>
+                    <p className="mt-1 text-[10px] text-slate-400 tabular-nums">
+                      {faNum(data.catalog?.totalTracks ?? 0)} نوا در کاتالوگ
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-sky-500/20 bg-gradient-to-bl from-sky-500/10 to-[var(--adm-bg-surface)] p-4">
+                    <p className="text-[11px] font-semibold text-sky-300">کل بازدید نمایه‌ها</p>
+                    <p className="mt-1.5 text-2xl font-black text-white tabular-nums">{faNum(totalNamViews)}</p>
+                    <p className="mt-1 text-[10px] text-slate-400 tabular-nums">
+                      {faNum(data.catalog?.totalNamayehs ?? 0)} نمایه فعال
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-white/10 bg-[var(--adm-bg-surface)] p-4">
+                    <p className="text-[11px] font-semibold text-slate-300">لایک و ذخیره نمایه‌ها</p>
+                    <p className="mt-1.5 text-2xl font-black text-white tabular-nums">
+                      {faNum(totalNamLikes + totalNamSaves)}
+                    </p>
+                    <p className="mt-1 text-[10px] text-slate-400 tabular-nums">
+                      {faNum(totalNamLikes)} لایک · {faNum(totalNamSaves)} ذخیره
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-emerald-500/20 bg-gradient-to-bl from-emerald-500/10 to-[var(--adm-bg-surface)] p-4">
+                    <p className="text-[11px] font-semibold text-emerald-300">نرخ تعامل نمایه</p>
+                    <p className="mt-1.5 text-2xl font-black text-white tabular-nums">{namEngagementPct}%</p>
+                    <p className="mt-1 text-[10px] text-slate-400">نسبت لایک و ذخیره به بازدید</p>
+                  </div>
+                </div>
+
+                {topArtists.length > 0 ? (
+                  <Panel
+                    title="برترین مداحان بر اساس آمار بازدید رسانه‌ها"
+                    subtitle="مجموع پخش نواها و بازدید نمایه‌ها در یک نگاه"
+                  >
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-right text-xs">
+                        <thead>
+                          <tr className="border-b border-white/[0.08] text-[11px] text-slate-400">
+                            <th className="py-2 pr-2 font-semibold">#</th>
+                            <th className="py-2 px-2 font-semibold">مداح</th>
+                            <th className="py-2 px-2 font-semibold">پخش نواها</th>
+                            <th className="py-2 px-2 font-semibold">بازدید نمایه‌ها</th>
+                            <th className="py-2 px-2 font-semibold">لایک / ذخیره</th>
+                            <th className="py-2 pl-2 font-semibold min-w-[160px]">مجموع بازدید</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {topArtists.map((a, idx) => (
+                            <tr
+                              key={a.name}
+                              className="border-b border-white/[0.04] last:border-0 hover:bg-white/[0.02] transition-colors"
+                            >
+                              <td className="py-2.5 pr-2 font-mono text-slate-500 tabular-nums">{idx + 1}</td>
+                              <td className="py-2.5 px-2 font-bold text-slate-100 whitespace-nowrap">{a.name}</td>
+                              <td className="py-2.5 px-2 text-teal-300 tabular-nums">{faNum(a.trackPlays)}</td>
+                              <td className="py-2.5 px-2 text-sky-300 tabular-nums">{faNum(a.namayehViews)}</td>
+                              <td className="py-2.5 px-2 text-slate-400 tabular-nums">
+                                {faNum(a.likes)} / {faNum(a.saves)}
+                              </td>
+                              <td className="py-2.5 pl-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-bold text-white tabular-nums w-14">{faNum(a.total)}</span>
+                                  <div className="flex-1 h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-teal-400"
+                                      style={{ width: `${Math.max(4, (a.total / maxArtistTotal) * 100)}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </Panel>
+                ) : null}
+              </div>
+            );
+          })()}
+
           {/* Top Tracks & Top Namayehs */}
           <div className="grid gap-4 lg:grid-cols-2">
             <Panel
@@ -1942,7 +2061,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
               </div>
             </Panel>
 
-            <Panel title="برترین نمایه‌ها" subtitle="رتبه‌بندی بر اساس بازدید و تعامل">
+            <Panel title="برترین نمایه‌ها" subtitle="رتبه‌بندی بر اساس بازدید و نرخ تعامل">
               <div className="relative mb-3">
                 <Search size={13} className="pointer-events-none absolute right-2.5 top-2.5 text-slate-500" />
                 <input
@@ -1959,14 +2078,18 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                 ) : (
                   filteredTopNamayehs.slice(0, 20).map((n, i) => {
                     const maxV = Math.max(1, ...data.topNamayehs.map((x) => x.views));
+                    const rate = n.views > 0 ? (((n.likes + n.saves) / n.views) * 100).toFixed(1) : '0.0';
                     return (
                       <div key={n.id} className="border-b border-white/[0.05] py-2.5 last:border-0">
-                        <div className="mb-1 flex items-center gap-1.5 text-[10px] text-slate-400">
-                          <Clapperboard size={11} className="text-slate-500" />
-                          <span>{n.artistDisplayName || n.artistUsername}</span>
-                          <span className="font-mono text-slate-600" dir="ltr">
-                            @{n.artistUsername}
-                          </span>
+                        <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Clapperboard size={11} className="text-slate-500 shrink-0" />
+                            <span className="truncate">{n.artistDisplayName || n.artistUsername}</span>
+                            <span className="font-mono text-slate-600 truncate" dir="ltr">
+                              @{n.artistUsername}
+                            </span>
+                          </div>
+                          <span className="text-emerald-300/90 tabular-nums shrink-0">تعامل {rate}%</span>
                         </div>
                         <RankRow
                           rank={i + 1}
@@ -1974,7 +2097,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                           subtitle={`${faNum(n.likes)} لایک · ${faNum(n.saves)} ذخیره`}
                           value={`${faNum(n.views)} بازدید`}
                           barPct={(n.views / maxV) * 100}
-                          barColor="#94a3b8"
+                          barColor="#38bdf8"
                         />
                       </div>
                     );

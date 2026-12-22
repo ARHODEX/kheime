@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
@@ -58,10 +59,12 @@ export function invalidateManagerAnalyticsCache(artistUsername: string): void {
   }
 }
 
-const MANAGER_MUSIC_MAX_BYTES = 100 * 1024 * 1024;
-const MANAGER_PHOTO_MAX_BYTES = 5 * 1024 * 1024;
-const MANAGER_BANNER_MAX_BYTES = 10 * 1024 * 1024;
-const MANAGER_NAMAYEH_MAX_BYTES = 200 * 1024 * 1024;
+const MANAGER_MUSIC_MAX_BYTES = Number(process.env.MANAGER_MUSIC_MAX_BYTES || 150 * 1024 * 1024);
+const MANAGER_PHOTO_MAX_BYTES = 8 * 1024 * 1024;
+const MANAGER_BANNER_MAX_BYTES = 12 * 1024 * 1024;
+const MANAGER_NAMAYEH_MAX_BYTES = Number(process.env.MANAGER_NAMAYEH_MAX_BYTES || 300 * 1024 * 1024);
+const MANAGER_CHUNK_SIZE_BYTES = 2 * 1024 * 1024; // 2MB chunks bypass strict Nginx/CDN/Cloud Run body limits
+const SAFE_UPLOAD_ID_RE = /^[a-f0-9]{24}$/;
 
 const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.ogg', '.wav', '.flac', '.aac', '.wma']);
 const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v']);
@@ -189,6 +192,39 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       cb(null, true);
     },
   });
+
+  const chunkTempRoot = path.join(tempDir, 'chunks');
+  fs.mkdirSync(chunkTempRoot, { recursive: true });
+  const chunkUpload = multer({
+    dest: chunkTempRoot,
+    limits: { fileSize: MANAGER_CHUNK_SIZE_BYTES + 1024 * 1024 },
+  });
+
+  const wrapUpload =
+    (mw: (req: Request, res: Response, cb: (err?: any) => void) => void, maxMb: number) =>
+    (req: Request, res: Response, next: () => void) => {
+      mw(req, res, (err?: any) => {
+        if (!err) return next();
+        if (err?.code === 'LIMIT_FILE_SIZE') {
+          return sendApiError(
+            res,
+            413,
+            'payload_too_large',
+            `حجم فایل بیشتر از سقف مجاز (${maxMb} مگابایت) است.`,
+          );
+        }
+        if (err?.message === 'invalid_audio') {
+          return sendApiError(res, 400, 'bad_request', 'فرمت فایل صوتی پشتیبانی نمی‌شود.');
+        }
+        if (err?.message === 'invalid_video') {
+          return sendApiError(res, 400, 'bad_request', 'فرمت فایل ویدیویی پشتیبانی نمی‌شود.');
+        }
+        if (err?.message === 'invalid_image') {
+          return sendApiError(res, 400, 'bad_request', 'فرمت تصویر پشتیبانی نمی‌شود.');
+        }
+        return sendApiError(res, 400, 'upload_error', 'خطا در دریافت فایل آپلودشده.');
+      });
+    };
 
   const loginLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -495,7 +531,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     res.json({ tracks, total, page, pageSize, totalPages: Math.ceil(total / pageSize) });
   });
 
-  app.post('/api/manager/music/upload', managerAuthenticate, requireManagerPermission('uploadMusic'), musicUpload.single('file'), async (req, res) => {
+  app.post('/api/manager/music/upload', managerAuthenticate, requireManagerPermission('uploadMusic'), wrapUpload(musicUpload.single('file'), Math.round(MANAGER_MUSIC_MAX_BYTES / 1024 / 1024)), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const file = req.file;
     if (!file) return sendApiError(res, 400, 'bad_request', 'فایل صوتی ارسال نشد.');
@@ -1035,7 +1071,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     res.json({ items: enriched });
   });
 
-  app.post('/api/manager/namayeh/upload', managerAuthenticate, requireManagerPermission('uploadNamayeh'), namayehUpload.single('video'), async (req, res) => {
+  app.post('/api/manager/namayeh/upload', managerAuthenticate, requireManagerPermission('uploadNamayeh'), wrapUpload(namayehUpload.single('video'), Math.round(MANAGER_NAMAYEH_MAX_BYTES / 1024 / 1024)), async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const file = req.file;
     if (!file) return sendApiError(res, 400, 'bad_request', 'فایل ویدیو ارسال نشد.');
@@ -1474,5 +1510,284 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
     analyticsCache.set(cacheKey, { data, ts: Date.now() });
     res.json(data);
+  });
+
+  // ── Chunked Uploads (2MB chunks — immune to reverse-proxy 413 limits) ─────
+  const cleanupStaleChunks = () => {
+    try {
+      const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+      for (const entry of fs.readdirSync(chunkTempRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const full = path.join(chunkTempRoot, entry.name);
+        const st = fs.statSync(full);
+        if (st.mtimeMs < cutoff) {
+          fs.rmSync(full, { recursive: true, force: true });
+        }
+      }
+    } catch {
+      /* ignore cleanup errors */
+    }
+  };
+
+  app.post('/api/manager/uploads/chunk/init', managerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    cleanupStaleChunks();
+    const kind = String(req.body?.kind || '').trim();
+    if (kind !== 'music' && kind !== 'namayeh') {
+      return sendApiError(res, 400, 'bad_request', 'نوع آپلود نامعتبر است.');
+    }
+    const perm: keyof ManagerProfile['permissions'] = kind === 'music' ? 'uploadMusic' : 'uploadNamayeh';
+    const mgrPerms = (req as any).managerPermissions as ManagerProfile['permissions'] | undefined;
+    if (mgrPerms && !mgrPerms[perm]) {
+      return sendApiError(res, 403, 'forbidden', 'شما مجوز این نوع آپلود را ندارید.');
+    }
+
+    const filename = String(req.body?.filename || '').trim();
+    const ext = path.extname(filename).toLowerCase();
+    const totalSize = Number(req.body?.totalSize || 0);
+    const maxBytes = kind === 'music' ? MANAGER_MUSIC_MAX_BYTES : MANAGER_NAMAYEH_MAX_BYTES;
+    const allowedExts = kind === 'music' ? AUDIO_EXTS : VIDEO_EXTS;
+
+    if (!filename || !allowedExts.has(ext)) {
+      return sendApiError(
+        res,
+        400,
+        'bad_request',
+        kind === 'music' ? 'فرمت فایل صوتی پشتیبانی نمی‌شود.' : 'فرمت فایل ویدیویی پشتیبانی نمی‌شود.',
+      );
+    }
+    if (!Number.isFinite(totalSize) || totalSize <= 0) {
+      return sendApiError(res, 400, 'bad_request', 'حجم فایل نامعتبر است.');
+    }
+    if (totalSize > maxBytes) {
+      return sendApiError(
+        res,
+        413,
+        'payload_too_large',
+        `حجم فایل بیشتر از سقف مجاز (${Math.round(maxBytes / 1024 / 1024)} مگابایت) است.`,
+      );
+    }
+
+    const uploadId = crypto.randomBytes(12).toString('hex');
+    const sessionDir = path.join(chunkTempRoot, uploadId);
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const meta = {
+      uploadId,
+      kind,
+      artistUsername: ctx.canonicalUsername,
+      managerUsername: getManagedManagerUsername(req),
+      filename,
+      ext,
+      totalSize,
+      totalChunks: Math.ceil(totalSize / MANAGER_CHUNK_SIZE_BYTES),
+      metadata: req.body?.metadata && typeof req.body.metadata === 'object' ? req.body.metadata : {},
+      createdAt: Date.now(),
+    };
+    fs.writeFileSync(path.join(sessionDir, 'meta.json'), JSON.stringify(meta), { mode: 0o600 });
+    res.status(201).json({
+      success: true,
+      uploadId,
+      chunkSize: MANAGER_CHUNK_SIZE_BYTES,
+      totalChunks: meta.totalChunks,
+    });
+  });
+
+  app.post(
+    '/api/manager/uploads/chunk/append',
+    managerAuthenticate,
+    wrapUpload(chunkUpload.single('chunk'), Math.ceil((MANAGER_CHUNK_SIZE_BYTES + 1024 * 1024) / 1024 / 1024)),
+    async (req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const file = req.file;
+      const uploadId = String(req.body?.uploadId || '').trim();
+      const index = Number(req.body?.index);
+      if (!file || !SAFE_UPLOAD_ID_RE.test(uploadId) || !Number.isInteger(index) || index < 0) {
+        if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path);
+        return sendApiError(res, 400, 'bad_request', 'پارامتر قطعه فایل نامعتبر است.');
+      }
+      const sessionDir = path.join(chunkTempRoot, uploadId);
+      const metaPath = path.join(sessionDir, 'meta.json');
+      if (!fs.existsSync(metaPath)) {
+        fs.existsSync(file.path) && fs.unlinkSync(file.path);
+        return sendApiError(res, 404, 'not_found', 'نشست آپلود یافت نشد یا منقضی شده است.');
+      }
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+      if (meta.artistUsername !== ctx.canonicalUsername) {
+        fs.existsSync(file.path) && fs.unlinkSync(file.path);
+        return sendApiError(res, 403, 'forbidden', 'دسترسی به این آپلود مجاز نیست.');
+      }
+      if (index >= meta.totalChunks) {
+        fs.existsSync(file.path) && fs.unlinkSync(file.path);
+        return sendApiError(res, 400, 'bad_request', 'شماره قطعه خارج از محدوده است.');
+      }
+      const destChunk = path.join(sessionDir, `part-${String(index).padStart(6, '0')}`);
+      try {
+        fs.renameSync(file.path, destChunk);
+      } catch {
+        fs.copyFileSync(file.path, destChunk);
+        fs.unlinkSync(file.path);
+      }
+      res.json({ success: true, index });
+    },
+  );
+
+  app.post('/api/manager/uploads/chunk/complete', managerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const uploadId = String(req.body?.uploadId || '').trim();
+    if (!SAFE_UPLOAD_ID_RE.test(uploadId)) {
+      return sendApiError(res, 400, 'bad_request', 'شناسه آپلود نامعتبر است.');
+    }
+    const sessionDir = path.join(chunkTempRoot, uploadId);
+    const metaPath = path.join(sessionDir, 'meta.json');
+    if (!fs.existsSync(metaPath)) {
+      return sendApiError(res, 404, 'not_found', 'نشست آپلود یافت نشد یا منقضی شده است.');
+    }
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    if (meta.artistUsername !== ctx.canonicalUsername) {
+      return sendApiError(res, 403, 'forbidden', 'دسترسی به این آپلود مجاز نیست.');
+    }
+
+    const assembledPath = path.join(sessionDir, `assembled${meta.ext}`);
+    try {
+      const outFd = fs.openSync(assembledPath, 'w', 0o600);
+      try {
+        let written = 0;
+        for (let i = 0; i < meta.totalChunks; i += 1) {
+          const partPath = path.join(sessionDir, `part-${String(i).padStart(6, '0')}`);
+          if (!fs.existsSync(partPath)) {
+            throw new Error(`missing_chunk:${i}`);
+          }
+          const buf = fs.readFileSync(partPath);
+          fs.writeSync(outFd, buf);
+          written += buf.length;
+        }
+        if (written !== meta.totalSize) {
+          throw new Error('size_mismatch');
+        }
+      } finally {
+        fs.closeSync(outFd);
+      }
+
+      const md = meta.metadata || {};
+      if (meta.kind === 'music') {
+        const album = md.album ? String(md.album) : '';
+        const title = md.title ? String(md.title) : '';
+        const category = md.category ? String(md.category) : '';
+        const genre = md.genre ? String(md.genre) : '';
+        const destDir = album
+          ? safePath(storageDir, `Artists/${ctx.canonicalUsername}/${sanitizeName(album)}`)
+          : safePath(storageDir, `Artists/${ctx.canonicalUsername}`);
+        if (!destDir) throw new Error('invalid_dest');
+        fs.mkdirSync(destDir, { recursive: true });
+        const baseName = sanitizeName(path.basename(meta.filename, meta.ext)) || 'track';
+        const finalName = `${Date.now().toString(36)}_${baseName}${meta.ext}`;
+        const finalPath = path.join(destDir, finalName);
+        try {
+          fs.renameSync(assembledPath, finalPath);
+        } catch {
+          fs.copyFileSync(assembledPath, finalPath);
+          fs.unlinkSync(assembledPath);
+        }
+        let parsedTitle = baseName;
+        let duration = 0;
+        let hasCover = false;
+        try {
+          const m = await parseFile(finalPath);
+          parsedTitle = m.common.title || baseName;
+          duration = m.format.duration || 0;
+          hasCover = !!m.common.picture?.[0];
+        } catch { /* keep defaults */ }
+        const relPath = path.relative(storageDir, finalPath).replace(/\\/g, '/');
+        const styleName = String(genre || category || '').trim().slice(0, 60);
+        if (styleName) {
+          try {
+            const registry = await loadCatalogGenreRegistry(store);
+            if (!registry.includes(styleName)) await saveCatalogGenreRegistry(store, [...registry, styleName]);
+          } catch { /* non-critical */ }
+        }
+        await setTrackOverride(store, relPath, {
+          artist: ctx.displayName,
+          ...(title ? { title: title.slice(0, 200) } : {}),
+          album: album ? album.slice(0, 200) : '',
+          category: styleName ? styleName.slice(0, 100) : '',
+          genres: styleName ? [styleName] : [],
+        });
+        await syncArtistsForSingleTrack(store, {
+          path: relPath,
+          artist: ctx.displayName,
+          title: title || parsedTitle,
+          artistUsername: ctx.canonicalUsername,
+        });
+        scheduleMusicIndexSoon();
+        void bumpCatalogVersion(store);
+        invalidateManagerAnalyticsCache(ctx.canonicalUsername);
+        logAction(meta.managerUsername, ctx.canonicalUsername, 'upload_music_chunked', { file: finalName });
+        res.json({
+          success: true,
+          path: relPath,
+          title: title || parsedTitle,
+          artist: ctx.displayName,
+          album,
+          duration,
+          hasCover,
+        });
+      } else {
+        const namayehDir = path.join(storageDir, 'Namayeh', ctx.canonicalUsername);
+        fs.mkdirSync(namayehDir, { recursive: true });
+        const videoId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+        const finalName = `${videoId}${meta.ext}`;
+        const finalPath = path.join(namayehDir, finalName);
+        try {
+          fs.renameSync(assembledPath, finalPath);
+        } catch {
+          fs.copyFileSync(assembledPath, finalPath);
+          fs.unlinkSync(assembledPath);
+        }
+        const linkedNorm = String(md.linkedTrackPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const linkedTrack = linkedNorm
+          ? getMusicIndex().find((t) => String(t.path || '').replace(/\\/g, '/') === linkedNorm)
+          : undefined;
+        const fileSizeBytes = fs.statSync(finalPath).size;
+        const newItem: NamayehItem = {
+          id: videoId,
+          artistUsername: ctx.canonicalUsername,
+          artistDisplayName: ctx.displayName,
+          title: String(md.title || finalName).slice(0, 200),
+          description: '',
+          videoRelPath: `Namayeh/${ctx.canonicalUsername}/${finalName}`,
+          linkedTrackPath: linkedNorm,
+          linkedTrackTitle: String(linkedTrack?.title || linkedTrack?.name || ''),
+          linkedTrackArtist: String(linkedTrack?.artist || ctx.displayName),
+          durationSec: null,
+          fileSizeBytes,
+          aspectMode: 'story',
+          createdAt: Date.now(),
+        };
+        const catalog = await loadNamayehCatalog(store);
+        catalog.items.unshift(newItem);
+        await saveNamayehCatalog(store, catalog);
+        logAction(meta.managerUsername, ctx.canonicalUsername, 'upload_namayeh_chunked', { videoId });
+        res.json({ success: true, id: videoId, item: { ...newItem, artistUsername: ctx.safeHandle } });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.startsWith('missing_chunk:')) {
+        return sendApiError(res, 400, 'missing_chunk', 'یکی از قطعات فایل دریافت نشد. لطفاً دوباره تلاش کنید.');
+      }
+      if (msg === 'size_mismatch') {
+        return sendApiError(res, 400, 'size_mismatch', 'حجم فایل نهایی با فایل اصلی مطابقت ندارد.');
+      }
+      console.error('[manager/uploads/chunk/complete]', err);
+      return sendApiError(res, 500, 'internal', 'تکمیل آپلود با خطا مواجه شد.');
+    } finally {
+      try {
+        fs.rmSync(sessionDir, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    }
   });
 }

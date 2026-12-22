@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { Disc3, ImagePlus, Pencil, Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { managerApi, type ManagerAlbum } from '../lib/managerApi';
 
 export default function AlbumsTab() {
   const [albums, setAlbums] = useState<ManagerAlbum[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [query, setQuery] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -16,21 +19,28 @@ export default function AlbumsTab() {
   const [uploadingCover, setUploadingCover] = useState(false);
   const coverRef = useRef<HTMLInputElement>(null);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
-    try { const d = await managerApi.getAlbums(); setAlbums(d.albums); }
-    catch { toast.error('✗ بارگذاری آلبوم‌ها ناموفق بود'); }
-    finally { setLoading(false); }
-  };
+    setError('');
+    try {
+      const d = await managerApi.getAlbums();
+      setAlbums(d.albums);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'بارگذاری آلبوم‌ها ناموفق بود';
+      setError(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
-  // Live-ish sync: re-fetch when the operator returns to this tab/window, so
-  // album changes made on the admin side (shared catalog) show up here.
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState !== 'visible') return;
-      void load();
+      if (document.visibilityState === 'visible') void load();
     };
     window.addEventListener('focus', onVisible);
     document.addEventListener('visibilitychange', onVisible);
@@ -38,48 +48,79 @@ export default function AlbumsTab() {
       window.removeEventListener('focus', onVisible);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, []);
+  }, [load]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        setShowCreate(false);
+        setConfirmDelete(null);
+        setRenaming(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return albums;
+    return albums.filter((a) => a.name.toLowerCase().includes(q));
+  }, [albums, query]);
 
   const handleCreate = async () => {
-    if (!newName.trim()) return;
+    const clean = newName.trim();
+    if (!clean) return;
     setBusy(true);
     const tid = toast.loading('در حال ساخت آلبوم…');
     try {
-      const res = await managerApi.createAlbum(newName.trim());
-      toast.success(`✓ آلبوم «${res?.name || newName.trim()}» ساخته شد`, { id: tid });
-      setNewName(''); setShowCreate(false); void load();
+      const res = await managerApi.createAlbum(clean);
+      toast.success(`آلبوم «${res?.name || clean}» ساخته شد`, { id: tid });
+      setNewName('');
+      setShowCreate(false);
+      await load();
     } catch (e) {
-      toast.error(`✗ ${e instanceof Error ? e.message : 'خطا در ساخت آلبوم'}`, { id: tid });
-    } finally { setBusy(false); }
+      toast.error(e instanceof Error ? e.message : 'خطا در ساخت آلبوم', { id: tid });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleRename = async () => {
-    if (!renaming || !renameValue.trim()) return;
+    const clean = renameValue.trim();
+    if (!renaming || !clean) return;
     setBusy(true);
     try {
-      await managerApi.renameAlbum(renaming, renameValue.trim());
-      toast.success('✓ نام آلبوم تغییر کرد');
-      setRenaming(null); void load();
+      await managerApi.renameAlbum(renaming, clean);
+      toast.success('نام آلبوم با موفقیت تغییر کرد');
+      setRenaming(null);
+      await load();
     } catch (e) {
-      toast.error(`✗ ${e instanceof Error ? e.message : 'خطا در تغییر نام'}`);
-    } finally { setBusy(false); }
+      toast.error(e instanceof Error ? e.message : 'خطا در تغییر نام آلبوم');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleDelete = async (name: string) => {
     setBusy(true);
-    const tid = toast.loading('در حال حذف آلبوم و پاک‌سازی متادیتای ترک‌ها…');
+    const tid = toast.loading('در حال حذف آلبوم و پاک‌سازی متادیتای آثار…');
     try {
       const res = await managerApi.deleteAlbum(name);
       const n = Number(res?.trackCount) || 0;
       toast.success(
-        n > 0 ? `✓ آلبوم حذف شد — فیلد آلبوم از متادیتای ${n.toLocaleString('fa-IR')} ترک پاک شد` : '✓ آلبوم حذف شد',
+        n > 0
+          ? `آلبوم حذف شد — فیلد آلبوم از ${n.toLocaleString('fa-IR')} اثر پاک شد`
+          : 'آلبوم حذف شد',
         { id: tid },
       );
-      setConfirmDelete(null); void load();
+      setConfirmDelete(null);
+      await load();
     } catch (e) {
-      // Surface the real server reason (e.g. «آلبوم خالی نیست…») instead of a generic error.
-      toast.error(`✗ ${e instanceof Error ? e.message : 'خطا در حذف آلبوم'}`, { id: tid });
-    } finally { setBusy(false); }
+      toast.error(e instanceof Error ? e.message : 'خطا در حذف آلبوم', { id: tid });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleCoverPick = (albumName: string) => {
@@ -94,13 +135,11 @@ export default function AlbumsTab() {
     setCoverProgress(0);
     try {
       const { coverUrl } = await managerApi.uploadAlbumCover(coverTarget, f, setCoverProgress);
-      setAlbums((prev) =>
-        prev.map((a) => (a.name === coverTarget ? { ...a, coverUrl } : a)),
-      );
-      toast.success('✓ کاور آلبوم به‌روز شد');
-      void load();
-    } catch {
-      toast.error('✗ خطا در آپلود کاور');
+      setAlbums((prev) => prev.map((a) => (a.name === coverTarget ? { ...a, coverUrl } : a)));
+      toast.success('کاور آلبوم به‌روز شد');
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'خطا در آپلود کاور آلبوم');
     } finally {
       setUploadingCover(false);
       setCoverProgress(0);
@@ -109,149 +148,278 @@ export default function AlbumsTab() {
     }
   };
 
-  if (loading) return <div className="text-center text-gray-400 py-16 text-sm">در حال بارگذاری...</div>;
-
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <span className="text-sm text-gray-400">{albums.length} آلبوم</span>
-        <button
-          onClick={() => setShowCreate(true)}
-          className="flex items-center gap-2 bg-teal-500 hover:bg-teal-400 text-black text-sm font-black px-4 py-2 rounded-xl transition-colors"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4"/></svg>
-          آلبوم جدید
-        </button>
-      </div>
-
-      {albums.length === 0 ? (
-        <div className="text-center text-gray-500 py-16 text-sm">هنوز آلبومی ایجاد نشده است.</div>
-      ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(80px, 1fr))', gap: '12px' }}>
-          {albums.map((a) => (
-            <div key={a.name} className="flex flex-col items-center gap-1">
-              {renaming === a.name ? (
-                <div className="w-full space-y-1">
-                  <input
-                    value={renameValue}
-                    onChange={(e) => setRenameValue(e.target.value)}
-                    className="w-full bg-white/8 border border-white/12 rounded-lg px-2 py-1 text-white text-xs outline-none focus:border-teal-500/50"
-                    placeholder="نام جدید"
-                    autoFocus
-                    onKeyDown={(e) => e.key === 'Enter' && void handleRename()}
-                  />
-                  <div className="flex gap-1">
-                    <button onClick={handleRename} disabled={busy} className="flex-1 bg-teal-500 disabled:opacity-40 text-black text-[10px] font-black py-1 rounded transition-colors">✓</button>
-                    <button onClick={() => setRenaming(null)} className="flex-1 bg-white/8 text-gray-400 text-[10px] py-1 rounded transition-colors">✕</button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {/* 80×80 cover with hover actions */}
-                  <div className="relative w-20 h-20 rounded-xl overflow-hidden bg-teal-500/10 border border-teal-500/15 group cursor-pointer shrink-0">
-                    {a.coverUrl ? (
-                      <img src={a.coverUrl} alt={a.name} className="w-full h-full object-cover" />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center">
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-teal-400/60">
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"/>
-                        </svg>
-                      </div>
-                    )}
-                    {/* Hover overlay with actions */}
-                    {uploadingCover && coverTarget === a.name ? (
-                      <div className="absolute inset-0 bg-black/80 flex items-center justify-center">
-                        <span className="text-white text-[9px]">{coverProgress}%</span>
-                      </div>
-                    ) : (
-                      <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => !uploadingCover && handleCoverPick(a.name)}
-                          title="کاور"
-                          className="w-6 h-6 rounded-full bg-white/20 flex items-center justify-center text-white hover:bg-white/40"
-                        >
-                          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => { setRenaming(a.name); setRenameValue(a.name); }}
-                          title="تغییر نام"
-                          className="w-6 h-6 rounded-full bg-white/20 flex items-center justify-center text-white hover:bg-white/40"
-                        >
-                          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => !busy && (a.source === 'metadata' || a.trackCount === 0) && setConfirmDelete(a.name)}
-                          title={a.source === 'metadata' ? 'حذف آلبوم (از متادیتا)' : a.trackCount > 0 ? 'ابتدا ترک‌ها را حذف کنید' : 'حذف'}
-                          disabled={(a.source !== 'metadata' && a.trackCount > 0) || busy}
-                          className="w-6 h-6 rounded-full bg-red-500/30 flex items-center justify-center text-red-300 hover:bg-red-500/60 disabled:opacity-30"
-                        >
-                          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"/><path strokeLinecap="round" strokeLinejoin="round" d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-white truncate w-full text-center">{a.name}</p>
-                  <p className="text-[10px] text-gray-500">{a.trackCount} ترک</p>
-                  {a.source === 'metadata' && (
-                    <span className="text-[8px] font-black text-amber-400 bg-amber-500/15 px-1 py-0.5 rounded">متادیتا</span>
-                  )}
-                </>
-              )}
+  if (loading) {
+    return (
+      <div className="space-y-4 animate-pulse">
+        <div className="h-12 rounded-2xl bg-white/[0.05]" />
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+            <div key={i} className="space-y-2">
+              <div className="aspect-square rounded-2xl bg-white/[0.05]" />
+              <div className="h-4 w-3/4 rounded bg-white/[0.05]" />
             </div>
           ))}
         </div>
-      )}
+      </div>
+    );
+  }
 
-      {/* Create modal */}
-      {showCreate && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[var(--kh-bg-elevated)] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4">
-            <h3 className="text-base font-black text-white">آلبوم جدید</h3>
-            <input
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="نام آلبوم"
-              autoFocus
-              onKeyDown={(e) => e.key === 'Enter' && void handleCreate()}
-              className="w-full bg-white/6 border border-white/10 rounded-xl px-4 py-2.5 text-white text-sm outline-none focus:border-teal-500/40"
-            />
-            <div className="flex gap-2">
-              <button onClick={() => void handleCreate()} disabled={!newName.trim() || busy} className="flex-1 bg-teal-500 hover:bg-teal-400 disabled:opacity-40 text-black font-black text-sm py-2.5 rounded-xl transition-colors">ایجاد</button>
-              <button onClick={() => { setShowCreate(false); setNewName(''); }} className="px-4 bg-white/8 hover:bg-white/12 text-gray-300 text-sm rounded-xl transition-colors">لغو</button>
-            </div>
-          </div>
+  return (
+    <div className="space-y-5">
+      {/* Toolbar */}
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
+        <div className="relative flex-1 max-w-md">
+          <Search size={15} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[var(--kh-text-muted)]" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="جستجوی آلبوم..."
+            className="w-full rounded-xl border border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)] py-2.5 pr-9 pl-3 text-sm text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] outline-none focus:border-[var(--kh-accent)]/50 transition-colors"
+          />
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-xs text-[var(--kh-text-muted)] tabular-nums ml-1">
+            {filtered.length.toLocaleString('fa-IR')} آلبوم
+          </span>
+          <button
+            type="button"
+            onClick={() => void load()}
+            aria-label="بروزرسانی آلبوم‌ها"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)] text-[var(--kh-text-secondary)] hover:text-white transition-colors cursor-pointer"
+          >
+            <RefreshCw size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCreate(true)}
+            className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--kh-accent)] hover:opacity-90 text-[#041412] text-xs sm:text-sm font-black px-4 transition-opacity cursor-pointer"
+          >
+            <Plus size={16} />
+            آلبوم جدید
+          </button>
+        </div>
+      </div>
+
+      {error && albums.length === 0 ? (
+        <div className="rounded-2xl border border-red-500/25 bg-red-500/10 p-8 text-center space-y-3">
+          <p className="text-sm text-red-200">{error}</p>
+          <button
+            type="button"
+            onClick={() => void load()}
+            className="rounded-xl bg-red-500/20 px-4 py-2 text-xs font-bold text-red-100 cursor-pointer"
+          >
+            تلاش دوباره
+          </button>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[var(--kh-border-default)] bg-[var(--kh-bg-elevated)]/40 py-16 text-center space-y-2">
+          <Disc3 size={34} className="mx-auto text-[var(--kh-text-muted)] opacity-50" />
+          <p className="text-sm font-bold text-[var(--kh-text-secondary)]">
+            {query ? 'آلبومی با این نام یافت نشد.' : 'هنوز آلبومی ایجاد نشده است.'}
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4">
+          {filtered.map((a) => {
+            const canDelete = a.source === 'metadata' || a.trackCount === 0;
+            return (
+              <article
+                key={a.name}
+                className="group rounded-2xl border border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)]/70 p-2.5 sm:p-3 flex flex-col gap-2.5 hover:border-[var(--kh-accent)]/35 transition-colors"
+              >
+                <div className="relative aspect-square w-full rounded-xl overflow-hidden bg-[var(--kh-accent-soft)]/50 border border-white/[0.06]">
+                  {a.coverUrl ? (
+                    <img src={a.coverUrl} alt={a.name} className="w-full h-full object-cover" />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center">
+                      <Disc3 size={36} className="text-[var(--kh-accent)]/45" />
+                    </div>
+                  )}
+                  {a.source === 'metadata' ? (
+                    <span className="absolute top-2 right-2 rounded-lg bg-black/70 backdrop-blur-sm border border-amber-400/30 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                      متادیتا
+                    </span>
+                  ) : null}
+                  {uploadingCover && coverTarget === a.name ? (
+                    <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center gap-2 p-3">
+                      <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
+                        <div className="h-full bg-[var(--kh-accent)] transition-all" style={{ width: `${coverProgress}%` }} />
+                      </div>
+                      <span className="text-xs font-bold text-white tabular-nums">{coverProgress}%</span>
+                    </div>
+                  ) : null}
+                </div>
+
+                {renaming === a.name ? (
+                  <div className="space-y-1.5">
+                    <input
+                      value={renameValue}
+                      onChange={(e) => setRenameValue(e.target.value)}
+                      autoFocus
+                      onKeyDown={(e) => e.key === 'Enter' && void handleRename()}
+                      className="w-full rounded-lg border border-[var(--kh-accent)]/50 bg-black/30 px-2.5 py-1.5 text-xs text-white outline-none"
+                      placeholder="نام جدید آلبوم"
+                    />
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleRename()}
+                        disabled={busy || !renameValue.trim()}
+                        className="flex-1 rounded-lg bg-[var(--kh-accent)] py-1.5 text-[11px] font-black text-[#041412] disabled:opacity-40 cursor-pointer"
+                      >
+                        ذخیره
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRenaming(null)}
+                        className="flex-1 rounded-lg bg-white/10 py-1.5 text-[11px] text-gray-300 cursor-pointer"
+                      >
+                        لغو
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="min-w-0 px-0.5">
+                      <p className="text-sm font-bold text-[var(--kh-text-primary)] truncate">{a.name}</p>
+                      <p className="text-[11px] text-[var(--kh-text-muted)] tabular-nums mt-0.5">
+                        {a.trackCount.toLocaleString('fa-IR')} نوا
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 pt-1 border-t border-[var(--kh-border-subtle)]/70">
+                      <button
+                        type="button"
+                        onClick={() => !uploadingCover && handleCoverPick(a.name)}
+                        title="تغییر کاور"
+                        className="flex-1 h-8 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-[var(--kh-text-secondary)] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <ImagePlus size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenaming(a.name);
+                          setRenameValue(a.name);
+                        }}
+                        title="تغییر نام"
+                        className="flex-1 h-8 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-[var(--kh-text-secondary)] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                      >
+                        <Pencil size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => !busy && canDelete && setConfirmDelete(a.name)}
+                        title={
+                          a.source === 'metadata'
+                            ? 'حذف آلبوم از متادیتا'
+                            : a.trackCount > 0
+                              ? 'ابتدا نواهای این آلبوم را منتقل یا حذف کنید'
+                              : 'حذف آلبوم'
+                        }
+                        disabled={!canDelete || busy}
+                        className="flex-1 h-8 rounded-lg bg-white/[0.04] hover:bg-red-500/20 text-[var(--kh-text-muted)] hover:text-red-300 flex items-center justify-center transition-colors disabled:opacity-30 cursor-pointer"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </article>
+            );
+          })}
         </div>
       )}
 
-      {/* Confirm delete */}
-      {confirmDelete && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[var(--kh-bg-elevated)] border border-white/10 rounded-2xl w-full max-w-sm p-6 space-y-4 text-center">
-            <div className="text-base font-black text-white">حذف آلبوم "{confirmDelete}"؟</div>
-            <div className="text-sm text-gray-400">
+      {/* Create Modal */}
+      {showCreate ? (
+        <div
+          className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          onClick={() => !busy && setShowCreate(false)}
+        >
+          <div
+            className="bg-[var(--kh-bg-elevated)] border border-[var(--kh-border-default)] rounded-2xl w-full max-w-sm p-6 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-black text-white">ایجاد آلبوم جدید</h3>
+              <button
+                type="button"
+                onClick={() => setShowCreate(false)}
+                className="p-1.5 rounded-lg text-[var(--kh-text-muted)] hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="نام آلبوم را وارد کنید..."
+              autoFocus
+              onKeyDown={(e) => e.key === 'Enter' && void handleCreate()}
+              className="w-full rounded-xl border border-[var(--kh-border-default)] bg-black/25 px-4 py-2.5 text-white text-sm outline-none focus:border-[var(--kh-accent)]"
+            />
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCreate()}
+                disabled={!newName.trim() || busy}
+                className="flex-1 rounded-xl bg-[var(--kh-accent)] hover:opacity-90 disabled:opacity-40 text-[#041412] font-black text-sm py-2.5 transition-opacity cursor-pointer"
+              >
+                ایجاد آلبوم
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCreate(false);
+                  setNewName('');
+                }}
+                className="px-4 rounded-xl bg-white/10 hover:bg-white/15 text-gray-200 text-sm cursor-pointer"
+              >
+                لغو
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Confirm Delete */}
+      {confirmDelete ? (
+        <div
+          className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          onClick={() => !busy && setConfirmDelete(null)}
+        >
+          <div
+            className="bg-[var(--kh-bg-elevated)] border border-[var(--kh-border-default)] rounded-2xl w-full max-w-sm p-6 space-y-4 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="text-base font-black text-white">حذف آلبوم «{confirmDelete}»؟</div>
+            <div className="text-xs text-[var(--kh-text-secondary)] leading-relaxed">
               {albums.find((a) => a.name === confirmDelete)?.source === 'metadata'
-                ? 'فیلد آلبوم از متادیتای تمام ترک‌های این آلبوم پاک می‌شود. ترک‌ها حذف نمی‌شوند.'
+                ? 'فیلد آلبوم از متادیتای تمام نواهای این آلبوم پاک می‌شود. خود فایل‌های صوتی حذف نمی‌شوند.'
                 : 'این عملیات قابل بازگشت نیست.'}
             </div>
             <div className="flex gap-2">
               <button
-                onClick={() => void handleDelete(confirmDelete!)}
+                type="button"
+                onClick={() => void handleDelete(confirmDelete)}
                 disabled={busy}
-                className="flex-1 bg-red-500 hover:bg-red-400 disabled:opacity-40 text-white font-black text-sm py-2.5 rounded-xl transition-colors flex items-center justify-center gap-2"
+                className="flex-1 rounded-xl bg-red-500 hover:bg-red-400 disabled:opacity-40 text-white font-black text-sm py-2.5 cursor-pointer"
               >
-                {busy && <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"/></svg>}
-                {busy ? 'در حال حذف...' : 'حذف'}
+                {busy ? 'در حال حذف...' : 'بله، حذف شود'}
               </button>
-              <button onClick={() => !busy && setConfirmDelete(null)} disabled={busy} className="flex-1 bg-white/8 hover:bg-white/12 disabled:opacity-50 text-gray-300 text-sm py-2.5 rounded-xl transition-colors">لغو</button>
+              <button
+                type="button"
+                onClick={() => !busy && setConfirmDelete(null)}
+                disabled={busy}
+                className="flex-1 rounded-xl bg-white/10 hover:bg-white/15 text-gray-200 text-sm py-2.5 cursor-pointer"
+              >
+                انصراف
+              </button>
             </div>
           </div>
         </div>
-      )}
+      ) : null}
 
-      {/* Hidden cover input */}
       <input ref={coverRef} type="file" accept="image/*" className="hidden" onChange={handleCoverUpload} />
     </div>
   );

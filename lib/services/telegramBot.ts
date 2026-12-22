@@ -78,6 +78,8 @@ export type TelegramBotConfig = {
   periodicReportEnabled: boolean;
   periodicReportIntervalHours: number;
   lastPeriodicReportAt: number | null;
+  defaultLanguage: 'fa' | 'en';
+  userLanguages: Record<string, 'fa' | 'en'>;
   activityLog: TelegramBotLogEntry[];
 };
 
@@ -171,6 +173,7 @@ export type PendingUploadSession = {
   userId: string;
   chatId: string;
   actorLabel: string;
+  lang: 'fa' | 'en';
   tempFilePath: string;
   originalName: string;
   ext: string;
@@ -183,8 +186,16 @@ export type PendingUploadSession = {
     playlist: string;
     hasCover: boolean;
   };
+  playlistOptions: string[];
+  playlistPage: number;
+  genreOptions: string[];
+  genrePage: number;
+  selectedGenres: string[];
   missingSteps: UploadStepKey[];
   stepIndex: number;
+  activeMessageId?: number;
+  previewMessageId?: number;
+  returnToPreview?: boolean;
   duplicateMatches?: Array<{ title: string; artist: string; path: string }>;
   awaitingConfirm?: boolean;
   createdAt: number;
@@ -242,6 +253,8 @@ export function createDefaultTelegramBotConfig(): TelegramBotConfig {
     periodicReportEnabled: false,
     periodicReportIntervalHours: 24,
     lastPeriodicReportAt: null,
+    defaultLanguage: 'fa',
+    userLanguages: {},
     activityLog: [],
   };
 }
@@ -507,28 +520,167 @@ function getClusterIndices(textNorm: string): Set<number> {
   return matched;
 }
 
+const CANONICAL_GENRE_HINTS: Array<{ genre: string; terms: string[] }> = [
+  { genre: 'شور', terms: ['شور', 'هروله', 'شورش', 'shoor', 'shor', 'شور طوفانی', 'شور پایانی'] },
+  { genre: 'زمینه', terms: ['زمینه', 'zamineh', 'zamine', 'زمینه محرم', 'تک و زمینه'] },
+  { genre: 'واحد', terms: ['واحد', 'vahed', 'واحد تند', 'واحد سنگین'] },
+  { genre: 'سنگین', terms: ['سنگین', 'sangin', 'سینه زنی سنگین', 'واحد سنگین'] },
+  { genre: 'روضه', terms: ['روضه', 'مقتل', 'روضه خوانی', 'روزه خوانی', 'rowzeh', 'rozeh', 'roze', 'روضه باز', 'روضه مکشوف'] },
+  { genre: 'مناجات', terms: ['مناجات', 'شب زنده داری', 'monajat', 'مناجات خوانی', 'سحر', 'ماه رمضان'] },
+  { genre: 'دعا', terms: ['دعا', 'کمیل', 'توسل', 'ندبه', 'جوشن', 'مجیر', 'افتتاح', 'ابوحمزه', 'زیارت عاشورا', 'عهد', 'فرج', 'dua'] },
+  { genre: 'مولودی', terms: ['مولودی', 'ولادت', 'جشن', 'سرود', 'عید', 'میلاد', 'شعبانیه', 'اعیاد', 'مولودیه', 'mowlodi', 'molodi', 'milad'] },
+  { genre: 'نوحه', terms: ['نوحه', 'عزاداری', 'سینه زنی', 'نوحه خوانی', 'nohe', 'مداحی', 'madahi'] },
+  { genre: 'تک', terms: ['تک', 'دمام', 'تک خوانی', 'tak'] },
+  { genre: 'دودمه', terms: ['دودمه', 'dudame', 'دو دمه'] },
+  { genre: 'مرثیه', terms: ['مرثیه', 'سوگواری', 'تعزیه', 'مصیبت', 'ماتم'] },
+];
+
+const THEME_CLUSTER_DEFAULT_GENRE: Record<number, string> = {
+  14: 'مناجات',
+  15: 'مولودی',
+  16: 'روضه',
+  17: 'شور',
+  18: 'واحد',
+  19: 'زمینه',
+  20: 'نوحه',
+};
+
+function matchesTermInText(textNorm: string, padded: string, term: string): boolean {
+  const tNorm = normalizeMatchText(term);
+  if (!tNorm) return false;
+  if (tNorm.includes(' ')) return textNorm.includes(tNorm);
+  if (padded.includes(` ${tNorm} `)) return true;
+  return tNorm.length >= 4 && textNorm.includes(tNorm);
+}
+
+function inferCanonicalGenres(opts: {
+  tagsNorm: string[];
+  captionNorm: string;
+  titleNorm: string;
+  combinedNorm: string;
+  knownGenres: string[];
+  durationSec?: number;
+}): string[] {
+  const out: string[] = [];
+  const addUnique = (g: string) => {
+    const clean = String(g || '').trim();
+    if (!clean) return;
+    if (!out.some((x) => normalizeMatchText(x) === normalizeMatchText(clean))) {
+      out.push(clean);
+    }
+  };
+
+  const resolveAgainstCatalog = (candidate: string): string => {
+    const cNorm = normalizeMatchText(candidate);
+    if (!cNorm) return candidate;
+    const exact = opts.knownGenres.find((g) => normalizeMatchText(g) === cNorm);
+    if (exact) return exact;
+    const partial = opts.knownGenres.find((g) => {
+      const gNorm = normalizeMatchText(g);
+      return gNorm && (gNorm.includes(cNorm) || cNorm.includes(gNorm));
+    });
+    return partial || candidate;
+  };
+
+  // 1) Direct/fuzzy hits against existing catalog genres (hashtags > title > caption)
+  for (const g of opts.knownGenres) {
+    const gNorm = normalizeMatchText(g);
+    if (!gNorm) continue;
+    if (
+      opts.tagsNorm.some((t) => t === gNorm || (t.length >= 3 && (gNorm.includes(t) || t.includes(gNorm)))) ||
+      opts.titleNorm.includes(gNorm) ||
+      opts.captionNorm.includes(gNorm)
+    ) {
+      addUnique(g);
+    }
+  }
+
+  // 2) Weighted canonical Persian genre scoring from hashtags, title, caption
+  const paddedTags = ` ${opts.tagsNorm.join(' ')} `;
+  const paddedTitle = ` ${opts.titleNorm} `;
+  const paddedCap = ` ${opts.captionNorm} `;
+  const scored: Array<{ genre: string; score: number }> = [];
+
+  for (const entry of CANONICAL_GENRE_HINTS) {
+    let score = 0;
+    for (const term of entry.terms) {
+      if (matchesTermInText(opts.tagsNorm.join(' '), paddedTags, term)) score += 35;
+      else if (matchesTermInText(opts.titleNorm, paddedTitle, term)) score += 26;
+      else if (matchesTermInText(opts.captionNorm, paddedCap, term)) score += 16;
+    }
+    if (score > 0 && typeof opts.durationSec === 'number' && opts.durationSec > 0) {
+      if (opts.durationSec >= 720 && (entry.genre === 'روضه' || entry.genre === 'مناجات' || entry.genre === 'دعا')) {
+        score += 10;
+      } else if (opts.durationSec <= 360 && (entry.genre === 'شور' || entry.genre === 'واحد' || entry.genre === 'مولودی' || entry.genre === 'تک')) {
+        score += 8;
+      }
+    }
+    if (score > 0) {
+      scored.push({ genre: resolveAgainstCatalog(entry.genre), score });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score);
+  for (const s of scored.slice(0, 3)) {
+    addUnique(s.genre);
+  }
+
+  // 3) Theme cluster fallback only when nothing matched directly
+  if (out.length === 0) {
+    const clusters = getClusterIndices(opts.combinedNorm);
+    for (const idx of clusters) {
+      const def = THEME_CLUSTER_DEFAULT_GENRE[idx];
+      if (def) addUnique(resolveAgainstCatalog(def));
+    }
+  }
+
+  return out;
+}
+
 export function matchHashtagsAndCaption(opts: {
   hashtags: string[];
   caption: string;
   availablePlaylists: string[];
   knownGenres: string[];
   hashtagMap: Record<string, string>;
-}): { playlist: string; genres: string[]; matchedReason?: string; score?: number } {
+  title?: string;
+  artist?: string;
+  durationSec?: number;
+}): {
+  playlist: string;
+  genres: string[];
+  matchedReason?: string;
+  score?: number;
+  confidence?: 'high' | 'medium' | 'low';
+} {
   const existingPlaylists = opts.availablePlaylists.filter((p) => String(p || '').trim().length > 0);
   const tagsNorm = opts.hashtags.map(normalizeMatchText).filter(Boolean);
   const captionNorm = normalizeMatchText(opts.caption);
+  const titleNorm = normalizeMatchText(opts.title || '');
+  const artistNorm = normalizeMatchText(opts.artist || '');
   const tagTextJoined = tagsNorm.join(' ');
-  const combinedTextNorm = [tagTextJoined, captionNorm].filter(Boolean).join(' ');
+  const combinedTextNorm = [tagTextJoined, titleNorm, captionNorm, artistNorm].filter(Boolean).join(' ');
 
   const tagTokens = new Set(extractMatchTokens(tagTextJoined));
+  const titleTokens = new Set(extractMatchTokens(titleNorm));
   const captionTokens = new Set(extractMatchTokens(captionNorm));
+
   const tagClusters = new Set<number>();
   for (const t of tagsNorm) {
     for (const idx of getClusterIndices(t)) tagClusters.add(idx);
   }
-  // Also scan combined tag phrase in case multi-word hashtags were split (e.g. #امام #حسین)
   for (const idx of getClusterIndices(tagTextJoined)) tagClusters.add(idx);
+  const titleClusters = getClusterIndices(titleNorm);
   const captionClusters = getClusterIndices(captionNorm);
+
+  const matchedGenres = inferCanonicalGenres({
+    tagsNorm,
+    captionNorm,
+    titleNorm,
+    combinedNorm: combinedTextNorm,
+    knownGenres: opts.knownGenres,
+    durationSec: opts.durationSec,
+  });
+  const genreTokens = new Set(extractMatchTokens(matchedGenres.join(' ')));
 
   let bestPlaylist = '';
   let bestScore = 0;
@@ -564,7 +716,7 @@ export function matchHashtagsAndCaption(opts: {
       if (mapped) {
         const mappedExisting = findExisting(mapped);
         if (mappedExisting && normalizeMatchText(mappedExisting) === plNorm) {
-          score += 100;
+          score += 110;
           reasons.push(`نگاشت #${rawTag}`);
         }
       }
@@ -573,50 +725,80 @@ export function matchHashtagsAndCaption(opts: {
     // 2) Exact or substring hashtag match against existing playlist name
     for (const t of tagsNorm) {
       if (t === plNorm) {
-        score += 90;
+        score += 95;
         reasons.push(`تطبیق دقیق #${t}`);
       } else if (t.length >= 3 && (plNorm.includes(t) || t.includes(plNorm))) {
-        score += 55;
+        score += 58;
         reasons.push(`تطبیق #${t}`);
       }
     }
 
-    // 3) Full playlist name present in caption description
-    if (plNorm.length >= 3 && captionNorm.includes(plNorm)) {
-      score += 45;
+    // 3) Full playlist name present in title or caption description
+    if (plNorm.length >= 3 && titleNorm.includes(plNorm)) {
+      score += 48;
+      reasons.push('نام در عنوان');
+    } else if (plNorm.length >= 3 && captionNorm.includes(plNorm)) {
+      score += 42;
       reasons.push('نام در توضیحات');
     }
 
-    // 4) Token overlap between playlist name and hashtags/caption
+    // 4) Token overlap between playlist name and hashtags/title/caption/genres
     let matchedTagTok = 0;
+    let matchedTitleTok = 0;
     let matchedCapTok = 0;
+    let matchedGenreTok = 0;
     for (const tok of plTokens) {
       if (tagTokens.has(tok)) matchedTagTok += 1;
+      else if (titleTokens.has(tok)) matchedTitleTok += 1;
       else if (captionTokens.has(tok)) matchedCapTok += 1;
+      else if (genreTokens.has(tok)) matchedGenreTok += 1;
     }
     if (matchedTagTok > 0) {
-      score += matchedTagTok * 30;
+      score += matchedTagTok * 32;
       reasons.push('کلمات هشتگ');
     }
+    if (matchedTitleTok > 0) {
+      score += matchedTitleTok * 22;
+      reasons.push('کلمات عنوان');
+    }
     if (matchedCapTok > 0) {
-      score += matchedCapTok * 14;
+      score += matchedCapTok * 15;
       reasons.push('کلمات توضیحات');
     }
+    if (matchedGenreTok > 0) {
+      score += matchedGenreTok * 18;
+      reasons.push('تطبیق سبک');
+    }
 
-    // 5) Semantic Persian religious theme cluster overlap (hashtags > caption)
+    // 5) Semantic Persian religious theme cluster overlap (hashtags > title > caption)
     let tagClusterHits = 0;
+    let titleClusterHits = 0;
     let capClusterHits = 0;
     for (const cIdx of plClusters) {
       if (tagClusters.has(cIdx)) tagClusterHits += 1;
+      else if (titleClusters.has(cIdx)) titleClusterHits += 1;
       else if (captionClusters.has(cIdx)) capClusterHits += 1;
     }
     if (tagClusterHits > 0) {
-      score += tagClusterHits * 42;
+      score += tagClusterHits * 44;
       reasons.push('موضوع هشتگ');
+    }
+    if (titleClusterHits > 0) {
+      score += titleClusterHits * 28;
+      reasons.push('موضوع عنوان');
     }
     if (capClusterHits > 0) {
       score += capClusterHits * 20;
       reasons.push('موضوع توضیحات');
+    }
+
+    // 6) Duration-aware gentle nudge for روضه / مناجات / شور playlists when already relevant
+    if (score > 0 && typeof opts.durationSec === 'number' && opts.durationSec > 0) {
+      if (opts.durationSec >= 720 && /(روضه|مناجات|دعا|مقتل)/.test(plNorm)) {
+        score += 8;
+      } else if (opts.durationSec <= 360 && /(شور|واحد|مولودی|سرود)/.test(plNorm)) {
+        score += 6;
+      }
     }
 
     // Prefer more specific playlist names on ties when matched via tokens/clusters
@@ -625,38 +807,29 @@ export function matchHashtagsAndCaption(opts: {
     if (totalScore > bestScore) {
       bestScore = totalScore;
       bestPlaylist = pl;
-      bestReason = [...new Set(reasons)].slice(0, 2).join(' + ');
+      bestReason = [...new Set(reasons)].slice(0, 3).join(' + ');
     }
   }
 
-  // Fallback: if nothing matched by keyword/cluster AND hashtags reference a genre/theme in caption,
-  // still return '' so caller asks admin to choose from EXISTING playlists only (never create new).
-  const matchedGenres: string[] = [];
-  for (const g of opts.knownGenres) {
-    const gNorm = normalizeMatchText(g);
-    if (!gNorm) continue;
-    if (
-      tagsNorm.some((t) => t === gNorm || gNorm.includes(t) || t.includes(gNorm)) ||
-      combinedTextNorm.includes(gNorm)
-    ) {
-      matchedGenres.push(g);
-    }
-  }
-
+  // Fallback: only add clean descriptive hashtags if canonical & catalog inference returned nothing
   if (matchedGenres.length === 0) {
     for (const rawTag of opts.hashtags) {
       const pretty = rawTag.replace(/_/g, ' ').trim();
-      if (pretty && !matchedGenres.includes(pretty)) {
+      if (pretty && pretty.length >= 2 && !matchedGenres.includes(pretty)) {
         matchedGenres.push(pretty);
       }
     }
   }
+
+  const confidence: 'high' | 'medium' | 'low' =
+    bestScore >= 85 ? 'high' : bestScore >= 40 ? 'medium' : 'low';
 
   return {
     playlist: bestPlaylist,
     genres: [...new Set(matchedGenres)],
     matchedReason: bestReason || undefined,
     score: bestScore || 0,
+    confidence,
   };
 }
 
@@ -865,6 +1038,16 @@ export class TelegramBotService {
         periodicReportEnabled: Boolean(raw.periodicReportEnabled),
         periodicReportIntervalHours: this.clampHours(raw.periodicReportIntervalHours),
         lastPeriodicReportAt: raw.lastPeriodicReportAt ? Number(raw.lastPeriodicReportAt) : null,
+        defaultLanguage: raw.defaultLanguage === 'en' ? 'en' : 'fa',
+        userLanguages:
+          raw.userLanguages && typeof raw.userLanguages === 'object'
+            ? Object.fromEntries(
+                Object.entries(raw.userLanguages)
+                  .slice(0, 500)
+                  .filter(([, v]) => v === 'fa' || v === 'en')
+                  .map(([k, v]) => [String(k), v as 'fa' | 'en']),
+              )
+            : {},
         activityLog: Array.isArray(raw.activityLog)
           ? raw.activityLog.slice(0, 120).map((e) => ({
               ...e,
@@ -971,6 +1154,7 @@ export class TelegramBotService {
       periodicReportEnabled: this.config.periodicReportEnabled,
       periodicReportIntervalHours: this.config.periodicReportIntervalHours,
       lastPeriodicReportAt: this.config.lastPeriodicReportAt,
+      defaultLanguage: this.config.defaultLanguage,
       activityLog: this.config.activityLog.map((e) => ({ ...e, message: this.redact(e.message) })),
       runtime: {
         running: this.running,
@@ -1066,6 +1250,9 @@ export class TelegramBotService {
     }
     if (patch.periodicReportIntervalHours !== undefined) {
       this.config.periodicReportIntervalHours = this.clampHours(patch.periodicReportIntervalHours);
+    }
+    if (patch.defaultLanguage === 'fa' || patch.defaultLanguage === 'en') {
+      this.config.defaultLanguage = patch.defaultLanguage;
     }
 
     if (this.config.backupEnabled) {
@@ -1181,6 +1368,21 @@ export class TelegramBotService {
         const me = await this.transport.callJson<{ username?: string }>(tok, 'getMe');
         this.botUsername = me?.username || null;
         this.lastError = null;
+        await this.transport
+          .callJson(tok, 'setMyCommands', {
+            commands: [
+              { command: 'menu', description: 'منوی اصلی / Main menu' },
+              { command: 'status', description: 'وضعیت سرور / Server status' },
+              { command: 'backup', description: 'ارسال بکاپ فوری / Backup now' },
+              { command: 'playlists', description: 'پلی‌لیست‌ها / Playlists' },
+              { command: 'genres', description: 'سبک‌ها / Genres' },
+              { command: 'settings', description: 'تنظیمات / Settings' },
+              { command: 'lang', description: 'تغییر زبان / Language (FA/EN)' },
+              { command: 'help', description: 'راهنما / Help' },
+              { command: 'cancel', description: 'لغو عملیات / Cancel' },
+            ],
+          })
+          .catch(() => {});
       }
     } catch (err) {
       this.lastError = this.redact(err);
@@ -1878,40 +2080,92 @@ export class TelegramBotService {
     }
 
     const text = String(msg.text || '').trim();
-    const sessionKey = `${chatId}:${String(from?.id || '')}`;
+    const userIdStr = String(from?.id || '');
+    const sessionKey = `${chatId}:${userIdStr}`;
+    const lang = this.getLang(userIdStr || chatId);
 
     if (text.startsWith('/')) {
-      const cmd = text.split(/\s+/)[0].split('@')[0].toLowerCase();
+      const parts = text.split(/\s+/);
+      const cmd = parts[0].split('@')[0].toLowerCase();
+      const arg = (parts[1] || '').trim().toLowerCase();
+
       if (cmd === '/cancel') {
         const prev = this.uploadSessions.get(sessionKey);
         if (prev) {
+          const msgToDelete = prev.previewMessageId || prev.activeMessageId;
           this.cleanupUploadSession(sessionKey);
-          await this.sendText(token, chatId, '❌ فرآیند آپلود لغو شد و فایل موقت پاک گردید.');
+          await this.deleteMessageSafe(token, chatId, msgToDelete);
+          await this.sendText(
+            token,
+            chatId,
+            this.tr(lang, '🚫 آپلود نوا لغو گردید.', '🚫 Track upload cancelled.'),
+          );
         } else {
-          await this.sendText(token, chatId, 'عملیات فعالی برای لغو وجود ندارد.');
+          await this.sendText(
+            token,
+            chatId,
+            this.tr(lang, 'عملیات فعالی برای لغو وجود ندارد.', 'No active operation to cancel.'),
+          );
         }
         return;
       }
       if (cmd === '/skip') {
         const active = this.uploadSessions.get(sessionKey);
-        if (active) {
+        if (active && !active.awaitingConfirm) {
           await this.advanceUploadStep(token, active, sessionKey, null);
           return;
         }
-        await this.sendText(token, chatId, 'در حال حاضر سؤالی در جریان نیست.');
+        await this.sendText(
+          token,
+          chatId,
+          this.tr(lang, 'در حال حاضر سؤالی در جریان نیست.', 'No active question to skip right now.'),
+        );
         return;
       }
-      if (cmd === '/start' || cmd === '/help') {
-        await this.sendHelp(token, chatId, role);
+      if (cmd === '/start' || cmd === '/menu') {
+        await this.sendMainMenu(token, chatId, role, lang);
+        return;
+      }
+      if (cmd === '/help') {
+        await this.sendHelp(token, chatId, role, lang);
+        return;
+      }
+      if (cmd === '/lang' || cmd === '/language') {
+        if (arg === 'fa' || arg === 'en') {
+          await this.setLang(userIdStr || chatId, arg);
+          await this.sendMainMenu(token, chatId, role, arg);
+          return;
+        }
+        await this.sendLanguageMenu(token, chatId, lang);
+        return;
+      }
+      if (cmd === '/version') {
+        await this.sendText(
+          token,
+          chatId,
+          this.tr(
+            lang,
+            `ℹ️ *نسخه سرویس خیمه*\n• Node: \`${process.version}\`\n• وضعیت ربات: فعال (${this.botUsername ? `@${this.botUsername}` : 'متصل'})`,
+            `ℹ️ *Khime Service Version*\n• Node: \`${process.version}\`\n• Bot status: Active (${this.botUsername ? `@${this.botUsername}` : 'connected'})`,
+          ),
+        );
         return;
       }
       if (cmd === '/status') {
-        await this.sendServerStatus(token, chatId);
+        await this.sendServerStatus(token, chatId, lang);
         return;
       }
       if (cmd === '/cpu') {
         const m = await this.getServerMetricsSnapshot();
-        await this.sendText(token, chatId, `🔥 مصرف پردازنده (CPU): *${m.cpuPercent}%*\nمیزبان: ${m.hostname}`);
+        await this.sendText(
+          token,
+          chatId,
+          this.tr(
+            lang,
+            `🔥 مصرف پردازنده (CPU): *${m.cpuPercent}%*\nمیزبان: ${this.mdEscape(m.hostname)}`,
+            `🔥 CPU Usage: *${m.cpuPercent}%*\nHost: ${this.mdEscape(m.hostname)}`,
+          ),
+        );
         return;
       }
       if (cmd === '/ram') {
@@ -1919,7 +2173,11 @@ export class TelegramBotService {
         await this.sendText(
           token,
           chatId,
-          `🧠 مصرف حافظه (RAM): *${m.ramPercent}%*\nاستفاده‌شده: ${formatBytesFa(m.ramUsedBytes)} از ${formatBytesFa(m.ramTotalBytes)}\nفرآیند Node: ${formatBytesFa(m.processRssBytes)}`,
+          this.tr(
+            lang,
+            `🧠 مصرف حافظه (RAM): *${m.ramPercent}%*\nاستفاده‌شده: ${formatBytesFa(m.ramUsedBytes)} از ${formatBytesFa(m.ramTotalBytes)}\nفرآیند Node: ${formatBytesFa(m.processRssBytes)}`,
+            `🧠 RAM Usage: *${m.ramPercent}%*\nUsed: ${formatBytesEn(m.ramUsedBytes)} of ${formatBytesEn(m.ramTotalBytes)}\nNode Process: ${formatBytesEn(m.processRssBytes)}`,
+          ),
         );
         return;
       }
@@ -1928,33 +2186,52 @@ export class TelegramBotService {
         await this.sendText(
           token,
           chatId,
-          `💾 فضای دیسک: *${m.diskPercent}%*\nاشغال‌شده: ${formatBytesFa(m.diskUsedBytes)} از ${formatBytesFa(m.diskTotalBytes)}`,
+          this.tr(
+            lang,
+            `💾 فضای دیسک: *${m.diskPercent}%*\nاشغال‌شده: ${formatBytesFa(m.diskUsedBytes)} از ${formatBytesFa(m.diskTotalBytes)}`,
+            `💾 Disk Usage: *${m.diskPercent}%*\nUsed: ${formatBytesEn(m.diskUsedBytes)} of ${formatBytesEn(m.diskTotalBytes)}`,
+          ),
         );
         return;
       }
       if (cmd === '/playlists') {
-        const pls = this.listAvailablePlaylists();
-        await this.sendText(
-          token,
-          chatId,
-          `📂 پلی‌لیست‌های موجود:\n${pls.map((p) => `• ${p}`).join('\n')}`,
-        );
+        await this.sendPlaylistsSummary(token, chatId, lang);
+        return;
+      }
+      if (cmd === '/genres') {
+        await this.sendGenresSummary(token, chatId, lang);
         return;
       }
       if (cmd === '/backup') {
-        await this.sendText(token, chatId, `⏳ در حال تهیه و ارسال بکاپ (${this.config.backupType}) به کانال...`);
+        await this.sendText(
+          token,
+          chatId,
+          this.tr(
+            lang,
+            `⏳ در حال تهیه و ارسال بکاپ (${this.config.backupType}) به کانال...`,
+            `⏳ Creating and sending backup (${this.config.backupType}) to channel...`,
+          ),
+        );
         const res = await this.runBackupToChannel({ actor: actorLabel, reason: 'telegram_cmd' });
         await this.sendText(
           token,
           chatId,
           res.ok
-            ? `✅ بکاپ ${res.filename || ''} با موفقیت انجام شد.\n${res.note || ''}`
-            : `❌ خطا در بکاپ: ${res.error}`,
+            ? this.tr(
+                lang,
+                `✅ بکاپ ${this.mdEscape(res.filename || '')} با موفقیت انجام شد.\n${this.mdEscape(res.note || '')}`,
+                `✅ Backup ${this.mdEscape(res.filename || '')} completed.\n${this.mdEscape(res.note || '')}`,
+              )
+            : this.tr(
+                lang,
+                `❌ خطا در بکاپ: ${this.mdEscape(res.error || '')}`,
+                `❌ Backup failed: ${this.mdEscape(res.error || '')}`,
+              ),
         );
         return;
       }
       if (cmd === '/settings') {
-        await this.sendSettingsMenu(token, chatId, role);
+        await this.sendSettingsMenu(token, chatId, role, lang);
         return;
       }
     }
@@ -1968,10 +2245,18 @@ export class TelegramBotService {
 
     if (audio || isAudioDoc) {
       if (!this.config.uploadEnabled) {
-        await this.sendText(token, chatId, '⛔ آپلودر موزیک از طریق ربات در تنظیمات غیرفعال است.');
+        await this.sendText(
+          token,
+          chatId,
+          this.tr(
+            lang,
+            '⛔ آپلودر موزیک از طریق ربات در تنظیمات غیرفعال است.',
+            '⛔ Music uploads via bot are currently disabled in settings.',
+          ),
+        );
         return;
       }
-      await this.startMusicUploadFlow(token, msg, sessionKey, actorLabel);
+      await this.startMusicUploadFlow(token, msg, sessionKey, actorLabel, lang);
       return;
     }
 
@@ -1981,87 +2266,362 @@ export class TelegramBotService {
     }
   }
 
+  private getLang(key: string): 'fa' | 'en' {
+    const saved = key ? this.config.userLanguages?.[key] : undefined;
+    if (saved === 'en' || saved === 'fa') return saved;
+    return this.config.defaultLanguage === 'en' ? 'en' : 'fa';
+  }
+
+  private async setLang(key: string, lang: 'fa' | 'en'): Promise<void> {
+    if (!key) return;
+    if (!this.config.userLanguages || typeof this.config.userLanguages !== 'object') {
+      this.config.userLanguages = {};
+    }
+    this.config.userLanguages[key] = lang;
+    // Keep map bounded
+    const entries = Object.entries(this.config.userLanguages);
+    if (entries.length > 500) {
+      this.config.userLanguages = Object.fromEntries(entries.slice(entries.length - 500));
+    }
+    await this.saveConfig().catch(() => {});
+  }
+
+  private tr(lang: 'fa' | 'en', fa: string, en: string): string {
+    return lang === 'en' ? en : fa;
+  }
+
+  private mdEscape(input: string): string {
+    return String(input || '').replace(/([_*`\[])/g, '\\$1');
+  }
+
+  private async deleteMessageSafe(
+    token: string,
+    chatId: string | number,
+    messageId?: number,
+  ): Promise<void> {
+    if (!chatId || !messageId) return;
+    await this.transport
+      .callJson(token, 'deleteMessage', {
+        chat_id: chatId,
+        message_id: messageId,
+      })
+      .catch(() => {});
+  }
+
+  private async sendMessageAndGetId(
+    token: string,
+    payload: Record<string, unknown>,
+  ): Promise<number | undefined> {
+    try {
+      const res = await this.transport.callJson<{ message_id?: number }>(token, 'sendMessage', payload);
+      return typeof res?.message_id === 'number' ? res.message_id : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async editOrSendMessage(
+    token: string,
+    chatId: string,
+    messageId: number | undefined,
+    payload: {
+      text: string;
+      parse_mode?: string;
+      reply_markup?: Record<string, unknown>;
+    },
+  ): Promise<number | undefined> {
+    if (messageId) {
+      try {
+        await this.transport.callJson(token, 'editMessageText', {
+          chat_id: chatId,
+          message_id: messageId,
+          text: payload.text,
+          parse_mode: payload.parse_mode ?? 'Markdown',
+          reply_markup: payload.reply_markup,
+        });
+        return messageId;
+      } catch {
+        // Fallback to sending a new message if edit fails (e.g. message deleted or unchanged)
+      }
+    }
+    return this.sendMessageAndGetId(token, {
+      chat_id: chatId,
+      text: payload.text,
+      parse_mode: payload.parse_mode ?? 'Markdown',
+      reply_markup: payload.reply_markup,
+    });
+  }
+
   private async handleCallbackQuery(
     token: string,
     cb: NonNullable<TelegramUpdate['callback_query']>,
   ): Promise<void> {
     const role = this.getUserRole(cb.from);
+    const userIdStr = String(cb.from.id || '');
+    const chatId = String(cb.message?.chat?.id || '');
+    const msgId = cb.message?.message_id;
+    const lang = this.getLang(userIdStr || chatId);
+
     if (!role) {
       await this.transport
         .callJson(token, 'answerCallbackQuery', {
           callback_query_id: cb.id,
-          text: 'دسترسی غیرمجاز',
+          text: this.tr(lang, 'دسترسی غیرمجاز', 'Unauthorized'),
           show_alert: true,
         })
         .catch(() => {});
       return;
     }
-    const chatId = String(cb.message?.chat?.id || '');
     const data = String(cb.data || '');
-    const sessionKey = `${chatId}:${String(cb.from.id)}`;
+    const sessionKey = `${chatId}:${userIdStr}`;
+    const actor = `@${cb.from.username || cb.from.id}`;
     await this.transport.callJson(token, 'answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
 
+    // ---- Upload Wizard Callbacks ----
     if (data === 'up:cancel') {
+      const prev = this.uploadSessions.get(sessionKey);
+      const targetMsgId = msgId || prev?.previewMessageId || prev?.activeMessageId;
       this.cleanupUploadSession(sessionKey);
-      if (chatId) await this.sendText(token, chatId, '❌ آپلود لغو شد.');
+      await this.deleteMessageSafe(token, chatId, targetMsgId);
+      if (chatId) {
+        await this.sendText(
+          token,
+          chatId,
+          this.tr(lang, '🚫 آپلود نوا لغو گردید.', '🚫 Track upload cancelled.'),
+        );
+      }
       return;
     }
+
     if (data === 'up:confirm') {
       const pending = this.uploadSessions.get(sessionKey);
       if (!pending || !pending.awaitingConfirm) return;
+      const targetMsgId = msgId || pending.previewMessageId || pending.activeMessageId;
       this.uploadSessions.delete(sessionKey);
+      await this.deleteMessageSafe(token, chatId, targetMsgId);
       await this.finalizeUploadSession(token, pending);
       return;
     }
+
     if (data === 'up:skip') {
       const pending = this.uploadSessions.get(sessionKey);
       if (pending && !pending.awaitingConfirm) {
+        pending.activeMessageId = msgId || pending.activeMessageId;
         await this.advanceUploadStep(token, pending, sessionKey, null);
       }
       return;
     }
+
+    if (data === 'up:pl:none') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      pending.extracted.playlist = '';
+      await this.finishCurrentWizardStep(token, pending, sessionKey);
+      return;
+    }
+
+    if (data.startsWith('up:plpage:')) {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      const page = Math.max(0, Math.floor(Number(data.slice('up:plpage:'.length)) || 0));
+      pending.playlistPage = page;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      await this.promptPlaylistPicker(token, pending, sessionKey);
+      return;
+    }
+
+    if (data.startsWith('up:pl:')) {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      const idx = Math.floor(Number(data.slice('up:pl:'.length)));
+      const chosen =
+        Number.isInteger(idx) && idx >= 0 && idx < pending.playlistOptions.length
+          ? pending.playlistOptions[idx]
+          : '';
+      if (!chosen) return;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      pending.extracted.playlist = chosen;
+      await this.finishCurrentWizardStep(token, pending, sessionKey);
+      return;
+    }
+
+    if (data.startsWith('up:gpage:')) {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      const page = Math.max(0, Math.floor(Number(data.slice('up:gpage:'.length)) || 0));
+      pending.genrePage = page;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      await this.promptGenrePicker(token, pending, sessionKey);
+      return;
+    }
+
+    if (data.startsWith('up:gtog:')) {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      const idx = Math.floor(Number(data.slice('up:gtog:'.length)));
+      if (!Number.isInteger(idx) || idx < 0 || idx >= pending.genreOptions.length) return;
+      const genre = pending.genreOptions[idx];
+      const set = new Set(pending.selectedGenres);
+      if (set.has(genre)) set.delete(genre);
+      else set.add(genre);
+      pending.selectedGenres = [...set];
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      this.uploadSessions.set(sessionKey, pending);
+      await this.promptGenrePicker(token, pending, sessionKey);
+      return;
+    }
+
+    if (data === 'up:gdone') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      pending.extracted.genres = [...pending.selectedGenres];
+      await this.finishCurrentWizardStep(token, pending, sessionKey);
+      return;
+    }
+
+    if (data === 'up:gnone') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      pending.selectedGenres = [];
+      pending.extracted.genres = [];
+      await this.finishCurrentWizardStep(token, pending, sessionKey);
+      return;
+    }
+
+    if (data === 'up:edit:pl') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.awaitingConfirm = false;
+      pending.returnToPreview = true;
+      pending.activeMessageId = msgId || pending.previewMessageId || pending.activeMessageId;
+      const idx = pending.missingSteps.indexOf('playlist');
+      if (idx >= 0) pending.stepIndex = idx;
+      this.uploadSessions.set(sessionKey, pending);
+      await this.promptPlaylistPicker(token, pending, sessionKey);
+      return;
+    }
+
+    if (data === 'up:edit:gn') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.awaitingConfirm = false;
+      pending.returnToPreview = true;
+      pending.selectedGenres = [...pending.extracted.genres];
+      pending.activeMessageId = msgId || pending.previewMessageId || pending.activeMessageId;
+      const idx = pending.missingSteps.indexOf('genres');
+      if (idx >= 0) pending.stepIndex = idx;
+      this.uploadSessions.set(sessionKey, pending);
+      await this.promptGenrePicker(token, pending, sessionKey);
+      return;
+    }
+
     if (data.startsWith('up:val:')) {
       const pending = this.uploadSessions.get(sessionKey);
       if (pending && !pending.awaitingConfirm) {
+        pending.activeMessageId = msgId || pending.activeMessageId;
         await this.advanceUploadStep(token, pending, sessionKey, data.slice('up:val:'.length));
       }
       return;
     }
 
+    // ---- Main Menu & Submenu Callbacks ----
+    if (data === 'menu:main') {
+      await this.sendMainMenu(token, chatId, role, lang, msgId);
+      return;
+    }
+    if (data === 'menu:status') {
+      await this.sendServerStatus(token, chatId, lang, msgId);
+      return;
+    }
+    if (data === 'menu:backup') {
+      await this.sendBackupMenu(token, chatId, role, lang, msgId);
+      return;
+    }
+    if (data === 'menu:playlists') {
+      await this.sendPlaylistsSummary(token, chatId, lang, msgId);
+      return;
+    }
+    if (data === 'menu:genres') {
+      await this.sendGenresSummary(token, chatId, lang, msgId);
+      return;
+    }
+    if (data === 'menu:upload') {
+      await this.sendUploadGuide(token, chatId, lang, msgId);
+      return;
+    }
+    if (data === 'menu:settings') {
+      await this.sendSettingsMenu(token, chatId, role, lang, msgId);
+      return;
+    }
+    if (data === 'menu:lang') {
+      await this.sendLanguageMenu(token, chatId, lang, msgId);
+      return;
+    }
+    if (data === 'menu:help') {
+      await this.sendHelp(token, chatId, role, lang, msgId);
+      return;
+    }
+
+    if (data === 'cfg:lang:fa' || data === 'cfg:lang:en') {
+      const nextLang: 'fa' | 'en' = data === 'cfg:lang:en' ? 'en' : 'fa';
+      await this.setLang(userIdStr || chatId, nextLang);
+      await this.sendMainMenu(token, chatId, role, nextLang, msgId);
+      return;
+    }
+
+    // ---- Settings Callbacks ----
     if (data === 'cfg:toggle_bk') {
-      await this.updateConfig({ backupEnabled: !this.config.backupEnabled }, { isOwner: role === 'owner', actor: `@${cb.from.username || cb.from.id}` });
-      await this.sendSettingsMenu(token, chatId, role, cb.message?.message_id);
+      await this.updateConfig({ backupEnabled: !this.config.backupEnabled }, { isOwner: role === 'owner', actor });
+      await this.sendSettingsMenu(token, chatId, role, lang, msgId);
       return;
     }
     if (data.startsWith('cfg:hr:')) {
       const hours = Number(data.slice('cfg:hr:'.length));
-      await this.updateConfig({ backupIntervalHours: hours, backupEnabled: true }, { isOwner: role === 'owner', actor: `@${cb.from.username || cb.from.id}` });
-      await this.sendSettingsMenu(token, chatId, role, cb.message?.message_id);
+      await this.updateConfig({ backupIntervalHours: hours, backupEnabled: true }, { isOwner: role === 'owner', actor });
+      await this.sendSettingsMenu(token, chatId, role, lang, msgId);
       return;
     }
     if (data.startsWith('cfg:type:')) {
       const backupType = data.slice('cfg:type:'.length);
-      await this.updateConfig({ backupType }, { isOwner: role === 'owner', actor: `@${cb.from.username || cb.from.id}` });
-      await this.sendSettingsMenu(token, chatId, role, cb.message?.message_id);
+      await this.updateConfig({ backupType }, { isOwner: role === 'owner', actor });
+      await this.sendSettingsMenu(token, chatId, role, lang, msgId);
       return;
     }
     if (data === 'cfg:run_bk') {
-      const res = await this.runBackupToChannel({ actor: `@${cb.from.username || cb.from.id}`, reason: 'telegram_btn' });
       await this.sendText(
         token,
         chatId,
-        res.ok ? `✅ بکاپ با موفقیت به کانال ارسال شد.` : `❌ خطا در بکاپ: ${res.error}`,
+        this.tr(lang, '⏳ در حال تهیه و ارسال بکاپ...', '⏳ Creating and sending backup...'),
+      );
+      const res = await this.runBackupToChannel({ actor, reason: 'telegram_btn' });
+      await this.sendText(
+        token,
+        chatId,
+        res.ok
+          ? this.tr(
+              lang,
+              `✅ بکاپ با موفقیت به کانال ارسال شد.\n${this.mdEscape(res.note || '')}`,
+              `✅ Backup sent to channel successfully.\n${this.mdEscape(res.note || '')}`,
+            )
+          : this.tr(
+              lang,
+              `❌ خطا در بکاپ: ${this.mdEscape(res.error || '')}`,
+              `❌ Backup error: ${this.mdEscape(res.error || '')}`,
+            ),
       );
       return;
     }
     if (data === 'cfg:toggle_up') {
-      await this.updateConfig({ uploadEnabled: !this.config.uploadEnabled }, { isOwner: role === 'owner', actor: `@${cb.from.username || cb.from.id}` });
-      await this.sendSettingsMenu(token, chatId, role, cb.message?.message_id);
+      await this.updateConfig({ uploadEnabled: !this.config.uploadEnabled }, { isOwner: role === 'owner', actor });
+      await this.sendSettingsMenu(token, chatId, role, lang, msgId);
       return;
     }
     if (data === 'cfg:toggle_mon') {
-      await this.updateConfig({ monitoringEnabled: !this.config.monitoringEnabled }, { isOwner: role === 'owner', actor: `@${cb.from.username || cb.from.id}` });
-      await this.sendSettingsMenu(token, chatId, role, cb.message?.message_id);
+      await this.updateConfig({ monitoringEnabled: !this.config.monitoringEnabled }, { isOwner: role === 'owner', actor });
+      await this.sendSettingsMenu(token, chatId, role, lang, msgId);
       return;
     }
   }
@@ -2071,6 +2631,7 @@ export class TelegramBotService {
     msg: NonNullable<TelegramUpdate['message']>,
     sessionKey: string,
     actorLabel: string,
+    lang: 'fa' | 'en',
   ): Promise<void> {
     const chatId = String(msg.chat.id);
     const media = msg.audio || msg.document!;
@@ -2085,88 +2646,83 @@ export class TelegramBotService {
     const sessionId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const tempFilePath = path.join(this.uploadTmpDir, `${sessionId}${ext}`);
 
-    await this.sendText(token, chatId, '📥 فایل دریافت شد؛ در حال استخراج مشخصات و تگ‌های صوتی...');
+    const statusMsgId = await this.sendMessageAndGetId(token, {
+      chat_id: chatId,
+      text: this.tr(
+        lang,
+        '📥 فایل دریافت شد؛ در حال بررسی مشخصات صوتی...',
+        '📥 File received; reading audio details...',
+      ),
+    });
+
     try {
       await this.transport.downloadFile(token, media.file_id, tempFilePath);
     } catch (err) {
-      await this.sendText(
-        token,
-        chatId,
-        `❌ خطا در دریافت فایل از تلگرام: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      await this.editOrSendMessage(token, chatId, statusMsgId, {
+        text: this.tr(
+          lang,
+          `❌ خطا در دریافت فایل از تلگرام: ${this.mdEscape(err instanceof Error ? err.message : String(err))}`,
+          `❌ Failed to download file from Telegram: ${this.mdEscape(err instanceof Error ? err.message : String(err))}`,
+        ),
+      });
       return;
     }
 
     let id3Title = String(msg.audio?.title || '').trim();
     let id3Artist = String(msg.audio?.performer || '').trim();
-    let id3Album = '';
-    let id3Genres: string[] = [];
     let hasCover = false;
 
     try {
       const parsed = await parseFile(tempFilePath);
       if (parsed.common.title) id3Title = String(parsed.common.title).trim();
       if (parsed.common.artist) id3Artist = String(parsed.common.artist).trim();
-      if (parsed.common.album) id3Album = String(parsed.common.album).trim();
-      if (Array.isArray(parsed.common.genre) && parsed.common.genre.length > 0) {
-        id3Genres = parsed.common.genre.map((g) => String(g || '').trim()).filter(Boolean);
-      }
       hasCover = Boolean(parsed.common.picture?.[0]);
     } catch {
       /* parseFile best effort */
     }
 
-    const caption = String(msg.caption || '').trim();
-    const hashtags = extractHashtags(caption);
-    const availablePlaylists = this.listAvailablePlaylists();
-    const knownGenres = this.listKnownGenres();
-    const matched = matchHashtagsAndCaption({
-      hashtags,
-      caption,
-      availablePlaylists,
-      knownGenres,
-      hashtagMap: this.config.hashtagPlaylistMap,
-    });
+    // Rule: ALWAYS clear album metadata AND ignore metadata/hashtags for BOTH playlist and genres.
+    // The user explicitly picks playlist (single-select or none) and genres (multi-select or none).
+    const playlistOptions = this.listAvailablePlaylists();
+    const genreOptions = this.listKnownGenres();
 
-    const combinedGenres = [...new Set([...id3Genres, ...matched.genres])];
     const missingSteps: UploadStepKey[] = [];
     if (isBlankOrUnknown(id3Title, 'title', originalName)) missingSteps.push('title');
     if (isBlankOrUnknown(id3Artist, 'artist', originalName)) missingSteps.push('artist');
-    if (combinedGenres.length === 0) missingSteps.push('genres');
-    if (!matched.playlist) missingSteps.push('playlist');
-
-    // Rule 1: Album metadata is ALWAYS cleared for Telegram bot uploads.
-    void id3Album;
+    missingSteps.push('playlist');
+    missingSteps.push('genres');
 
     const session: PendingUploadSession = {
       id: sessionId,
       userId: String(msg.from?.id || ''),
       chatId,
       actorLabel,
+      lang,
       tempFilePath,
       originalName,
       ext,
-      hashtags,
+      hashtags: extractHashtags(String(msg.caption || '').trim()),
       extracted: {
         title: id3Title || path.basename(originalName, ext),
         artist: isBlankOrUnknown(id3Artist, 'artist') ? 'Unknown Artist' : id3Artist,
         album: '',
-        genres: combinedGenres,
-        playlist: matched.playlist || '',
+        genres: [],
+        playlist: '',
         hasCover,
       },
+      playlistOptions,
+      playlistPage: 0,
+      genreOptions,
+      genrePage: 0,
+      selectedGenres: [],
       missingSteps,
       stepIndex: 0,
+      activeMessageId: statusMsgId,
       createdAt: Date.now(),
     };
 
-    if (missingSteps.length === 0) {
-      await this.sendUploadPreviewConfirmation(token, session, sessionKey);
-      return;
-    }
-
     this.uploadSessions.set(sessionKey, session);
-    await this.promptCurrentUploadStep(token, session);
+    await this.promptCurrentUploadStep(token, session, sessionKey);
   }
 
   private detectDuplicateTracks(
@@ -2189,7 +2745,7 @@ export class TelegramBotService {
       const exactTitleArtist = tNorm && aNorm && itTNorm === tNorm && itANorm === aNorm;
       const exactFilename = fNorm && fNorm.length >= 5 && itFNorm === fNorm;
       if (exactTitleArtist || exactFilename) {
-        matches.push({ title: itTitle || itPath, artist: itArtist || 'نامشخص', path: itPath });
+        matches.push({ title: itTitle || itPath, artist: itArtist || 'Unknown', path: itPath });
         if (matches.length >= 3) break;
       }
     }
@@ -2201,109 +2757,302 @@ export class TelegramBotService {
     session: PendingUploadSession,
     sessionKey: string,
   ): Promise<void> {
+    const lang = session.lang;
     session.awaitingConfirm = true;
+    session.returnToPreview = false;
     session.duplicateMatches = this.detectDuplicateTracks(
       session.extracted.title,
       session.extracted.artist,
       session.originalName,
     );
-    this.uploadSessions.set(sessionKey, session);
+
+    const playlistLabel = session.extracted.playlist
+      ? this.mdEscape(session.extracted.playlist)
+      : this.tr(lang, 'بدون پلی‌لیست', 'None');
+    const genresLabel = session.extracted.genres.length
+      ? this.mdEscape(session.extracted.genres.join(lang === 'en' ? ', ' : '، '))
+      : this.tr(lang, 'بدون سبک', 'None');
 
     const lines = [
-      `🔎 *پیش‌نمایش و تأیید نهایی انتشار*`,
-      `🎵 عنوان: ${session.extracted.title}`,
-      `🎙 مداح: ${session.extracted.artist}`,
-      `💿 آلبوم: حذف‌شده (خالی)`,
-      `📂 پلی‌لیست موجود: ${session.extracted.playlist}`,
-      session.extracted.genres.length ? `🏷 سبک: ${session.extracted.genres.join('، ')}` : '',
-      `🖼 کاور داخل فایل: ${session.extracted.hasCover ? 'دارد' : 'ندارد'}`,
-    ].filter(Boolean);
+      this.tr(lang, '🔎 *پیش‌نمایش و تأیید نهایی انتشار*', '🔎 *Final Preview & Confirmation*'),
+      '',
+      this.tr(lang, `🎵 عنوان: *${this.mdEscape(session.extracted.title)}*`, `🎵 Title: *${this.mdEscape(session.extracted.title)}*`),
+      this.tr(lang, `🎙 مداح / هنرمند: *${this.mdEscape(session.extracted.artist)}*`, `🎙 Artist: *${this.mdEscape(session.extracted.artist)}*`),
+      this.tr(lang, `💿 آلبوم: حذف‌شده (خالی)`, `💿 Album: Cleared (empty)`),
+      this.tr(lang, `📂 پلی‌لیست: ${playlistLabel}`, `📂 Playlist: ${playlistLabel}`),
+      this.tr(lang, `🏷 سبک‌ها: ${genresLabel}`, `🏷 Genres: ${genresLabel}`),
+      this.tr(
+        lang,
+        `🖼 کاور داخل فایل: ${session.extracted.hasCover ? 'دارد ✅' : 'ندارد'}`,
+        `🖼 Embedded cover: ${session.extracted.hasCover ? 'Yes ✅' : 'No'}`,
+      ),
+    ];
 
     if (session.duplicateMatches.length > 0) {
       lines.push('');
-      lines.push(`⚠️ *هشدار احتمال اثر تکراری:*`);
+      lines.push(this.tr(lang, '⚠️ *هشدار احتمال اثر تکراری:*', '⚠️ *Possible duplicate track:*'));
       for (const m of session.duplicateMatches) {
-        lines.push(`• ${m.title} — ${m.artist} (\`${m.path}\`)`);
+        lines.push(`• ${this.mdEscape(m.title)} — ${this.mdEscape(m.artist)}`);
       }
     }
 
     lines.push('');
-    lines.push('آیا مایل به انتشار این اثر در خیمه هستید؟');
+    lines.push(
+      this.tr(
+        lang,
+        'آیا مایل به انتشار این نوا در خیمه هستید؟',
+        'Do you want to publish this track to Khime?',
+      ),
+    );
 
-    await this.transport
-      .callJson(token, 'sendMessage', {
-        chat_id: session.chatId,
-        text: lines.join('\n'),
-        parse_mode: 'Markdown',
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: '✅ تأیید و انتشار', callback_data: 'up:confirm' },
-              { text: '❌ لغو', callback_data: 'up:cancel' },
-            ],
+    const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId || session.previewMessageId, {
+      text: lines.join('\n'),
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: this.tr(lang, '✅ تأیید و انتشار', '✅ Confirm & Publish'),
+              callback_data: 'up:confirm',
+            },
           ],
-        },
-      })
-      .catch(() => {});
+          [
+            {
+              text: this.tr(lang, '📂 تغییر پلی‌لیست', '📂 Edit Playlist'),
+              callback_data: 'up:edit:pl',
+            },
+            {
+              text: this.tr(lang, '🏷 تغییر سبک‌ها', '🏷 Edit Genres'),
+              callback_data: 'up:edit:gn',
+            },
+          ],
+          [
+            {
+              text: this.tr(lang, '❌ لغو آپلود', '❌ Cancel Upload'),
+              callback_data: 'up:cancel',
+            },
+          ],
+        ],
+      },
+    });
+
+    session.previewMessageId = msgId;
+    session.activeMessageId = msgId;
+    this.uploadSessions.set(sessionKey, session);
   }
 
   private async promptCurrentUploadStep(
     token: string,
     session: PendingUploadSession,
+    sessionKey: string,
   ): Promise<void> {
     const step = session.missingSteps[session.stepIndex];
-    if (!step) return;
-
-    const keyboardRows: Array<Array<{ text: string; callback_data: string }>> = [];
-    let promptText = '';
-
-    if (step === 'title') {
-      promptText = `🎵 *نام اثر / عنوان* مشخص نیست (فایل: ${session.originalName}).\nلطفاً عنوان را تایپ و ارسال کنید، یا برای استفاده از نام پیش‌فرض روی رد کردن بزنید:`;
-    } else if (step === 'artist') {
-      promptText = `🎙 *نام مداح / خواننده* مشخص نیست.\nلطفاً نام مداح را تایپ کنید (مثلاً: حاج محمود کریمی) یا رد کنید:`;
-    } else if (step === 'genres') {
-      promptText = `🏷 *سبک یا مناسبت* اثر را انتخاب یا تایپ کنید (با ویرگول می‌توانید چند مورد بنویسید):`;
-      const suggestions = this.listKnownGenres().slice(0, 6);
-      for (let i = 0; i < suggestions.length; i += 3) {
-        keyboardRows.push(
-          suggestions.slice(i, i + 3).map((g) => ({
-            text: g,
-            callback_data: `up:val:${g.slice(0, 48)}`,
-          })),
-        );
-      }
-    } else if (step === 'playlist') {
-      const pls = this.listAvailablePlaylists();
-      if (pls.length === 0) {
-        promptText = `⚠️ در حال حاضر هیچ پلی‌لیست موجودی در سرور پیدا نشد. ربات اجازه ساخت پلی‌لیست جدید را ندارد.`;
-      } else {
-        promptText =
-          `📂 *پلی‌لیست مقصد* از هشتگ‌ها و توضیحات تشخیص داده نشد.\n` +
-          `لطفاً فقط یکی از *پلی‌لیست‌های موجود* زیر را انتخاب کنید (ربات پلی‌لیست جدید نمی‌سازد):`;
-        for (let i = 0; i < Math.min(pls.length, 10); i += 2) {
-          keyboardRows.push(
-            pls.slice(i, i + 2).map((p) => ({
-              text: `📁 ${p}`,
-              callback_data: `up:val:${p.slice(0, 48)}`,
-            })),
-          );
-        }
-      }
+    if (!step) {
+      await this.sendUploadPreviewConfirmation(token, session, sessionKey);
+      return;
     }
 
-    keyboardRows.push([
-      { text: '⏭ رد کردن (/skip)', callback_data: 'up:skip' },
-      { text: '❌ لغو (/cancel)', callback_data: 'up:cancel' },
+    if (step === 'playlist') {
+      await this.promptPlaylistPicker(token, session, sessionKey);
+      return;
+    }
+    if (step === 'genres') {
+      await this.promptGenrePicker(token, session, sessionKey);
+      return;
+    }
+
+    const lang = session.lang;
+    const promptText =
+      step === 'title'
+        ? this.tr(
+            lang,
+            `🎵 *نام اثر / عنوان* مشخص نیست\nفایل: \`${this.mdEscape(session.originalName)}\`\n\nلطفاً عنوان را تایپ و ارسال کنید، یا روی رد کردن بزنید:`,
+            `🎵 *Track Title* is missing\nFile: \`${this.mdEscape(session.originalName)}\`\n\nPlease type the title, or tap Skip:`,
+          )
+        : this.tr(
+            lang,
+            `🎙 *نام مداح / هنرمند* مشخص نیست\n\nلطفاً نام را تایپ و ارسال کنید، یا روی رد کردن بزنید:`,
+            `🎙 *Artist Name* is missing\n\nPlease type the artist name, or tap Skip:`,
+          );
+
+    const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId, {
+      text: promptText,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: this.tr(lang, '⏭ رد کردن', '⏭ Skip'), callback_data: 'up:skip' },
+            { text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' },
+          ],
+        ],
+      },
+    });
+    session.activeMessageId = msgId;
+    this.uploadSessions.set(sessionKey, session);
+  }
+
+  private async promptPlaylistPicker(
+    token: string,
+    session: PendingUploadSession,
+    sessionKey: string,
+  ): Promise<void> {
+    const lang = session.lang;
+    const pls = session.playlistOptions;
+    const pageSize = 8;
+    const totalPages = Math.max(1, Math.ceil(pls.length / pageSize));
+    const page = Math.min(Math.max(0, session.playlistPage || 0), totalPages - 1);
+    session.playlistPage = page;
+
+    const start = page * pageSize;
+    const slice = pls.slice(start, start + pageSize);
+    const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+
+    for (let i = 0; i < slice.length; i += 2) {
+      rows.push(
+        slice.slice(i, i + 2).map((name, offset) => {
+          const idx = start + i + offset;
+          const isSelected = session.extracted.playlist === name;
+          return {
+            text: `${isSelected ? '✅ ' : '📁 '}${name}`,
+            callback_data: `up:pl:${idx}`,
+          };
+        }),
+      );
+    }
+
+    if (totalPages > 1) {
+      const navRow: Array<{ text: string; callback_data: string }> = [];
+      if (page > 0) {
+        navRow.push({ text: this.tr(lang, '◀ قبلی', '◀ Prev'), callback_data: `up:plpage:${page - 1}` });
+      }
+      if (page < totalPages - 1) {
+        navRow.push({ text: this.tr(lang, 'بعدی ▶', 'Next ▶'), callback_data: `up:plpage:${page + 1}` });
+      }
+      if (navRow.length > 0) rows.push(navRow);
+    }
+
+    rows.push([
+      {
+        text: this.tr(lang, '⏭ بدون پلی‌لیست', '⏭ No playlist'),
+        callback_data: 'up:pl:none',
+      },
+      {
+        text: this.tr(lang, '❌ لغو', '❌ Cancel'),
+        callback_data: 'up:cancel',
+      },
     ]);
 
-    await this.transport
-      .callJson(token, 'sendMessage', {
-        chat_id: session.chatId,
-        text: promptText,
-        parse_mode: 'Markdown',
-        reply_markup: { inline_keyboard: keyboardRows },
-      })
-      .catch(() => {});
+    const header = this.tr(
+      lang,
+      `📂 *انتخاب پلی‌لیست* (۱ از ۲)\n\n🎵 *${this.mdEscape(session.extracted.title)}* — ${this.mdEscape(session.extracted.artist)}\n` +
+        (pls.length > 0
+          ? `این نوا برای کدام پلی‌لیست است؟ یکی از پلی‌لیست‌های موجود را انتخاب کنید یا «بدون پلی‌لیست» را بزنید:${totalPages > 1 ? `\n_(صفحه ${page + 1} از ${totalPages})_` : ''}`
+          : `هیچ پلی‌لیستی در سرور ثبت نشده است. برای ادامه «بدون پلی‌لیست» را بزنید.`),
+      `📂 *Select Playlist* (1 of 2)\n\n🎵 *${this.mdEscape(session.extracted.title)}* — ${this.mdEscape(session.extracted.artist)}\n` +
+        (pls.length > 0
+          ? `Choose an existing playlist for this track, or tap "No playlist":${totalPages > 1 ? `\n_(Page ${page + 1} of ${totalPages})_` : ''}`
+          : `No existing playlists found. Tap "No playlist" to continue.`),
+    );
+
+    const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId, {
+      text: header,
+      parse_mode: 'Markdown',
+      reply_markup: { inline_keyboard: rows },
+    });
+    session.activeMessageId = msgId;
+    this.uploadSessions.set(sessionKey, session);
+  }
+
+  private async promptGenrePicker(
+    token: string,
+    session: PendingUploadSession,
+    sessionKey: string,
+  ): Promise<void> {
+    const lang = session.lang;
+    const genres = session.genreOptions;
+    const pageSize = 12;
+    const totalPages = Math.max(1, Math.ceil(genres.length / pageSize));
+    const page = Math.min(Math.max(0, session.genrePage || 0), totalPages - 1);
+    session.genrePage = page;
+
+    const selectedSet = new Set(session.selectedGenres);
+    const start = page * pageSize;
+    const slice = genres.slice(start, start + pageSize);
+    const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+
+    for (let i = 0; i < slice.length; i += 2) {
+      rows.push(
+        slice.slice(i, i + 2).map((g, offset) => {
+          const idx = start + i + offset;
+          return {
+            text: `${selectedSet.has(g) ? '✅ ' : '▫️ '}${g}`,
+            callback_data: `up:gtog:${idx}`,
+          };
+        }),
+      );
+    }
+
+    if (totalPages > 1) {
+      const navRow: Array<{ text: string; callback_data: string }> = [];
+      if (page > 0) {
+        navRow.push({ text: this.tr(lang, '◀ قبلی', '◀ Prev'), callback_data: `up:gpage:${page - 1}` });
+      }
+      if (page < totalPages - 1) {
+        navRow.push({ text: this.tr(lang, 'بعدی ▶', 'Next ▶'), callback_data: `up:gpage:${page + 1}` });
+      }
+      if (navRow.length > 0) rows.push(navRow);
+    }
+
+    rows.push([
+      {
+        text: this.tr(
+          lang,
+          `✅ ادامه (${session.selectedGenres.length})`,
+          `✅ Done (${session.selectedGenres.length})`,
+        ),
+        callback_data: 'up:gdone',
+      },
+      {
+        text: this.tr(lang, '⏭ بدون سبک', '⏭ No genres'),
+        callback_data: 'up:gnone',
+      },
+    ]);
+    rows.push([{ text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' }]);
+
+    const selectedPreview = session.selectedGenres.length
+      ? this.mdEscape(session.selectedGenres.join(lang === 'en' ? ', ' : '، '))
+      : this.tr(lang, 'هیچ‌کدام', 'None yet');
+
+    const header = this.tr(
+      lang,
+      `🏷 *انتخاب سبک‌ها (چندانتخابی)* (۲ از ۲)\n\nسبک‌های انتخاب‌شده: *${selectedPreview}*\nمی‌توانید چند سبک را تیک بزنید (یا نام سبک را تایپ و ارسال کنید) و سپس روی *ادامه* بزنید:`,
+      `🏷 *Select Genres (Multi-select)* (2 of 2)\n\nSelected: *${selectedPreview}*\nTap multiple genres (or type comma-separated names) and then tap *Done*:`,
+    );
+
+    const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId, {
+      text: header,
+      parse_mode: 'Markdown',
+      reply_markup: { inline_keyboard: rows },
+    });
+    session.activeMessageId = msgId;
+    this.uploadSessions.set(sessionKey, session);
+  }
+
+  private async finishCurrentWizardStep(
+    token: string,
+    session: PendingUploadSession,
+    sessionKey: string,
+  ): Promise<void> {
+    if (session.returnToPreview) {
+      await this.sendUploadPreviewConfirmation(token, session, sessionKey);
+      return;
+    }
+    session.stepIndex += 1;
+    if (session.stepIndex < session.missingSteps.length) {
+      await this.promptCurrentUploadStep(token, session, sessionKey);
+      return;
+    }
+    await this.sendUploadPreviewConfirmation(token, session, sessionKey);
   }
 
   private async advanceUploadStep(
@@ -2313,95 +3062,95 @@ export class TelegramBotService {
     value: string | null,
   ): Promise<void> {
     const step = session.missingSteps[session.stepIndex];
+    if (session.awaitingConfirm) return;
+
     if (value !== null && value.trim()) {
       const clean = value.trim();
-      if (step === 'title') session.extracted.title = clean;
-      else if (step === 'artist') session.extracted.artist = clean;
-      else if (step === 'genres') {
-        session.extracted.genres = clean
+      if (step === 'title') {
+        session.extracted.title = clean;
+      } else if (step === 'artist') {
+        session.extracted.artist = clean;
+      } else if (step === 'genres') {
+        const typed = clean
           .split(/[،,]/)
           .map((g) => g.trim())
           .filter(Boolean);
+        session.selectedGenres = [...new Set([...session.selectedGenres, ...typed])];
+        session.extracted.genres = [...session.selectedGenres];
       } else if (step === 'playlist') {
-        const available = this.listAvailablePlaylists();
-        const exact = available.find((p) => normalizeMatchText(p) === normalizeMatchText(clean));
-        const thematic = exact
-          ? exact
-          : matchHashtagsAndCaption({
-              hashtags: extractHashtags(clean).length ? extractHashtags(clean) : [clean],
-              caption: clean,
-              availablePlaylists: available,
-              knownGenres: [],
-              hashtagMap: this.config.hashtagPlaylistMap,
-            }).playlist;
-        if (!thematic) {
+        const exact = session.playlistOptions.find(
+          (p) => normalizeMatchText(p) === normalizeMatchText(clean),
+        );
+        if (!exact) {
           await this.sendText(
             token,
             session.chatId,
-            `⚠️ پلی‌لیست «${clean}» وجود ندارد. ربات فقط از پلی‌لیست‌های موجود استفاده می‌کند و پلی‌لیست جدید نمی‌سازد.`,
+            this.tr(
+              session.lang,
+              `⚠️ پلی‌لیست «${this.mdEscape(clean)}» در لیست موجود نیست. لطفاً از دکمه‌ها انتخاب کنید یا «بدون پلی‌لیست» را بزنید.`,
+              `⚠️ Playlist "${this.mdEscape(clean)}" does not exist. Please pick one from the buttons or tap "No playlist".`,
+            ),
           );
-          await this.promptCurrentUploadStep(token, session);
+          await this.promptPlaylistPicker(token, session, sessionKey);
           return;
         }
-        session.extracted.playlist = thematic;
+        session.extracted.playlist = exact;
       }
+    } else if (step === 'genres') {
+      session.selectedGenres = [];
+      session.extracted.genres = [];
+    } else if (step === 'playlist') {
+      session.extracted.playlist = '';
     }
 
-    if (step === 'playlist' && !session.extracted.playlist) {
-      const available = this.listAvailablePlaylists();
-      const defMatch = available.find(
-        (p) => normalizeMatchText(p) === normalizeMatchText(this.config.defaultUploadPlaylist || ''),
-      );
-      if (defMatch) {
-        session.extracted.playlist = defMatch;
-      } else {
-        await this.sendText(
-          token,
-          session.chatId,
-          `⚠️ انتخاب یک پلی‌لیست موجود الزامی است (رد کردن مجاز نیست مگر اینکه پلی‌لیست پیش‌فرض روی سرور موجود باشد).`,
-        );
-        await this.promptCurrentUploadStep(token, session);
-        return;
-      }
-    }
-
-    if (session.awaitingConfirm) return;
-    session.stepIndex += 1;
-    if (session.stepIndex < session.missingSteps.length) {
-      await this.promptCurrentUploadStep(token, session);
-      return;
-    }
-
-    await this.sendUploadPreviewConfirmation(token, session, sessionKey);
+    await this.finishCurrentWizardStep(token, session, sessionKey);
   }
 
   private async finalizeUploadSession(
     token: string,
     session: PendingUploadSession,
   ): Promise<void> {
+    const lang = session.lang;
     try {
-      const availablePlaylists = this.listAvailablePlaylists();
       const requestedPl = String(session.extracted.playlist || '').trim();
-      const resolvedPlaylist =
-        availablePlaylists.find((p) => normalizeMatchText(p) === normalizeMatchText(requestedPl)) ||
-        availablePlaylists.find(
-          (p) => normalizeMatchText(p) === normalizeMatchText(this.config.defaultUploadPlaylist || ''),
-        ) ||
-        '';
+      let resolvedPlaylist = '';
+      let relDir = 'Singles';
 
-      if (!resolvedPlaylist) {
-        throw new Error(
-          `پلی‌لیست مقصد «${requestedPl || 'نامشخص'}» در سرور وجود ندارد و ربات مجاز به ساخت پلی‌لیست جدید نیست.`,
-        );
+      if (requestedPl) {
+        const availablePlaylists = this.listAvailablePlaylists();
+        resolvedPlaylist =
+          availablePlaylists.find((p) => normalizeMatchText(p) === normalizeMatchText(requestedPl)) ||
+          '';
+        if (!resolvedPlaylist) {
+          throw new Error(
+            this.tr(
+              lang,
+              `پلی‌لیست مقصد «${requestedPl}» دیگر در سرور موجود نیست.`,
+              `Target playlist "${requestedPl}" no longer exists on the server.`,
+            ),
+          );
+        }
+        relDir = `Playlists/${resolvedPlaylist}`;
       }
 
-      const relDir = `Playlists/${resolvedPlaylist}`;
       const destDir = path.join(this.deps.storageDir, relDir);
-      if (!fs.existsSync(destDir) || !fs.statSync(destDir).isDirectory()) {
-        throw new Error(`پوشه پلی‌لیست «${resolvedPlaylist}» یافت نشد. ساخت پلی‌لیست جدید غیرفعال است.`);
+      if (!fs.existsSync(destDir)) {
+        if (!requestedPl) {
+          fs.mkdirSync(destDir, { recursive: true });
+        } else {
+          throw new Error(
+            this.tr(
+              lang,
+              `پوشه پلی‌لیست «${resolvedPlaylist}» یافت نشد.`,
+              `Playlist folder "${resolvedPlaylist}" not found.`,
+            ),
+          );
+        }
       }
 
-      const cleanBase = sanitizeSafeSegment(session.extracted.title || path.basename(session.originalName, session.ext)) || 'track';
+      const cleanBase =
+        sanitizeSafeSegment(session.extracted.title || path.basename(session.originalName, session.ext)) ||
+        'track';
       const finalFileName = `${Date.now().toString(36)}_${cleanBase}${session.ext}`;
       const destPath = path.join(destDir, finalFileName);
       fs.copyFileSync(session.tempFilePath, destPath);
@@ -2414,19 +3163,20 @@ export class TelegramBotService {
       const relativePath = `${relDir}/${finalFileName}`.replace(/\\/g, '/');
       let track = await this.deps.indexSingleTrackFromFile(destPath, relativePath);
 
-      // Rule 1: ALWAYS clear album metadata permanently for Telegram bot uploads.
+      // Rule: ALWAYS clear album metadata; save ONLY user-selected playlist (or '') and genres (or []).
       const metaPatch: TrackMetadataOverride = {
         title: session.extracted.title,
         artist: session.extracted.artist,
         artists: [session.extracted.artist],
         album: '',
         category: resolvedPlaylist,
+        genres: session.extracted.genres.length > 0 ? session.extracted.genres : [],
       };
-      if (session.extracted.genres.length > 0) metaPatch.genres = session.extracted.genres;
 
       await setTrackOverride(this.deps.store, relativePath, metaPatch);
       track = applyOverrideToTrack(track, metaPatch);
       track.album = '';
+      track.category = resolvedPlaylist;
       await syncArtistsForSingleTrack(this.deps.store, track);
 
       if (this.deps.onTrackIndexed) {
@@ -2434,13 +3184,12 @@ export class TelegramBotService {
       }
       await bumpCatalogVersion(this.deps.store);
 
-      const playlistDirName = resolvedPlaylist;
-
+      const playlistLog = resolvedPlaylist || this.tr(lang, 'بدون پلی‌لیست', 'No playlist');
       this.appendLog(
         'info',
         'upload',
         session.actorLabel,
-        `آپلود ترک «${session.extracted.title}» (${session.extracted.artist}) در ${playlistDirName}`,
+        `آپلود ترک «${session.extracted.title}» (${session.extracted.artist}) — ${playlistLog}`,
       );
       await this.saveConfig();
 
@@ -2453,28 +3202,42 @@ export class TelegramBotService {
           artist: session.extracted.artist,
         });
       const shareUrl = appBase
-        ? `\n🔗 لینک: ${appBase}/track/${encodeURIComponent(canonicalSlug)}`
+        ? `\n🔗 ${this.tr(lang, 'لینک', 'Link')}: ${appBase}/track/${encodeURIComponent(canonicalSlug)}`
         : '';
+
+      const genresLine = session.extracted.genres.length
+        ? this.tr(
+            lang,
+            `🏷 سبک‌ها: ${this.mdEscape(session.extracted.genres.join('، '))}`,
+            `🏷 Genres: ${this.mdEscape(session.extracted.genres.join(', '))}`,
+          )
+        : this.tr(lang, '🏷 سبک‌ها: بدون سبک', '🏷 Genres: None');
 
       await this.sendText(
         token,
         session.chatId,
         [
-          `✅ ترک با موفقیت منتشر شد!`,
-          `🎵 عنوان: ${session.extracted.title}`,
-          `🎙 مداح: ${session.extracted.artist}`,
-          `📂 پلی‌لیست: ${playlistDirName}`,
-          session.extracted.genres.length ? `🏷 سبک: ${session.extracted.genres.join('، ')}` : '',
-          `🗂 مسیر: \`${relativePath}\``,
-        ]
-          .filter(Boolean)
-          .join('\n') + shareUrl,
+          this.tr(lang, '✅ *آپلود نوا منتشر و تأیید شد.*', '✅ *Track upload confirmed and published.*'),
+          '',
+          this.tr(lang, `🎵 عنوان: ${this.mdEscape(session.extracted.title)}`, `🎵 Title: ${this.mdEscape(session.extracted.title)}`),
+          this.tr(lang, `🎙 مداح / هنرمند: ${this.mdEscape(session.extracted.artist)}`, `🎙 Artist: ${this.mdEscape(session.extracted.artist)}`),
+          this.tr(lang, `📂 پلی‌لیست: ${this.mdEscape(playlistLog)}`, `📂 Playlist: ${this.mdEscape(playlistLog)}`),
+          genresLine,
+        ].join('\n') + shareUrl,
       );
     } catch (err) {
       const msg = this.redact(err);
       this.appendLog('error', 'upload', session.actorLabel, `خطای ثبت ترک: ${msg}`);
       await this.saveConfig().catch(() => {});
-      await this.sendText(token, session.chatId, `❌ خطا در ذخیره نهایی فایل: ${msg}`);
+      await this.sendText(
+        token,
+        session.chatId,
+        this.tr(
+          lang,
+          `❌ خطا در ذخیره نهایی فایل: ${this.mdEscape(msg)}`,
+          `❌ Failed to publish track: ${this.mdEscape(msg)}`,
+        ),
+      );
     }
   }
 
@@ -2499,113 +3262,389 @@ export class TelegramBotService {
       .catch(() => {});
   }
 
-  private async sendHelp(token: string, chatId: string, role: 'owner' | 'admin'): Promise<void> {
-    const text = [
-      `🤖 *ربات مدیریت و دستیار خیمه* (${role === 'owner' ? 'مالک' : 'ادمین'})`,
-      ``,
-      `📌 *دستورات پایش و سرور:*`,
-      `/status — وضعیت کامل CPU، RAM، دیسک و آپتایم`,
-      `/cpu — مصرف لحظه‌ای پردازنده`,
-      `/ram — مصرف لحظه‌ای حافظه`,
-      `/disk — فضای دیسک ذخیره‌سازی`,
-      ``,
-      `📦 *دستورات بکاپ و تنظیمات:*`,
-      `/backup — تهیه و ارسال فوری بکاپ به کانال`,
-      `/settings — تنظیم زمان‌بندی بکاپ، نوع و وضعیت ربات`,
-      `/playlists — لیست پلی‌لیست‌های فعال برای دسته‌بندی`,
-      ``,
-      `🎵 *آپلودر هوشمند موزیک:*`,
-      `هر فایل صوتی را با کپشن و هشتگ (مثل \`#محرم #شور\`) ارسال کنید؛ تگ‌های صوتی خوانده می‌شوند و برای موارد ناقص سؤال پرسیده می‌شود. در هر مرحله با /skip از سؤال عبور کنید یا با /cancel لغو کنید.`,
-    ].join('\n');
-    await this.sendText(token, chatId, text);
+  private async sendMainMenu(
+    token: string,
+    chatId: string,
+    role: 'owner' | 'admin',
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    const roleLabel =
+      role === 'owner'
+        ? this.tr(lang, 'مالک', 'Owner')
+        : this.tr(lang, 'ادمین', 'Admin');
+
+    const text = this.tr(
+      lang,
+      `🎛 *داشبورد مدیریت خیمه* (${roleLabel})\n\n` +
+        `از دکمه‌های زیر برای مدیریت سریع سرور، بکاپ، پلی‌لیست‌ها و تنظیمات استفاده کنید.\n` +
+        `برای آپلود نوا، کافیست فایل صوتی را مستقیم ارسال کنید.`,
+      `🎛 *Khime Admin Dashboard* (${roleLabel})\n\n` +
+        `Use the buttons below to manage server health, backups, playlists, and settings.\n` +
+        `To upload a track, simply send any audio file directly.`,
+    );
+
+    const reply_markup = {
+      inline_keyboard: [
+        [
+          { text: this.tr(lang, '🖥 وضعیت سرور', '🖥 Server Status'), callback_data: 'menu:status' },
+          { text: this.tr(lang, '📦 بکاپ', '📦 Backup'), callback_data: 'menu:backup' },
+        ],
+        [
+          { text: this.tr(lang, '📂 پلی‌لیست‌ها', '📂 Playlists'), callback_data: 'menu:playlists' },
+          { text: this.tr(lang, '🏷 سبک‌ها', '🏷 Genres'), callback_data: 'menu:genres' },
+        ],
+        [
+          { text: this.tr(lang, '🎵 راهنمای آپلود', '🎵 Upload Guide'), callback_data: 'menu:upload' },
+          { text: this.tr(lang, '⚙️ تنظیمات', '⚙️ Settings'), callback_data: 'menu:settings' },
+        ],
+        [
+          { text: this.tr(lang, '🌐 زبان: فارسی / EN', '🌐 Lang: EN / فارسی'), callback_data: 'menu:lang' },
+          { text: this.tr(lang, '❓ راهنما', '❓ Help'), callback_data: 'menu:help' },
+        ],
+      ],
+    };
+
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup,
+    });
   }
 
-  private async sendServerStatus(token: string, chatId: string): Promise<void> {
+  private async sendLanguageMenu(
+    token: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    const text = this.tr(
+      lang,
+      '🌐 *انتخاب زبان ربات*\nلطفاً زبان مورد نظر خود را انتخاب کنید:',
+      '🌐 *Choose Bot Language*\nSelect your preferred language:',
+    );
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: `${lang === 'fa' ? '✅ ' : ''}🇮🇷 فارسی`, callback_data: 'cfg:lang:fa' },
+            { text: `${lang === 'en' ? '✅ ' : ''}🇬🇧 English`, callback_data: 'cfg:lang:en' },
+          ],
+          [{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }],
+        ],
+      },
+    });
+  }
+
+  private async sendBackupMenu(
+    token: string,
+    chatId: string,
+    role: 'owner' | 'admin',
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    void role;
+    const statusLabel =
+      this.config.lastBackupStatus === 'success'
+        ? this.tr(lang, '✅ موفق', '✅ Success')
+        : this.config.lastBackupStatus === 'failed'
+          ? this.tr(lang, '❌ ناموفق', '❌ Failed')
+          : this.tr(lang, '⏳ هنوز اجرا نشده', '⏳ Idle');
+    const lastAt = this.config.lastBackupAt
+      ? new Date(this.config.lastBackupAt).toLocaleString(lang === 'en' ? 'en-US' : 'fa-IR')
+      : this.tr(lang, 'ثبت نشده', 'Never');
+
+    const text = [
+      this.tr(lang, '📦 *مرکز مدیریت بکاپ*', '📦 *Backup Control Center*'),
+      '',
+      this.tr(
+        lang,
+        `• کانال مقصد: ${this.mdEscape(this.config.channelId || 'تنظیم‌نشده')}`,
+        `• Target channel: ${this.mdEscape(this.config.channelId || 'Not set')}`,
+      ),
+      this.tr(
+        lang,
+        `• بکاپ خودکار: ${this.config.backupEnabled ? `روشن (هر ${this.config.backupIntervalHours} ساعت)` : 'خاموش'}`,
+        `• Auto backup: ${this.config.backupEnabled ? `On (every ${this.config.backupIntervalHours}h)` : 'Off'}`,
+      ),
+      this.tr(lang, `• نوع بکاپ: \`${this.config.backupType}\``, `• Backup type: \`${this.config.backupType}\``),
+      this.tr(lang, `• آخرین وضعیت: ${statusLabel}`, `• Last status: ${statusLabel}`),
+      this.tr(lang, `• آخرین اجرا: ${this.mdEscape(lastAt)}`, `• Last run: ${this.mdEscape(lastAt)}`),
+    ].join('\n');
+
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: this.tr(lang, '🚀 ارسال بکاپ الان', '🚀 Backup Now'), callback_data: 'cfg:run_bk' },
+            { text: this.tr(lang, '⚙️ تنظیمات بکاپ', '⚙️ Backup Settings'), callback_data: 'menu:settings' },
+          ],
+          [{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }],
+        ],
+      },
+    });
+  }
+
+  private async sendPlaylistsSummary(
+    token: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    const pls = this.listAvailablePlaylists();
+    const body = pls.length
+      ? pls.map((p) => `• ${this.mdEscape(p)}`).join('\n')
+      : this.tr(lang, 'پلی‌لیستی ثبت نشده است.', 'No playlists found.');
+    const text = `${this.tr(lang, `📂 *پلی‌لیست‌های موجود* (${pls.length})`, `📂 *Available Playlists* (${pls.length})`)}\n\n${body}`;
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [[{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }]],
+      },
+    });
+  }
+
+  private async sendGenresSummary(
+    token: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    const genres = this.listKnownGenres();
+    const text =
+      `${this.tr(lang, `🏷 *سبک‌های شناخته‌شده* (${genres.length})`, `🏷 *Known Genres* (${genres.length})`)}\n\n` +
+      genres.map((g) => `• ${this.mdEscape(g)}`).join('\n');
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [[{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }]],
+      },
+    });
+  }
+
+  private async sendUploadGuide(
+    token: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    const text = this.tr(
+      lang,
+      `🎵 *راهنمای آپلود هوشمند نوا*\n\n` +
+        `۱. فایل صوتی را مستقیم برای ربات بفرستید.\n` +
+        `۲. نام اثر و مداح بررسی می‌شود و *آلبوم همیشه پاک می‌شود*.\n` +
+        `۳. در مرحله بعد از لیست پلی‌لیست‌های موجود انتخاب می‌کنید (یا *بدون پلی‌لیست*).\n` +
+        `۴. سپس سبک‌ها را به‌صورت چندانتخابی تیک می‌زنید (یا *بدون سبک*).\n` +
+        `۵. در پیش‌نمایش نهایی، با تأیید یا لغو، پیام دکمه‌ها پاک شده و نتیجه تمیز ارسال می‌شود.`,
+      `🎵 *Smart Track Upload Guide*\n\n` +
+        `1. Send any audio file directly to the bot.\n` +
+        `2. Title & artist are read; *album metadata is always cleared*.\n` +
+        `3. Pick one existing playlist (or tap *No playlist*).\n` +
+        `4. Multi-select genres with checkboxes (or tap *No genres*).\n` +
+        `5. Confirm or cancel in the final preview—the inline button card is deleted and replaced by a clean status message.`,
+    );
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [[{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }]],
+      },
+    });
+  }
+
+  private async sendHelp(
+    token: string,
+    chatId: string,
+    role: 'owner' | 'admin',
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    const text = this.tr(
+      lang,
+      [
+        `🤖 *ربات مدیریت خیمه* (${role === 'owner' ? 'مالک' : 'ادمین'})`,
+        ``,
+        `📌 *دستورات:*`,
+        `/menu — داشبورد دکمه‌ای اصلی`,
+        `/status — وضعیت لحظه‌ای CPU، RAM و دیسک`,
+        `/backup — تهیه و ارسال فوری بکاپ`,
+        `/playlists — لیست پلی‌لیست‌های موجود`,
+        `/genres — لیست سبک‌های فعال`,
+        `/settings — تنظیمات ربات و بکاپ`,
+        `/lang — تغییر زبان (فارسی / English)`,
+        `/version — نسخه سرویس`,
+        `/cancel — لغو آپلود فعال`,
+      ].join('\n'),
+      [
+        `🤖 *Khime Management Bot* (${role === 'owner' ? 'Owner' : 'Admin'})`,
+        ``,
+        `📌 *Commands:*`,
+        `/menu — Interactive main dashboard`,
+        `/status — Live CPU, RAM & Disk status`,
+        `/backup — Create and send backup now`,
+        `/playlists — List available playlists`,
+        `/genres — List available genres`,
+        `/settings — Bot & backup settings`,
+        `/lang — Switch language (FA / EN)`,
+        `/version — Service version info`,
+        `/cancel — Cancel active upload`,
+      ].join('\n'),
+    );
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [[{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }]],
+      },
+    });
+  }
+
+  private async sendServerStatus(
+    token: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
     const m = await this.getServerMetricsSnapshot();
     const lines = [
-      `🖥 *گزارش لحظه‌ای سرور* (${m.hostname})`,
-      `• سیستم‌عامل: ${m.platform} (Node ${m.nodeVersion})`,
+      this.tr(lang, `🖥 *گزارش لحظه‌ای سرور* (${this.mdEscape(m.hostname)})`, `🖥 *Live Server Status* (${this.mdEscape(m.hostname)})`),
+      '',
+      this.tr(lang, `• سیستم‌عامل: ${this.mdEscape(m.platform)} (Node ${m.nodeVersion})`, `• OS: ${this.mdEscape(m.platform)} (Node ${m.nodeVersion})`),
       `• CPU: *${m.cpuPercent}%*`,
-      `• RAM: *${m.ramPercent}%* (${formatBytesFa(m.ramUsedBytes)} / ${formatBytesFa(m.ramTotalBytes)})`,
-      `• دیسک: *${m.diskPercent}%* (${formatBytesFa(m.diskUsedBytes)} / ${formatBytesFa(m.diskTotalBytes)})`,
-      `• مصرف فرآیند برنامه: ${formatBytesFa(m.processRssBytes)}`,
-      `• آپتایم: ${formatDurationFa(m.uptimeSeconds)}`,
-      `• وضعیت بکاپ خودکار: ${this.config.backupEnabled ? `هر ${this.config.backupIntervalHours} ساعت (${this.config.backupType})` : 'خاموش'}`,
+      lang === 'en'
+        ? `• RAM: *${m.ramPercent}%* (${formatBytesEn(m.ramUsedBytes)} / ${formatBytesEn(m.ramTotalBytes)})`
+        : `• RAM: *${m.ramPercent}%* (${formatBytesFa(m.ramUsedBytes)} / ${formatBytesFa(m.ramTotalBytes)})`,
+      lang === 'en'
+        ? `• Disk: *${m.diskPercent}%* (${formatBytesEn(m.diskUsedBytes)} / ${formatBytesEn(m.diskTotalBytes)})`
+        : `• دیسک: *${m.diskPercent}%* (${formatBytesFa(m.diskUsedBytes)} / ${formatBytesFa(m.diskTotalBytes)})`,
+      lang === 'en'
+        ? `• App RSS: ${formatBytesEn(m.processRssBytes)}`
+        : `• مصرف فرآیند برنامه: ${formatBytesFa(m.processRssBytes)}`,
+      lang === 'en'
+        ? `• Uptime: ${formatDurationEn(m.uptimeSeconds)}`
+        : `• آپتایم: ${formatDurationFa(m.uptimeSeconds)}`,
+      this.tr(
+        lang,
+        `• بکاپ خودکار: ${this.config.backupEnabled ? `هر ${this.config.backupIntervalHours} ساعت (${this.config.backupType})` : 'خاموش'}`,
+        `• Auto backup: ${this.config.backupEnabled ? `every ${this.config.backupIntervalHours}h (${this.config.backupType})` : 'Off'}`,
+      ),
     ];
-    await this.sendText(token, chatId, lines.join('\n'));
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text: lines.join('\n'),
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: this.tr(lang, '🔄 بروزرسانی', '🔄 Refresh'), callback_data: 'menu:status' }],
+          [{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }],
+        ],
+      },
+    });
   }
 
   private async sendSettingsMenu(
     token: string,
     chatId: string,
     role: 'owner' | 'admin',
+    lang: 'fa' | 'en',
     editMessageId?: number,
   ): Promise<void> {
+    const roleLabel = role === 'owner' ? this.tr(lang, 'مالک', 'Owner') : this.tr(lang, 'ادمین', 'Admin');
     const text = [
-      `⚙️ *تنظیمات ربات خیمه* (${role === 'owner' ? 'مالک' : 'ادمین'})`,
-      `• کانال بکاپ: ${this.config.channelId || 'تنظیم‌نشده'}`,
-      `• بکاپ خودکار: ${this.config.backupEnabled ? '✅ روشن' : '⏸ خاموش'} (هر ${this.config.backupIntervalHours} ساعت)`,
-      `• نوع بکاپ: \`${this.config.backupType}\``,
-      `• آپلودر موزیک: ${this.config.uploadEnabled ? '✅ فعال' : '⛔ غیرفعال'}`,
-      `• مانیتورینگ سرور: ${this.config.monitoringEnabled ? '✅ فعال' : '⏸ خاموش'} (آستانه CPU ${this.config.cpuThresholdPercent}% / RAM ${this.config.ramThresholdPercent}%)`,
+      this.tr(lang, `⚙️ *تنظیمات ربات خیمه* (${roleLabel})`, `⚙️ *Khime Bot Settings* (${roleLabel})`),
+      '',
+      this.tr(lang, `• کانال بکاپ: ${this.mdEscape(this.config.channelId || 'تنظیم‌نشده')}`, `• Backup channel: ${this.mdEscape(this.config.channelId || 'Not set')}`),
+      this.tr(
+        lang,
+        `• بکاپ خودکار: ${this.config.backupEnabled ? '✅ روشن' : '⏸ خاموش'} (هر ${this.config.backupIntervalHours} ساعت)`,
+        `• Auto backup: ${this.config.backupEnabled ? '✅ On' : '⏸ Off'} (every ${this.config.backupIntervalHours}h)`,
+      ),
+      this.tr(lang, `• نوع بکاپ: \`${this.config.backupType}\``, `• Backup type: \`${this.config.backupType}\``),
+      this.tr(lang, `• آپلودر موزیک: ${this.config.uploadEnabled ? '✅ فعال' : '⛔ غیرفعال'}`, `• Music uploader: ${this.config.uploadEnabled ? '✅ Enabled' : '⛔ Disabled'}`),
+      this.tr(
+        lang,
+        `• مانیتورینگ سرور: ${this.config.monitoringEnabled ? '✅ فعال' : '⏸ خاموش'} (CPU ${this.config.cpuThresholdPercent}% / RAM ${this.config.ramThresholdPercent}%)`,
+        `• Monitoring: ${this.config.monitoringEnabled ? '✅ On' : '⏸ Off'} (CPU ${this.config.cpuThresholdPercent}% / RAM ${this.config.ramThresholdPercent}%)`,
+      ),
     ].join('\n');
 
     const reply_markup = {
       inline_keyboard: [
         [
           {
-            text: this.config.backupEnabled ? '⏸ توقف بکاپ خودکار' : '▶️ فعال‌سازی بکاپ خودکار',
+            text: this.config.backupEnabled
+              ? this.tr(lang, '⏸ توقف بکاپ خودکار', '⏸ Pause Auto Backup')
+              : this.tr(lang, '▶️ فعال‌سازی بکاپ خودکار', '▶️ Enable Auto Backup'),
             callback_data: 'cfg:toggle_bk',
           },
-          { text: '🚀 ارسال بکاپ الان', callback_data: 'cfg:run_bk' },
+          { text: this.tr(lang, '🚀 ارسال بکاپ الان', '🚀 Backup Now'), callback_data: 'cfg:run_bk' },
         ],
         [
-          { text: 'هر ۱ ساعت', callback_data: 'cfg:hr:1' },
-          { text: 'هر ۲ ساعت', callback_data: 'cfg:hr:2' },
-          { text: 'هر ۶ ساعت', callback_data: 'cfg:hr:6' },
-          { text: 'هر ۲۴ ساعت', callback_data: 'cfg:hr:24' },
+          { text: this.tr(lang, '۱ ساعت', '1h'), callback_data: 'cfg:hr:1' },
+          { text: this.tr(lang, '۲ ساعت', '2h'), callback_data: 'cfg:hr:2' },
+          { text: this.tr(lang, '۶ ساعت', '6h'), callback_data: 'cfg:hr:6' },
+          { text: this.tr(lang, '۲۴ ساعت', '24h'), callback_data: 'cfg:hr:24' },
         ],
         [
-          { text: 'نوع: دیتابیس', callback_data: 'cfg:type:database' },
-          { text: 'نوع: افزایشی', callback_data: 'cfg:type:incremental' },
-          { text: 'نوع: کامل', callback_data: 'cfg:type:full' },
-        ],
-        [
-          { text: 'نوع: رسانه', callback_data: 'cfg:type:media' },
-          { text: 'نوع: تنظیمات', callback_data: 'cfg:type:config' },
+          { text: this.tr(lang, 'دیتابیس', 'DB'), callback_data: 'cfg:type:database' },
+          { text: this.tr(lang, 'افزایشی', 'Incr'), callback_data: 'cfg:type:incremental' },
+          { text: this.tr(lang, 'کامل', 'Full'), callback_data: 'cfg:type:full' },
+          { text: this.tr(lang, 'رسانه', 'Media'), callback_data: 'cfg:type:media' },
         ],
         [
           {
-            text: this.config.uploadEnabled ? '🎵 آپلودر: روشن' : '🎵 آپلودر: خاموش',
+            text: this.config.uploadEnabled
+              ? this.tr(lang, '🎵 آپلودر: روشن', '🎵 Upload: On')
+              : this.tr(lang, '🎵 آپلودر: خاموش', '🎵 Upload: Off'),
             callback_data: 'cfg:toggle_up',
           },
           {
-            text: this.config.monitoringEnabled ? '📡 مانیتور: روشن' : '📡 مانیتور: خاموش',
+            text: this.config.monitoringEnabled
+              ? this.tr(lang, '📡 مانیتور: روشن', '📡 Monitor: On')
+              : this.tr(lang, '📡 مانیتور: خاموش', '📡 Monitor: Off'),
             callback_data: 'cfg:toggle_mon',
           },
+        ],
+        [
+          { text: this.tr(lang, '🌐 زبان / Language', '🌐 Language / زبان'), callback_data: 'menu:lang' },
+          { text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' },
         ],
       ],
     };
 
-    if (editMessageId) {
-      await this.transport
-        .callJson(token, 'editMessageText', {
-          chat_id: chatId,
-          message_id: editMessageId,
-          text,
-          parse_mode: 'Markdown',
-          reply_markup,
-        })
-        .catch(() => {});
-    } else {
-      await this.transport
-        .callJson(token, 'sendMessage', {
-          chat_id: chatId,
-          text,
-          parse_mode: 'Markdown',
-          reply_markup,
-        })
-        .catch(() => {});
-    }
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup,
+    });
   }
+}
+
+function formatBytesEn(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let val = bytes;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val.toFixed(val >= 10 || idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+function formatDurationEn(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const parts: string[] = [];
+  if (d > 0) parts.push(`${d}d`);
+  if (h > 0 || d > 0) parts.push(`${h}h`);
+  parts.push(`${m}m`);
+  return parts.join(' ');
 }

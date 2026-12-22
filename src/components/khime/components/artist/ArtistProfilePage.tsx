@@ -116,6 +116,70 @@ export function ArtistProfilePage({
   const [usernameStatus, setUsernameStatus] = useState<{ state: 'idle' | 'checking' | 'ok' | 'error'; text?: string }>({ state: 'idle' });
   const bannerInputRef = useRef<HTMLInputElement>(null);
   const albumOverlayRef = useRef<HTMLDivElement>(null);
+  const previewVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
+  const [previewIndex, setPreviewIndex] = useState(0);
+  const [hoveredNamayehId, setHoveredNamayehId] = useState<string | null>(null);
+  const [reducedMotion, setReducedMotion] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setReducedMotion(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (reducedMotion || namayehOpen || namayehs.length === 0 || hoveredNamayehId) return;
+    const activeId = namayehs[previewIndex % namayehs.length]?.id;
+    (Object.entries(previewVideoRefs.current) as Array<[string, HTMLVideoElement | null]>).forEach(([id, el]) => {
+      if (!el) return;
+      if (id === activeId) {
+        try {
+          el.currentTime = 0;
+          const p = el.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch {
+          /* ignore autoplay block */
+        }
+      } else {
+        try {
+          el.pause();
+          el.currentTime = 0;
+        } catch {
+          /* ignore */
+        }
+      }
+    });
+    if (namayehs.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setPreviewIndex((prev) => (prev + 1) % namayehs.length);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [namayehs, previewIndex, reducedMotion, namayehOpen, hoveredNamayehId]);
+
+  useEffect(() => {
+    if (!hoveredNamayehId || reducedMotion || namayehOpen) return;
+    (Object.entries(previewVideoRefs.current) as Array<[string, HTMLVideoElement | null]>).forEach(([id, el]) => {
+      if (!el) return;
+      if (id === hoveredNamayehId) {
+        try {
+          el.currentTime = 0;
+          const p = el.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch {
+          /* ignore */
+        }
+      } else {
+        try {
+          el.pause();
+        } catch {
+          /* ignore */
+        }
+      }
+    });
+  }, [hoveredNamayehId, reducedMotion, namayehOpen]);
 
   useEffect(() => {
     if (selectedAlbum) albumOverlayRef.current?.scrollTo({ top: 0, behavior: 'instant' });
@@ -693,38 +757,82 @@ export function ArtistProfilePage({
         {/* Namayehs */}
         {(namayehs.length > 0 || namayehsHasMore) && (
           <section>
-            <h2 className="text-lg sm:text-xl font-black text-white mb-3">نمایه‌ها</h2>
-            <div className="flex gap-3 overflow-x-auto pb-2 namayeh-feed-scroll">
-              {namayehs.map((item, index) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setNamayehStart(index);
-                    setNamayehOpen(true);
-                  }}
-                  className="w-[152px] h-[196px] shrink-0 rounded-2xl bg-[#151a1a] overflow-hidden relative border border-white/10 hover:border-teal-500/50 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <Video size={22} className="text-slate-600 absolute inset-0 m-auto z-0" />
-                  <video
-                    src={item.videoUrl}
-                    className="w-full h-full object-cover relative z-10"
-                    muted
-                    playsInline
-                    preload="metadata"
-                  />
-                  <div className="absolute inset-0 z-20 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
-                  <div className="absolute bottom-0 inset-x-0 z-30 p-2.5 text-right">
-                    <p className="text-xs text-white font-bold truncate leading-snug">{item.title}</p>
-                    {item.likeCount > 0 ? (
-                      <p className="text-[11px] text-teal-300 mt-0.5 tabular-nums">
-                        {item.likeCount.toLocaleString('fa-IR')} پسند
-                      </p>
-                    ) : null}
-                  </div>
-                </button>
-              ))}
+            <div className="flex items-baseline justify-between gap-2 mb-3">
+              <h2 className="text-lg sm:text-xl font-black text-white">نمایه‌ها</h2>
+              <span className="text-[11px] text-teal-300/80 font-semibold">پیش‌نمایش ۳ ثانیه‌ای · برای تماشای کامل بزنید</span>
             </div>
+            <div className="flex gap-3 overflow-x-auto pb-2 namayeh-feed-scroll">
+              {namayehs.map((item, index) => {
+                const isActivePreview =
+                  !reducedMotion &&
+                  !namayehOpen &&
+                  (hoveredNamayehId ? hoveredNamayehId === item.id : previewIndex % namayehs.length === index);
+                const isLinkedOnly = Boolean((item as NamayehFeedItem & { isLinkedOnly?: boolean }).isLinkedOnly);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onMouseEnter={() => {
+                      setHoveredNamayehId(item.id);
+                      setPreviewIndex(index);
+                    }}
+                    onMouseLeave={() => setHoveredNamayehId(null)}
+                    onClick={() => {
+                      setNamayehStart(index);
+                      setNamayehOpen(true);
+                    }}
+                    className={`w-[158px] h-[208px] shrink-0 rounded-2xl bg-[#151a1a] overflow-hidden relative border active:scale-[0.98] transition-all cursor-pointer ${
+                      isActivePreview
+                        ? 'border-teal-400/70 shadow-lg shadow-teal-950/50'
+                        : 'border-white/10 hover:border-teal-500/50'
+                    }`}
+                  >
+                    <Video size={22} className="text-slate-600 absolute inset-0 m-auto z-0" />
+                    <video
+                      ref={(el) => {
+                        previewVideoRefs.current[item.id] = el;
+                      }}
+                      src={item.videoUrl}
+                      poster={(item as NamayehFeedItem & { thumbnailUrl?: string }).thumbnailUrl || undefined}
+                      className="w-full h-full object-cover relative z-10"
+                      muted
+                      loop
+                      playsInline
+                      preload={isActivePreview ? 'auto' : 'metadata'}
+                    />
+                    <div className="absolute inset-0 z-20 bg-gradient-to-t from-black/90 via-black/20 to-black/20" />
+                    {isLinkedOnly ? (
+                      <span className="absolute top-2 right-2 z-30 rounded-lg bg-black/65 backdrop-blur-sm border border-teal-400/30 px-1.5 py-0.5 text-[9px] font-bold text-teal-200">
+                        با اثر مداح
+                      </span>
+                    ) : null}
+                    <div className="absolute bottom-0 inset-x-0 z-30 p-2.5 text-right">
+                      <p className="text-xs text-white font-bold truncate leading-snug">{item.title}</p>
+                      <div className="flex items-center justify-between gap-2 mt-0.5">
+                        {item.likeCount > 0 ? (
+                          <p className="text-[10px] text-teal-300 tabular-nums">
+                            {item.likeCount.toLocaleString('fa-IR')} پسند
+                          </p>
+                        ) : (
+                          <span className="text-[10px] text-slate-400">نمایه</span>
+                        )}
+                        <Play size={11} className="text-white/80 shrink-0" />
+                      </div>
+                      {isActivePreview ? (
+                        <div className="mt-1.5 h-0.5 w-full rounded-full bg-white/20 overflow-hidden">
+                          <div
+                            key={`${item.id}-${previewIndex}`}
+                            className="h-full bg-teal-400 rounded-full"
+                            style={{ animation: 'kh-progress-3s 3s linear forwards' }}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            <style>{`@keyframes kh-progress-3s { from { width: 0%; } to { width: 100%; } }`}</style>
             {namayehsHasMore && (
               <button
                 type="button"

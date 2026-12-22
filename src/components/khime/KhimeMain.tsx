@@ -6074,10 +6074,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         {/* Header */}
         {!immersiveNamayeh ? (
         <header
-          className={`h-[calc(3.5rem+env(safe-area-inset-top,0px))] sm:h-[calc(4rem+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] shrink-0 relative flex items-center gap-2 px-3 sm:px-4 md:px-8 sticky top-0 z-20 backdrop-blur-xl border-b transition-shadow ${
+          className={`h-[calc(3.75rem+env(safe-area-inset-top,0px))] sm:h-[calc(4.25rem+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] shrink-0 relative flex items-center justify-between gap-3 px-4 sm:px-6 md:px-8 sticky top-0 z-20 backdrop-blur-xl border-b transition-all ${
             view === 'playlist' || view === 'artist' || view === 'genre' || view === 'category'
-              ? 'bg-[#080808]/90 border-white/[0.07] shadow-[0_12px_40px_rgba(0,0,0,0.55)]'
-              : 'bg-black/30 border-white/5'
+              ? 'bg-[#080808]/92 border-white/[0.08] shadow-[0_12px_40px_rgba(0,0,0,0.55)]'
+              : 'bg-[#0a0f0e]/85 border-white/[0.07] shadow-[0_6px_24px_rgba(0,0,0,0.28)]'
           }`}
           dir="ltr"
         >
@@ -6268,33 +6268,33 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 type="button"
                 dir="rtl"
                 onClick={() => setIsAuthModalOpen(true)}
-                className="inline-flex items-center gap-2 rounded-full bg-teal-500 hover:bg-teal-400 text-black font-black text-xs sm:text-sm px-4 py-2 transition-colors shadow-lg cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-full bg-teal-500 hover:bg-teal-400 active:scale-[0.98] text-[#041412] font-black text-xs sm:text-sm px-4 sm:px-5 py-2 sm:py-2.5 transition-all shadow-lg shadow-teal-950/50 cursor-pointer whitespace-nowrap"
               >
                 <UserIcon size={16} />
                 <span>ورود / ثبت‌نام</span>
               </button>
             )}
           </div>
-          <div className="flex items-center gap-2 shrink-0 min-w-0 ml-auto">
+          <div className="flex items-center gap-2.5 shrink-0 min-w-0 ml-auto">
             <button
               type="button"
               onClick={() => { setView('home'); navigate('/'); }}
-              className={`${view !== 'home' ? 'hidden md:flex' : 'hidden'} w-8 h-8 rounded-full bg-black/40 items-center justify-center hover:bg-black/60 transition-colors shrink-0`}
+              className={`${view !== 'home' ? 'hidden md:flex' : 'hidden'} w-9 h-9 rounded-full bg-white/[0.06] border border-white/[0.08] items-center justify-center hover:bg-white/[0.12] transition-colors shrink-0 cursor-pointer`}
               aria-label="بازگشت به خانه"
             >
-              <ArrowLeft size={20} />
+              <ArrowLeft size={18} />
             </button>
             <button
               type="button"
               onClick={() => { setView('home'); navigate('/'); }}
-              className="flex items-center gap-2.5 min-w-0 hover:opacity-90"
+              className="flex items-center gap-2.5 min-w-0 hover:opacity-90 transition-opacity cursor-pointer"
             >
               <img
                 src={APP_LOGO_URL}
                 alt={BRAND_NAME}
-                width={48}
-                height={48}
-                className="h-12 w-12 object-contain shrink-0"
+                width={44}
+                height={44}
+                className="h-10 w-10 sm:h-11 sm:w-11 object-contain shrink-0"
                 decoding="async"
               />
               <BrandWordmark as="span" className="text-xl sm:text-2xl truncate" />
@@ -6888,15 +6888,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             </React.Suspense>
           ) : view === 'genres_list' ? (
             <div dir="rtl" className="w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 py-6 sm:py-8 pb-36 animate-in fade-in duration-200 md:duration-300">
-              <header className="mb-4 sm:mb-6">
-                <div>
-                  <h1 className="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight leading-tight text-white">کاوش</h1>
-                  <p className="text-gray-400 text-xs font-bold mt-2 flex items-center gap-2 tabular-nums">
-                    <span className="w-1.5 h-1.5 rounded-full bg-teal-400" />
-                    {genres.length.toLocaleString('fa-IR')} سبک · {featuredArtists.length.toLocaleString('fa-IR')} هنرمند
-                  </p>
-                </div>
-              </header>
+              <div className="mb-4 sm:mb-6">
+                <h1 className="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight leading-tight text-white">کاوش</h1>
+                <p className="text-gray-400 text-xs font-bold mt-2 flex items-center gap-2 tabular-nums">
+                  <span className="w-1.5 h-1.5 rounded-full bg-teal-400" />
+                  {genres.length.toLocaleString('fa-IR')} سبک · {featuredArtists.length.toLocaleString('fa-IR')} هنرمند
+                </p>
+              </div>
 
               {/* Sticky chip filter */}
               <div className="sticky top-0 z-10 -mx-4 sm:mx-0 px-4 sm:px-0 py-2.5 bg-[#121212]/95 backdrop-blur-sm mb-6 sm:mb-8">

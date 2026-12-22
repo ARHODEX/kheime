@@ -281,6 +281,61 @@ export function AdminBackupPanel({
     }
   };
 
+  const handleDownload = async (row: BackupRecordView) => {
+    setBusyAction(`download:${row.id}`);
+    try {
+      const res = await adminFetch(
+        `/api/admin/backup-platform/backups/${encodeURIComponent(row.id)}/signed-link`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ttlHours: 1 }),
+        },
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          relativePath?: string;
+          url?: string;
+          filename?: string;
+        };
+        const dlHref = data.relativePath || data.url;
+        if (!dlHref) throw new Error('آدرس دانلود بکاپ دریافت نشد.');
+        const a = document.createElement('a');
+        a.href = dlHref;
+        a.download = data.filename || row.filename;
+        a.rel = 'noopener';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        toast.success('دانلود فایل بکاپ آغاز شد.');
+        return;
+      }
+
+      // Fallback: authenticated fetch -> blob download
+      const fallbackRes = await adminFetch(
+        `/api/admin/backup-platform/backups/${encodeURIComponent(row.id)}/download`,
+      );
+      if (!fallbackRes.ok) {
+        const errBody = await fallbackRes.json().catch(() => ({} as { message?: string }));
+        throw new Error(errBody?.message || `خطای دانلود بکاپ (${fallbackRes.status})`);
+      }
+      const blob = await fallbackRes.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = row.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
+      toast.success('دانلود فایل بکاپ آغاز شد.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'دانلود فایل بکاپ ناموفق بود.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleSavePolicy = async () => {
     if (!policyDraft) return;
     setBusyAction('policy');
@@ -581,13 +636,14 @@ export function AdminBackupPanel({
                               <RotateCcw size={13} />
                               بازیابی
                             </AdminButton>
-                            <a
-                              href={`/api/admin/backup-platform/backups/${encodeURIComponent(row.id)}/download`}
-                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-default)] bg-[var(--adm-bg-surface-2)] px-3 py-1.5 text-xs font-semibold text-[var(--kh-text-primary)] hover:bg-[var(--kh-bg-hover)]"
+                            <AdminButton
+                              size="sm"
+                              onClick={() => void handleDownload(row)}
+                              disabled={Boolean(busyAction)}
                             >
                               <Download size={13} />
-                              دانلود
-                            </a>
+                              {busyAction === `download:${row.id}` ? 'در حال آماده‌سازی…' : 'دانلود'}
+                            </AdminButton>
                             <AdminButton
                               size="sm"
                               variant="danger"
