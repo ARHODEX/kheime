@@ -13,6 +13,7 @@ import {
 } from '../services/listeningIntelligence.ts';
 import { readAllDevices } from '../services/notificationPlatform.ts';
 import type { PushPlatform } from '../services/pushProviders.ts';
+import { AnalyticsResponseCache, loadAllUserRowsCached } from '../services/analyticsCache.ts';
 
 type Deps = {
   store: MontiboxDataStore;
@@ -60,127 +61,138 @@ export function registerListeningIntelligenceRoutes(app: express.Express, deps: 
     res.json({ ok: true });
   });
 
+  const intelligenceOverviewCache = new AnalyticsResponseCache<Record<string, unknown>>(4);
+
   // Admin: global listening intelligence overview
-  app.get('/api/admin/analytics/intelligence/overview', adminAuthenticate, async (_req, res) => {
+  app.get('/api/admin/analytics/intelligence/overview', adminAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
-    const usernames = await store.listUsernames();
-    const index = getMusicIndex();
+    const bypass = req.query.refresh === '1' || req.query.bust === '1';
+    const payload = await intelligenceOverviewCache.getOrCompute(
+      'overview',
+      20_000,
+      async () => {
+        const userEntries = await loadAllUserRowsCached(store, { bypass });
+        const index = getMusicIndex();
 
-    const styleTotals = new Map<string, { label: string; score: number; users: number; playCount: number; totalSeconds: number }>();
-    const artistTotals = new Map<string, { label: string; score: number; users: number; playCount: number; totalSeconds: number }>();
-    const collectionTotals = new Map<string, { label: string; score: number; users: number }>();
-    const nawaPlays = new Map<string, { songId: string; playCount: number; totalSeconds: number; completed: number; skips: number }>();
-    const userSummaries: Array<{
-      username: string;
-      confidence: number;
-      historyCount: number;
-      totalListenSeconds: number;
-      topStyle: string | null;
-      topArtist: string | null;
-      emergingInterests: string[];
-    }> = [];
+        const styleTotals = new Map<string, { label: string; score: number; users: number; playCount: number; totalSeconds: number }>();
+        const artistTotals = new Map<string, { label: string; score: number; users: number; playCount: number; totalSeconds: number }>();
+        const collectionTotals = new Map<string, { label: string; score: number; users: number }>();
+        const nawaPlays = new Map<string, { songId: string; playCount: number; totalSeconds: number; completed: number; skips: number }>();
+        const userSummaries: Array<{
+          username: string;
+          confidence: number;
+          historyCount: number;
+          totalListenSeconds: number;
+          topStyle: string | null;
+          topArtist: string | null;
+          emergingInterests: string[];
+        }> = [];
 
-    let profiledUsers = 0;
-    let totalConfidence = 0;
-    let totalListenSeconds = 0;
-    let totalCompleted = 0;
-    let totalSkips = 0;
+        let profiledUsers = 0;
+        let totalConfidence = 0;
+        let totalListenSeconds = 0;
+        let totalCompleted = 0;
+        let totalSkips = 0;
 
-    for (const username of usernames) {
-      const row = await store.getUserRow(username);
-      if (!row) continue;
-      const profile = getOrComputeProfile(row, index);
-      if (profile.historyCount > 0 || profile.evidenceCount > 0) {
-        profiledUsers += 1;
-        totalConfidence += profile.confidence;
-      }
-      totalListenSeconds += profile.totalListenSeconds;
-      totalCompleted += profile.totalCompleted;
-      totalSkips += profile.totalSkips;
+        for (const { username, row } of userEntries) {
+          if (!row) continue;
+          const profile = getOrComputeProfile(row, index);
+          if (profile.historyCount > 0 || profile.evidenceCount > 0) {
+            profiledUsers += 1;
+            totalConfidence += profile.confidence;
+          }
+          totalListenSeconds += profile.totalListenSeconds;
+          totalCompleted += profile.totalCompleted;
+          totalSkips += profile.totalSkips;
 
-      for (const s of profile.topStyles.slice(0, 6)) {
-        const cur = styleTotals.get(s.key) || { label: s.label, score: 0, users: 0, playCount: 0, totalSeconds: 0 };
-        cur.score += s.score;
-        cur.users += 1;
-        cur.playCount += s.playCount;
-        cur.totalSeconds += s.totalSeconds;
-        styleTotals.set(s.key, cur);
-      }
-      for (const a of profile.topArtists.slice(0, 6)) {
-        const cur = artistTotals.get(a.key) || { label: a.label, score: 0, users: 0, playCount: 0, totalSeconds: 0 };
-        cur.score += a.score;
-        cur.users += 1;
-        cur.playCount += a.playCount;
-        cur.totalSeconds += a.totalSeconds;
-        artistTotals.set(a.key, cur);
-      }
-      for (const c of profile.preferredCollections.slice(0, 4)) {
-        const cur = collectionTotals.get(c.key) || { label: c.label, score: 0, users: 0 };
-        cur.score += c.score;
-        cur.users += 1;
-        collectionTotals.set(c.key, cur);
-      }
+          for (const s of profile.topStyles.slice(0, 6)) {
+            const cur = styleTotals.get(s.key) || { label: s.label, score: 0, users: 0, playCount: 0, totalSeconds: 0 };
+            cur.score += s.score;
+            cur.users += 1;
+            cur.playCount += s.playCount;
+            cur.totalSeconds += s.totalSeconds;
+            styleTotals.set(s.key, cur);
+          }
+          for (const a of profile.topArtists.slice(0, 6)) {
+            const cur = artistTotals.get(a.key) || { label: a.label, score: 0, users: 0, playCount: 0, totalSeconds: 0 };
+            cur.score += a.score;
+            cur.users += 1;
+            cur.playCount += a.playCount;
+            cur.totalSeconds += a.totalSeconds;
+            artistTotals.set(a.key, cur);
+          }
+          for (const c of profile.preferredCollections.slice(0, 4)) {
+            const cur = collectionTotals.get(c.key) || { label: c.label, score: 0, users: 0 };
+            cur.score += c.score;
+            cur.users += 1;
+            collectionTotals.set(c.key, cur);
+          }
 
-      if (Array.isArray(row.listeningHistory)) {
-        for (const entry of row.listeningHistory as Array<{ songId?: string; playCount?: number; totalDuration?: number; completedCount?: number; skipCount?: number }>) {
-          if (!entry?.songId) continue;
-          const cur = nawaPlays.get(entry.songId) || { songId: entry.songId, playCount: 0, totalSeconds: 0, completed: 0, skips: 0 };
-          cur.playCount += Number(entry.playCount || 0);
-          cur.totalSeconds += Number(entry.totalDuration || 0);
-          cur.completed += Number(entry.completedCount || 0);
-          cur.skips += Number(entry.skipCount || 0);
-          nawaPlays.set(entry.songId, cur);
+          if (Array.isArray(row.listeningHistory)) {
+            for (const entry of row.listeningHistory as Array<{ songId?: string; playCount?: number; totalDuration?: number; completedCount?: number; skipCount?: number }>) {
+              if (!entry?.songId) continue;
+              const cur = nawaPlays.get(entry.songId) || { songId: entry.songId, playCount: 0, totalSeconds: 0, completed: 0, skips: 0 };
+              cur.playCount += Number(entry.playCount || 0);
+              cur.totalSeconds += Number(entry.totalDuration || 0);
+              cur.completed += Number(entry.completedCount || 0);
+              cur.skips += Number(entry.skipCount || 0);
+              nawaPlays.set(entry.songId, cur);
+            }
+          }
+
+          if (profile.historyCount > 0) {
+            userSummaries.push({
+              username,
+              confidence: profile.confidence,
+              historyCount: profile.historyCount,
+              totalListenSeconds: profile.totalListenSeconds,
+              topStyle: profile.topStyles[0]?.label || null,
+              topArtist: profile.topArtists[0]?.label || null,
+              emergingInterests: profile.emergingInterests.slice(0, 3),
+            });
+          }
         }
-      }
 
-      if (profile.historyCount > 0) {
-        userSummaries.push({
-          username,
-          confidence: profile.confidence,
-          historyCount: profile.historyCount,
-          totalListenSeconds: profile.totalListenSeconds,
-          topStyle: profile.topStyles[0]?.label || null,
-          topArtist: profile.topArtists[0]?.label || null,
-          emergingInterests: profile.emergingInterests.slice(0, 3),
-        });
-      }
-    }
+        const indexByPath = new Map(index.map((t) => [t.path, t]));
+        const topNawa = [...nawaPlays.values()]
+          .sort((a, b) => b.totalSeconds - a.totalSeconds || b.playCount - a.playCount)
+          .slice(0, 15)
+          .map((n) => {
+            const meta = indexByPath.get(n.songId);
+            return {
+              ...n,
+              totalSeconds: Math.round(n.totalSeconds),
+              title: meta?.title || n.songId.split('/').pop() || n.songId,
+              artist: meta?.artist || 'نامشخص',
+              completionRatePct: n.playCount > 0 ? Math.round((n.completed / n.playCount) * 1000) / 10 : 0,
+            };
+          });
 
-    const indexByPath = new Map(index.map((t) => [t.path, t]));
-    const topNawa = [...nawaPlays.values()]
-      .sort((a, b) => b.totalSeconds - a.totalSeconds || b.playCount - a.playCount)
-      .slice(0, 15)
-      .map((n) => {
-        const meta = indexByPath.get(n.songId);
+        const recommendationMetrics = await getRecommendationMetricsSummary(store);
+
         return {
-          ...n,
-          totalSeconds: Math.round(n.totalSeconds),
-          title: meta?.title || n.songId.split('/').pop() || n.songId,
-          artist: meta?.artist || 'نامشخص',
-          completionRatePct: n.playCount > 0 ? Math.round((n.completed / n.playCount) * 1000) / 10 : 0,
+          ok: true,
+          summary: {
+            totalUsers: userEntries.length,
+            profiledUsers,
+            avgConfidence: profiledUsers > 0 ? Math.round((totalConfidence / profiledUsers) * 100) / 100 : 0,
+            totalListenHours: Math.round((totalListenSeconds / 3600) * 10) / 10,
+            totalCompleted,
+            totalSkips,
+          },
+          topStyles: [...styleTotals.values()].sort((a, b) => b.score - a.score).slice(0, 12).map((x) => ({ ...x, score: Math.round(x.score * 10) / 10, totalSeconds: Math.round(x.totalSeconds) })),
+          topArtists: [...artistTotals.values()].sort((a, b) => b.score - a.score).slice(0, 12).map((x) => ({ ...x, score: Math.round(x.score * 10) / 10, totalSeconds: Math.round(x.totalSeconds) })),
+          topCollections: [...collectionTotals.values()].sort((a, b) => b.score - a.score).slice(0, 10).map((x) => ({ ...x, score: Math.round(x.score * 10) / 10 })),
+          topNawa,
+          topUsers: userSummaries.sort((a, b) => b.totalListenSeconds - a.totalListenSeconds).slice(0, 20),
+          recommendations: recommendationMetrics,
+          recalculation: getRecalcStatus(),
         };
-      });
-
-    const recommendationMetrics = await getRecommendationMetricsSummary(store);
-
-    res.json({
-      ok: true,
-      summary: {
-        totalUsers: usernames.length,
-        profiledUsers,
-        avgConfidence: profiledUsers > 0 ? Math.round((totalConfidence / profiledUsers) * 100) / 100 : 0,
-        totalListenHours: Math.round((totalListenSeconds / 3600) * 10) / 10,
-        totalCompleted,
-        totalSkips,
       },
-      topStyles: [...styleTotals.values()].sort((a, b) => b.score - a.score).slice(0, 12).map((x) => ({ ...x, score: Math.round(x.score * 10) / 10, totalSeconds: Math.round(x.totalSeconds) })),
-      topArtists: [...artistTotals.values()].sort((a, b) => b.score - a.score).slice(0, 12).map((x) => ({ ...x, score: Math.round(x.score * 10) / 10, totalSeconds: Math.round(x.totalSeconds) })),
-      topCollections: [...collectionTotals.values()].sort((a, b) => b.score - a.score).slice(0, 10).map((x) => ({ ...x, score: Math.round(x.score * 10) / 10 })),
-      topNawa,
-      topUsers: userSummaries.sort((a, b) => b.totalListenSeconds - a.totalListenSeconds).slice(0, 20),
-      recommendations: recommendationMetrics,
-      recalculation: getRecalcStatus(),
-    });
+      { bypass },
+    );
+
+    res.json(payload);
   });
 
   // Admin: individual explainable user interest profile

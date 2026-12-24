@@ -151,7 +151,11 @@ export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformR
         res.status(400).json({ message: 'شناسه بکاپ نامعتبر است.' });
         return;
       }
-      const result = await backupPlatform.verifyBackup(id, getActor(req));
+      const explicitEncryptionKey =
+        typeof req.body?.explicitEncryptionKey === 'string' && req.body.explicitEncryptionKey.trim()
+          ? req.body.explicitEncryptionKey.trim().slice(0, 512)
+          : undefined;
+      const result = await backupPlatform.verifyBackup(id, getActor(req), explicitEncryptionKey);
       logActivity?.(req, 'Backup Verified', `${id}: ${result.ok ? 'ok' : 'failed'}`);
       res.json(result);
     } catch (err) {
@@ -190,6 +194,10 @@ export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformR
       }
       const confirmText = String(req.body?.confirmText || '').trim();
       const createRecoveryPoint = req.body?.createRecoveryPoint !== false;
+      const explicitEncryptionKey =
+        typeof req.body?.explicitEncryptionKey === 'string' && req.body.explicitEncryptionKey.trim()
+          ? req.body.explicitEncryptionKey.trim().slice(0, 512)
+          : undefined;
       // Intentionally ignore any client-supplied isolatedTargetDir to prevent arbitrary filesystem writes.
       const result = await backupPlatform.executeRestore({
         backupId: id,
@@ -197,6 +205,7 @@ export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformR
         confirmText,
         actor: getActor(req),
         createRecoveryPoint,
+        explicitEncryptionKey,
       });
       logActivity?.(req, 'Backup Restored', `${id} (mode=${mode}, rp=${result.recoveryPointId || 'none'})`);
       res.json(result);

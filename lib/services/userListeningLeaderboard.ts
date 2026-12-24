@@ -5,6 +5,7 @@
 
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { safePublicUsername } from './usernameService';
+import { loadAllUserRowsCached, type LoadedUserEntry } from './analyticsCache';
 
 function signupSourceLabel(source?: string | null): string {
   if (source === 'pre-registration') return 'پیش ثبت‌نام';
@@ -88,11 +89,15 @@ async function loadRangePlayCounts(
   store: MontiboxDataStore,
   from: string,
   to: string,
+  preloadedEvents?: Array<{ at: number; username?: string; kind?: string }>,
 ): Promise<Map<string, number>> {
-  const raw = await store.loadAppDocument<{ version?: number; events?: Array<{ at: number; username?: string; kind?: string }> }>(
-    'analytics_activity_v1',
-  );
-  const events = raw?.version === 1 && Array.isArray(raw.events) ? raw.events : [];
+  let events = preloadedEvents;
+  if (!events) {
+    const raw = await store.loadAppDocument<{ version?: number; events?: Array<{ at: number; username?: string; kind?: string }> }>(
+      'analytics_activity_v1',
+    );
+    events = raw?.version === 1 && Array.isArray(raw.events) ? raw.events : [];
+  }
   const fromTs = Date.parse(`${from}T00:00:00+03:30`);
   const toTs = Date.parse(`${to}T23:59:59+03:30`);
   const map = new Map<string, number>();
@@ -116,6 +121,8 @@ export async function buildUserListeningLeaderboard(
     includeZeros?: boolean;
     from?: string;
     to?: string;
+    preloadedUsers?: LoadedUserEntry[];
+    preloadedActivityEvents?: Array<{ at: number; username?: string; kind?: string }>;
   },
 ): Promise<ListeningLeaderboardResult> {
   const limit = Math.min(50, Math.max(1, Number(opts?.limit) || 10));
@@ -124,15 +131,20 @@ export async function buildUserListeningLeaderboard(
   const to = opts?.to && /^\d{4}-\d{2}-\d{2}$/.test(opts.to) ? opts.to : undefined;
   const scope: 'lifetime' | 'range' = from && to ? 'range' : 'lifetime';
 
-  const rangePlays = scope === 'range' ? await loadRangePlayCounts(store, from!, to!) : null;
+  const [rangePlays, userEntries] = await Promise.all([
+    scope === 'range'
+      ? loadRangePlayCounts(store, from!, to!, opts?.preloadedActivityEvents)
+      : Promise.resolve(null),
+    opts?.preloadedUsers
+      ? Promise.resolve(opts.preloadedUsers)
+      : loadAllUserRowsCached(store),
+  ]);
 
-  const names = await store.listUsernames();
   const scored: ListeningLeaderboardEntry[] = [];
   let totalPlays = 0;
   let totalDurationSec = 0;
 
-  for (const username of names) {
-    const row = await store.getUserRow(username).catch(() => null);
+  for (const { username, row } of userEntries) {
     if (!row) continue;
     const profile = (row.profile || {}) as Record<string, unknown>;
     const history = Array.isArray(row.listeningHistory) ? row.listeningHistory : [];

@@ -127,6 +127,7 @@ export function AdminBackupPanel({
   const [restorePreview, setRestorePreview] = useState<RestorePreviewResponse | null>(null);
   const [restoreMode, setRestoreMode] = useState<RestoreMode>('full');
   const [restoreConfirm, setRestoreConfirm] = useState('');
+  const [restoreRecoveryKey, setRestoreRecoveryKey] = useState('');
   const [createRecoveryPoint, setCreateRecoveryPoint] = useState(true);
 
   const [deleteTarget, setDeleteTarget] = useState<BackupRecordView | null>(null);
@@ -232,6 +233,7 @@ export function AdminBackupPanel({
   const handleOpenRestore = async (id: string) => {
     setRestoreTargetId(id);
     setRestoreConfirm('');
+    setRestoreRecoveryKey('');
     setRestorePreview(null);
     try {
       const preview = await previewPlatformRestore(adminFetch, id);
@@ -247,10 +249,12 @@ export function AdminBackupPanel({
     if (!restoreTargetId) return;
     setBusyAction('restore');
     try {
+      const trimmedKey = restoreRecoveryKey.trim();
       const res = await executePlatformRestore(adminFetch, restoreTargetId, {
         mode: restoreMode,
         confirmText: restoreConfirm,
         createRecoveryPoint,
+        ...(trimmedKey ? { explicitEncryptionKey: trimmedKey } : {}),
       });
       toast.success(
         `بازیابی کامل شد (${res.restoredUsers} کاربر، ${res.restoredMediaFiles} فایل رسانه).`,
@@ -258,6 +262,7 @@ export function AdminBackupPanel({
       setRestoreTargetId(null);
       setRestorePreview(null);
       setRestoreConfirm('');
+      setRestoreRecoveryKey('');
       await loadAll();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'بازیابی ناموفق بود.');
@@ -977,6 +982,7 @@ export function AdminBackupPanel({
           if (busyAction === 'restore') return;
           setRestoreTargetId(null);
           setRestorePreview(null);
+          setRestoreRecoveryKey('');
         }}
         title="پیش‌نمایش و تأیید بازیابی"
         subtitle={restoreTargetId || ''}
@@ -985,7 +991,10 @@ export function AdminBackupPanel({
           <>
             <AdminButton
               variant="ghost"
-              onClick={() => setRestoreTargetId(null)}
+              onClick={() => {
+                setRestoreTargetId(null);
+                setRestoreRecoveryKey('');
+              }}
               disabled={busyAction === 'restore'}
             >
               انصراف
@@ -994,7 +1003,10 @@ export function AdminBackupPanel({
               variant="danger"
               onClick={() => void handleExecuteRestore()}
               disabled={
-                !restorePreview?.canRestore ||
+                !(
+                  restorePreview?.canRestore ||
+                  (restorePreview?.chain.ok && restoreRecoveryKey.trim().length > 0)
+                ) ||
                 restoreConfirm.trim().toUpperCase() !== 'RESTORE' ||
                 busyAction === 'restore'
               }
@@ -1044,6 +1056,26 @@ export function AdminBackupPanel({
                 ))}
               </select>
             </label>
+
+            {restorePreview.backup.encrypted && !restorePreview.backup.keyAvailable ? (
+              <label className="block space-y-1.5 rounded-[var(--kh-radius-md)] border border-sky-500/35 bg-sky-500/10 p-3">
+                <span className="text-sky-200 font-semibold flex items-center gap-1.5">
+                  <KeyRound size={14} />
+                  کلید بازیابی سرور مبدأ (موقت، بدون ذخیره)
+                </span>
+                <p className="text-[11px] text-sky-100/80 leading-relaxed">
+                  این فایل با کلید دیگری رمزنگاری شده است. اگر مقدار اصلی <code className="font-mono kh-ltr">BACKUP_ENCRYPTION_KEY</code> سرور قبلی را دارید، آن را این‌جا وارد کنید؛ این کلید فقط در حافظه برای همین درخواست استفاده می‌شود و ذخیره یا لاگ نمی‌شود.
+                </p>
+                <input
+                  type="password"
+                  value={restoreRecoveryKey}
+                  onChange={(e) => setRestoreRecoveryKey(e.target.value)}
+                  placeholder="BACKUP_ENCRYPTION_KEY (hex / passphrase)"
+                  className={`${adminInputClass} kh-ltr font-mono`}
+                  autoComplete="off"
+                />
+              </label>
+            ) : null}
 
             <label className="flex items-center gap-2 cursor-pointer">
               <input

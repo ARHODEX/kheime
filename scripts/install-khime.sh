@@ -768,5 +768,8 @@ cat <<EOF
         systemctl restart khime
    2. Open the Admin Panel -> Backups and restore your encrypted
       full backup archive.
+   3. CRITICAL: Save BACKUP_ENCRYPTION_KEY from ${ENV_FILE} in a
+      password manager outside this server right now! Encrypted
+      backups CANNOT be decrypted on a new server without this exact key.
 ====================================================================
 EOF

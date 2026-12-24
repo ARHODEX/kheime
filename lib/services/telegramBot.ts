@@ -80,7 +80,47 @@ export type TelegramBotConfig = {
   lastPeriodicReportAt: number | null;
   defaultLanguage: 'fa' | 'en';
   userLanguages: Record<string, 'fa' | 'en'>;
+  watchedChannels: string[];
+  channelWatchEnabled: boolean;
+  channelWatchIntervalMinutes: number;
+  channelWatchLastPostIds: Record<string, number>;
   activityLog: TelegramBotLogEntry[];
+};
+
+export type PlaylistOption = {
+  id: string;
+  name: string;
+  kind: 'folder' | 'curated';
+  folderName?: string;
+  curatedId?: string;
+};
+
+export type PendingChannelAlert = {
+  id: string;
+  channelUsername: string;
+  postId: number;
+  postUrl: string;
+  title: string;
+  performer: string;
+  caption: string;
+  filename: string;
+  fileId?: string;
+  audioUrl?: string;
+  mimeType?: string;
+  fileSize?: number;
+  createdAt: number;
+  notifiedMessages: Array<{ chatId: string; messageId?: number }>;
+};
+
+export type ParsedChannelAudioPost = {
+  channelUsername: string;
+  postId: number;
+  postUrl: string;
+  title: string;
+  performer: string;
+  caption: string;
+  filename: string;
+  audioUrl?: string;
 };
 
 export type ServerMetricsSnapshot = {
@@ -118,6 +158,28 @@ export type TelegramUser = {
 export type TelegramUpdate = {
   update_id: number;
   message?: {
+    message_id: number;
+    from?: TelegramUser;
+    chat: { id: number | string; type?: string; title?: string; username?: string };
+    text?: string;
+    caption?: string;
+    audio?: {
+      file_id: string;
+      file_name?: string;
+      mime_type?: string;
+      file_size?: number;
+      title?: string;
+      performer?: string;
+      duration?: number;
+    };
+    document?: {
+      file_id: string;
+      file_name?: string;
+      mime_type?: string;
+      file_size?: number;
+    };
+  };
+  channel_post?: {
     message_id: number;
     from?: TelegramUser;
     chat: { id: number | string; type?: string; title?: string; username?: string };
@@ -187,12 +249,14 @@ export type PendingUploadSession = {
     hasCover: boolean;
   };
   playlistOptions: string[];
+  playlistEntries: PlaylistOption[];
   playlistPage: number;
   genreOptions: string[];
   genrePage: number;
   selectedGenres: string[];
   missingSteps: UploadStepKey[];
   stepIndex: number;
+  editingField?: UploadStepKey | null;
   activeMessageId?: number;
   previewMessageId?: number;
   returnToPreview?: boolean;
@@ -255,6 +319,10 @@ export function createDefaultTelegramBotConfig(): TelegramBotConfig {
     lastPeriodicReportAt: null,
     defaultLanguage: 'fa',
     userLanguages: {},
+    watchedChannels: ['namahang1446'],
+    channelWatchEnabled: true,
+    channelWatchIntervalMinutes: 5,
+    channelWatchLastPostIds: {},
     activityLog: [],
   };
 }
@@ -413,6 +481,161 @@ export function extractHashtags(text: string): string[] {
   const src = String(text || '');
   const matches = src.match(/#([\p{L}\p{N}_]+)/gu) || [];
   return [...new Set(matches.map((m) => m.slice(1).trim()).filter(Boolean))];
+}
+
+const SAFE_CHANNEL_USERNAME_RE = /^[A-Za-z0-9_]{5,32}$/;
+
+/** Strictly normalizes a Telegram public channel username or t.me URL (SSRF-safe). */
+export function normalizeWatchedChannelUsername(input: unknown): string | null {
+  let clean = String(input || '').trim();
+  if (!clean) return null;
+  clean = clean
+    .replace(/^https?:\/\/(?:www\.)?t\.me\/(?:s\/)?/i, '')
+    .replace(/^t\.me\/(?:s\/)?/i, '')
+    .replace(/^@+/, '')
+    .split(/[/?#]/)[0]
+    .trim();
+  if (!SAFE_CHANNEL_USERNAME_RE.test(clean)) return null;
+  return clean.toLowerCase();
+}
+
+export function normalizeWatchedChannelsList(input: unknown): string[] {
+  const rawList = Array.isArray(input)
+    ? input
+    : typeof input === 'string'
+      ? input.split(/[\s,،\n]+/)
+      : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    const norm = normalizeWatchedChannelUsername(item);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+/** Strict allowlist for downloading public Telegram channel media URLs (SSRF-safe). */
+export function isAllowedTelegramMediaUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    if (u.username || u.password) return false;
+    const host = u.hostname.toLowerCase();
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) return false;
+    return /(^|\.)(telesco\.pe|telegram\.org|cdn-telegram\.org)$/i.test(host);
+  } catch {
+    return false;
+  }
+}
+
+function decodeHtmlEntities(input: string): string {
+  return String(input || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
+    });
+}
+
+function stripHtmlTags(input: string): string {
+  return decodeHtmlEntities(
+    String(input || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ''),
+  )
+    .replace(/\r/g, '')
+    .trim();
+}
+
+/**
+ * Parses public Telegram channel web preview HTML (https://t.me/s/<username>)
+ * and extracts audio/music posts sorted ascending by postId.
+ */
+export function parsePublicChannelAudioPosts(
+  html: string,
+  channelUsername: string,
+): ParsedChannelAudioPost[] {
+  const safeUser = normalizeWatchedChannelUsername(channelUsername);
+  if (!safeUser || !html) return [];
+
+  const blocks = html.split(/(?=<div[^>]+data-post=")/i);
+  const posts: ParsedChannelAudioPost[] = [];
+  const seen = new Set<number>();
+
+  for (const block of blocks) {
+    const postMatch = block.match(/data-post="([A-Za-z0-9_]+)\/(\d+)"/i);
+    if (!postMatch) continue;
+    if (postMatch[1].toLowerCase() !== safeUser) continue;
+    const postId = Math.floor(Number(postMatch[2]));
+    if (!Number.isInteger(postId) || postId <= 0 || seen.has(postId)) continue;
+
+    const docTitleMatch = block.match(
+      /class="[^"]*tgme_widget_message_document_title[^"]*"[^>]*>([\s\S]*?)<\/div>/i,
+    );
+    const docExtraMatch = block.match(
+      /class="[^"]*tgme_widget_message_document_extra[^"]*"[^>]*>([\s\S]*?)<\/div>/i,
+    );
+    const textMatch = block.match(
+      /class="[^"]*tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/i,
+    );
+    const audioSrcMatch = block.match(/<audio[^>]+src="(https:\/\/[^"]+)"/i);
+    const hasAudioClass =
+      /tgme_widget_message_audio/i.test(block) ||
+      /<audio\b/i.test(block) ||
+      /accent_audio/i.test(block);
+
+    const rawDocTitle = docTitleMatch ? stripHtmlTags(docTitleMatch[1]) : '';
+    const rawDocExtra = docExtraMatch ? stripHtmlTags(docExtraMatch[1]) : '';
+    const caption = textMatch ? stripHtmlTags(textMatch[1]).slice(0, 600) : '';
+    const audioExtRe = /\.(mp3|m4a|wav|flac|ogg|aac|wma)(\s|$)/i;
+    const isAudioPost =
+      hasAudioClass ||
+      Boolean(audioSrcMatch) ||
+      audioExtRe.test(rawDocTitle) ||
+      /audio\//i.test(block);
+
+    if (!isAudioPost) continue;
+
+    const candidateUrl = audioSrcMatch ? decodeHtmlEntities(audioSrcMatch[1]) : '';
+    const safeAudioUrl =
+      candidateUrl && isAllowedTelegramMediaUrl(candidateUrl) ? candidateUrl : undefined;
+
+    let title = rawDocTitle;
+    let performer = '';
+    if (rawDocTitle.includes(' - ')) {
+      const idx = rawDocTitle.indexOf(' - ');
+      performer = rawDocTitle.slice(0, idx).trim();
+      title = rawDocTitle.slice(idx + 3).trim();
+    } else if (rawDocExtra && !/\b(KB|MB|GB|B)\b/i.test(rawDocExtra)) {
+      performer = rawDocExtra;
+    }
+    const cleanTitle = title.replace(/\.(mp3|m4a|wav|flac|ogg|aac|wma)$/i, '').trim();
+    const filename = audioExtRe.test(rawDocTitle)
+      ? rawDocTitle
+      : `${cleanTitle || `track_${postId}`}.mp3`;
+
+    seen.add(postId);
+    posts.push({
+      channelUsername: safeUser,
+      postId,
+      postUrl: `https://t.me/${safeUser}/${postId}`,
+      title: cleanTitle || caption.split('\n')[0]?.slice(0, 80) || `Post #${postId}`,
+      performer,
+      caption,
+      filename,
+      audioUrl: safeAudioUrl,
+    });
+  }
+
+  posts.sort((a, b) => a.postId - b.postId);
+  return posts;
 }
 
 function normalizeMatchText(s: string): string {
@@ -943,9 +1166,13 @@ export class TelegramBotService {
   private lastError: string | null = null;
   private schedulerTimer: NodeJS.Timeout | null = null;
   private monitorTimer: NodeJS.Timeout | null = null;
+  private channelWatchTimer: NodeJS.Timeout | null = null;
+  private channelWatchInFlight = false;
+  private lastChannelWatchAt = 0;
   private backupInFlight = false;
   private lastAlertAt = new Map<'cpu' | 'ram' | 'disk', number>();
   private uploadSessions = new Map<string, PendingUploadSession>();
+  private pendingChannelAlerts = new Map<string, PendingChannelAlert>();
   private uploadTmpDir: string;
   private decryptedToken = '';
   private tokenStorageState: TelegramTokenStorageState = 'none';
@@ -1046,6 +1273,25 @@ export class TelegramBotService {
                   .slice(0, 500)
                   .filter(([, v]) => v === 'fa' || v === 'en')
                   .map(([k, v]) => [String(k), v as 'fa' | 'en']),
+              )
+            : {},
+        watchedChannels: Array.isArray(raw.watchedChannels)
+          ? normalizeWatchedChannelsList(raw.watchedChannels)
+          : ['namahang1446'],
+        channelWatchEnabled: raw.channelWatchEnabled !== false,
+        channelWatchIntervalMinutes: Math.min(
+          120,
+          Math.max(1, Number(raw.channelWatchIntervalMinutes) || 5),
+        ),
+        channelWatchLastPostIds:
+          raw.channelWatchLastPostIds && typeof raw.channelWatchLastPostIds === 'object'
+            ? Object.fromEntries(
+                Object.entries(raw.channelWatchLastPostIds)
+                  .map(([k, v]): [string | null, number] => [
+                    normalizeWatchedChannelUsername(k),
+                    Math.floor(Number(v) || 0),
+                  ])
+                  .filter((e): e is [string, number] => Boolean(e[0]) && e[1] > 0),
               )
             : {},
         activityLog: Array.isArray(raw.activityLog)
@@ -1155,6 +1401,10 @@ export class TelegramBotService {
       periodicReportIntervalHours: this.config.periodicReportIntervalHours,
       lastPeriodicReportAt: this.config.lastPeriodicReportAt,
       defaultLanguage: this.config.defaultLanguage,
+      watchedChannels: this.config.watchedChannels,
+      channelWatchEnabled: this.config.channelWatchEnabled,
+      channelWatchIntervalMinutes: this.config.channelWatchIntervalMinutes,
+      channelWatchLastPostIds: this.config.channelWatchLastPostIds,
       activityLog: this.config.activityLog.map((e) => ({ ...e, message: this.redact(e.message) })),
       runtime: {
         running: this.running,
@@ -1162,6 +1412,7 @@ export class TelegramBotService {
         botUsername: this.botUsername,
         lastError: this.lastError ? this.redact(this.lastError) : null,
         activeUploadSessions: this.uploadSessions.size,
+        pendingChannelAlerts: this.pendingChannelAlerts.size,
       },
       playlists: this.listAvailablePlaylists(),
       genres: this.listKnownGenres(),
@@ -1254,6 +1505,18 @@ export class TelegramBotService {
     if (patch.defaultLanguage === 'fa' || patch.defaultLanguage === 'en') {
       this.config.defaultLanguage = patch.defaultLanguage;
     }
+    if (patch.watchedChannels !== undefined) {
+      this.config.watchedChannels = normalizeWatchedChannelsList(patch.watchedChannels);
+    }
+    if (typeof patch.channelWatchEnabled === 'boolean') {
+      this.config.channelWatchEnabled = patch.channelWatchEnabled;
+    }
+    if (patch.channelWatchIntervalMinutes !== undefined) {
+      this.config.channelWatchIntervalMinutes = Math.min(
+        120,
+        Math.max(1, Number(patch.channelWatchIntervalMinutes) || 5),
+      );
+    }
 
     if (this.config.backupEnabled) {
       const baseMs = this.config.lastBackupAt || Date.now();
@@ -1294,6 +1557,78 @@ export class TelegramBotService {
     return [...out].sort((a, b) => a.localeCompare(b, 'fa'));
   }
 
+  /**
+   * Lists ALL playlists from BOTH disk folders (storage/Playlists/*)
+   * AND Admin Panel curated playlists (suggestions_config.customDailyPlaylists).
+   */
+  public async listAllPlaylistsMerged(): Promise<PlaylistOption[]> {
+    const byKey = new Map<string, PlaylistOption>();
+    const folderNames = this.listAvailablePlaylists();
+    for (const folderName of folderNames) {
+      const id = `Playlists/${folderName}`;
+      byKey.set(normalizeMatchText(folderName), {
+        id,
+        name: folderName,
+        kind: 'folder',
+        folderName,
+      });
+    }
+
+    try {
+      const raw = await this.deps.store.loadAppDocument<{
+        customDailyPlaylists?: Array<{
+          id?: string;
+          name?: string;
+          visible?: boolean;
+        }>;
+      }>('suggestions_config');
+      const custom = Array.isArray(raw?.customDailyPlaylists) ? raw.customDailyPlaylists : [];
+      for (const pl of custom) {
+        const rawId = String(pl?.id || '').trim();
+        if (!rawId || rawId === 'latest-new-uploads' || rawId.startsWith('Albums/')) continue;
+        const displayName = String(pl?.name || rawId.replace(/^Playlists\//, '')).trim();
+        if (!displayName) continue;
+
+        if (rawId.startsWith('Playlists/')) {
+          const folderName = rawId.slice('Playlists/'.length).trim();
+          const folderKey = normalizeMatchText(folderName);
+          const existing = byKey.get(folderKey);
+          if (existing) {
+            if (displayName && displayName !== existing.name) {
+              existing.name = displayName;
+              existing.curatedId = rawId;
+            }
+          } else {
+            const folderFullPath = path.join(this.deps.storageDir, 'Playlists', folderName);
+            const hasDir = fs.existsSync(folderFullPath);
+            byKey.set(folderKey, {
+              id: rawId,
+              name: displayName,
+              kind: hasDir ? 'folder' : 'curated',
+              ...(hasDir ? { folderName } : {}),
+              curatedId: rawId,
+            });
+          }
+          continue;
+        }
+
+        const key = normalizeMatchText(displayName);
+        if (!byKey.has(key)) {
+          byKey.set(key, {
+            id: rawId,
+            name: displayName,
+            kind: 'curated',
+            curatedId: rawId,
+          });
+        }
+      }
+    } catch {
+      /* suggestions_config best-effort */
+    }
+
+    return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name, 'fa'));
+  }
+
   public listKnownGenres(): string[] {
     const set = new Set<string>(['روضه', 'شور', 'واحد', 'زمینه', 'مناجات', 'مولودی']);
     for (const track of this.deps.getMusicIndex()) {
@@ -1320,6 +1655,12 @@ export class TelegramBotService {
       }, 60_000);
       this.monitorTimer.unref?.();
     }
+    if (!this.channelWatchTimer) {
+      this.channelWatchTimer = setInterval(() => {
+        void this.checkWatchedChannels();
+      }, 60_000);
+      this.channelWatchTimer.unref?.();
+    }
     await this.reconcileRuntime();
   }
 
@@ -1334,6 +1675,10 @@ export class TelegramBotService {
     if (this.monitorTimer) {
       clearInterval(this.monitorTimer);
       this.monitorTimer = null;
+    }
+    if (this.channelWatchTimer) {
+      clearInterval(this.channelWatchTimer);
+      this.channelWatchTimer = null;
     }
   }
 
@@ -1376,6 +1721,7 @@ export class TelegramBotService {
               { command: 'backup', description: 'ارسال بکاپ فوری / Backup now' },
               { command: 'playlists', description: 'پلی‌لیست‌ها / Playlists' },
               { command: 'genres', description: 'سبک‌ها / Genres' },
+              { command: 'watch', description: 'پایش کانال‌ها / Watch channels' },
               { command: 'settings', description: 'تنظیمات / Settings' },
               { command: 'lang', description: 'تغییر زبان / Language (FA/EN)' },
               { command: 'help', description: 'راهنما / Help' },
@@ -1395,7 +1741,7 @@ export class TelegramBotService {
         const updates = await this.transport.callJson<TelegramUpdate[]>(token, 'getUpdates', {
           offset: this.updateOffset,
           timeout: 25,
-          allowed_updates: ['message', 'callback_query'],
+          allowed_updates: ['message', 'callback_query', 'channel_post'],
         });
         backoffMs = 1500;
         this.lastError = null;
@@ -2057,6 +2403,11 @@ export class TelegramBotService {
       return;
     }
 
+    if (upd.channel_post) {
+      await this.handleIncomingChannelPost(token, upd.channel_post);
+      return;
+    }
+
     const msg = upd.message;
     if (!msg || !msg.chat) return;
     const chatId = String(msg.chat.id);
@@ -2228,6 +2579,10 @@ export class TelegramBotService {
                 `❌ Backup failed: ${this.mdEscape(res.error || '')}`,
               ),
         );
+        return;
+      }
+      if (cmd === '/watch') {
+        await this.handleWatchCommand(token, chatId, parts.slice(1), role, lang);
         return;
       }
       if (cmd === '/settings') {
@@ -2491,11 +2846,36 @@ export class TelegramBotService {
       return;
     }
 
+    if (data === 'up:edit:title') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.awaitingConfirm = false;
+      pending.returnToPreview = true;
+      pending.editingField = 'title';
+      pending.activeMessageId = msgId || pending.previewMessageId || pending.activeMessageId;
+      this.uploadSessions.set(sessionKey, pending);
+      await this.promptTextEditField(token, pending, sessionKey, 'title');
+      return;
+    }
+
+    if (data === 'up:edit:artist') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.awaitingConfirm = false;
+      pending.returnToPreview = true;
+      pending.editingField = 'artist';
+      pending.activeMessageId = msgId || pending.previewMessageId || pending.activeMessageId;
+      this.uploadSessions.set(sessionKey, pending);
+      await this.promptTextEditField(token, pending, sessionKey, 'artist');
+      return;
+    }
+
     if (data === 'up:edit:pl') {
       const pending = this.uploadSessions.get(sessionKey);
       if (!pending) return;
       pending.awaitingConfirm = false;
       pending.returnToPreview = true;
+      pending.editingField = 'playlist';
       pending.activeMessageId = msgId || pending.previewMessageId || pending.activeMessageId;
       const idx = pending.missingSteps.indexOf('playlist');
       if (idx >= 0) pending.stepIndex = idx;
@@ -2509,6 +2889,7 @@ export class TelegramBotService {
       if (!pending) return;
       pending.awaitingConfirm = false;
       pending.returnToPreview = true;
+      pending.editingField = 'genres';
       pending.selectedGenres = [...pending.extracted.genres];
       pending.activeMessageId = msgId || pending.previewMessageId || pending.activeMessageId;
       const idx = pending.missingSteps.indexOf('genres');
@@ -2524,6 +2905,31 @@ export class TelegramBotService {
         pending.activeMessageId = msgId || pending.activeMessageId;
         await this.advanceUploadStep(token, pending, sessionKey, data.slice('up:val:'.length));
       }
+      return;
+    }
+
+    // ---- Channel Watcher Callbacks ----
+    if (data.startsWith('cw:start:')) {
+      const alertId = data.slice('cw:start:'.length);
+      await this.handleChannelAlertStart(token, alertId, chatId, userIdStr, actorLabelFromCb(cb), lang, msgId);
+      return;
+    }
+    if (data.startsWith('cw:ignore:')) {
+      const alertId = data.slice('cw:ignore:'.length);
+      await this.handleChannelAlertIgnore(token, alertId, chatId, lang, msgId);
+      return;
+    }
+    if (data === 'cw:check') {
+      const result = await this.checkWatchedChannels({ manual: true });
+      await this.sendWatchMenu(token, chatId, role, lang, msgId, result);
+      return;
+    }
+    if (data === 'cw:toggle') {
+      await this.updateConfig(
+        { channelWatchEnabled: !this.config.channelWatchEnabled },
+        { isOwner: role === 'owner', actor },
+      );
+      await this.sendWatchMenu(token, chatId, role, lang, msgId);
       return;
     }
 
@@ -2546,6 +2952,10 @@ export class TelegramBotService {
     }
     if (data === 'menu:genres') {
       await this.sendGenresSummary(token, chatId, lang, msgId);
+      return;
+    }
+    if (data === 'menu:watch') {
+      await this.sendWatchMenu(token, chatId, role, lang, msgId);
       return;
     }
     if (data === 'menu:upload') {
@@ -2668,12 +3078,46 @@ export class TelegramBotService {
       return;
     }
 
-    let id3Title = String(msg.audio?.title || '').trim();
-    let id3Artist = String(msg.audio?.performer || '').trim();
+    await this.startUploadWizardFromTempFile({
+      token,
+      chatId,
+      userId: String(msg.from?.id || ''),
+      sessionKey,
+      actorLabel,
+      lang,
+      sessionId,
+      tempFilePath,
+      originalName,
+      ext,
+      fallbackTitle: String(msg.audio?.title || '').trim(),
+      fallbackArtist: String(msg.audio?.performer || '').trim(),
+      caption: String(msg.caption || '').trim(),
+      statusMsgId,
+    });
+  }
+
+  private async startUploadWizardFromTempFile(opts: {
+    token: string;
+    chatId: string;
+    userId: string;
+    sessionKey: string;
+    actorLabel: string;
+    lang: 'fa' | 'en';
+    sessionId: string;
+    tempFilePath: string;
+    originalName: string;
+    ext: string;
+    fallbackTitle?: string;
+    fallbackArtist?: string;
+    caption?: string;
+    statusMsgId?: number;
+  }): Promise<void> {
+    let id3Title = String(opts.fallbackTitle || '').trim();
+    let id3Artist = String(opts.fallbackArtist || '').trim();
     let hasCover = false;
 
     try {
-      const parsed = await parseFile(tempFilePath);
+      const parsed = await parseFile(opts.tempFilePath);
       if (parsed.common.title) id3Title = String(parsed.common.title).trim();
       if (parsed.common.artist) id3Artist = String(parsed.common.artist).trim();
       hasCover = Boolean(parsed.common.picture?.[0]);
@@ -2682,28 +3126,30 @@ export class TelegramBotService {
     }
 
     // Rule: ALWAYS clear album metadata AND ignore metadata/hashtags for BOTH playlist and genres.
-    // The user explicitly picks playlist (single-select or none) and genres (multi-select or none).
-    const playlistOptions = this.listAvailablePlaylists();
+    // The user explicitly picks playlist (single-select across ALL server + admin playlists, or none)
+    // and genres (multi-select or none).
+    const playlistEntries = await this.listAllPlaylistsMerged();
+    const playlistOptions = playlistEntries.map((p) => p.name);
     const genreOptions = this.listKnownGenres();
 
     const missingSteps: UploadStepKey[] = [];
-    if (isBlankOrUnknown(id3Title, 'title', originalName)) missingSteps.push('title');
-    if (isBlankOrUnknown(id3Artist, 'artist', originalName)) missingSteps.push('artist');
+    if (isBlankOrUnknown(id3Title, 'title', opts.originalName)) missingSteps.push('title');
+    if (isBlankOrUnknown(id3Artist, 'artist', opts.originalName)) missingSteps.push('artist');
     missingSteps.push('playlist');
     missingSteps.push('genres');
 
     const session: PendingUploadSession = {
-      id: sessionId,
-      userId: String(msg.from?.id || ''),
-      chatId,
-      actorLabel,
-      lang,
-      tempFilePath,
-      originalName,
-      ext,
-      hashtags: extractHashtags(String(msg.caption || '').trim()),
+      id: opts.sessionId,
+      userId: opts.userId,
+      chatId: opts.chatId,
+      actorLabel: opts.actorLabel,
+      lang: opts.lang,
+      tempFilePath: opts.tempFilePath,
+      originalName: opts.originalName,
+      ext: opts.ext,
+      hashtags: extractHashtags(String(opts.caption || '').trim()),
       extracted: {
-        title: id3Title || path.basename(originalName, ext),
+        title: id3Title || path.basename(opts.originalName, opts.ext),
         artist: isBlankOrUnknown(id3Artist, 'artist') ? 'Unknown Artist' : id3Artist,
         album: '',
         genres: [],
@@ -2711,18 +3157,20 @@ export class TelegramBotService {
         hasCover,
       },
       playlistOptions,
+      playlistEntries,
       playlistPage: 0,
       genreOptions,
       genrePage: 0,
       selectedGenres: [],
       missingSteps,
       stepIndex: 0,
-      activeMessageId: statusMsgId,
+      editingField: null,
+      activeMessageId: opts.statusMsgId,
       createdAt: Date.now(),
     };
 
-    this.uploadSessions.set(sessionKey, session);
-    await this.promptCurrentUploadStep(token, session, sessionKey);
+    this.uploadSessions.set(opts.sessionKey, session);
+    await this.promptCurrentUploadStep(opts.token, session, opts.sessionKey);
   }
 
   private detectDuplicateTracks(
@@ -2818,6 +3266,16 @@ export class TelegramBotService {
           ],
           [
             {
+              text: this.tr(lang, '✏️ ویرایش عنوان', '✏️ Edit Title'),
+              callback_data: 'up:edit:title',
+            },
+            {
+              text: this.tr(lang, '🎙 ویرایش مداح', '🎙 Edit Artist'),
+              callback_data: 'up:edit:artist',
+            },
+          ],
+          [
+            {
               text: this.tr(lang, '📂 تغییر پلی‌لیست', '📂 Edit Playlist'),
               callback_data: 'up:edit:pl',
             },
@@ -2837,6 +3295,43 @@ export class TelegramBotService {
     });
 
     session.previewMessageId = msgId;
+    session.activeMessageId = msgId;
+    session.editingField = null;
+    this.uploadSessions.set(sessionKey, session);
+  }
+
+  private async promptTextEditField(
+    token: string,
+    session: PendingUploadSession,
+    sessionKey: string,
+    field: 'title' | 'artist',
+  ): Promise<void> {
+    const lang = session.lang;
+    const text =
+      field === 'title'
+        ? this.tr(
+            lang,
+            `✏️ *ویرایش عنوان اثر*\nعنوان فعلی: *${this.mdEscape(session.extracted.title)}*\n\nعنوان جدید را تایپ و ارسال کنید:`,
+            `✏️ *Edit Track Title*\nCurrent: *${this.mdEscape(session.extracted.title)}*\n\nType and send the new title:`,
+          )
+        : this.tr(
+            lang,
+            `🎙 *ویرایش نام مداح / هنرمند*\nمقدار فعلی: *${this.mdEscape(session.extracted.artist)}*\n\nنام جدید را تایپ و ارسال کنید:`,
+            `🎙 *Edit Artist Name*\nCurrent: *${this.mdEscape(session.extracted.artist)}*\n\nType and send the new artist name:`,
+          );
+
+    const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: this.tr(lang, '↩ بازگشت', '↩ Back'), callback_data: 'up:skip' },
+            { text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' },
+          ],
+        ],
+      },
+    });
     session.activeMessageId = msgId;
     this.uploadSessions.set(sessionKey, session);
   }
@@ -3043,6 +3538,7 @@ export class TelegramBotService {
     session: PendingUploadSession,
     sessionKey: string,
   ): Promise<void> {
+    session.editingField = null;
     if (session.returnToPreview) {
       await this.sendUploadPreviewConfirmation(token, session, sessionKey);
       return;
@@ -3061,7 +3557,7 @@ export class TelegramBotService {
     sessionKey: string,
     value: string | null,
   ): Promise<void> {
-    const step = session.missingSteps[session.stepIndex];
+    const step = session.editingField || session.missingSteps[session.stepIndex];
     if (session.awaitingConfirm) return;
 
     if (value !== null && value.trim()) {
@@ -3114,14 +3610,15 @@ export class TelegramBotService {
     try {
       const requestedPl = String(session.extracted.playlist || '').trim();
       let resolvedPlaylist = '';
+      let matchedEntry: PlaylistOption | undefined;
       let relDir = 'Singles';
 
       if (requestedPl) {
-        const availablePlaylists = this.listAvailablePlaylists();
-        resolvedPlaylist =
-          availablePlaylists.find((p) => normalizeMatchText(p) === normalizeMatchText(requestedPl)) ||
-          '';
-        if (!resolvedPlaylist) {
+        const mergedPlaylists = await this.listAllPlaylistsMerged();
+        matchedEntry = mergedPlaylists.find(
+          (p) => normalizeMatchText(p.name) === normalizeMatchText(requestedPl),
+        );
+        if (!matchedEntry) {
           throw new Error(
             this.tr(
               lang,
@@ -3130,12 +3627,18 @@ export class TelegramBotService {
             ),
           );
         }
-        relDir = `Playlists/${resolvedPlaylist}`;
+        resolvedPlaylist = matchedEntry.name;
+        if (matchedEntry.kind === 'folder' && matchedEntry.folderName) {
+          relDir = `Playlists/${matchedEntry.folderName}`;
+        } else {
+          // Admin-panel curated playlist: store audio safely in Singles/ and attach path to suggestions_config
+          relDir = 'Singles';
+        }
       }
 
       const destDir = path.join(this.deps.storageDir, relDir);
       if (!fs.existsSync(destDir)) {
-        if (!requestedPl) {
+        if (!requestedPl || matchedEntry?.kind === 'curated') {
           fs.mkdirSync(destDir, { recursive: true });
         } else {
           throw new Error(
@@ -3182,6 +3685,33 @@ export class TelegramBotService {
       if (this.deps.onTrackIndexed) {
         await this.deps.onTrackIndexed(track, relativePath, destPath);
       }
+
+      // If user chose an Admin Panel curated playlist (or one backed by suggestions_config), attach path there too!
+      if (matchedEntry?.curatedId) {
+        try {
+          const rawCfg = (await this.deps.store.loadAppDocument<Record<string, unknown>>('suggestions_config')) || {};
+          const list = Array.isArray(rawCfg.customDailyPlaylists)
+            ? rawCfg.customDailyPlaylists.map((p) => ({ ...(p as Record<string, unknown>) }))
+            : [];
+          const targetIdx = list.findIndex((p) => String(p.id || '') === matchedEntry!.curatedId);
+          if (targetIdx >= 0) {
+            const curPaths = Array.isArray(list[targetIdx].paths)
+              ? [...(list[targetIdx].paths as string[])]
+              : [];
+            if (!curPaths.includes(relativePath)) curPaths.unshift(relativePath);
+            list[targetIdx].paths = curPaths;
+            const nextBust = Number(rawCfg.cacheBustNonce || 0) + 1;
+            await this.deps.store.saveAppDocument('suggestions_config', {
+              ...rawCfg,
+              cacheBustNonce: nextBust,
+              customDailyPlaylists: list,
+            });
+          }
+        } catch {
+          /* best effort attach to curated playlist */
+        }
+      }
+
       await bumpCatalogVersion(this.deps.store);
 
       const playlistLog = resolvedPlaylist || this.tr(lang, 'بدون پلی‌لیست', 'No playlist');
@@ -3295,11 +3825,14 @@ export class TelegramBotService {
           { text: this.tr(lang, '🏷 سبک‌ها', '🏷 Genres'), callback_data: 'menu:genres' },
         ],
         [
+          { text: this.tr(lang, '📡 پایش کانال', '📡 Watch Channel'), callback_data: 'menu:watch' },
           { text: this.tr(lang, '🎵 راهنمای آپلود', '🎵 Upload Guide'), callback_data: 'menu:upload' },
-          { text: this.tr(lang, '⚙️ تنظیمات', '⚙️ Settings'), callback_data: 'menu:settings' },
         ],
         [
+          { text: this.tr(lang, '⚙️ تنظیمات', '⚙️ Settings'), callback_data: 'menu:settings' },
           { text: this.tr(lang, '🌐 زبان: فارسی / EN', '🌐 Lang: EN / فارسی'), callback_data: 'menu:lang' },
+        ],
+        [
           { text: this.tr(lang, '❓ راهنما', '❓ Help'), callback_data: 'menu:help' },
         ],
       ],
@@ -3395,17 +3928,447 @@ export class TelegramBotService {
     lang: 'fa' | 'en',
     editMessageId?: number,
   ): Promise<void> {
-    const pls = this.listAvailablePlaylists();
+    const pls = await this.listAllPlaylistsMerged();
     const body = pls.length
-      ? pls.map((p) => `• ${this.mdEscape(p)}`).join('\n')
+      ? pls
+          .map((p) => `• ${this.mdEscape(p.name)}${p.kind === 'curated' ? (lang === 'en' ? ' _(Admin)_' : ' _(پنل ادمین)_') : ''}`)
+          .join('\n')
       : this.tr(lang, 'پلی‌لیستی ثبت نشده است.', 'No playlists found.');
-    const text = `${this.tr(lang, `📂 *پلی‌لیست‌های موجود* (${pls.length})`, `📂 *Available Playlists* (${pls.length})`)}\n\n${body}`;
+    const text = `${this.tr(lang, `📂 *همه پلی‌لیست‌های موجود* (${pls.length})`, `📂 *All Available Playlists* (${pls.length})`)}\n\n${body}`;
     await this.editOrSendMessage(token, chatId, editMessageId, {
       text,
       parse_mode: 'Markdown',
       reply_markup: {
         inline_keyboard: [[{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }]],
       },
+    });
+  }
+
+  private async handleWatchCommand(
+    token: string,
+    chatId: string,
+    args: string[],
+    role: 'owner' | 'admin',
+    lang: 'fa' | 'en',
+  ): Promise<void> {
+    const sub = String(args[0] || '').toLowerCase();
+    const actor = `${role}:${chatId}`;
+    if (sub === 'check') {
+      const note = await this.checkWatchedChannels({ manual: true });
+      await this.sendWatchMenu(token, chatId, role, lang, undefined, note);
+      return;
+    }
+    if (sub === 'add' && args[1]) {
+      const username = normalizeWatchedChannelUsername(args[1]);
+      if (!username) {
+        await this.sendText(
+          token,
+          chatId,
+          this.tr(lang, '⚠️ آدرس یا یوزرنیم کانال نامعتبر است.', '⚠️ Invalid channel username or link.'),
+        );
+        return;
+      }
+      const next = normalizeWatchedChannelsList([...this.config.watchedChannels, username]);
+      await this.updateConfig({ watchedChannels: next }, { isOwner: role === 'owner', actor });
+      await this.sendWatchMenu(
+        token,
+        chatId,
+        role,
+        lang,
+        undefined,
+        this.tr(lang, `✅ کانال @${username} اضافه شد.`, `✅ Added @${username}.`),
+      );
+      return;
+    }
+    if ((sub === 'remove' || sub === 'del') && args[1]) {
+      const username = normalizeWatchedChannelUsername(args[1]);
+      if (!username) return;
+      const next = this.config.watchedChannels.filter((c) => c !== username);
+      await this.updateConfig({ watchedChannels: next }, { isOwner: role === 'owner', actor });
+      await this.sendWatchMenu(
+        token,
+        chatId,
+        role,
+        lang,
+        undefined,
+        this.tr(lang, `🗑 کانال @${username} حذف شد.`, `🗑 Removed @${username}.`),
+      );
+      return;
+    }
+    await this.sendWatchMenu(token, chatId, role, lang);
+  }
+
+  private async sendWatchMenu(
+    token: string,
+    chatId: string,
+    _role: 'owner' | 'admin',
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+    statusNote?: string,
+  ): Promise<void> {
+    const channels = this.config.watchedChannels || [];
+    const listText = channels.length
+      ? channels.map((c) => `• @${this.mdEscape(c)} (https://t.me/${c})`).join('\n')
+      : this.tr(lang, 'هیچ کانالی ثبت نشده است.', 'No channels configured.');
+
+    const text = [
+      this.tr(lang, '📡 *پایش هوشمند کانال‌ها*', '📡 *Smart Channel Watcher*'),
+      '',
+      this.tr(
+        lang,
+        `• وضعیت: ${this.config.channelWatchEnabled ? '✅ فعال' : '⏸ متوقف'}\n• بازه بررسی: هر ${this.config.channelWatchIntervalMinutes} دقیقه`,
+        `• Status: ${this.config.channelWatchEnabled ? '✅ Active' : '⏸ Paused'}\n• Interval: every ${this.config.channelWatchIntervalMinutes} min`,
+      ),
+      '',
+      listText,
+      '',
+      this.tr(
+        lang,
+        'با افزودن یا حذف: `/watch add @channel` و `/watch remove @channel`',
+        'Manage channels: `/watch add @channel` or `/watch remove @channel`',
+      ),
+      statusNote ? `\n${statusNote}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: this.tr(lang, '🔍 بررسی الان', '🔍 Check Now'), callback_data: 'cw:check' },
+            {
+              text: this.config.channelWatchEnabled
+                ? this.tr(lang, '⏸ توقف پایش', '⏸ Pause')
+                : this.tr(lang, '▶️ شروع پایش', '▶️ Resume'),
+              callback_data: 'cw:toggle',
+            },
+          ],
+          [{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }],
+        ],
+      },
+    });
+  }
+
+  private getNotifyRecipientChatIds(): string[] {
+    const out = new Set<string>();
+    for (const id of [...this.config.ownerIds, ...this.config.adminIds]) {
+      const clean = String(id || '').trim();
+      if (/^-?\d+$/.test(clean)) out.add(clean);
+    }
+    return [...out];
+  }
+
+  private rememberChannelAlert(alert: PendingChannelAlert): void {
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    for (const [k, v] of this.pendingChannelAlerts.entries()) {
+      if (v.createdAt < cutoff) this.pendingChannelAlerts.delete(k);
+    }
+    if (this.pendingChannelAlerts.size >= 100) {
+      const firstKey = this.pendingChannelAlerts.keys().next().value;
+      if (firstKey) this.pendingChannelAlerts.delete(firstKey);
+    }
+    this.pendingChannelAlerts.set(alert.id, alert);
+  }
+
+  private async notifyAdminsOfChannelPost(token: string, alert: PendingChannelAlert): Promise<void> {
+    const recipients = this.getNotifyRecipientChatIds();
+    if (recipients.length === 0) return;
+
+    for (const chatId of recipients) {
+      const lang = this.getLang(chatId);
+      const captionPreview = alert.caption ? `\n📝 ${this.mdEscape(alert.caption.slice(0, 220))}` : '';
+      const text = this.tr(
+        lang,
+        `📢 *پست صوتی جدید در کانال @${this.mdEscape(alert.channelUsername)}*\n\n` +
+          `🎵 عنوان: *${this.mdEscape(alert.title)}*\n` +
+          (alert.performer ? `🎙 مداح / هنرمند: *${this.mdEscape(alert.performer)}*\n` : '') +
+          `🔗 لینک پست: ${alert.postUrl}${captionPreview}\n\n` +
+          `آیا مایل به شروع آپلود هوشمند این نوا هستید؟`,
+        `📢 *New audio post in @${this.mdEscape(alert.channelUsername)}*\n\n` +
+          `🎵 Title: *${this.mdEscape(alert.title)}*\n` +
+          (alert.performer ? `🎙 Artist: *${this.mdEscape(alert.performer)}*\n` : '') +
+          `🔗 Post: ${alert.postUrl}${captionPreview}\n\n` +
+          `Would you like to start the smart upload wizard for this track?`,
+      );
+      const messageId = await this.sendMessageAndGetId(token, {
+        chat_id: chatId,
+        text,
+        parse_mode: 'Markdown',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: this.tr(lang, '✅ بله، شروع آپلود', '✅ Yes, start upload'), callback_data: `cw:start:${alert.id}` },
+              { text: this.tr(lang, '❌ نادیده گرفتن', '❌ Ignore'), callback_data: `cw:ignore:${alert.id}` },
+            ],
+          ],
+        },
+      });
+      alert.notifiedMessages.push({ chatId, messageId });
+    }
+  }
+
+  private async handleIncomingChannelPost(
+    token: string,
+    post: NonNullable<TelegramUpdate['channel_post']>,
+  ): Promise<void> {
+    const channelUser = normalizeWatchedChannelUsername(post.chat?.username);
+    if (!channelUser) return;
+    const watched = new Set(this.config.watchedChannels || []);
+    if (!this.config.channelWatchEnabled || !watched.has(channelUser)) return;
+
+    const audio = post.audio;
+    const doc = post.document;
+    const isAudioDoc =
+      doc &&
+      (String(doc.mime_type || '').startsWith('audio/') ||
+        ALLOWED_AUDIO_EXTS.includes(path.extname(String(doc.file_name || '')).toLowerCase()));
+    if (!audio && !isAudioDoc) return;
+
+    const postId = Number(post.message_id || 0);
+    const prevLast = Number(this.config.channelWatchLastPostIds?.[channelUser] || 0);
+    if (postId > 0 && postId <= prevLast) return;
+    if (postId > 0) {
+      this.config.channelWatchLastPostIds = {
+        ...this.config.channelWatchLastPostIds,
+        [channelUser]: postId,
+      };
+      await this.saveConfig().catch(() => {});
+    }
+
+    const media = audio || doc!;
+    const filename = (audio?.file_name || doc?.file_name || `track_${postId || Date.now()}.mp3`).trim();
+    const alert: PendingChannelAlert = {
+      id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
+      channelUsername: channelUser,
+      postId,
+      postUrl: `https://t.me/${channelUser}/${postId}`,
+      title: String(audio?.title || path.basename(filename, path.extname(filename))).trim(),
+      performer: String(audio?.performer || '').trim(),
+      caption: String(post.caption || post.text || '').trim(),
+      filename,
+      fileId: media.file_id,
+      mimeType: media.mime_type,
+      fileSize: media.file_size,
+      createdAt: Date.now(),
+      notifiedMessages: [],
+    };
+    this.rememberChannelAlert(alert);
+    this.appendLog('info', 'upload', `@${channelUser}`, `پست صوتی جدید شناسایی شد: ${alert.title}`);
+    await this.saveConfig().catch(() => {});
+    await this.notifyAdminsOfChannelPost(token, alert);
+  }
+
+  public async checkWatchedChannels(opts?: { manual?: boolean }): Promise<string> {
+    if (this.channelWatchInFlight) {
+      return '⏳ بررسی کانال‌ها هم‌اکنون در حال اجرا است.';
+    }
+    if (!this.config.channelWatchEnabled && !opts?.manual) return '';
+    const token = this.getEffectiveToken();
+    if (!token && !opts?.manual) return '';
+
+    const intervalMs = Math.max(1, this.config.channelWatchIntervalMinutes || 5) * 60_000;
+    if (!opts?.manual && Date.now() - this.lastChannelWatchAt < intervalMs) return '';
+
+    const channels = normalizeWatchedChannelsList(this.config.watchedChannels);
+    if (channels.length === 0) return 'هیچ کانالی برای پایش ثبت نشده است.';
+
+    this.channelWatchInFlight = true;
+    this.lastChannelWatchAt = Date.now();
+    let newAlerts = 0;
+    let updatedWatermark = false;
+
+    try {
+      for (const username of channels) {
+        if (!SAFE_CHANNEL_USERNAME_RE.test(username)) continue;
+        const url = `https://t.me/s/${username}`;
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 10_000);
+        try {
+          const res = await fetch(url, {
+            signal: ctrl.signal,
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; KhimeChannelWatcher/1.0)' },
+          });
+          if (!res.ok) continue;
+          const html = (await res.text()).slice(0, 2_000_000);
+          const posts = parsePublicChannelAudioPosts(html, username);
+          if (posts.length === 0) continue;
+
+          const maxId = posts[posts.length - 1].postId;
+          const prevLast = Number(this.config.channelWatchLastPostIds?.[username] || 0);
+
+          if (prevLast <= 0 && !opts?.manual) {
+            // First scan: record baseline watermark so old history isn't spammed
+            this.config.channelWatchLastPostIds = {
+              ...this.config.channelWatchLastPostIds,
+              [username]: maxId,
+            };
+            updatedWatermark = true;
+            continue;
+          }
+
+          const fresh = prevLast > 0 ? posts.filter((p) => p.postId > prevLast) : posts.slice(-1);
+          if (fresh.length > 0 && maxId > prevLast) {
+            this.config.channelWatchLastPostIds = {
+              ...this.config.channelWatchLastPostIds,
+              [username]: maxId,
+            };
+            updatedWatermark = true;
+          }
+
+          for (const p of fresh.slice(-5)) {
+            const alert: PendingChannelAlert = {
+              id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`,
+              channelUsername: p.channelUsername,
+              postId: p.postId,
+              postUrl: p.postUrl,
+              title: p.title,
+              performer: p.performer,
+              caption: p.caption,
+              filename: p.filename,
+              audioUrl: p.audioUrl,
+              createdAt: Date.now(),
+              notifiedMessages: [],
+            };
+            this.rememberChannelAlert(alert);
+            newAlerts += 1;
+            if (token) await this.notifyAdminsOfChannelPost(token, alert);
+          }
+        } catch {
+          /* network/timeout failure for one channel doesn't break others */
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      if (updatedWatermark) {
+        await this.saveConfig().catch(() => {});
+      }
+      return newAlerts > 0
+        ? `✅ ${newAlerts} پست جدید شناسایی و به مدیران اطلاع داده شد.`
+        : 'ℹ️ پست صوتی جدیدی در کانال‌های پایش‌شده یافت نشد.';
+    } finally {
+      this.channelWatchInFlight = false;
+    }
+  }
+
+  private async handleChannelAlertIgnore(
+    token: string,
+    alertId: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    msgId?: number,
+  ): Promise<void> {
+    const alert = this.pendingChannelAlerts.get(alertId);
+    this.pendingChannelAlerts.delete(alertId);
+    await this.deleteMessageSafe(token, chatId, msgId);
+    await this.sendText(
+      token,
+      chatId,
+      this.tr(
+        lang,
+        `⏭ پست ${alert ? `«${this.mdEscape(alert.title)}» ` : ''}نادیده گرفته شد.`,
+        `⏭ Post ${alert ? `"${this.mdEscape(alert.title)}" ` : ''}ignored.`,
+      ),
+    );
+  }
+
+  private async handleChannelAlertStart(
+    token: string,
+    alertId: string,
+    chatId: string,
+    userId: string,
+    actorLabel: string,
+    lang: 'fa' | 'en',
+    msgId?: number,
+  ): Promise<void> {
+    const alert = this.pendingChannelAlerts.get(alertId);
+    if (!alert) {
+      await this.deleteMessageSafe(token, chatId, msgId);
+      await this.sendText(
+        token,
+        chatId,
+        this.tr(lang, 'این اعلان منقضی یا قبلاً بررسی شده است.', 'This notification has expired or was already handled.'),
+      );
+      return;
+    }
+
+    this.pendingChannelAlerts.delete(alertId);
+    await this.deleteMessageSafe(token, chatId, msgId);
+
+    const sessionKey = `${chatId}:${userId}`;
+    this.cleanupUploadSession(sessionKey);
+    const sessionId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const ext = ALLOWED_AUDIO_EXTS.includes(path.extname(alert.filename).toLowerCase())
+      ? path.extname(alert.filename).toLowerCase()
+      : '.mp3';
+    const tempFilePath = path.join(this.uploadTmpDir, `${sessionId}${ext}`);
+
+    const statusMsgId = await this.sendMessageAndGetId(token, {
+      chat_id: chatId,
+      text: this.tr(
+        lang,
+        `📥 در حال دریافت «${this.mdEscape(alert.title)}» از کانال @${this.mdEscape(alert.channelUsername)}...`,
+        `📥 Downloading "${this.mdEscape(alert.title)}" from @${this.mdEscape(alert.channelUsername)}...`,
+      ),
+    });
+
+    try {
+      if (alert.fileId) {
+        await this.transport.downloadFile(token, alert.fileId, tempFilePath);
+      } else if (alert.audioUrl && isAllowedTelegramMediaUrl(alert.audioUrl)) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 45_000);
+        try {
+          const res = await fetch(alert.audioUrl, { signal: ctrl.signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length > TELEGRAM_MAX_DOCUMENT_BYTES) {
+            throw new Error(this.tr(lang, 'حجم فایل بیش از ۴۸ مگابایت است.', 'File exceeds 48 MB limit.'));
+          }
+          fs.mkdirSync(path.dirname(tempFilePath), { recursive: true });
+          await fs.promises.writeFile(tempFilePath, buf);
+        } finally {
+          clearTimeout(timer);
+        }
+      } else {
+        await this.editOrSendMessage(token, chatId, statusMsgId, {
+          text: this.tr(
+            lang,
+            `ℹ️ تلگرام لینک دانلود مستقیم این فایل را در پیش‌نمایش عمومی نمایش نداده است.\nلطفاً این پست را مستقیماً به ربات *فوروارد* کنید تا مراحل هوشمند آپلود فوراً شروع شود:\n${alert.postUrl}`,
+            `ℹ️ Telegram did not expose a direct audio URL in the public preview.\nPlease *forward* this post directly to the bot to launch the upload wizard immediately:\n${alert.postUrl}`,
+          ),
+        });
+        return;
+      }
+    } catch (err) {
+      await this.editOrSendMessage(token, chatId, statusMsgId, {
+        text: this.tr(
+          lang,
+          `⚠️ دریافت خودکار ناموفق بود (${this.mdEscape(err instanceof Error ? err.message : String(err))}).\nلطفاً پست را مستقیم به ربات فوروارد کنید:\n${alert.postUrl}`,
+          `⚠️ Auto-download failed (${this.mdEscape(err instanceof Error ? err.message : String(err))}).\nPlease forward the post directly to the bot:\n${alert.postUrl}`,
+        ),
+      });
+      return;
+    }
+
+    await this.startUploadWizardFromTempFile({
+      token,
+      chatId,
+      userId,
+      sessionKey,
+      actorLabel,
+      lang,
+      sessionId,
+      tempFilePath,
+      originalName: alert.filename,
+      ext,
+      fallbackTitle: alert.title,
+      fallbackArtist: alert.performer,
+      caption: alert.caption,
+      statusMsgId,
     });
   }
 
@@ -3474,8 +4437,9 @@ export class TelegramBotService {
         `/menu — داشبورد دکمه‌ای اصلی`,
         `/status — وضعیت لحظه‌ای CPU، RAM و دیسک`,
         `/backup — تهیه و ارسال فوری بکاپ`,
-        `/playlists — لیست پلی‌لیست‌های موجود`,
+        `/playlists — لیست همه پلی‌لیست‌ها (سرور + پنل ادمین)`,
         `/genres — لیست سبک‌های فعال`,
+        `/watch — پایش هوشمند کانال‌ها (@namahang1446)`,
         `/settings — تنظیمات ربات و بکاپ`,
         `/lang — تغییر زبان (فارسی / English)`,
         `/version — نسخه سرویس`,
@@ -3488,8 +4452,9 @@ export class TelegramBotService {
         `/menu — Interactive main dashboard`,
         `/status — Live CPU, RAM & Disk status`,
         `/backup — Create and send backup now`,
-        `/playlists — List available playlists`,
+        `/playlists — List all playlists (server + admin panel)`,
         `/genres — List available genres`,
+        `/watch — Smart channel watcher (@namahang1446)`,
         `/settings — Bot & backup settings`,
         `/lang — Switch language (FA / EN)`,
         `/version — Service version info`,
@@ -3647,4 +4612,8 @@ function formatDurationEn(seconds: number): string {
   if (h > 0 || d > 0) parts.push(`${h}h`);
   parts.push(`${m}m`);
   return parts.join(' ');
+}
+
+function actorLabelFromCb(cb: NonNullable<TelegramUpdate['callback_query']>): string {
+  return cb.from?.username ? `@${cb.from.username}` : String(cb.from?.id || 'unknown');
 }

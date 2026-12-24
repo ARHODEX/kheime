@@ -214,11 +214,13 @@ export async function createPlatformBackup(
 export async function verifyPlatformBackup(
   adminFetch: typeof fetch,
   id: string,
+  explicitEncryptionKey?: string,
 ): Promise<{ ok: boolean; note: string; record: BackupRecordView }> {
   return parseJson(
     await adminFetch(`/api/admin/backup-platform/backups/${encodeURIComponent(id)}/verify`, {
       method: 'POST',
       headers: CSRF_HEADERS,
+      body: JSON.stringify(explicitEncryptionKey ? { explicitEncryptionKey } : {}),
     }),
   );
 }
@@ -237,7 +239,12 @@ export async function previewPlatformRestore(
 export async function executePlatformRestore(
   adminFetch: typeof fetch,
   id: string,
-  payload: { mode: RestoreMode; confirmText: string; createRecoveryPoint?: boolean },
+  payload: {
+    mode: RestoreMode;
+    confirmText: string;
+    createRecoveryPoint?: boolean;
+    explicitEncryptionKey?: string;
+  },
 ): Promise<{
   success: boolean;
   backupId: string;

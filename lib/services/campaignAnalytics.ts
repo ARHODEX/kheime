@@ -21,6 +21,37 @@ import {
   type DeviceCounters,
   CLIENT_DEVICES,
 } from './analyticsDevice';
+import {
+  AnalyticsResponseCache,
+  loadAllUserRowsCached,
+  type LoadedUserEntry,
+} from './analyticsCache';
+
+const overviewCache = new AnalyticsResponseCache<Record<string, unknown>>(64);
+const OVERVIEW_CACHE_TTL_MS = 15_000;
+
+function buildLabelMapFromUsers(
+  userEntries: LoadedUserEntry[],
+): Map<string, { displayName: string; publicUsername: string }> {
+  const out = new Map<string, { displayName: string; publicUsername: string }>();
+  for (const { username, row } of userEntries) {
+    if (!row) continue;
+    const profile = (row.profile || {}) as Record<string, unknown>;
+    const publicUsername = safePublicUsername(profile, row.username || username);
+    const display = String(profile.displayName || '').trim();
+    const label = {
+      displayName: display || publicUsername,
+      publicUsername,
+    };
+    out.set(username, label);
+    if (row.username) out.set(row.username, label);
+    if (row.id) out.set(String(row.id), label);
+    if (profile.publicHandle) out.set(String(profile.publicHandle), label);
+    if (profile.email) out.set(String(profile.email).toLowerCase(), label);
+    if (profile.phone) out.set(String(profile.phone), label);
+  }
+  return out;
+}
 
 const DOC_ID = 'campaign_analytics_v1';
 const PRESENCE_ID = 'user_presence_v1';
@@ -353,7 +384,11 @@ async function loadPresence(store: MontiboxDataStore): Promise<PresenceDoc> {
 
 export async function getActiveNow(
   store: MontiboxDataStore,
-  opts?: { windowMs?: number; device?: ClientDevice | 'all' },
+  opts?: {
+    windowMs?: number;
+    device?: ClientDevice | 'all';
+    preloadedLabels?: Map<string, { displayName: string; publicUsername: string }>;
+  },
 ) {
   const windowMs = opts?.windowMs ?? ACTIVE_WINDOW_MS;
   const deviceFilter = opts?.device || 'all';
@@ -378,12 +413,15 @@ export async function getActiveNow(
     users = users.filter((u) => u.device === deviceFilter);
   }
 
-  const labels = await resolveUserLabels(
-    store,
-    users.map((u) => u.username),
-  );
+  const missingUsernames = opts?.preloadedLabels
+    ? users.map((u) => u.username).filter((u) => !opts.preloadedLabels!.has(u))
+    : users.map((u) => u.username);
+  const fetchedLabels =
+    missingUsernames.length > 0
+      ? await resolveUserLabels(store, missingUsernames)
+      : new Map<string, { displayName: string; publicUsername: string }>();
   users = users.map((u) => {
-    const meta = labels.get(u.username);
+    const meta = opts?.preloadedLabels?.get(u.username) || fetchedLabels.get(u.username);
     return {
       ...u,
       username: meta?.publicUsername || safePublicUsername({}, u.username),
@@ -407,10 +445,19 @@ export async function getActiveNow(
 
 export async function getActivityUsers(
   store: MontiboxDataStore,
-  opts: { sinceMs: number; device?: ClientDevice | 'all'; limit?: number },
+  opts: {
+    sinceMs: number;
+    device?: ClientDevice | 'all';
+    limit?: number;
+    preloadedEvents?: ActivityEvent[];
+    preloadedLabels?: Map<string, { displayName: string; publicUsername: string }>;
+  },
 ) {
-  const raw = await store.loadAppDocument<ActivityDoc>(ACTIVITY_ID);
-  const events = raw?.version === 1 && Array.isArray(raw.events) ? raw.events : [];
+  let events = opts.preloadedEvents;
+  if (!events) {
+    const raw = await store.loadAppDocument<ActivityDoc>(ACTIVITY_ID);
+    events = raw?.version === 1 && Array.isArray(raw.events) ? raw.events : [];
+  }
   const since = Date.now() - Math.max(0, opts.sinceMs);
   const deviceFilter = opts?.device || 'all';
   const filtered = events.filter((e) => {
@@ -456,12 +503,15 @@ export async function getActivityUsers(
   }
 
   let users = [...byUser.values()].sort((a, b) => b.lastSeenAt - a.lastSeenAt);
-  const labels = await resolveUserLabels(
-    store,
-    users.map((u) => u.username),
-  );
+  const missingUsernames = opts.preloadedLabels
+    ? users.map((u) => u.username).filter((u) => !opts.preloadedLabels!.has(u))
+    : users.map((u) => u.username);
+  const fetchedLabels =
+    missingUsernames.length > 0
+      ? await resolveUserLabels(store, missingUsernames)
+      : new Map<string, { displayName: string; publicUsername: string }>();
   users = users.map((u) => {
-    const meta = labels.get(u.username);
+    const meta = opts.preloadedLabels?.get(u.username) || fetchedLabels.get(u.username);
     return {
       ...u,
       username: meta?.publicUsername || safePublicUsername({}, u.username),
@@ -674,10 +724,9 @@ export async function listSignupsInRange(
 ): Promise<{ total: number; truncated: boolean; byDay: Array<{ date: string; count: number }>; users: RangeSignup[] }> {
   const fromTs = Date.parse(`${from}T00:00:00+03:30`);
   const toTs = Date.parse(`${to}T23:59:59.999+03:30`);
-  const names = await store.listUsernames();
+  const userEntries = await loadAllUserRowsCached(store);
   const users: RangeSignup[] = [];
-  for (const username of names) {
-    const row = await store.getUserRow(username).catch(() => null);
+  for (const { username, row } of userEntries) {
     if (!row) continue;
     const profile = (row.profile || {}) as Record<string, unknown>;
     const createdAt = Number(profile.createdAt || 0);
@@ -745,12 +794,19 @@ export async function buildCampaignSeries(
   to: string,
   granularity: 'day' | 'week' | 'month' = 'day',
   device: ClientDevice | 'all' = 'all',
+  preloaded?: {
+    doc?: CampaignAnalyticsDoc;
+    legacyByDate?: Map<string, DailyPlatformRow>;
+  },
 ) {
-  const doc = await loadDoc(store);
-  const legacy = await summarizePlatformAnalytics(store, 400).catch(() => null);
-  const legacyByDate = new Map<string, DailyPlatformRow>(
-    (legacy?.days || []).map((d) => [d.date, d.row]),
-  );
+  const doc = preloaded?.doc ?? (await loadDoc(store));
+  let legacyByDate = preloaded?.legacyByDate;
+  if (!legacyByDate) {
+    const legacy = await summarizePlatformAnalytics(store, 400).catch(() => null);
+    legacyByDate = new Map<string, DailyPlatformRow>(
+      (legacy?.days || []).map((d) => [d.date, d.row]),
+    );
+  }
 
   const keys = dayKeysBetween(from, to);
   const days = keys.map((date) => {
@@ -831,148 +887,197 @@ export async function buildCampaignOverview(
     getMusicIndex: () => MusicIndexTrack[];
     device?: ClientDevice | 'all';
     activityWindowMs?: number;
+    bypassCache?: boolean;
   },
 ) {
   const device = opts.device || 'all';
-  const series = await buildCampaignSeries(store, opts.from, opts.to, 'day', device);
-  const activeNow = await getActiveNow(store, { device });
   const activityWindowMs = opts.activityWindowMs ?? 24 * 3600_000;
-  const activity = await getActivityUsers(store, { sinceMs: activityWindowMs, device });
+  const cacheKey = `${opts.from}|${opts.to}|${device}|${activityWindowMs}`;
 
-  const names = await store.listUsernames();
-  let totalUsers = 0;
-  let totalArtists = 0;
-  let totalFavorites = 0;
-  let totalPlaylists = 0;
-  let newUsersInRange = 0;
-  let totalListenSecondsLifetime = 0;
-  let totalPersonalPlays = 0;
-  const fromTs = Date.parse(`${opts.from}T00:00:00+03:30`);
-  const toTs = Date.parse(`${opts.to}T23:59:59+03:30`);
+  return overviewCache.getOrCompute(
+    cacheKey,
+    OVERVIEW_CACHE_TTL_MS,
+    async () => {
+      // Load shared datasets once in parallel instead of repeated sequential scans
+      const [
+        campaignDoc,
+        legacySummary,
+        activityDoc,
+        userEntries,
+        playStats,
+        namayehCatalog,
+        followsDoc,
+      ] = await Promise.all([
+        loadDoc(store),
+        summarizePlatformAnalytics(store, 400).catch(() => null),
+        store.loadAppDocument<ActivityDoc>(ACTIVITY_ID).catch(() => null),
+        loadAllUserRowsCached(store, { bypass: opts.bypassCache }),
+        loadTrackPlayStats(store),
+        loadNamayehCatalog(store),
+        loadArtistFollows(store).catch(() => null),
+      ]);
 
-  for (const username of names) {
-    const row = await store.getUserRow(username).catch(() => null);
-    if (!row) continue;
-    totalUsers += 1;
-    const profile = (row.profile || {}) as Record<string, unknown>;
-    if (profile.role === 'artist' || profile.isArtist === true) totalArtists += 1;
-    totalFavorites += Array.isArray(row.favorites) ? row.favorites.length : 0;
-    totalPlaylists += Array.isArray(row.playlists) ? row.playlists.length : 0;
-    const createdAt = Number(profile.createdAt || 0);
-    if (createdAt >= fromTs && createdAt <= toTs) newUsersInRange += 1;
-    const history = Array.isArray(row.listeningHistory) ? row.listeningHistory : [];
-    for (const h of history as Array<{ playCount?: number; totalDuration?: number }>) {
-      totalPersonalPlays += Number(h.playCount || 0);
-      totalListenSecondsLifetime += Number(h.totalDuration || 0);
-    }
-  }
+      const legacyByDate = new Map<string, DailyPlatformRow>(
+        (legacySummary?.days || []).map((d) => [d.date, d.row]),
+      );
+      const activityEvents =
+        activityDoc?.version === 1 && Array.isArray(activityDoc.events)
+          ? activityDoc.events
+          : [];
+      const labelMap = buildLabelMapFromUsers(userEntries);
 
-  const musicIndex = opts.getMusicIndex() || [];
-  const playStats = await loadTrackPlayStats(store);
-  let catalogPlayCount = 0;
-  const trackRows: {
-    path: string;
-    title: string;
-    artist: string;
-    playCount: number;
-    playsByDevice: DeviceCounters;
-  }[] = [];
-
-  for (const t of musicIndex) {
-    const p = String(t.path || '').replace(/\\/g, '/');
-    if (!p) continue;
-    const st = playStats.tracks[trackStatsKey(p)] ?? playStats.tracks[p];
-    const byDevice = { ...emptyDeviceCounters(), ...(st?.playsByDevice || {}) };
-    const count =
-      device === 'all'
-        ? st?.playCount ?? 0
-        : pickDeviceCount(byDevice, device);
-    if (device === 'all') catalogPlayCount += st?.playCount ?? 0;
-    else catalogPlayCount += count;
-    if (count > 0) {
-      trackRows.push({
-        path: p,
-        title: String(t.title || t.name || p.split('/').pop() || p),
-        artist: String(t.artist || ''),
-        playCount: count,
-        playsByDevice: byDevice,
+      const series = await buildCampaignSeries(store, opts.from, opts.to, 'day', device, {
+        doc: campaignDoc,
+        legacyByDate,
       });
-    }
-  }
-  trackRows.sort((a, b) => b.playCount - a.playCount);
 
-  const namayehCatalog = await loadNamayehCatalog(store);
-  const namayehIds = namayehCatalog.items.map((i) => i.id);
-  const [viewMap, likeMap, saveMap] = await Promise.all([
-    getNamayehViewCounts(store, namayehIds).catch(() => ({}) as Record<string, number>),
-    getNamayehLikeCounts(store, namayehIds).catch(() => ({}) as Record<string, number>),
-    getNamayehSaveCounts(store, namayehIds).catch(() => ({}) as Record<string, number>),
-  ]);
-  let namayehViewsLife = 0;
-  let namayehLikesLife = 0;
-  let namayehSavesLife = 0;
-  const namayehLabels = await resolveUserLabels(
-    store,
-    namayehCatalog.items.map((item) => item.artistUsername),
-  );
-  const namayehTop = namayehCatalog.items.map((item) => {
-    const views = viewMap[item.id] || 0;
-    const likes = likeMap[item.id] || 0;
-    const saves = saveMap[item.id] || 0;
-    namayehViewsLife += views;
-    namayehLikesLife += likes;
-    namayehSavesLife += saves;
-    const meta = namayehLabels.get(item.artistUsername);
-    return {
-      id: item.id,
-      title: item.title,
-      artistUsername: meta?.publicUsername || safePublicUsername({}, item.artistUsername),
-      artistDisplayName: meta?.displayName || safePublicUsername({}, item.artistUsername),
-      views,
-      likes,
-      saves,
-    };
-  });
-  namayehTop.sort((a, b) => b.views - a.views || b.likes - a.likes);
+      const namayehIds = namayehCatalog.items.map((i) => i.id);
+      const [activeNow, activity, viewMap, likeMap, saveMap] = await Promise.all([
+        getActiveNow(store, { device, preloadedLabels: labelMap }),
+        getActivityUsers(store, {
+          sinceMs: activityWindowMs,
+          device,
+          preloadedEvents: activityEvents,
+          preloadedLabels: labelMap,
+        }),
+        getNamayehViewCounts(store, namayehIds).catch(() => ({}) as Record<string, number>),
+        getNamayehLikeCounts(store, namayehIds).catch(() => ({}) as Record<string, number>),
+        getNamayehSaveCounts(store, namayehIds).catch(() => ({}) as Record<string, number>),
+      ]);
 
-  let followerEdges = 0;
-  try {
-    const follows = await loadArtistFollows(store);
-    for (const arr of Object.values(follows.byArtist || {})) {
-      if (Array.isArray(arr)) followerEdges += arr.length;
-    }
-  } catch {
-    /* ok */
-  }
+      let totalUsers = 0;
+      let totalArtists = 0;
+      let totalFavorites = 0;
+      let totalPlaylists = 0;
+      let newUsersInRange = 0;
+      let totalListenSecondsLifetime = 0;
+      let totalPersonalPlays = 0;
+      const fromTs = Date.parse(`${opts.from}T00:00:00+03:30`);
+      const toTs = Date.parse(`${opts.to}T23:59:59+03:30`);
 
-  const period = series.totals;
+      for (const { row } of userEntries) {
+        if (!row) continue;
+        totalUsers += 1;
+        const profile = (row.profile || {}) as Record<string, unknown>;
+        if (profile.role === 'artist' || profile.isArtist === true) totalArtists += 1;
+        totalFavorites += Array.isArray(row.favorites) ? row.favorites.length : 0;
+        totalPlaylists += Array.isArray(row.playlists) ? row.playlists.length : 0;
+        const createdAt = Number(profile.createdAt || 0);
+        if (createdAt >= fromTs && createdAt <= toTs) newUsersInRange += 1;
+        const history = Array.isArray(row.listeningHistory) ? row.listeningHistory : [];
+        for (const h of history as Array<{ playCount?: number; totalDuration?: number }>) {
+          totalPersonalPlays += Number(h.playCount || 0);
+          totalListenSecondsLifetime += Number(h.totalDuration || 0);
+        }
+      }
 
-  // Previous equal-length window for period-over-period comparisons
-  const spanDays = Math.max(1, series.points.length);
-  const prevEndDt = new Date(`${opts.from}T12:00:00.000Z`);
-  prevEndDt.setUTCDate(prevEndDt.getUTCDate() - 1);
-  const prevStartDt = new Date(prevEndDt);
-  prevStartDt.setUTCDate(prevStartDt.getUTCDate() - (spanDays - 1));
-  const prevFrom = prevStartDt.toISOString().slice(0, 10);
-  const prevTo = prevEndDt.toISOString().slice(0, 10);
-  const prevSeries = await buildCampaignSeries(store, prevFrom, prevTo, 'day', device).catch(() => null);
-  const prevTotals = prevSeries?.totals;
+      const musicIndex = opts.getMusicIndex() || [];
+      let catalogPlayCount = 0;
+      const trackRows: {
+        path: string;
+        title: string;
+        artist: string;
+        playCount: number;
+        playsByDevice: DeviceCounters;
+      }[] = [];
 
-  const { buildUserListeningLeaderboard } = await import('./userListeningLeaderboard');
-  const [leaderboardLifetime, leaderboardInRange] = await Promise.all([
-    buildUserListeningLeaderboard(store, { limit: 15, includeZeros: false }),
-    buildUserListeningLeaderboard(store, {
-      limit: 15,
-      includeZeros: false,
-      from: opts.from,
-      to: opts.to,
-    }),
-  ]);
+      for (const t of musicIndex) {
+        const p = String(t.path || '').replace(/\\/g, '/');
+        if (!p) continue;
+        const st = playStats.tracks[trackStatsKey(p)] ?? playStats.tracks[p];
+        const byDevice = { ...emptyDeviceCounters(), ...(st?.playsByDevice || {}) };
+        const count =
+          device === 'all'
+            ? st?.playCount ?? 0
+            : pickDeviceCount(byDevice, device);
+        if (device === 'all') catalogPlayCount += st?.playCount ?? 0;
+        else catalogPlayCount += count;
+        if (count > 0) {
+          trackRows.push({
+            path: p,
+            title: String(t.title || t.name || p.split('/').pop() || p),
+            artist: String(t.artist || ''),
+            playCount: count,
+            playsByDevice: byDevice,
+          });
+        }
+      }
+      trackRows.sort((a, b) => b.playCount - a.playCount);
 
-  return {
-    range: { from: opts.from, to: opts.to, days: series.points.length },
-    device,
-    generatedAt: Date.now(),
+      let namayehViewsLife = 0;
+      let namayehLikesLife = 0;
+      let namayehSavesLife = 0;
+      const missingNamayehUsers = namayehCatalog.items
+        .map((item) => item.artistUsername)
+        .filter((u) => !labelMap.has(u));
+      const extraNamayehLabels =
+        missingNamayehUsers.length > 0
+          ? await resolveUserLabels(store, missingNamayehUsers)
+          : new Map<string, { displayName: string; publicUsername: string }>();
+      const namayehTop = namayehCatalog.items.map((item) => {
+        const views = viewMap[item.id] || 0;
+        const likes = likeMap[item.id] || 0;
+        const saves = saveMap[item.id] || 0;
+        namayehViewsLife += views;
+        namayehLikesLife += likes;
+        namayehSavesLife += saves;
+        const meta = labelMap.get(item.artistUsername) || extraNamayehLabels.get(item.artistUsername);
+        return {
+          id: item.id,
+          title: item.title,
+          artistUsername: meta?.publicUsername || safePublicUsername({}, item.artistUsername),
+          artistDisplayName: meta?.displayName || safePublicUsername({}, item.artistUsername),
+          views,
+          likes,
+          saves,
+        };
+      });
+      namayehTop.sort((a, b) => b.views - a.views || b.likes - a.likes);
+
+      let followerEdges = 0;
+      if (followsDoc) {
+        for (const arr of Object.values(followsDoc.byArtist || {})) {
+          if (Array.isArray(arr)) followerEdges += arr.length;
+        }
+      }
+
+      const period = series.totals;
+
+      // Previous equal-length window for period-over-period comparisons (reuses loaded docs!)
+      const spanDays = Math.max(1, series.points.length);
+      const prevEndDt = new Date(`${opts.from}T12:00:00.000Z`);
+      prevEndDt.setUTCDate(prevEndDt.getUTCDate() - 1);
+      const prevStartDt = new Date(prevEndDt);
+      prevStartDt.setUTCDate(prevStartDt.getUTCDate() - (spanDays - 1));
+      const prevFrom = prevStartDt.toISOString().slice(0, 10);
+      const prevTo = prevEndDt.toISOString().slice(0, 10);
+      const prevSeries = await buildCampaignSeries(store, prevFrom, prevTo, 'day', device, {
+        doc: campaignDoc,
+        legacyByDate,
+      }).catch(() => null);
+      const prevTotals = prevSeries?.totals;
+
+      const { buildUserListeningLeaderboard } = await import('./userListeningLeaderboard');
+      const [leaderboardLifetime, leaderboardInRange] = await Promise.all([
+        buildUserListeningLeaderboard(store, {
+          limit: 15,
+          includeZeros: false,
+          preloadedUsers: userEntries,
+        }),
+        buildUserListeningLeaderboard(store, {
+          limit: 15,
+          includeZeros: false,
+          from: opts.from,
+          to: opts.to,
+          preloadedUsers: userEntries,
+          preloadedActivityEvents: activityEvents,
+        }),
+      ]);
+
+      return {
+        range: { from: opts.from, to: opts.to, days: series.points.length },
+        device,
+        generatedAt: Date.now(),
     leaderboard: {
       lifetime: {
         topByListenTime: leaderboardLifetime.topByListenTime,
@@ -1052,4 +1157,7 @@ export async function buildCampaignOverview(
       '«ثبت شروع پخش» در پنجرهٔ فعالیت فقط از رویدادهای واقعی /api/music/play است.',
     ],
   };
+    },
+    { bypass: opts.bypassCache },
+  );
 }

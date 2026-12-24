@@ -1500,6 +1500,7 @@ export class BackupPlatformService {
     if (this.activeJob) {
       throw new Error('یک عملیات بکاپ یا بازیابی دیگر هم‌اکنون در حال اجرا است.');
     }
+    this.reconcileDiskBackups();
     const record = this.registry.backups.find((b) => b.id === opts.backupId);
     if (!record) throw new Error('بکاپ یافت نشد یا آرشیو legacy پشتیبانی‌نشده است.');
     if (!record.encrypted || record.legacyUnencrypted) {
@@ -1514,13 +1515,13 @@ export class BackupPlatformService {
     const restoreBaseDir = isIsolated ? path.resolve(opts.isolatedTargetDir!) : null;
 
     // Step 1: Create pre-restore recovery point BEFORE entering restore mutex when live
+    // Use the server's active key for the recovery point (never the old imported recovery key).
     let recoveryPointId: string | null = null;
     if (!isIsolated && opts.createRecoveryPoint !== false) {
       const rp = await this.createBackup({
         kind: opts.mode === 'media' ? 'media' : opts.mode === 'config' ? 'config' : 'full',
         reason: `pre-restore:${record.id}`,
         actor: opts.actor,
-        explicitEncryptionKey: opts.explicitEncryptionKey,
       });
       recoveryPointId = rp.id;
     }

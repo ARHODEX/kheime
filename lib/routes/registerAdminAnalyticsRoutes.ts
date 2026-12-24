@@ -54,12 +54,14 @@ export function registerAdminAnalyticsRoutes(app: Express, deps: Deps) {
       const range = parseRangeQuery(req.query as Record<string, unknown>);
       const device = parseDeviceFilter(req.query.device);
       const activityWindowMs = parseActivityWindow(req.query.window || req.query.activityWindow || '24h');
+      const bypassCache = req.query.refresh === '1' || req.query.bust === '1';
       const data = await buildCampaignOverview(store, {
         from: range.from,
         to: range.to,
         getMusicIndex,
         device,
         activityWindowMs,
+        bypassCache,
       });
       res.json({ ...data, preset: range.preset });
     } catch (e) {

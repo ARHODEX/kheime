@@ -20,6 +20,7 @@ import {
 } from './namayehStore';
 import { safePublicUsername } from './usernameService';
 import { loadTrackPlayStats, trackStatsKey } from './trackPlayStats';
+import { loadAllUserRowsCached } from './analyticsCache';
 
 export type TrackRecord = Record<string, unknown>;
 
@@ -269,11 +270,11 @@ export async function computeArtistDetailedAnalytics(
     artistPathSet.add(trackStatsKey(raw));
   }
 
-  const [statsDoc, followsDoc, namayehCatalog, allUsernames] = await Promise.all([
+  const [statsDoc, followsDoc, namayehCatalog, userEntries] = await Promise.all([
     loadTrackPlayStats(store),
     loadArtistFollows(store),
     loadNamayehCatalog(store),
-    store.listUsernames(),
+    loadAllUserRowsCached(store),
   ]);
 
   let lyricsKeys = new Set<string>();
@@ -299,30 +300,27 @@ export async function computeArtistDetailedAnalytics(
     permissions: Record<string, boolean>;
   } | null = null;
 
-  await Promise.all(
-    allUsernames.map(async (un) => {
-      const urow = await store.getUserRow(un).catch(() => null);
-      if (!urow) return;
-      const favs = Array.isArray(urow.favorites) ? (urow.favorites as TrackRecord[]) : [];
-      for (const fav of favs) {
-        const favPath = String(fav?.path || '').replace(/\\/g, '/');
-        if (favPath && artistPathSet.has(favPath)) {
-          likeMap[favPath] = (likeMap[favPath] ?? 0) + 1;
-        }
+  for (const { username: un, row: urow } of userEntries) {
+    if (!urow) continue;
+    const favs = Array.isArray(urow.favorites) ? (urow.favorites as TrackRecord[]) : [];
+    for (const fav of favs) {
+      const favPath = String(fav?.path || '').replace(/\\/g, '/');
+      if (favPath && artistPathSet.has(favPath)) {
+        likeMap[favPath] = (likeMap[favPath] ?? 0) + 1;
       }
-      const mp = (urow.profile as Record<string, unknown> | undefined)?.managerProfile as
-        | { artistUsername?: string; assignedAt?: number; permissions?: Record<string, boolean> }
-        | undefined;
-      if (mp?.artistUsername === artistUsername && !assignedManager) {
-        assignedManager = {
-          username: un,
-          displayName: String((urow.profile as Record<string, unknown>)?.displayName || un),
-          assignedAt: Number(mp.assignedAt || 0),
-          permissions: mp.permissions || {},
-        };
-      }
-    }),
-  );
+    }
+    const mp = (urow.profile as Record<string, unknown> | undefined)?.managerProfile as
+      | { artistUsername?: string; assignedAt?: number; permissions?: Record<string, boolean> }
+      | undefined;
+    if (mp?.artistUsername === artistUsername && !assignedManager) {
+      assignedManager = {
+        username: un,
+        displayName: String((urow.profile as Record<string, unknown>)?.displayName || un),
+        assignedAt: Number(mp.assignedAt || 0),
+        permissions: mp.permissions || {},
+      };
+    }
+  }
 
   const totalListenerSet = new Set<string>();
   const tracksWithStats = artistTracks.map((t) => {
