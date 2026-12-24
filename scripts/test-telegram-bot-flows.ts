@@ -145,6 +145,19 @@ async function main() {
     },
   });
 
+  const coverPrompt = calls.filter((c) => c.method === 'editMessageText' || c.method === 'sendMessage').at(-1);
+  assert.ok(String(coverPrompt?.body.text || '').includes('کاور'), 'Must prompt missing cover first');
+  const plMsgId = Number(coverPrompt?.body.message_id || nextMsgId);
+  await handleUpdate({
+    update_id: 401,
+    callback_query: {
+      id: 'cb_skip_cov',
+      from: { id: 999, username: 'owner' },
+      message: { message_id: plMsgId, chat: { id: 999 } },
+      data: 'up:skip',
+    },
+  });
+
   const plPrompt = calls.filter((c) => c.method === 'editMessageText' || c.method === 'sendMessage').at(-1);
   assert.ok(String(plPrompt?.body.text || '').includes('انتخاب پلی‌لیست'), 'Must prompt playlist even with #محرم');
   const plMarkup = plPrompt?.body.reply_markup as { inline_keyboard: Array<Array<{ callback_data: string }>> };
@@ -153,7 +166,6 @@ async function main() {
       assert.ok(Buffer.byteLength(btn.callback_data, 'utf8') <= 64, `callback_data too long: ${btn.callback_data}`);
     }
   }
-  const plMsgId = Number(plPrompt?.body.message_id || nextMsgId);
 
   // Choose "No playlist" (up:pl:none) -> should advance to multi-select genre picker
   await handleUpdate({

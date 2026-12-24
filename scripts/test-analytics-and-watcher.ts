@@ -231,16 +231,26 @@ async function testMergedPlaylistsAndWatcherBotFlow() {
     },
   });
 
-  const plStep = [...sent].reverse().find((c) => c.body?.reply_markup?.inline_keyboard?.some((r: any[]) => r.some((b: any) => String(b.callback_data).startsWith('up:pl:'))));
+  // Skip the new missing-cover prompt to reach the multi-select playlist picker
+  await bot.handleUpdate({
+    update_id: 201,
+    callback_query: { id: 'cb_skip_cov', from: { id: 111 }, message: { message_id: 2, chat: { id: 111 } }, data: 'up:skip' },
+  });
+
+  const plStep = [...sent].reverse().find((c) => c.body?.reply_markup?.inline_keyboard?.some((r: any[]) => r.some((b: any) => String(b.callback_data).startsWith('up:pltog:'))));
   assert.ok(plStep, 'wizard must show playlist picker');
   const btnTexts = plStep.body.reply_markup.inline_keyboard.flat().map((b: any) => b.text);
   assert.ok(btnTexts.some((t: string) => t.includes('منتخب ادمین شب قدر')), 'picker must list curated admin playlist');
   const curatedBtn = plStep.body.reply_markup.inline_keyboard.flat().find((b: any) => b.text.includes('منتخب ادمین شب قدر'));
 
-  // 4. Select curated admin playlist -> skip genres -> preview card -> edit title -> confirm!
+  // 4. Toggle curated admin playlist -> tap Done -> skip genres -> preview card -> edit title -> confirm!
   await bot.handleUpdate({
     update_id: 3,
     callback_query: { id: 'cb2', from: { id: 111 }, message: { message_id: 2, chat: { id: 111 } }, data: curatedBtn.callback_data },
+  });
+  await bot.handleUpdate({
+    update_id: 301,
+    callback_query: { id: 'cb2done', from: { id: 111 }, message: { message_id: 2, chat: { id: 111 } }, data: 'up:pldone' },
   });
   await bot.handleUpdate({
     update_id: 4,

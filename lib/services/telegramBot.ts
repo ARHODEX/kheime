@@ -24,6 +24,20 @@ import {
 } from './telegramTokenCrypto';
 import { createSignedBackupDownloadUrl } from './backupDownloadLinks';
 import { getIntegrationsConfig } from './platformIntegrations';
+import { loadSuggestionsConfig } from './suggestionsHelper';
+import { canEmbedMetadataInFile, embedTrackCoverInFile } from '../media/embedTrackMetadata';
+import {
+  findCanonicalArtistSuggestions,
+  findStrictDuplicateTracks,
+} from './telegramTrackDedup';
+import {
+  SARALLAH_MEDIA_PAGE_URL,
+  SARALLAH_REFERER,
+  downloadAllowlistedMedia,
+  isAllowedScannerUrl,
+  scanExternalSite,
+  type ScannedSiteAudioItem,
+} from './externalSiteScanner';
 
 const execFileAsync = promisify(execFile);
 
@@ -178,6 +192,12 @@ export type TelegramUpdate = {
       mime_type?: string;
       file_size?: number;
     };
+    photo?: Array<{
+      file_id: string;
+      width?: number;
+      height?: number;
+      file_size?: number;
+    }>;
   };
   channel_post?: {
     message_id: number;
@@ -228,7 +248,7 @@ export interface TelegramTransport {
   downloadFile(token: string, fileId: string, destPath: string): Promise<string>;
 }
 
-export type UploadStepKey = 'title' | 'artist' | 'genres' | 'playlist';
+export type UploadStepKey = 'title' | 'artist' | 'cover' | 'genres' | 'playlist';
 
 export type PendingUploadSession = {
   id: string;
@@ -240,6 +260,7 @@ export type PendingUploadSession = {
   originalName: string;
   ext: string;
   hashtags: string[];
+  captionRaw?: string;
   extracted: {
     title: string;
     artist: string;
@@ -248,12 +269,18 @@ export type PendingUploadSession = {
     playlist: string;
     hasCover: boolean;
   };
+  customCoverTempPath?: string;
+  customCoverExt?: string;
+  coverSource?: 'embedded' | 'telegram' | 'external' | 'none';
+  externalCoverUrl?: string;
   playlistOptions: string[];
   playlistEntries: PlaylistOption[];
   playlistPage: number;
+  selectedPlaylists: string[];
   genreOptions: string[];
   genrePage: number;
   selectedGenres: string[];
+  artistSuggestions?: string[];
   missingSteps: UploadStepKey[];
   stepIndex: number;
   editingField?: UploadStepKey | null;
@@ -261,8 +288,61 @@ export type PendingUploadSession = {
   previewMessageId?: number;
   returnToPreview?: boolean;
   duplicateMatches?: Array<{ title: string; artist: string; path: string }>;
+  duplicateBlocked?: boolean;
   awaitingConfirm?: boolean;
+  batchReturnSessionKey?: string;
+  batchItemId?: string;
   createdAt: number;
+};
+
+export type BatchUploadItemStatus = 'ready' | 'incomplete' | 'duplicate';
+
+export type BatchUploadItem = {
+  id: string;
+  tempFilePath: string;
+  originalName: string;
+  ext: string;
+  title: string;
+  artist: string;
+  hasCover: boolean;
+  customCoverTempPath?: string;
+  customCoverExt?: string;
+  coverSource?: 'embedded' | 'telegram' | 'external' | 'none';
+  captionRaw?: string;
+  missingFields: Array<'title' | 'artist' | 'cover'>;
+  duplicateMatches: Array<{ title: string; artist: string; path: string }>;
+  status: BatchUploadItemStatus;
+};
+
+export type BatchUploadSession = {
+  id: string;
+  userId: string;
+  chatId: string;
+  actorLabel: string;
+  lang: 'fa' | 'en';
+  items: BatchUploadItem[];
+  playlistOptions: string[];
+  playlistEntries: PlaylistOption[];
+  playlistPage: number;
+  selectedPlaylists: string[];
+  genreOptions: string[];
+  genrePage: number;
+  selectedGenres: string[];
+  mode: 'dashboard' | 'playlists' | 'genres';
+  activeMessageId?: number;
+  manualMode?: boolean;
+  createdAt: number;
+};
+
+export type SiteScanSession = {
+  sourceUrl: string;
+  mode: 'sarallah_api' | 'html';
+  totalReported?: number;
+  remotePage: number;
+  displayPage: number;
+  items: Array<ScannedSiteAudioItem & { duplicate: boolean }>;
+  activeMessageId?: number;
+  updatedAt: number;
 };
 
 export interface TelegramBotDeps {
@@ -321,7 +401,7 @@ export function createDefaultTelegramBotConfig(): TelegramBotConfig {
     userLanguages: {},
     watchedChannels: ['namahang1446'],
     channelWatchEnabled: true,
-    channelWatchIntervalMinutes: 5,
+    channelWatchIntervalMinutes: 2,
     channelWatchLastPostIds: {},
     activityLog: [],
   };
@@ -1061,20 +1141,39 @@ function isBlankOrUnknown(val: string, kind: 'title' | 'artist', rawFileName?: s
   if (!clean) return true;
   const lower = clean.toLowerCase();
   if (kind === 'artist') {
-    return (
+    if (
       lower === 'unknown' ||
       lower === 'unknown artist' ||
+      lower === 'various artists' ||
+      lower === 'n/a' ||
       clean === 'نامشخص' ||
-      clean === 'مداح ناشناس'
-    );
+      clean === 'مداح ناشناس' ||
+      clean === 'ناشناس' ||
+      /^\d+$/.test(clean)
+    ) {
+      return true;
+    }
+    return false;
   }
   const base = rawFileName ? path.basename(rawFileName, path.extname(rawFileName)).trim() : '';
-  if (lower === 'unknown' || lower === 'track' || lower === 'audio') return true;
+  if (
+    lower === 'unknown' ||
+    lower === 'untitled' ||
+    lower === 'track' ||
+    lower === 'audio' ||
+    lower === 'voice' ||
+    /^(track|audio|file|voice|recording|sound|mp3)[-_\s]*\d*$/i.test(clean) ||
+    /^\d+$/.test(clean)
+  ) {
+    return true;
+  }
   if (base && (clean === base || clean === rawFileName)) {
-    if (/^(audio|file|track|voice)?[-_\d\s]+$/i.test(base)) return true;
+    if (/^(audio|file|track|voice|recording|sound)?[-_\d\s]+$/i.test(base)) return true;
   }
   return false;
 }
+
+const IMAGE_COVER_EXTS = ['.jpg', '.jpeg', '.png', '.webp'];
 
 function sanitizeSafeSegment(name: string): string {
   return String(name || '')
@@ -1167,11 +1266,15 @@ export class TelegramBotService {
   private schedulerTimer: NodeJS.Timeout | null = null;
   private monitorTimer: NodeJS.Timeout | null = null;
   private channelWatchTimer: NodeJS.Timeout | null = null;
+  private channelWatchBootTimer: NodeJS.Timeout | null = null;
   private channelWatchInFlight = false;
   private lastChannelWatchAt = 0;
+  private channelWatchStats: Record<string, { found: number; latestPostId: number; checkedAt: number }> = {};
   private backupInFlight = false;
   private lastAlertAt = new Map<'cpu' | 'ram' | 'disk', number>();
   private uploadSessions = new Map<string, PendingUploadSession>();
+  private batchSessions = new Map<string, BatchUploadSession>();
+  private scanSessions = new Map<string, SiteScanSession>();
   private pendingChannelAlerts = new Map<string, PendingChannelAlert>();
   private uploadTmpDir: string;
   private decryptedToken = '';
@@ -1281,7 +1384,7 @@ export class TelegramBotService {
         channelWatchEnabled: raw.channelWatchEnabled !== false,
         channelWatchIntervalMinutes: Math.min(
           120,
-          Math.max(1, Number(raw.channelWatchIntervalMinutes) || 5),
+          Math.max(1, Number(raw.channelWatchIntervalMinutes) || 2),
         ),
         channelWatchLastPostIds:
           raw.channelWatchLastPostIds && typeof raw.channelWatchLastPostIds === 'object'
@@ -1514,7 +1617,7 @@ export class TelegramBotService {
     if (patch.channelWatchIntervalMinutes !== undefined) {
       this.config.channelWatchIntervalMinutes = Math.min(
         120,
-        Math.max(1, Number(patch.channelWatchIntervalMinutes) || 5),
+        Math.max(1, Number(patch.channelWatchIntervalMinutes) || 2),
       );
     }
 
@@ -1561,29 +1664,37 @@ export class TelegramBotService {
    * Lists ALL playlists from BOTH disk folders (storage/Playlists/*)
    * AND Admin Panel curated playlists (suggestions_config.customDailyPlaylists).
    */
+  /**
+   * Lists ALL playlists matching the Admin Panel `/admin/suggestion` studio
+   * (`loadSuggestionsConfig(store).customDailyPlaylists`) merged with disk folders
+   * under `deps.storageDir/Playlists/*`. Excludes only `latest-new-uploads` and `Albums/*`.
+   */
   public async listAllPlaylistsMerged(): Promise<PlaylistOption[]> {
     const byKey = new Map<string, PlaylistOption>();
-    const folderNames = this.listAvailablePlaylists();
-    for (const folderName of folderNames) {
-      const id = `Playlists/${folderName}`;
-      byKey.set(normalizeMatchText(folderName), {
-        id,
-        name: folderName,
-        kind: 'folder',
-        folderName,
-      });
-    }
+    const addOrUpdate = (opt: PlaylistOption) => {
+      const key = normalizeMatchText(opt.name);
+      const idKey = opt.curatedId ? `id:${opt.curatedId}` : '';
+      const existing = (idKey && byKey.get(idKey)) || byKey.get(key);
+      if (existing) {
+        if (opt.folderName && !existing.folderName) {
+          existing.folderName = opt.folderName;
+          existing.kind = 'folder';
+        }
+        if (opt.curatedId && !existing.curatedId) {
+          existing.curatedId = opt.curatedId;
+        }
+        if (opt.curatedId && opt.name) {
+          existing.name = opt.name;
+        }
+        return;
+      }
+      byKey.set(idKey || key, opt);
+    };
 
+    // 1. Primary source: exact `/admin/suggestion` studio list via loadSuggestionsConfig
     try {
-      const raw = await this.deps.store.loadAppDocument<{
-        customDailyPlaylists?: Array<{
-          id?: string;
-          name?: string;
-          visible?: boolean;
-        }>;
-      }>('suggestions_config');
-      const custom = Array.isArray(raw?.customDailyPlaylists) ? raw.customDailyPlaylists : [];
-      for (const pl of custom) {
+      const cfg = await loadSuggestionsConfig(this.deps.store);
+      for (const pl of cfg.customDailyPlaylists) {
         const rawId = String(pl?.id || '').trim();
         if (!rawId || rawId === 'latest-new-uploads' || rawId.startsWith('Albums/')) continue;
         const displayName = String(pl?.name || rawId.replace(/^Playlists\//, '')).trim();
@@ -1591,30 +1702,17 @@ export class TelegramBotService {
 
         if (rawId.startsWith('Playlists/')) {
           const folderName = rawId.slice('Playlists/'.length).trim();
-          const folderKey = normalizeMatchText(folderName);
-          const existing = byKey.get(folderKey);
-          if (existing) {
-            if (displayName && displayName !== existing.name) {
-              existing.name = displayName;
-              existing.curatedId = rawId;
-            }
-          } else {
-            const folderFullPath = path.join(this.deps.storageDir, 'Playlists', folderName);
-            const hasDir = fs.existsSync(folderFullPath);
-            byKey.set(folderKey, {
-              id: rawId,
-              name: displayName,
-              kind: hasDir ? 'folder' : 'curated',
-              ...(hasDir ? { folderName } : {}),
-              curatedId: rawId,
-            });
-          }
-          continue;
-        }
-
-        const key = normalizeMatchText(displayName);
-        if (!byKey.has(key)) {
-          byKey.set(key, {
+          const folderFullPath = path.join(this.deps.storageDir, 'Playlists', folderName);
+          const hasDir = fs.existsSync(folderFullPath);
+          addOrUpdate({
+            id: rawId,
+            name: displayName,
+            kind: hasDir ? 'folder' : 'curated',
+            ...(hasDir ? { folderName } : {}),
+            curatedId: rawId,
+          });
+        } else {
+          addOrUpdate({
             id: rawId,
             name: displayName,
             kind: 'curated',
@@ -1623,10 +1721,61 @@ export class TelegramBotService {
         }
       }
     } catch {
-      /* suggestions_config best-effort */
+      /* fallback to raw suggestions_config doc below */
+      try {
+        const raw = await this.deps.store.loadAppDocument<{
+          customDailyPlaylists?: Array<{ id?: string; name?: string }>;
+        }>('suggestions_config');
+        for (const pl of Array.isArray(raw?.customDailyPlaylists) ? raw.customDailyPlaylists : []) {
+          const rawId = String(pl?.id || '').trim();
+          if (!rawId || rawId === 'latest-new-uploads' || rawId.startsWith('Albums/')) continue;
+          const displayName = String(pl?.name || rawId.replace(/^Playlists\//, '')).trim();
+          if (!displayName) continue;
+          addOrUpdate({ id: rawId, name: displayName, kind: 'curated', curatedId: rawId });
+        }
+      } catch {
+        /* ignore */
+      }
     }
 
-    return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name, 'fa'));
+    // 2. Also include any disk folders in deps.storageDir/Playlists (e.g. when running with temp test dir)
+    for (const folderName of this.listAvailablePlaylists()) {
+      if (folderName === 'Users-Musics') continue;
+      const rawId = `Playlists/${folderName}`;
+      const alreadyById = byKey.get(`id:${rawId}`);
+      if (alreadyById) {
+        if (!alreadyById.folderName) {
+          alreadyById.folderName = folderName;
+          alreadyById.kind = 'folder';
+        }
+        continue;
+      }
+      addOrUpdate({
+        id: rawId,
+        name: folderName,
+        kind: 'folder',
+        folderName,
+      });
+    }
+
+    // Deduplicate entries that ended up with identical normalized names
+    const dedup = new Map<string, PlaylistOption>();
+    for (const item of byKey.values()) {
+      const k = normalizeMatchText(item.name);
+      const prev = dedup.get(k);
+      if (!prev) {
+        dedup.set(k, item);
+      } else {
+        dedup.set(k, {
+          ...prev,
+          kind: prev.folderName || item.folderName ? 'folder' : 'curated',
+          folderName: prev.folderName || item.folderName,
+          curatedId: prev.curatedId || item.curatedId,
+        });
+      }
+    }
+
+    return [...dedup.values()].sort((a, b) => a.name.localeCompare(b.name, 'fa'));
   }
 
   public listKnownGenres(): string[] {
@@ -1661,6 +1810,14 @@ export class TelegramBotService {
       }, 60_000);
       this.channelWatchTimer.unref?.();
     }
+    if (!this.channelWatchBootTimer) {
+      // Run an initial baseline scan ~10s after start (no admin role required on public channels)
+      this.channelWatchBootTimer = setTimeout(() => {
+        this.channelWatchBootTimer = null;
+        void this.checkWatchedChannels();
+      }, 10_000);
+      this.channelWatchBootTimer.unref?.();
+    }
     await this.reconcileRuntime();
   }
 
@@ -1679,6 +1836,10 @@ export class TelegramBotService {
     if (this.channelWatchTimer) {
       clearInterval(this.channelWatchTimer);
       this.channelWatchTimer = null;
+    }
+    if (this.channelWatchBootTimer) {
+      clearTimeout(this.channelWatchBootTimer);
+      this.channelWatchBootTimer = null;
     }
   }
 
@@ -1717,11 +1878,13 @@ export class TelegramBotService {
           .callJson(tok, 'setMyCommands', {
             commands: [
               { command: 'menu', description: 'منوی اصلی / Main menu' },
-              { command: 'status', description: 'وضعیت سرور / Server status' },
-              { command: 'backup', description: 'ارسال بکاپ فوری / Backup now' },
+              { command: 'batch', description: 'آپلود گروهی / Batch upload' },
+              { command: 'scan', description: 'اسکن سایت / Scan external site' },
+              { command: 'watch', description: 'پایش کانال‌ها / Watch channels' },
               { command: 'playlists', description: 'پلی‌لیست‌ها / Playlists' },
               { command: 'genres', description: 'سبک‌ها / Genres' },
-              { command: 'watch', description: 'پایش کانال‌ها / Watch channels' },
+              { command: 'status', description: 'وضعیت سرور / Server status' },
+              { command: 'backup', description: 'ارسال بکاپ فوری / Backup now' },
               { command: 'settings', description: 'تنظیمات / Settings' },
               { command: 'lang', description: 'تغییر زبان / Language (FA/EN)' },
               { command: 'help', description: 'راهنما / Help' },
@@ -2442,15 +2605,22 @@ export class TelegramBotService {
 
       if (cmd === '/cancel') {
         const prev = this.uploadSessions.get(sessionKey);
+        const batch = this.batchSessions.get(sessionKey);
         if (prev) {
           const msgToDelete = prev.previewMessageId || prev.activeMessageId;
           this.cleanupUploadSession(sessionKey);
           await this.deleteMessageSafe(token, chatId, msgToDelete);
-          await this.sendText(
-            token,
-            chatId,
-            this.tr(lang, '🚫 آپلود نوا لغو گردید.', '🚫 Track upload cancelled.'),
-          );
+          if (batch) {
+            await this.renderBatchDashboard(token, batch, sessionKey);
+          } else {
+            await this.sendText(
+              token,
+              chatId,
+              this.tr(lang, '🚫 آپلود نوا لغو گردید.', '🚫 Track upload cancelled.'),
+            );
+          }
+        } else if (batch) {
+          await this.cancelBatchSession(token, sessionKey, chatId, lang);
         } else {
           await this.sendText(
             token,
@@ -2585,10 +2755,58 @@ export class TelegramBotService {
         await this.handleWatchCommand(token, chatId, parts.slice(1), role, lang);
         return;
       }
+      if (cmd === '/batch') {
+        await this.startManualBatchSession(token, chatId, userIdStr, sessionKey, actorLabel, lang);
+        return;
+      }
+      if (cmd === '/batchdone') {
+        const batch = this.batchSessions.get(sessionKey);
+        if (!batch) {
+          await this.sendText(
+            token,
+            chatId,
+            this.tr(lang, 'صف آپلود گروهی فعالی وجود ندارد.', 'No active batch upload session.'),
+          );
+          return;
+        }
+        await this.renderBatchDashboard(token, batch, sessionKey);
+        return;
+      }
+      if (cmd === '/scan') {
+        const targetUrl = String(parts[1] || '').trim();
+        if (targetUrl) {
+          await this.runExternalSiteScanAndShow(token, chatId, sessionKey, lang, targetUrl, 1);
+        } else {
+          await this.sendSiteScanMenu(token, chatId, lang);
+        }
+        return;
+      }
       if (cmd === '/settings') {
         await this.sendSettingsMenu(token, chatId, role, lang);
         return;
       }
+    }
+
+    // Handle photo / image document uploads when waiting on the cover step
+    const activeForCover = this.uploadSessions.get(sessionKey);
+    const activeCoverStep =
+      activeForCover &&
+      !activeForCover.awaitingConfirm &&
+      (activeForCover.editingField === 'cover' ||
+        activeForCover.missingSteps[activeForCover.stepIndex] === 'cover');
+    const photoArr = Array.isArray(msg.photo) ? msg.photo : [];
+    const docRaw = msg.document;
+    const isImageDoc =
+      docRaw &&
+      (String(docRaw.mime_type || '').startsWith('image/') ||
+        IMAGE_COVER_EXTS.includes(path.extname(String(docRaw.file_name || '')).toLowerCase()));
+    if (activeCoverStep && (photoArr.length > 0 || isImageDoc)) {
+      const largestPhoto = photoArr.length > 0 ? photoArr[photoArr.length - 1] : null;
+      const fileId = largestPhoto ? largestPhoto.file_id : docRaw!.file_id;
+      const rawExt = isImageDoc ? path.extname(String(docRaw!.file_name || '')).toLowerCase() : '.jpg';
+      const coverExt = IMAGE_COVER_EXTS.includes(rawExt) ? (rawExt === '.jpeg' ? '.jpg' : rawExt) : '.jpg';
+      await this.handleIncomingCoverUpload(token, activeForCover!, sessionKey, fileId, coverExt);
+      return;
     }
 
     const audio = msg.audio;
@@ -2611,7 +2829,7 @@ export class TelegramBotService {
         );
         return;
       }
-      await this.startMusicUploadFlow(token, msg, sessionKey, actorLabel, lang);
+      await this.handleIncomingAudioMessage(token, msg, sessionKey, actorLabel, lang);
       return;
     }
 
@@ -2736,8 +2954,15 @@ export class TelegramBotService {
     if (data === 'up:cancel') {
       const prev = this.uploadSessions.get(sessionKey);
       const targetMsgId = msgId || prev?.previewMessageId || prev?.activeMessageId;
+      const returnBatchKey = prev?.batchReturnSessionKey;
       this.cleanupUploadSession(sessionKey);
       await this.deleteMessageSafe(token, chatId, targetMsgId);
+      if (returnBatchKey && this.batchSessions.has(returnBatchKey)) {
+        const batch = this.batchSessions.get(returnBatchKey)!;
+        batch.activeMessageId = undefined;
+        await this.renderBatchDashboard(token, batch, returnBatchKey);
+        return;
+      }
       if (chatId) {
         await this.sendText(
           token,
@@ -2751,10 +2976,26 @@ export class TelegramBotService {
     if (data === 'up:confirm') {
       const pending = this.uploadSessions.get(sessionKey);
       if (!pending || !pending.awaitingConfirm) return;
+      // Strict hard-block duplicate check before confirming!
+      const strictDups = findStrictDuplicateTracks(
+        pending.extracted.title,
+        pending.extracted.artist,
+        this.deps.getMusicIndex(),
+      );
+      if (strictDups.length > 0) {
+        pending.duplicateMatches = strictDups;
+        pending.duplicateBlocked = true;
+        await this.sendUploadPreviewConfirmation(token, pending, sessionKey);
+        return;
+      }
       const targetMsgId = msgId || pending.previewMessageId || pending.activeMessageId;
       this.uploadSessions.delete(sessionKey);
       await this.deleteMessageSafe(token, chatId, targetMsgId);
-      await this.finalizeUploadSession(token, pending);
+      if (pending.batchReturnSessionKey && pending.batchItemId) {
+        await this.applyFixedItemBackToBatch(token, pending);
+      } else {
+        await this.finalizeUploadSession(token, pending);
+      }
       return;
     }
 
@@ -2767,11 +3008,38 @@ export class TelegramBotService {
       return;
     }
 
-    if (data === 'up:pl:none') {
+    if (data.startsWith('up:artist:pick:')) {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      const idx = Math.floor(Number(data.slice('up:artist:pick:'.length)));
+      const suggestions = pending.artistSuggestions || [];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= suggestions.length) return;
+      pending.extracted.artist = suggestions[idx];
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      this.uploadSessions.set(sessionKey, pending);
+      if (pending.awaitingConfirm || pending.returnToPreview) {
+        await this.sendUploadPreviewConfirmation(token, pending, sessionKey);
+      } else {
+        await this.finishCurrentWizardStep(token, pending, sessionKey);
+      }
+      return;
+    }
+
+    if (data === 'up:pl:none' || data === 'up:plnone') {
       const pending = this.uploadSessions.get(sessionKey);
       if (!pending) return;
       pending.activeMessageId = msgId || pending.activeMessageId;
+      pending.selectedPlaylists = [];
       pending.extracted.playlist = '';
+      await this.finishCurrentWizardStep(token, pending, sessionKey);
+      return;
+    }
+
+    if (data === 'up:pldone') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      pending.extracted.playlist = pending.selectedPlaylists[0] || '';
       await this.finishCurrentWizardStep(token, pending, sessionKey);
       return;
     }
@@ -2786,18 +3054,24 @@ export class TelegramBotService {
       return;
     }
 
-    if (data.startsWith('up:pl:')) {
+    if (data.startsWith('up:pltog:') || data.startsWith('up:pl:')) {
       const pending = this.uploadSessions.get(sessionKey);
       if (!pending) return;
-      const idx = Math.floor(Number(data.slice('up:pl:'.length)));
+      const prefix = data.startsWith('up:pltog:') ? 'up:pltog:' : 'up:pl:';
+      const idx = Math.floor(Number(data.slice(prefix.length)));
       const chosen =
         Number.isInteger(idx) && idx >= 0 && idx < pending.playlistOptions.length
           ? pending.playlistOptions[idx]
           : '';
       if (!chosen) return;
+      const set = new Set(pending.selectedPlaylists || []);
+      if (set.has(chosen)) set.delete(chosen);
+      else set.add(chosen);
+      pending.selectedPlaylists = [...set];
+      pending.extracted.playlist = pending.selectedPlaylists[0] || '';
       pending.activeMessageId = msgId || pending.activeMessageId;
-      pending.extracted.playlist = chosen;
-      await this.finishCurrentWizardStep(token, pending, sessionKey);
+      this.uploadSessions.set(sessionKey, pending);
+      await this.promptPlaylistPicker(token, pending, sessionKey);
       return;
     }
 
@@ -2867,6 +3141,18 @@ export class TelegramBotService {
       pending.activeMessageId = msgId || pending.previewMessageId || pending.activeMessageId;
       this.uploadSessions.set(sessionKey, pending);
       await this.promptTextEditField(token, pending, sessionKey, 'artist');
+      return;
+    }
+
+    if (data === 'up:edit:cover') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.awaitingConfirm = false;
+      pending.returnToPreview = true;
+      pending.editingField = 'cover';
+      pending.activeMessageId = msgId || pending.previewMessageId || pending.activeMessageId;
+      this.uploadSessions.set(sessionKey, pending);
+      await this.promptCoverUploadStep(token, pending, sessionKey);
       return;
     }
 
@@ -2958,6 +3244,26 @@ export class TelegramBotService {
       await this.sendWatchMenu(token, chatId, role, lang, msgId);
       return;
     }
+    if (data === 'menu:batch') {
+      await this.startManualBatchSession(token, chatId, userIdStr, sessionKey, actor, lang, msgId);
+      return;
+    }
+    if (data === 'menu:scan') {
+      await this.sendSiteScanMenu(token, chatId, lang, msgId);
+      return;
+    }
+
+    // ---- Batch Upload Callbacks ----
+    if (data.startsWith('bt:')) {
+      await this.handleBatchCallback(token, data, sessionKey, chatId, lang, msgId);
+      return;
+    }
+
+    // ---- External Site Scanner Callbacks ----
+    if (data.startsWith('sc:')) {
+      await this.handleSiteScanCallback(token, data, sessionKey, chatId, userIdStr, actor, lang, msgId);
+      return;
+    }
     if (data === 'menu:upload') {
       await this.sendUploadGuide(token, chatId, lang, msgId);
       return;
@@ -3036,6 +3342,118 @@ export class TelegramBotService {
     }
   }
 
+  private async handleIncomingAudioMessage(
+    token: string,
+    msg: NonNullable<TelegramUpdate['message']>,
+    sessionKey: string,
+    actorLabel: string,
+    lang: 'fa' | 'en',
+  ): Promise<void> {
+    const chatId = String(msg.chat.id);
+    const userId = String(msg.from?.id || '');
+    const media = msg.audio || msg.document!;
+    const originalName =
+      (msg.audio?.file_name || msg.document?.file_name || `track_${Date.now()}.mp3`).trim();
+    const ext = ALLOWED_AUDIO_EXTS.includes(path.extname(originalName).toLowerCase())
+      ? path.extname(originalName).toLowerCase()
+      : '.mp3';
+
+    // 1) Already in active Batch mode -> append directly to batch queue
+    const existingBatch = this.batchSessions.get(sessionKey);
+    if (existingBatch) {
+      await this.downloadAndAppendToBatch(token, existingBatch, sessionKey, {
+        fileId: media.file_id,
+        originalName,
+        ext,
+        fallbackTitle: String(msg.audio?.title || '').trim(),
+        fallbackArtist: String(msg.audio?.performer || '').trim(),
+        caption: String(msg.caption || '').trim(),
+      });
+      return;
+    }
+
+    // 2) Auto-batch detection: if a fresh single upload arrived within the last 3.5s
+    //    and user hasn't started answering it yet, promote both into a BatchUploadSession!
+    const existingSingle = this.uploadSessions.get(sessionKey);
+    if (
+      existingSingle &&
+      !existingSingle.awaitingConfirm &&
+      !existingSingle.editingField &&
+      existingSingle.stepIndex === 0 &&
+      Date.now() - existingSingle.createdAt <= 3500
+    ) {
+      this.uploadSessions.delete(sessionKey);
+      await this.deleteMessageSafe(token, chatId, existingSingle.activeMessageId);
+      const batch = await this.createBatchSession(chatId, userId, actorLabel, lang, false);
+      const firstItem = this.buildBatchItemFromTempFile({
+        id: existingSingle.id,
+        tempFilePath: existingSingle.tempFilePath,
+        originalName: existingSingle.originalName,
+        ext: existingSingle.ext,
+        title: existingSingle.extracted.title,
+        artist: existingSingle.extracted.artist,
+        hasCover: existingSingle.extracted.hasCover,
+        customCoverTempPath: existingSingle.customCoverTempPath,
+        customCoverExt: existingSingle.customCoverExt,
+        coverSource: existingSingle.coverSource,
+        captionRaw: existingSingle.captionRaw,
+      });
+      batch.items.push(firstItem);
+      this.batchSessions.set(sessionKey, batch);
+      await this.downloadAndAppendToBatch(token, batch, sessionKey, {
+        fileId: media.file_id,
+        originalName,
+        ext,
+        fallbackTitle: String(msg.audio?.title || '').trim(),
+        fallbackArtist: String(msg.audio?.performer || '').trim(),
+        caption: String(msg.caption || '').trim(),
+      });
+      return;
+    }
+
+    // 3) Single track upload (instant, zero latency)
+    await this.startMusicUploadFlow(token, msg, sessionKey, actorLabel, lang);
+  }
+
+  private async handleIncomingCoverUpload(
+    token: string,
+    session: PendingUploadSession,
+    sessionKey: string,
+    fileId: string,
+    coverExt: string,
+  ): Promise<void> {
+    const lang = session.lang;
+    const safeExt = IMAGE_COVER_EXTS.includes(coverExt) ? coverExt : '.jpg';
+    const tempCoverPath = path.join(this.uploadTmpDir, `cover_${session.id}_${Date.now().toString(36)}${safeExt}`);
+    try {
+      await this.transport.downloadFile(token, fileId, tempCoverPath);
+      if (session.customCoverTempPath && session.customCoverTempPath !== tempCoverPath) {
+        try {
+          if (fs.existsSync(session.customCoverTempPath)) fs.unlinkSync(session.customCoverTempPath);
+        } catch {
+          /* ignore */
+        }
+      }
+      session.customCoverTempPath = tempCoverPath;
+      session.customCoverExt = safeExt === '.jpeg' ? '.jpg' : safeExt;
+      session.extracted.hasCover = true;
+      session.coverSource = 'telegram';
+      this.uploadSessions.set(sessionKey, session);
+      await this.finishCurrentWizardStep(token, session, sessionKey);
+    } catch (err) {
+      await this.sendText(
+        token,
+        session.chatId,
+        this.tr(
+          lang,
+          `❌ خطا در دریافت تصویر کاور: ${this.mdEscape(err instanceof Error ? err.message : String(err))}`,
+          `❌ Failed to download cover image: ${this.mdEscape(err instanceof Error ? err.message : String(err))}`,
+        ),
+      );
+      await this.promptCoverUploadStep(token, session, sessionKey);
+    }
+  }
+
   private async startMusicUploadFlow(
     token: string,
     msg: NonNullable<TelegramUpdate['message']>,
@@ -3111,23 +3529,37 @@ export class TelegramBotService {
     fallbackArtist?: string;
     caption?: string;
     statusMsgId?: number;
+    customCoverTempPath?: string;
+    customCoverExt?: string;
+    coverSource?: 'embedded' | 'telegram' | 'external' | 'none';
+    batchReturnSessionKey?: string;
+    batchItemId?: string;
+    skipPlaylistAndGenres?: boolean;
+    initialTitle?: string;
+    initialArtist?: string;
+    initialGenres?: string[];
   }): Promise<void> {
-    let id3Title = String(opts.fallbackTitle || '').trim();
-    let id3Artist = String(opts.fallbackArtist || '').trim();
-    let hasCover = false;
+    let id3Title = String(opts.initialTitle ?? opts.fallbackTitle ?? '').trim();
+    let id3Artist = String(opts.initialArtist ?? opts.fallbackArtist ?? '').trim();
+    let hasCover = Boolean(opts.customCoverTempPath && fs.existsSync(opts.customCoverTempPath));
+    let coverSource: 'embedded' | 'telegram' | 'external' | 'none' = hasCover
+      ? (opts.coverSource || 'external')
+      : 'none';
 
-    try {
-      const parsed = await parseFile(opts.tempFilePath);
-      if (parsed.common.title) id3Title = String(parsed.common.title).trim();
-      if (parsed.common.artist) id3Artist = String(parsed.common.artist).trim();
-      hasCover = Boolean(parsed.common.picture?.[0]);
-    } catch {
-      /* parseFile best effort */
+    if (!opts.skipPlaylistAndGenres) {
+      try {
+        const parsed = await parseFile(opts.tempFilePath);
+        if (parsed.common.title && !opts.initialTitle) id3Title = String(parsed.common.title).trim();
+        if (parsed.common.artist && !opts.initialArtist) id3Artist = String(parsed.common.artist).trim();
+        if (!hasCover && parsed.common.picture?.[0]) {
+          hasCover = true;
+          coverSource = 'embedded';
+        }
+      } catch {
+        /* parseFile best effort */
+      }
     }
 
-    // Rule: ALWAYS clear album metadata AND ignore metadata/hashtags for BOTH playlist and genres.
-    // The user explicitly picks playlist (single-select across ALL server + admin playlists, or none)
-    // and genres (multi-select or none).
     const playlistEntries = await this.listAllPlaylistsMerged();
     const playlistOptions = playlistEntries.map((p) => p.name);
     const genreOptions = this.listKnownGenres();
@@ -3135,8 +3567,15 @@ export class TelegramBotService {
     const missingSteps: UploadStepKey[] = [];
     if (isBlankOrUnknown(id3Title, 'title', opts.originalName)) missingSteps.push('title');
     if (isBlankOrUnknown(id3Artist, 'artist', opts.originalName)) missingSteps.push('artist');
-    missingSteps.push('playlist');
-    missingSteps.push('genres');
+    if (!hasCover) missingSteps.push('cover');
+    if (!opts.skipPlaylistAndGenres) {
+      missingSteps.push('playlist');
+      missingSteps.push('genres');
+    }
+
+    const initialGenres = Array.isArray(opts.initialGenres)
+      ? opts.initialGenres.filter(Boolean)
+      : [];
 
     const session: PendingUploadSession = {
       id: opts.sessionId,
@@ -3148,24 +3587,31 @@ export class TelegramBotService {
       originalName: opts.originalName,
       ext: opts.ext,
       hashtags: extractHashtags(String(opts.caption || '').trim()),
+      captionRaw: String(opts.caption || '').trim() || undefined,
       extracted: {
         title: id3Title || path.basename(opts.originalName, opts.ext),
         artist: isBlankOrUnknown(id3Artist, 'artist') ? 'Unknown Artist' : id3Artist,
         album: '',
-        genres: [],
+        genres: initialGenres,
         playlist: '',
         hasCover,
       },
+      customCoverTempPath: opts.customCoverTempPath,
+      customCoverExt: opts.customCoverExt,
+      coverSource,
       playlistOptions,
       playlistEntries,
       playlistPage: 0,
+      selectedPlaylists: [],
       genreOptions,
       genrePage: 0,
-      selectedGenres: [],
+      selectedGenres: initialGenres,
       missingSteps,
       stepIndex: 0,
       editingField: null,
       activeMessageId: opts.statusMsgId,
+      batchReturnSessionKey: opts.batchReturnSessionKey,
+      batchItemId: opts.batchItemId,
       createdAt: Date.now(),
     };
 
@@ -3176,28 +3622,9 @@ export class TelegramBotService {
   private detectDuplicateTracks(
     title: string,
     artist: string,
-    originalName: string,
+    _originalName: string,
   ): Array<{ title: string; artist: string; path: string }> {
-    const tNorm = normalizeMatchText(title);
-    const aNorm = normalizeMatchText(artist);
-    const fNorm = normalizeMatchText(path.basename(originalName, path.extname(originalName)));
-    const matches: Array<{ title: string; artist: string; path: string }> = [];
-    for (const item of this.deps.getMusicIndex()) {
-      const itTitle = String(item.title || item.name || '');
-      const itArtist = String(item.artist || '');
-      const itPath = String(item.path || '');
-      if (!itPath) continue;
-      const itTNorm = normalizeMatchText(itTitle);
-      const itANorm = normalizeMatchText(itArtist);
-      const itFNorm = normalizeMatchText(path.basename(itPath, path.extname(itPath)));
-      const exactTitleArtist = tNorm && aNorm && itTNorm === tNorm && itANorm === aNorm;
-      const exactFilename = fNorm && fNorm.length >= 5 && itFNorm === fNorm;
-      if (exactTitleArtist || exactFilename) {
-        matches.push({ title: itTitle || itPath, artist: itArtist || 'Unknown', path: itPath });
-        if (matches.length >= 3) break;
-      }
-    }
-    return matches;
+    return findStrictDuplicateTracks(title, artist, this.deps.getMusicIndex());
   }
 
   private async sendUploadPreviewConfirmation(
@@ -3208,90 +3635,142 @@ export class TelegramBotService {
     const lang = session.lang;
     session.awaitingConfirm = true;
     session.returnToPreview = false;
-    session.duplicateMatches = this.detectDuplicateTracks(
+
+    const musicIndex = this.deps.getMusicIndex();
+    session.duplicateMatches = findStrictDuplicateTracks(
       session.extracted.title,
       session.extracted.artist,
-      session.originalName,
+      musicIndex,
     );
+    session.duplicateBlocked = session.duplicateMatches.length > 0;
+    const suggestions = findCanonicalArtistSuggestions(session.extracted.artist, musicIndex, 4).filter(
+      (s) => s !== session.extracted.artist,
+    );
+    session.artistSuggestions = suggestions;
 
-    const playlistLabel = session.extracted.playlist
-      ? this.mdEscape(session.extracted.playlist)
+    const selectedPls = session.selectedPlaylists || [];
+    const playlistLabel = selectedPls.length
+      ? this.mdEscape(selectedPls.join(lang === 'en' ? ', ' : '، '))
       : this.tr(lang, 'بدون پلی‌لیست', 'None');
     const genresLabel = session.extracted.genres.length
       ? this.mdEscape(session.extracted.genres.join(lang === 'en' ? ', ' : '، '))
       : this.tr(lang, 'بدون سبک', 'None');
+    const coverLabel = session.extracted.hasCover
+      ? session.coverSource === 'telegram'
+        ? this.tr(lang, 'کاور آپلودی ✅', 'Custom cover ✅')
+        : session.coverSource === 'external'
+          ? this.tr(lang, 'دریافت‌شده از سایت ✅', 'Fetched from site ✅')
+          : this.tr(lang, 'دارد (داخل فایل) ✅', 'Embedded ✅')
+      : this.tr(lang, 'ندارد ⚠️', 'Missing ⚠️');
+
+    const isBatchFix = Boolean(session.batchReturnSessionKey && session.batchItemId);
 
     const lines = [
-      this.tr(lang, '🔎 *پیش‌نمایش و تأیید نهایی انتشار*', '🔎 *Final Preview & Confirmation*'),
+      isBatchFix
+        ? this.tr(lang, '🔎 *پیش‌نمایش تکمیل اثر (بازگشت به صف گروهی)*', '🔎 *Track Edit Preview (Return to Batch)*')
+        : this.tr(lang, '🔎 *پیش‌نمایش و تأیید نهایی انتشار*', '🔎 *Final Preview & Confirmation*'),
       '',
       this.tr(lang, `🎵 عنوان: *${this.mdEscape(session.extracted.title)}*`, `🎵 Title: *${this.mdEscape(session.extracted.title)}*`),
       this.tr(lang, `🎙 مداح / هنرمند: *${this.mdEscape(session.extracted.artist)}*`, `🎙 Artist: *${this.mdEscape(session.extracted.artist)}*`),
       this.tr(lang, `💿 آلبوم: حذف‌شده (خالی)`, `💿 Album: Cleared (empty)`),
-      this.tr(lang, `📂 پلی‌لیست: ${playlistLabel}`, `📂 Playlist: ${playlistLabel}`),
-      this.tr(lang, `🏷 سبک‌ها: ${genresLabel}`, `🏷 Genres: ${genresLabel}`),
-      this.tr(
-        lang,
-        `🖼 کاور داخل فایل: ${session.extracted.hasCover ? 'دارد ✅' : 'ندارد'}`,
-        `🖼 Embedded cover: ${session.extracted.hasCover ? 'Yes ✅' : 'No'}`,
-      ),
+      ...(isBatchFix
+        ? []
+        : [
+            this.tr(lang, `📂 پلی‌لیست‌ها: ${playlistLabel}`, `📂 Playlists: ${playlistLabel}`),
+            this.tr(lang, `🏷 سبک‌ها: ${genresLabel}`, `🏷 Genres: ${genresLabel}`),
+          ]),
+      this.tr(lang, `🖼 کاور: ${coverLabel}`, `🖼 Cover: ${coverLabel}`),
     ];
 
-    if (session.duplicateMatches.length > 0) {
+    if (suggestions.length > 0) {
       lines.push('');
-      lines.push(this.tr(lang, '⚠️ *هشدار احتمال اثر تکراری:*', '⚠️ *Possible duplicate track:*'));
+      lines.push(
+        this.tr(
+          lang,
+          '💡 *مداح‌های مشابه موجود در سایت* (برای یکپارچگی نام روی یکی بزنید):',
+          '💡 *Similar existing artists* (tap to unify artist name):',
+        ),
+      );
+    }
+
+    if (session.duplicateBlocked && session.duplicateMatches && session.duplicateMatches.length > 0) {
+      lines.push('');
+      lines.push(
+        this.tr(
+          lang,
+          '⛔ *اثر تکراری شناسایی شد — انتشار مسدود است!*',
+          '⛔ *Duplicate track detected — publishing is blocked!*',
+        ),
+      );
       for (const m of session.duplicateMatches) {
         lines.push(`• ${this.mdEscape(m.title)} — ${this.mdEscape(m.artist)}`);
+        lines.push(`  \`${this.mdEscape(m.path)}\``);
+      }
+      lines.push(
+        this.tr(
+          lang,
+          '\nبرای ادامه باید عنوان یا نام مداح را اصلاح کنید یا آپلود را لغو کنید.',
+          '\nEdit the title or artist to continue, or cancel this upload.',
+        ),
+      );
+    } else {
+      lines.push('');
+      lines.push(
+        isBatchFix
+          ? this.tr(lang, 'اطلاعات تکمیل شد؟ روی ذخیره بزنید تا به صف گروهی برگردید:', 'Ready to save this track back to the batch queue?')
+          : this.tr(lang, 'آیا مایل به انتشار این نوا در خیمه هستید؟', 'Do you want to publish this track to Khime?'),
+      );
+    }
+
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+
+    // Hard-block: ONLY show confirm button when NOT a strict duplicate!
+    if (!session.duplicateBlocked) {
+      keyboard.push([
+        {
+          text: isBatchFix
+            ? this.tr(lang, '✅ ذخیره و بازگشت به صف', '✅ Save & Back to Batch')
+            : this.tr(lang, '✅ تأیید و انتشار', '✅ Confirm & Publish'),
+          callback_data: 'up:confirm',
+        },
+      ]);
+    }
+
+    // One-tap canonical artist match buttons
+    if (suggestions.length > 0) {
+      for (let i = 0; i < suggestions.length; i += 2) {
+        keyboard.push(
+          suggestions.slice(i, i + 2).map((name, off) => ({
+            text: `✨ ${name}`,
+            callback_data: `up:artist:pick:${i + off}`,
+          })),
+        );
       }
     }
 
-    lines.push('');
-    lines.push(
-      this.tr(
-        lang,
-        'آیا مایل به انتشار این نوا در خیمه هستید؟',
-        'Do you want to publish this track to Khime?',
-      ),
-    );
+    keyboard.push([
+      { text: this.tr(lang, '✏️ ویرایش عنوان', '✏️ Edit Title'), callback_data: 'up:edit:title' },
+      { text: this.tr(lang, '🎙 ویرایش مداح', '🎙 Edit Artist'), callback_data: 'up:edit:artist' },
+    ]);
+    keyboard.push([
+      { text: this.tr(lang, '🖼 ویرایش کاور', '🖼 Edit Cover'), callback_data: 'up:edit:cover' },
+      ...(isBatchFix
+        ? []
+        : [{ text: this.tr(lang, '📂 تغییر پلی‌لیست', '📂 Edit Playlists'), callback_data: 'up:edit:pl' }]),
+    ]);
+    if (!isBatchFix) {
+      keyboard.push([
+        { text: this.tr(lang, '🏷 تغییر سبک‌ها', '🏷 Edit Genres'), callback_data: 'up:edit:gn' },
+        { text: this.tr(lang, '❌ لغو آپلود', '❌ Cancel Upload'), callback_data: 'up:cancel' },
+      ]);
+    } else {
+      keyboard.push([{ text: this.tr(lang, '↩ بازگشت به صف گروهی', '↩ Back to Batch'), callback_data: 'up:cancel' }]);
+    }
 
     const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId || session.previewMessageId, {
       text: lines.join('\n'),
       parse_mode: 'Markdown',
-      reply_markup: {
-        inline_keyboard: [
-          [
-            {
-              text: this.tr(lang, '✅ تأیید و انتشار', '✅ Confirm & Publish'),
-              callback_data: 'up:confirm',
-            },
-          ],
-          [
-            {
-              text: this.tr(lang, '✏️ ویرایش عنوان', '✏️ Edit Title'),
-              callback_data: 'up:edit:title',
-            },
-            {
-              text: this.tr(lang, '🎙 ویرایش مداح', '🎙 Edit Artist'),
-              callback_data: 'up:edit:artist',
-            },
-          ],
-          [
-            {
-              text: this.tr(lang, '📂 تغییر پلی‌لیست', '📂 Edit Playlist'),
-              callback_data: 'up:edit:pl',
-            },
-            {
-              text: this.tr(lang, '🏷 تغییر سبک‌ها', '🏷 Edit Genres'),
-              callback_data: 'up:edit:gn',
-            },
-          ],
-          [
-            {
-              text: this.tr(lang, '❌ لغو آپلود', '❌ Cancel Upload'),
-              callback_data: 'up:cancel',
-            },
-          ],
-        ],
-      },
+      reply_markup: { inline_keyboard: keyboard },
     });
 
     session.previewMessageId = msgId;
@@ -3336,6 +3815,40 @@ export class TelegramBotService {
     this.uploadSessions.set(sessionKey, session);
   }
 
+  private async promptCoverUploadStep(
+    token: string,
+    session: PendingUploadSession,
+    sessionKey: string,
+  ): Promise<void> {
+    const lang = session.lang;
+    const text = this.tr(
+      lang,
+      `🖼 *تصویر کاور اثر*\n\n🎵 *${this.mdEscape(session.extracted.title)}* — ${this.mdEscape(session.extracted.artist)}\n` +
+        (session.extracted.hasCover
+          ? `کاور فعلی ثبت شده است. برای جایگزینی یک عکس (Photo یا فایل JPG/PNG/WebP) ارسال کنید:`
+          : `این نوا کاور ندارد! لطفاً یک عکس (Photo یا فایل JPG/PNG/WebP) بفرستید تا به‌عنوان کاور روی سایت ثبت شود، یا روی «بدون کاور» بزنید:`),
+      `🖼 *Track Cover Image*\n\n🎵 *${this.mdEscape(session.extracted.title)}* — ${this.mdEscape(session.extracted.artist)}\n` +
+        (session.extracted.hasCover
+          ? `A cover is already set. Send a photo or image file (JPG/PNG/WebP) to replace it:`
+          : `This track has no cover image! Send a photo or image file (JPG/PNG/WebP), or tap "Skip / No cover":`),
+    );
+
+    const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: this.tr(lang, '⏭ رد کردن / بدون کاور', '⏭ Skip / No cover'), callback_data: 'up:skip' },
+            { text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' },
+          ],
+        ],
+      },
+    });
+    session.activeMessageId = msgId;
+    this.uploadSessions.set(sessionKey, session);
+  }
+
   private async promptCurrentUploadStep(
     token: string,
     session: PendingUploadSession,
@@ -3347,6 +3860,10 @@ export class TelegramBotService {
       return;
     }
 
+    if (step === 'cover') {
+      await this.promptCoverUploadStep(token, session, sessionKey);
+      return;
+    }
     if (step === 'playlist') {
       await this.promptPlaylistPicker(token, session, sessionKey);
       return;
@@ -3398,6 +3915,7 @@ export class TelegramBotService {
     const page = Math.min(Math.max(0, session.playlistPage || 0), totalPages - 1);
     session.playlistPage = page;
 
+    const selectedSet = new Set(session.selectedPlaylists || []);
     const start = page * pageSize;
     const slice = pls.slice(start, start + pageSize);
     const rows: Array<Array<{ text: string; callback_data: string }>> = [];
@@ -3406,10 +3924,10 @@ export class TelegramBotService {
       rows.push(
         slice.slice(i, i + 2).map((name, offset) => {
           const idx = start + i + offset;
-          const isSelected = session.extracted.playlist === name;
+          const isSelected = selectedSet.has(name);
           return {
-            text: `${isSelected ? '✅ ' : '📁 '}${name}`,
-            callback_data: `up:pl:${idx}`,
+            text: `${isSelected ? '✅ ' : '▫️ '}${name}`,
+            callback_data: `up:pltog:${idx}`,
           };
         }),
       );
@@ -3428,24 +3946,33 @@ export class TelegramBotService {
 
     rows.push([
       {
-        text: this.tr(lang, '⏭ بدون پلی‌لیست', '⏭ No playlist'),
-        callback_data: 'up:pl:none',
+        text: this.tr(
+          lang,
+          `✅ ادامه (${selectedSet.size})`,
+          `✅ Done (${selectedSet.size})`,
+        ),
+        callback_data: 'up:pldone',
       },
       {
-        text: this.tr(lang, '❌ لغو', '❌ Cancel'),
-        callback_data: 'up:cancel',
+        text: this.tr(lang, '⏭ بدون پلی‌لیست', '⏭ No playlist'),
+        callback_data: 'up:plnone',
       },
     ]);
+    rows.push([{ text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' }]);
+
+    const selectedPreview = selectedSet.size
+      ? this.mdEscape([...selectedSet].join(lang === 'en' ? ', ' : '، '))
+      : this.tr(lang, 'هیچ‌کدام', 'None yet');
 
     const header = this.tr(
       lang,
-      `📂 *انتخاب پلی‌لیست* (۱ از ۲)\n\n🎵 *${this.mdEscape(session.extracted.title)}* — ${this.mdEscape(session.extracted.artist)}\n` +
+      `📂 *انتخاب پلی‌لیست‌ها (چندانتخابی)* — مطابق استودیو پنل ادمین\n\n🎵 *${this.mdEscape(session.extracted.title)}* — ${this.mdEscape(session.extracted.artist)}\nانتخاب‌شده: *${selectedPreview}*\n` +
         (pls.length > 0
-          ? `این نوا برای کدام پلی‌لیست است؟ یکی از پلی‌لیست‌های موجود را انتخاب کنید یا «بدون پلی‌لیست» را بزنید:${totalPages > 1 ? `\n_(صفحه ${page + 1} از ${totalPages})_` : ''}`
+          ? `می‌توانید چند پلی‌لیست را تیک بزنید و سپس روی *ادامه* بزنید:${totalPages > 1 ? `\n_(صفحه ${page + 1} از ${totalPages})_` : ''}`
           : `هیچ پلی‌لیستی در سرور ثبت نشده است. برای ادامه «بدون پلی‌لیست» را بزنید.`),
-      `📂 *Select Playlist* (1 of 2)\n\n🎵 *${this.mdEscape(session.extracted.title)}* — ${this.mdEscape(session.extracted.artist)}\n` +
+      `📂 *Select Playlists (Multi-select)* — synced with Admin Studio\n\n🎵 *${this.mdEscape(session.extracted.title)}* — ${this.mdEscape(session.extracted.artist)}\nSelected: *${selectedPreview}*\n` +
         (pls.length > 0
-          ? `Choose an existing playlist for this track, or tap "No playlist":${totalPages > 1 ? `\n_(Page ${page + 1} of ${totalPages})_` : ''}`
+          ? `Tap one or more playlists and press *Done*:${totalPages > 1 ? `\n_(Page ${page + 1} of ${totalPages})_` : ''}`
           : `No existing playlists found. Tap "No playlist" to continue.`),
     );
 
@@ -3590,16 +4117,215 @@ export class TelegramBotService {
           await this.promptPlaylistPicker(token, session, sessionKey);
           return;
         }
-        session.extracted.playlist = exact;
+        session.selectedPlaylists = [...new Set([...(session.selectedPlaylists || []), exact])];
+        session.extracted.playlist = session.selectedPlaylists[0] || '';
       }
     } else if (step === 'genres') {
       session.selectedGenres = [];
       session.extracted.genres = [];
     } else if (step === 'playlist') {
+      session.selectedPlaylists = [];
       session.extracted.playlist = '';
     }
 
     await this.finishCurrentWizardStep(token, session, sessionKey);
+  }
+
+  private async attachTrackToSuggestionsPlaylists(
+    relativePath: string,
+    targetEntries: PlaylistOption[],
+  ): Promise<void> {
+    if (targetEntries.length === 0) return;
+    try {
+      const rawCfg = (await this.deps.store.loadAppDocument<Record<string, unknown>>('suggestions_config')) || {};
+      const list = Array.isArray(rawCfg.customDailyPlaylists)
+        ? rawCfg.customDailyPlaylists.map((p) => ({ ...(p as Record<string, unknown>) }))
+        : [];
+      let changed = false;
+
+      for (const entry of targetEntries) {
+        const matchId = entry.curatedId || entry.id;
+        if (!matchId) continue;
+        const targetIdx = list.findIndex((p) => String(p.id || '') === matchId);
+        if (targetIdx >= 0) {
+          const curPaths = Array.isArray(list[targetIdx].paths)
+            ? [...(list[targetIdx].paths as string[])]
+            : [];
+          if (!curPaths.includes(relativePath)) {
+            curPaths.unshift(relativePath);
+            list[targetIdx].paths = curPaths;
+            changed = true;
+          }
+        } else if (entry.kind === 'curated') {
+          list.push({
+            id: matchId,
+            name: entry.name,
+            genres: [],
+            paths: [relativePath],
+            showOnHome: false,
+            visible: true,
+          });
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        const nextBust = Number(rawCfg.cacheBustNonce || 0) + 1;
+        await this.deps.store.saveAppDocument('suggestions_config', {
+          ...rawCfg,
+          cacheBustNonce: nextBust,
+          customDailyPlaylists: list,
+        });
+      }
+    } catch {
+      /* best effort attach to suggestions_config */
+    }
+  }
+
+  private async publishTrackToLibrary(opts: {
+    tempFilePath: string;
+    originalName: string;
+    ext: string;
+    title: string;
+    artist: string;
+    selectedPlaylists: string[];
+    genres: string[];
+    customCoverTempPath?: string;
+    customCoverExt?: string;
+    actorLabel: string;
+    lang: 'fa' | 'en';
+  }): Promise<{
+    ok: boolean;
+    blockedDuplicate?: boolean;
+    duplicateMatches?: Array<{ title: string; artist: string; path: string }>;
+    relativePath?: string;
+    track?: Record<string, unknown>;
+    resolvedPlaylists?: string[];
+    hasCover?: boolean;
+    error?: string;
+  }> {
+    const lang = opts.lang;
+    try {
+      // Server-side hard-block duplicate guard
+      const dups = findStrictDuplicateTracks(opts.title, opts.artist, this.deps.getMusicIndex());
+      if (dups.length > 0) {
+        return { ok: false, blockedDuplicate: true, duplicateMatches: dups };
+      }
+
+      const mergedPlaylists = await this.listAllPlaylistsMerged();
+      const requestedNames = [...new Set(opts.selectedPlaylists.map((p) => String(p || '').trim()).filter(Boolean))];
+      const matchedEntries: PlaylistOption[] = [];
+      for (const reqName of requestedNames) {
+        const found = mergedPlaylists.find(
+          (p) => normalizeMatchText(p.name) === normalizeMatchText(reqName) || p.id === reqName,
+        );
+        if (found) matchedEntries.push(found);
+      }
+
+      const primaryFolderEntry = matchedEntries.find((e) => e.kind === 'folder' && e.folderName);
+      const relDir = primaryFolderEntry?.folderName
+        ? `Playlists/${primaryFolderEntry.folderName}`
+        : 'Singles';
+
+      const destDir = path.join(this.deps.storageDir, relDir);
+      if (!fs.existsSync(destDir)) {
+        fs.mkdirSync(destDir, { recursive: true });
+      }
+
+      const cleanBase =
+        sanitizeSafeSegment(opts.title || path.basename(opts.originalName, opts.ext)) || 'track';
+      const finalFileName = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}_${cleanBase}${opts.ext}`;
+      const destPath = path.join(destDir, finalFileName);
+      fs.copyFileSync(opts.tempFilePath, destPath);
+      try {
+        if (fs.existsSync(opts.tempFilePath)) fs.unlinkSync(opts.tempFilePath);
+      } catch {
+        /* ignore */
+      }
+
+      // Persist custom cover: BOTH sidecar `<base>.cover.<ext>` (always works!) AND embedded tag when supported
+      let savedCustomCover = false;
+      if (opts.customCoverTempPath && fs.existsSync(opts.customCoverTempPath)) {
+        const rawCoverExt = String(opts.customCoverExt || path.extname(opts.customCoverTempPath) || '.jpg').toLowerCase();
+        const coverExt = IMAGE_COVER_EXTS.includes(rawCoverExt)
+          ? (rawCoverExt === '.jpeg' ? '.jpg' : rawCoverExt)
+          : '.jpg';
+        const baseNoExt = finalFileName.slice(0, finalFileName.length - opts.ext.length);
+        const sidecarPath = path.join(destDir, `${baseNoExt}.cover${coverExt}`);
+        try {
+          const coverBuf = fs.readFileSync(opts.customCoverTempPath);
+          fs.writeFileSync(sidecarPath, coverBuf);
+          savedCustomCover = true;
+          if (canEmbedMetadataInFile(destPath)) {
+            await embedTrackCoverInFile(destPath, coverBuf, coverExt).catch(() => {});
+          }
+        } catch {
+          /* sidecar/embed best effort */
+        } finally {
+          try {
+            if (fs.existsSync(opts.customCoverTempPath)) fs.unlinkSync(opts.customCoverTempPath);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+
+      const relativePath = `${relDir}/${finalFileName}`.replace(/\\/g, '/');
+      let track = await this.deps.indexSingleTrackFromFile(destPath, relativePath);
+
+      const resolvedPlaylists = matchedEntries.map((e) => e.name);
+      const primaryCategory = resolvedPlaylists[0] || '';
+      const hasCover = Boolean(savedCustomCover || track.hasCover);
+
+      const metaPatch: TrackMetadataOverride = {
+        title: opts.title,
+        artist: opts.artist,
+        artists: [opts.artist],
+        album: '',
+        category: primaryCategory,
+        genres: opts.genres.length > 0 ? opts.genres : [],
+        ...(savedCustomCover ? { hasCover: true, coverBust: Date.now() } : {}),
+      };
+
+      await setTrackOverride(this.deps.store, relativePath, metaPatch);
+      track = applyOverrideToTrack(track, metaPatch);
+      track.album = '';
+      track.category = primaryCategory;
+      if (savedCustomCover) {
+        track.hasCover = true;
+        track.coverBust = metaPatch.coverBust;
+      }
+      await syncArtistsForSingleTrack(this.deps.store, track);
+
+      if (this.deps.onTrackIndexed) {
+        await this.deps.onTrackIndexed(track, relativePath, destPath);
+      }
+
+      // Attach relativePath to ALL selected playlists in suggestions_config!
+      await this.attachTrackToSuggestionsPlaylists(relativePath, matchedEntries);
+      await bumpCatalogVersion(this.deps.store);
+
+      const playlistLog = resolvedPlaylists.length
+        ? resolvedPlaylists.join('، ')
+        : this.tr(lang, 'بدون پلی‌لیست', 'No playlist');
+      this.appendLog(
+        'info',
+        'upload',
+        opts.actorLabel,
+        `آپلود ترک «${opts.title}» (${opts.artist}) — ${playlistLog}`,
+      );
+      await this.saveConfig();
+
+      return {
+        ok: true,
+        relativePath,
+        track,
+        resolvedPlaylists,
+        hasCover,
+      };
+    } catch (err) {
+      return { ok: false, error: this.redact(err) };
+    }
   }
 
   private async finalizeUploadSession(
@@ -3607,178 +4333,111 @@ export class TelegramBotService {
     session: PendingUploadSession,
   ): Promise<void> {
     const lang = session.lang;
-    try {
-      const requestedPl = String(session.extracted.playlist || '').trim();
-      let resolvedPlaylist = '';
-      let matchedEntry: PlaylistOption | undefined;
-      let relDir = 'Singles';
+    const selectedPlaylists =
+      session.selectedPlaylists && session.selectedPlaylists.length > 0
+        ? session.selectedPlaylists
+        : session.extracted.playlist
+          ? [session.extracted.playlist]
+          : [];
 
-      if (requestedPl) {
-        const mergedPlaylists = await this.listAllPlaylistsMerged();
-        matchedEntry = mergedPlaylists.find(
-          (p) => normalizeMatchText(p.name) === normalizeMatchText(requestedPl),
-        );
-        if (!matchedEntry) {
-          throw new Error(
-            this.tr(
-              lang,
-              `پلی‌لیست مقصد «${requestedPl}» دیگر در سرور موجود نیست.`,
-              `Target playlist "${requestedPl}" no longer exists on the server.`,
-            ),
-          );
-        }
-        resolvedPlaylist = matchedEntry.name;
-        if (matchedEntry.kind === 'folder' && matchedEntry.folderName) {
-          relDir = `Playlists/${matchedEntry.folderName}`;
-        } else {
-          // Admin-panel curated playlist: store audio safely in Singles/ and attach path to suggestions_config
-          relDir = 'Singles';
-        }
-      }
+    const res = await this.publishTrackToLibrary({
+      tempFilePath: session.tempFilePath,
+      originalName: session.originalName,
+      ext: session.ext,
+      title: session.extracted.title,
+      artist: session.extracted.artist,
+      selectedPlaylists,
+      genres: session.extracted.genres,
+      customCoverTempPath: session.customCoverTempPath,
+      customCoverExt: session.customCoverExt,
+      actorLabel: session.actorLabel,
+      lang,
+    });
 
-      const destDir = path.join(this.deps.storageDir, relDir);
-      if (!fs.existsSync(destDir)) {
-        if (!requestedPl || matchedEntry?.kind === 'curated') {
-          fs.mkdirSync(destDir, { recursive: true });
-        } else {
-          throw new Error(
-            this.tr(
-              lang,
-              `پوشه پلی‌لیست «${resolvedPlaylist}» یافت نشد.`,
-              `Playlist folder "${resolvedPlaylist}" not found.`,
-            ),
-          );
-        }
-      }
-
-      const cleanBase =
-        sanitizeSafeSegment(session.extracted.title || path.basename(session.originalName, session.ext)) ||
-        'track';
-      const finalFileName = `${Date.now().toString(36)}_${cleanBase}${session.ext}`;
-      const destPath = path.join(destDir, finalFileName);
-      fs.copyFileSync(session.tempFilePath, destPath);
-      try {
-        if (fs.existsSync(session.tempFilePath)) fs.unlinkSync(session.tempFilePath);
-      } catch {
-        /* ignore */
-      }
-
-      const relativePath = `${relDir}/${finalFileName}`.replace(/\\/g, '/');
-      let track = await this.deps.indexSingleTrackFromFile(destPath, relativePath);
-
-      // Rule: ALWAYS clear album metadata; save ONLY user-selected playlist (or '') and genres (or []).
-      const metaPatch: TrackMetadataOverride = {
-        title: session.extracted.title,
-        artist: session.extracted.artist,
-        artists: [session.extracted.artist],
-        album: '',
-        category: resolvedPlaylist,
-        genres: session.extracted.genres.length > 0 ? session.extracted.genres : [],
-      };
-
-      await setTrackOverride(this.deps.store, relativePath, metaPatch);
-      track = applyOverrideToTrack(track, metaPatch);
-      track.album = '';
-      track.category = resolvedPlaylist;
-      await syncArtistsForSingleTrack(this.deps.store, track);
-
-      if (this.deps.onTrackIndexed) {
-        await this.deps.onTrackIndexed(track, relativePath, destPath);
-      }
-
-      // If user chose an Admin Panel curated playlist (or one backed by suggestions_config), attach path there too!
-      if (matchedEntry?.curatedId) {
-        try {
-          const rawCfg = (await this.deps.store.loadAppDocument<Record<string, unknown>>('suggestions_config')) || {};
-          const list = Array.isArray(rawCfg.customDailyPlaylists)
-            ? rawCfg.customDailyPlaylists.map((p) => ({ ...(p as Record<string, unknown>) }))
-            : [];
-          const targetIdx = list.findIndex((p) => String(p.id || '') === matchedEntry!.curatedId);
-          if (targetIdx >= 0) {
-            const curPaths = Array.isArray(list[targetIdx].paths)
-              ? [...(list[targetIdx].paths as string[])]
-              : [];
-            if (!curPaths.includes(relativePath)) curPaths.unshift(relativePath);
-            list[targetIdx].paths = curPaths;
-            const nextBust = Number(rawCfg.cacheBustNonce || 0) + 1;
-            await this.deps.store.saveAppDocument('suggestions_config', {
-              ...rawCfg,
-              cacheBustNonce: nextBust,
-              customDailyPlaylists: list,
-            });
-          }
-        } catch {
-          /* best effort attach to curated playlist */
-        }
-      }
-
-      await bumpCatalogVersion(this.deps.store);
-
-      const playlistLog = resolvedPlaylist || this.tr(lang, 'بدون پلی‌لیست', 'No playlist');
-      this.appendLog(
-        'info',
-        'upload',
-        session.actorLabel,
-        `آپلود ترک «${session.extracted.title}» (${session.extracted.artist}) — ${playlistLog}`,
-      );
-      await this.saveConfig();
-
-      const appBase = String(process.env.APP_URL || process.env.PUBLIC_URL || '').replace(/\/+$/, '');
-      const canonicalSlug =
-        (typeof track.slug === 'string' && track.slug.trim()) ||
-        buildTrackSeoSlug({
-          path: relativePath,
-          title: session.extracted.title,
-          artist: session.extracted.artist,
-        });
-      const shareUrl = appBase
-        ? `\n🔗 ${this.tr(lang, 'لینک', 'Link')}: ${appBase}/track/${encodeURIComponent(canonicalSlug)}`
-        : '';
-
-      const genresLine = session.extracted.genres.length
-        ? this.tr(
+    if (!res.ok) {
+      if (res.blockedDuplicate) {
+        await this.sendText(
+          token,
+          session.chatId,
+          this.tr(
             lang,
-            `🏷 سبک‌ها: ${this.mdEscape(session.extracted.genres.join('، '))}`,
-            `🏷 Genres: ${this.mdEscape(session.extracted.genres.join(', '))}`,
-          )
-        : this.tr(lang, '🏷 سبک‌ها: بدون سبک', '🏷 Genres: None');
-
-      await this.sendText(
-        token,
-        session.chatId,
-        [
-          this.tr(lang, '✅ *آپلود نوا منتشر و تأیید شد.*', '✅ *Track upload confirmed and published.*'),
-          '',
-          this.tr(lang, `🎵 عنوان: ${this.mdEscape(session.extracted.title)}`, `🎵 Title: ${this.mdEscape(session.extracted.title)}`),
-          this.tr(lang, `🎙 مداح / هنرمند: ${this.mdEscape(session.extracted.artist)}`, `🎙 Artist: ${this.mdEscape(session.extracted.artist)}`),
-          this.tr(lang, `📂 پلی‌لیست: ${this.mdEscape(playlistLog)}`, `📂 Playlist: ${this.mdEscape(playlistLog)}`),
-          genresLine,
-        ].join('\n') + shareUrl,
-      );
-    } catch (err) {
-      const msg = this.redact(err);
-      this.appendLog('error', 'upload', session.actorLabel, `خطای ثبت ترک: ${msg}`);
+            `⛔ *انتشار مسدود شد:* اثر «${this.mdEscape(session.extracted.title)}» از *${this.mdEscape(session.extracted.artist)}* قبلاً در سایت ثبت شده است.`,
+            `⛔ *Upload blocked:* "${this.mdEscape(session.extracted.title)}" by *${this.mdEscape(session.extracted.artist)}* already exists.`,
+          ),
+        );
+        return;
+      }
+      this.appendLog('error', 'upload', session.actorLabel, `خطای ثبت ترک: ${res.error || 'unknown'}`);
       await this.saveConfig().catch(() => {});
       await this.sendText(
         token,
         session.chatId,
         this.tr(
           lang,
-          `❌ خطا در ذخیره نهایی فایل: ${this.mdEscape(msg)}`,
-          `❌ Failed to publish track: ${this.mdEscape(msg)}`,
+          `❌ خطا در ذخیره نهایی فایل: ${this.mdEscape(res.error || '')}`,
+          `❌ Failed to publish track: ${this.mdEscape(res.error || '')}`,
         ),
       );
+      return;
     }
+
+    const appBase = String(process.env.APP_URL || process.env.PUBLIC_URL || '').replace(/\/+$/, '');
+    const relativePath = res.relativePath || '';
+    const track = res.track || {};
+    const canonicalSlug =
+      (typeof track.slug === 'string' && track.slug.trim()) ||
+      buildTrackSeoSlug({
+        path: relativePath,
+        title: session.extracted.title,
+        artist: session.extracted.artist,
+      });
+    const shareUrl = appBase
+      ? `\n🔗 ${this.tr(lang, 'لینک', 'Link')}: ${appBase}/track/${encodeURIComponent(canonicalSlug)}`
+      : '';
+
+    const playlistLog = res.resolvedPlaylists && res.resolvedPlaylists.length
+      ? res.resolvedPlaylists.join(lang === 'en' ? ', ' : '، ')
+      : this.tr(lang, 'بدون پلی‌لیست', 'No playlist');
+    const genresLine = session.extracted.genres.length
+      ? this.tr(
+          lang,
+          `🏷 سبک‌ها: ${this.mdEscape(session.extracted.genres.join('، '))}`,
+          `🏷 Genres: ${this.mdEscape(session.extracted.genres.join(', '))}`,
+        )
+      : this.tr(lang, '🏷 سبک‌ها: بدون سبک', '🏷 Genres: None');
+
+    await this.sendText(
+      token,
+      session.chatId,
+      [
+        this.tr(lang, '✅ *آپلود نوا منتشر و تأیید شد.*', '✅ *Track upload confirmed and published.*'),
+        '',
+        this.tr(lang, `🎵 عنوان: ${this.mdEscape(session.extracted.title)}`, `🎵 Title: ${this.mdEscape(session.extracted.title)}`),
+        this.tr(lang, `🎙 مداح / هنرمند: ${this.mdEscape(session.extracted.artist)}`, `🎙 Artist: ${this.mdEscape(session.extracted.artist)}`),
+        this.tr(lang, `📂 پلی‌لیست‌ها: ${this.mdEscape(playlistLog)}`, `📂 Playlists: ${this.mdEscape(playlistLog)}`),
+        genresLine,
+        this.tr(lang, `🖼 کاور: ${res.hasCover ? 'دارد ✅' : 'ندارد'}`, `🖼 Cover: ${res.hasCover ? 'Yes ✅' : 'No'}`),
+      ].join('\n') + shareUrl,
+    );
   }
 
   private cleanupUploadSession(sessionKey: string): void {
     const prev = this.uploadSessions.get(sessionKey);
     if (!prev) return;
     this.uploadSessions.delete(sessionKey);
+    // Keep temp files alive if this upload was editing a batch item
+    if (prev.batchReturnSessionKey && prev.batchItemId) return;
     try {
       if (fs.existsSync(prev.tempFilePath)) fs.unlinkSync(prev.tempFilePath);
     } catch {
       /* ignore */
+    }
+    if (prev.customCoverTempPath) {
+      try {
+        if (fs.existsSync(prev.customCoverTempPath)) fs.unlinkSync(prev.customCoverTempPath);
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -3821,6 +4480,10 @@ export class TelegramBotService {
           { text: this.tr(lang, '📦 بکاپ', '📦 Backup'), callback_data: 'menu:backup' },
         ],
         [
+          { text: this.tr(lang, '📦 آپلود گروهی', '📦 Batch Upload'), callback_data: 'menu:batch' },
+          { text: this.tr(lang, '🌐 اسکن سایت', '🌐 Scan Site'), callback_data: 'menu:scan' },
+        ],
+        [
           { text: this.tr(lang, '📂 پلی‌لیست‌ها', '📂 Playlists'), callback_data: 'menu:playlists' },
           { text: this.tr(lang, '🏷 سبک‌ها', '🏷 Genres'), callback_data: 'menu:genres' },
         ],
@@ -3843,6 +4506,958 @@ export class TelegramBotService {
       parse_mode: 'Markdown',
       reply_markup,
     });
+  }
+
+  // ---- Batch / Bulk Forward Upload Mode ----
+
+  private async createBatchSession(
+    chatId: string,
+    userId: string,
+    actorLabel: string,
+    lang: 'fa' | 'en',
+    manualMode: boolean,
+  ): Promise<BatchUploadSession> {
+    const playlistEntries = await this.listAllPlaylistsMerged();
+    return {
+      id: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      userId,
+      chatId,
+      actorLabel,
+      lang,
+      items: [],
+      playlistOptions: playlistEntries.map((p) => p.name),
+      playlistEntries,
+      playlistPage: 0,
+      selectedPlaylists: [],
+      genreOptions: this.listKnownGenres(),
+      genrePage: 0,
+      selectedGenres: [],
+      mode: 'dashboard',
+      manualMode,
+      createdAt: Date.now(),
+    };
+  }
+
+  private async startManualBatchSession(
+    token: string,
+    chatId: string,
+    userId: string,
+    sessionKey: string,
+    actorLabel: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    this.cleanupUploadSession(sessionKey);
+    const existing = this.batchSessions.get(sessionKey);
+    if (existing) {
+      await this.renderBatchDashboard(token, existing, sessionKey, editMessageId);
+      return;
+    }
+    const batch = await this.createBatchSession(chatId, userId, actorLabel, lang, true);
+    batch.activeMessageId = editMessageId;
+    this.batchSessions.set(sessionKey, batch);
+    await this.renderBatchDashboard(token, batch, sessionKey, editMessageId);
+  }
+
+  private refreshBatchItemStatus(item: BatchUploadItem): BatchUploadItem {
+    const missing: Array<'title' | 'artist' | 'cover'> = [];
+    if (isBlankOrUnknown(item.title, 'title', item.originalName)) missing.push('title');
+    if (isBlankOrUnknown(item.artist, 'artist', item.originalName)) missing.push('artist');
+    if (!item.hasCover) missing.push('cover');
+    item.missingFields = missing;
+
+    const dups = findStrictDuplicateTracks(item.title, item.artist, this.deps.getMusicIndex());
+    item.duplicateMatches = dups;
+    if (dups.length > 0) {
+      item.status = 'duplicate';
+    } else if (missing.length > 0) {
+      item.status = 'incomplete';
+    } else {
+      item.status = 'ready';
+    }
+    return item;
+  }
+
+  private buildBatchItemFromTempFile(opts: {
+    id: string;
+    tempFilePath: string;
+    originalName: string;
+    ext: string;
+    title: string;
+    artist: string;
+    hasCover: boolean;
+    customCoverTempPath?: string;
+    customCoverExt?: string;
+    coverSource?: 'embedded' | 'telegram' | 'external' | 'none';
+    captionRaw?: string;
+  }): BatchUploadItem {
+    const item: BatchUploadItem = {
+      id: opts.id,
+      tempFilePath: opts.tempFilePath,
+      originalName: opts.originalName,
+      ext: opts.ext,
+      title: opts.title || path.basename(opts.originalName, opts.ext),
+      artist: isBlankOrUnknown(opts.artist, 'artist') ? '' : opts.artist,
+      hasCover: opts.hasCover,
+      customCoverTempPath: opts.customCoverTempPath,
+      customCoverExt: opts.customCoverExt,
+      coverSource: opts.coverSource || (opts.hasCover ? 'embedded' : 'none'),
+      captionRaw: opts.captionRaw,
+      missingFields: [],
+      duplicateMatches: [],
+      status: 'incomplete',
+    };
+    return this.refreshBatchItemStatus(item);
+  }
+
+  private async downloadAndAppendToBatch(
+    token: string,
+    batch: BatchUploadSession,
+    sessionKey: string,
+    input: {
+      fileId: string;
+      originalName: string;
+      ext: string;
+      fallbackTitle?: string;
+      fallbackArtist?: string;
+      caption?: string;
+    },
+  ): Promise<void> {
+    const itemId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const tempFilePath = path.join(this.uploadTmpDir, `bt_${itemId}${input.ext}`);
+    try {
+      await this.transport.downloadFile(token, input.fileId, tempFilePath);
+    } catch (err) {
+      await this.sendText(
+        token,
+        batch.chatId,
+        this.tr(
+          batch.lang,
+          `⚠️ خطا در دریافت فایل «${this.mdEscape(input.originalName)}»: ${this.mdEscape(err instanceof Error ? err.message : String(err))}`,
+          `⚠️ Failed downloading "${this.mdEscape(input.originalName)}": ${this.mdEscape(err instanceof Error ? err.message : String(err))}`,
+        ),
+      );
+      return;
+    }
+
+    let title = String(input.fallbackTitle || '').trim();
+    let artist = String(input.fallbackArtist || '').trim();
+    let hasCover = false;
+    try {
+      const parsed = await parseFile(tempFilePath);
+      if (parsed.common.title) title = String(parsed.common.title).trim();
+      if (parsed.common.artist) artist = String(parsed.common.artist).trim();
+      hasCover = Boolean(parsed.common.picture?.[0]);
+    } catch {
+      /* parseFile best effort */
+    }
+
+    const item = this.buildBatchItemFromTempFile({
+      id: itemId,
+      tempFilePath,
+      originalName: input.originalName,
+      ext: input.ext,
+      title,
+      artist,
+      hasCover,
+      coverSource: hasCover ? 'embedded' : 'none',
+      captionRaw: input.caption,
+    });
+    batch.items.push(item);
+    batch.mode = 'dashboard';
+    this.batchSessions.set(sessionKey, batch);
+    await this.renderBatchDashboard(token, batch, sessionKey);
+  }
+
+  private async renderBatchDashboard(
+    token: string,
+    batch: BatchUploadSession,
+    sessionKey: string,
+    editMessageId?: number,
+  ): Promise<void> {
+    const lang = batch.lang;
+    for (const item of batch.items) {
+      this.refreshBatchItemStatus(item);
+    }
+    const readyCount = batch.items.filter((i) => i.status === 'ready').length;
+    const incompleteCount = batch.items.filter((i) => i.status === 'incomplete').length;
+    const dupCount = batch.items.filter((i) => i.status === 'duplicate').length;
+
+    const plText = batch.selectedPlaylists.length
+      ? this.mdEscape(batch.selectedPlaylists.join(lang === 'en' ? ', ' : '، '))
+      : this.tr(lang, 'هیچ‌کدام (بدون پلی‌لیست)', 'None');
+    const gnText = batch.selectedGenres.length
+      ? this.mdEscape(batch.selectedGenres.join(lang === 'en' ? ', ' : '، '))
+      : this.tr(lang, 'هیچ‌کدام (بدون سبک)', 'None');
+
+    const lines = [
+      this.tr(lang, `📦 *داشبورد آپلود گروهی* (${batch.items.length} فایل)`, `📦 *Batch Upload Dashboard* (${batch.items.length} files)`),
+      '',
+      this.tr(lang, `📂 پلی‌لیست‌های مشترک: *${plText}*`, `📂 Shared playlists: *${plText}*`),
+      this.tr(lang, `🏷 سبک‌های مشترک: *${gnText}*`, `🏷 Shared genres: *${gnText}*`),
+      this.tr(
+        lang,
+        `📊 وضعیت: ✅ آماده: *${readyCount}* | ⚠️ ناقص: *${incompleteCount}* | ⛔ تکراری: *${dupCount}*`,
+        `📊 Status: ✅ Ready: *${readyCount}* | ⚠️ Incomplete: *${incompleteCount}* | ⛔ Duplicate: *${dupCount}*`,
+      ),
+      '',
+    ];
+
+    if (batch.items.length === 0) {
+      lines.push(
+        this.tr(
+          lang,
+          'فایل‌های صوتی را یکی‌یکی یا یکجا فوروارد کنید؛ همه به این صف اضافه می‌شوند.\nپس از اتمام ارسال، می‌توانید پلی‌لیست و سبک مشترک را برای کل صف انتخاب و همه را یکجا منتشر کنید.',
+          'Forward one or more audio files now; they will queue here.\nWhen done, pick shared playlists & genres and publish all ready tracks at once.',
+        ),
+      );
+    } else {
+      batch.items.slice(0, 15).forEach((item, idx) => {
+        const icon = item.status === 'ready' ? '✅' : item.status === 'duplicate' ? '⛔' : '⚠️';
+        const missingLabel =
+          item.status === 'incomplete'
+            ? ` _(${item.missingFields.map((f) => (f === 'cover' ? 'کاور' : f === 'title' ? 'عنوان' : 'مداح')).join('، ')})_`
+            : item.status === 'duplicate'
+              ? this.tr(lang, ' _(تکراری — مسدود)_', ' _(duplicate — blocked)_')
+              : '';
+        lines.push(
+          `${idx + 1}. ${icon} *${this.mdEscape(item.title || item.originalName)}* — ${this.mdEscape(item.artist || this.tr(lang, 'نامشخص', 'Unknown'))}${missingLabel}`,
+        );
+      });
+      if (batch.items.length > 15) {
+        lines.push(this.tr(lang, `... و ${batch.items.length - 15} فایل دیگر`, `... and ${batch.items.length - 15} more`));
+      }
+    }
+
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = [
+      [
+        {
+          text: this.tr(lang, `📂 پلی‌لیست‌های مشترک (${batch.selectedPlaylists.length})`, `📂 Playlists (${batch.selectedPlaylists.length})`),
+          callback_data: 'bt:pl',
+        },
+        {
+          text: this.tr(lang, `🏷 سبک‌های مشترک (${batch.selectedGenres.length})`, `🏷 Genres (${batch.selectedGenres.length})`),
+          callback_data: 'bt:gn',
+        },
+      ],
+    ];
+    if (incompleteCount > 0) {
+      keyboard.push([
+        {
+          text: this.tr(lang, `✏️ تکمیل موارد ناقص (${incompleteCount})`, `✏️ Fix Incomplete (${incompleteCount})`),
+          callback_data: 'bt:fix',
+        },
+      ]);
+    }
+    if (readyCount > 0) {
+      keyboard.push([
+        {
+          text: this.tr(lang, `🚀 انتشار همه آماده (${readyCount})`, `🚀 Publish Ready (${readyCount})`),
+          callback_data: 'bt:confirm',
+        },
+      ]);
+    }
+    keyboard.push([
+      { text: this.tr(lang, '❌ لغو گروهی', '❌ Cancel Batch'), callback_data: 'bt:cancel' },
+    ]);
+
+    const msgId = await this.editOrSendMessage(token, batch.chatId, editMessageId ?? batch.activeMessageId, {
+      text: lines.join('\n'),
+      parse_mode: 'Markdown',
+      reply_markup: { inline_keyboard: keyboard },
+    });
+    batch.activeMessageId = msgId;
+    batch.mode = 'dashboard';
+    this.batchSessions.set(sessionKey, batch);
+  }
+
+  private async renderBatchPlaylistPicker(
+    token: string,
+    batch: BatchUploadSession,
+    sessionKey: string,
+    editMessageId?: number,
+  ): Promise<void> {
+    const lang = batch.lang;
+    const pls = batch.playlistOptions;
+    const pageSize = 8;
+    const totalPages = Math.max(1, Math.ceil(pls.length / pageSize));
+    const page = Math.min(Math.max(0, batch.playlistPage || 0), totalPages - 1);
+    batch.playlistPage = page;
+    const selectedSet = new Set(batch.selectedPlaylists);
+    const start = page * pageSize;
+    const slice = pls.slice(start, start + pageSize);
+    const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+    for (let i = 0; i < slice.length; i += 2) {
+      rows.push(
+        slice.slice(i, i + 2).map((name, off) => {
+          const idx = start + i + off;
+          return { text: `${selectedSet.has(name) ? '✅ ' : '▫️ '}${name}`, callback_data: `bt:pltog:${idx}` };
+        }),
+      );
+    }
+    if (totalPages > 1) {
+      const nav: Array<{ text: string; callback_data: string }> = [];
+      if (page > 0) nav.push({ text: this.tr(lang, '◀ قبلی', '◀ Prev'), callback_data: `bt:plpage:${page - 1}` });
+      if (page < totalPages - 1) nav.push({ text: this.tr(lang, 'بعدی ▶', 'Next ▶'), callback_data: `bt:plpage:${page + 1}` });
+      if (nav.length) rows.push(nav);
+    }
+    rows.push([
+      { text: this.tr(lang, `✅ ذخیره (${selectedSet.size})`, `✅ Save (${selectedSet.size})`), callback_data: 'bt:dash' },
+      { text: this.tr(lang, '🧹 پاک کردن', '🧹 Clear'), callback_data: 'bt:plclear' },
+    ]);
+
+    const msgId = await this.editOrSendMessage(token, batch.chatId, editMessageId ?? batch.activeMessageId, {
+      text: this.tr(
+        lang,
+        `📂 *پلی‌لیست‌های مشترک آپلود گروهی* (چندانتخابی)\nانتخاب‌شده: *${selectedSet.size ? this.mdEscape([...selectedSet].join('، ')) : 'هیچ‌کدام'}*`,
+        `📂 *Shared Batch Playlists* (Multi-select)\nSelected: *${selectedSet.size ? this.mdEscape([...selectedSet].join(', ')) : 'None'}*`,
+      ),
+      parse_mode: 'Markdown',
+      reply_markup: { inline_keyboard: rows },
+    });
+    batch.activeMessageId = msgId;
+    batch.mode = 'playlists';
+    this.batchSessions.set(sessionKey, batch);
+  }
+
+  private async renderBatchGenrePicker(
+    token: string,
+    batch: BatchUploadSession,
+    sessionKey: string,
+    editMessageId?: number,
+  ): Promise<void> {
+    const lang = batch.lang;
+    const genres = batch.genreOptions;
+    const pageSize = 12;
+    const totalPages = Math.max(1, Math.ceil(genres.length / pageSize));
+    const page = Math.min(Math.max(0, batch.genrePage || 0), totalPages - 1);
+    batch.genrePage = page;
+    const selectedSet = new Set(batch.selectedGenres);
+    const start = page * pageSize;
+    const slice = genres.slice(start, start + pageSize);
+    const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+    for (let i = 0; i < slice.length; i += 2) {
+      rows.push(
+        slice.slice(i, i + 2).map((g, off) => {
+          const idx = start + i + off;
+          return { text: `${selectedSet.has(g) ? '✅ ' : '▫️ '}${g}`, callback_data: `bt:gtog:${idx}` };
+        }),
+      );
+    }
+    if (totalPages > 1) {
+      const nav: Array<{ text: string; callback_data: string }> = [];
+      if (page > 0) nav.push({ text: this.tr(lang, '◀ قبلی', '◀ Prev'), callback_data: `bt:gpage:${page - 1}` });
+      if (page < totalPages - 1) nav.push({ text: this.tr(lang, 'بعدی ▶', 'Next ▶'), callback_data: `bt:gpage:${page + 1}` });
+      if (nav.length) rows.push(nav);
+    }
+    rows.push([
+      { text: this.tr(lang, `✅ ذخیره (${selectedSet.size})`, `✅ Save (${selectedSet.size})`), callback_data: 'bt:dash' },
+      { text: this.tr(lang, '🧹 پاک کردن', '🧹 Clear'), callback_data: 'bt:gclear' },
+    ]);
+
+    const msgId = await this.editOrSendMessage(token, batch.chatId, editMessageId ?? batch.activeMessageId, {
+      text: this.tr(
+        lang,
+        `🏷 *سبک‌های مشترک آپلود گروهی* (چندانتخابی)\nانتخاب‌شده: *${selectedSet.size ? this.mdEscape([...selectedSet].join('، ')) : 'هیچ‌کدام'}*`,
+        `🏷 *Shared Batch Genres* (Multi-select)\nSelected: *${selectedSet.size ? this.mdEscape([...selectedSet].join(', ')) : 'None'}*`,
+      ),
+      parse_mode: 'Markdown',
+      reply_markup: { inline_keyboard: rows },
+    });
+    batch.activeMessageId = msgId;
+    batch.mode = 'genres';
+    this.batchSessions.set(sessionKey, batch);
+  }
+
+  private async applyFixedItemBackToBatch(
+    token: string,
+    session: PendingUploadSession,
+  ): Promise<void> {
+    const batchKey = session.batchReturnSessionKey!;
+    const batch = this.batchSessions.get(batchKey);
+    if (!batch) return;
+    const item = batch.items.find((i) => i.id === session.batchItemId);
+    if (item) {
+      item.title = session.extracted.title;
+      item.artist = session.extracted.artist;
+      item.hasCover = session.extracted.hasCover;
+      item.customCoverTempPath = session.customCoverTempPath;
+      item.customCoverExt = session.customCoverExt;
+      item.coverSource = session.coverSource;
+      this.refreshBatchItemStatus(item);
+      // Even if user explicitly skipped cover/title/artist during interactive fix, mark as ready unless duplicate!
+      if (item.status === 'incomplete') {
+        item.status = 'ready';
+        item.missingFields = [];
+      }
+    }
+    this.batchSessions.set(batchKey, batch);
+    batch.activeMessageId = undefined;
+    await this.renderBatchDashboard(token, batch, batchKey);
+  }
+
+  private async publishBatchSession(
+    token: string,
+    batch: BatchUploadSession,
+    sessionKey: string,
+    msgId?: number,
+  ): Promise<void> {
+    const lang = batch.lang;
+    this.batchSessions.delete(sessionKey);
+    await this.deleteMessageSafe(token, batch.chatId, msgId ?? batch.activeMessageId);
+
+    let published = 0;
+    let skippedDuplicates = 0;
+    let skippedIncomplete = 0;
+    let failed = 0;
+    const publishedTitles: string[] = [];
+
+    for (const item of batch.items) {
+      this.refreshBatchItemStatus(item);
+      if (item.status === 'duplicate') {
+        skippedDuplicates += 1;
+        this.cleanupBatchItemTempFiles(item);
+        continue;
+      }
+      if (item.status === 'incomplete' && item.missingFields.length > 0) {
+        // Keep publishing items explicitly marked ready earlier; skip unfixed incomplete items
+        skippedIncomplete += 1;
+        this.cleanupBatchItemTempFiles(item);
+        continue;
+      }
+
+      const res = await this.publishTrackToLibrary({
+        tempFilePath: item.tempFilePath,
+        originalName: item.originalName,
+        ext: item.ext,
+        title: item.title,
+        artist: item.artist || 'Unknown Artist',
+        selectedPlaylists: batch.selectedPlaylists,
+        genres: batch.selectedGenres,
+        customCoverTempPath: item.customCoverTempPath,
+        customCoverExt: item.customCoverExt,
+        actorLabel: batch.actorLabel,
+        lang,
+      });
+
+      if (res.ok) {
+        published += 1;
+        publishedTitles.push(`• ${this.mdEscape(item.title)} — ${this.mdEscape(item.artist || 'Unknown Artist')}`);
+      } else if (res.blockedDuplicate) {
+        skippedDuplicates += 1;
+        this.cleanupBatchItemTempFiles(item);
+      } else {
+        failed += 1;
+        this.cleanupBatchItemTempFiles(item);
+      }
+    }
+
+    const lines = [
+      this.tr(lang, '✅ *نتیجه انتشار آپلود گروهی*', '✅ *Batch Upload Summary*'),
+      '',
+      this.tr(lang, `• منتشرشده: *${published}*`, `• Published: *${published}*`),
+      skippedDuplicates > 0
+        ? this.tr(lang, `• ردشده (تکراری): *${skippedDuplicates}*`, `• Skipped (duplicates): *${skippedDuplicates}*`)
+        : '',
+      skippedIncomplete > 0
+        ? this.tr(lang, `• ردشده (ناقص): *${skippedIncomplete}*`, `• Skipped (incomplete): *${skippedIncomplete}*`)
+        : '',
+      failed > 0 ? this.tr(lang, `• خطا: *${failed}*`, `• Failed: *${failed}*`) : '',
+      publishedTitles.length ? `\n${publishedTitles.slice(0, 12).join('\n')}` : '',
+    ].filter(Boolean);
+
+    await this.sendText(token, batch.chatId, lines.join('\n'));
+  }
+
+  private cleanupBatchItemTempFiles(item: BatchUploadItem): void {
+    try {
+      if (fs.existsSync(item.tempFilePath)) fs.unlinkSync(item.tempFilePath);
+    } catch {
+      /* ignore */
+    }
+    if (item.customCoverTempPath) {
+      try {
+        if (fs.existsSync(item.customCoverTempPath)) fs.unlinkSync(item.customCoverTempPath);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private async cancelBatchSession(
+    token: string,
+    sessionKey: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    msgId?: number,
+  ): Promise<void> {
+    const batch = this.batchSessions.get(sessionKey);
+    this.batchSessions.delete(sessionKey);
+    if (batch) {
+      for (const item of batch.items) {
+        this.cleanupBatchItemTempFiles(item);
+      }
+    }
+    await this.deleteMessageSafe(token, chatId, msgId ?? batch?.activeMessageId);
+    await this.sendText(
+      token,
+      chatId,
+      this.tr(lang, '🚫 صف آپلود گروهی لغو و پاک‌سازی شد.', '🚫 Batch upload cancelled and cleared.'),
+    );
+  }
+
+  private async handleBatchCallback(
+    token: string,
+    data: string,
+    sessionKey: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    msgId?: number,
+  ): Promise<void> {
+    if (data === 'bt:cancel') {
+      await this.cancelBatchSession(token, sessionKey, chatId, lang, msgId);
+      return;
+    }
+    const batch = this.batchSessions.get(sessionKey);
+    if (!batch) {
+      await this.sendText(
+        token,
+        chatId,
+        this.tr(lang, 'صف آپلود گروهی منقضی یا بسته شده است.', 'Batch session expired or closed.'),
+      );
+      return;
+    }
+    if (data === 'bt:dash') {
+      await this.renderBatchDashboard(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data === 'bt:pl') {
+      await this.renderBatchPlaylistPicker(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data === 'bt:plclear') {
+      batch.selectedPlaylists = [];
+      await this.renderBatchPlaylistPicker(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data.startsWith('bt:plpage:')) {
+      batch.playlistPage = Math.max(0, Math.floor(Number(data.slice('bt:plpage:'.length)) || 0));
+      await this.renderBatchPlaylistPicker(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data.startsWith('bt:pltog:')) {
+      const idx = Math.floor(Number(data.slice('bt:pltog:'.length)));
+      if (!Number.isInteger(idx) || idx < 0 || idx >= batch.playlistOptions.length) return;
+      const name = batch.playlistOptions[idx];
+      const set = new Set(batch.selectedPlaylists);
+      if (set.has(name)) set.delete(name);
+      else set.add(name);
+      batch.selectedPlaylists = [...set];
+      await this.renderBatchPlaylistPicker(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data === 'bt:gn') {
+      await this.renderBatchGenrePicker(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data === 'bt:gclear') {
+      batch.selectedGenres = [];
+      await this.renderBatchGenrePicker(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data.startsWith('bt:gpage:')) {
+      batch.genrePage = Math.max(0, Math.floor(Number(data.slice('bt:gpage:'.length)) || 0));
+      await this.renderBatchGenrePicker(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data.startsWith('bt:gtog:')) {
+      const idx = Math.floor(Number(data.slice('bt:gtog:'.length)));
+      if (!Number.isInteger(idx) || idx < 0 || idx >= batch.genreOptions.length) return;
+      const g = batch.genreOptions[idx];
+      const set = new Set(batch.selectedGenres);
+      if (set.has(g)) set.delete(g);
+      else set.add(g);
+      batch.selectedGenres = [...set];
+      await this.renderBatchGenrePicker(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data === 'bt:fix') {
+      const incomplete = batch.items.find((i) => i.status === 'incomplete');
+      if (!incomplete) {
+        await this.renderBatchDashboard(token, batch, sessionKey, msgId);
+        return;
+      }
+      await this.startUploadWizardFromTempFile({
+        token,
+        chatId: batch.chatId,
+        userId: batch.userId,
+        sessionKey,
+        actorLabel: batch.actorLabel,
+        lang: batch.lang,
+        sessionId: incomplete.id,
+        tempFilePath: incomplete.tempFilePath,
+        originalName: incomplete.originalName,
+        ext: incomplete.ext,
+        initialTitle: incomplete.title,
+        initialArtist: incomplete.artist,
+        customCoverTempPath: incomplete.customCoverTempPath,
+        customCoverExt: incomplete.customCoverExt,
+        coverSource: incomplete.coverSource,
+        caption: incomplete.captionRaw,
+        statusMsgId: msgId ?? batch.activeMessageId,
+        batchReturnSessionKey: sessionKey,
+        batchItemId: incomplete.id,
+        skipPlaylistAndGenres: true,
+      });
+      return;
+    }
+    if (data === 'bt:confirm') {
+      await this.publishBatchSession(token, batch, sessionKey, msgId);
+      return;
+    }
+  }
+
+  // ---- External Website Audio Scanner Menu ----
+
+  private async sendSiteScanMenu(
+    token: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+    note?: string,
+  ): Promise<void> {
+    const text = [
+      this.tr(lang, '🌐 *اسکن هوشمند سایت‌های صوتی*', '🌐 *Smart External Site Scanner*'),
+      '',
+      this.tr(
+        lang,
+        'با این بخش می‌توانید آثار صوتی جدید سایت‌های مجاز (مثل `sarallah-zn.com/media`) را مستقیم اسکن کنید، وضعیت تکراری‌بودن را ببینید و هر اثر را تکی یا گروهی وارد خیمه کنید.\n\n• برای اسکن مستقیم دستور `/scan https://sarallah-zn.com/media` هم فعال است.',
+        'Scan allowlisted external audio sites (such as `sarallah-zn.com/media`), automatically detect duplicates against Khime, and import tracks individually or in batch.\n\n• You can also use `/scan https://sarallah-zn.com/media`.',
+      ),
+      note ? `\n${note}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: this.tr(lang, '🔍 اسکن sarallah-zn.com/media', '🔍 Scan sarallah-zn.com/media'),
+              callback_data: 'sc:run:sarallah:1',
+            },
+          ],
+          [{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }],
+        ],
+      },
+    });
+  }
+
+  private async runExternalSiteScanAndShow(
+    token: string,
+    chatId: string,
+    sessionKey: string,
+    lang: 'fa' | 'en',
+    targetUrl: string,
+    remotePage = 1,
+    editMessageId?: number,
+  ): Promise<void> {
+    if (!isAllowedScannerUrl(targetUrl)) {
+      await this.sendSiteScanMenu(
+        token,
+        chatId,
+        lang,
+        editMessageId,
+        this.tr(
+          lang,
+          '⛔ این آدرس در فهرست دامنه‌های HTTPS مجاز اسکن قرار ندارد.',
+          '⛔ This URL is not in the allowed HTTPS scanner host list.',
+        ),
+      );
+      return;
+    }
+
+    const waitId = await this.editOrSendMessage(token, chatId, editMessageId, {
+      text: this.tr(
+        lang,
+        `⏳ در حال اسکن ${this.mdEscape(targetUrl)} (صفحه ${remotePage})...`,
+        `⏳ Scanning ${this.mdEscape(targetUrl)} (page ${remotePage})...`,
+      ),
+      parse_mode: 'Markdown',
+    });
+
+    try {
+      const result = await scanExternalSite(targetUrl, { page: remotePage, limit: 12 });
+      const musicIndex = this.deps.getMusicIndex();
+      const annotated = result.items.map((item) => ({
+        ...item,
+        duplicate: findStrictDuplicateTracks(item.title, item.artist, musicIndex).length > 0,
+      }));
+      const scanSession: SiteScanSession = {
+        sourceUrl: result.sourceUrl,
+        mode: result.mode,
+        totalReported: result.totalReported,
+        remotePage: result.page,
+        displayPage: 0,
+        items: annotated,
+        activeMessageId: waitId,
+        updatedAt: Date.now(),
+      };
+      this.scanSessions.set(sessionKey, scanSession);
+      await this.renderSiteScanResults(token, chatId, scanSession, sessionKey, lang, waitId);
+    } catch (err) {
+      await this.sendSiteScanMenu(
+        token,
+        chatId,
+        lang,
+        waitId,
+        this.tr(
+          lang,
+          `❌ خطا در اسکن سایت: ${this.mdEscape(err instanceof Error ? err.message : String(err))}`,
+          `❌ Site scan failed: ${this.mdEscape(err instanceof Error ? err.message : String(err))}`,
+        ),
+      );
+    }
+  }
+
+  private async renderSiteScanResults(
+    token: string,
+    chatId: string,
+    scan: SiteScanSession,
+    sessionKey: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    const newItems = scan.items.filter((i) => !i.duplicate);
+    const pageSize = 6;
+    const totalPages = Math.max(1, Math.ceil(scan.items.length / pageSize));
+    const page = Math.min(Math.max(0, scan.displayPage || 0), totalPages - 1);
+    scan.displayPage = page;
+    const start = page * pageSize;
+    const slice = scan.items.slice(start, start + pageSize);
+
+    const lines = [
+      this.tr(lang, `🌐 *نتایج اسکن سایت* (صفحه منبع ${scan.remotePage})`, `🌐 *Site Scan Results* (source page ${scan.remotePage})`),
+      this.tr(
+        lang,
+        `• منبع: \`${this.mdEscape(scan.sourceUrl)}\`\n• یافت‌شده: *${scan.items.length}* | 🆕 جدید: *${newItems.length}* | ⛔ تکراری: *${scan.items.length - newItems.length}*`,
+        `• Source: \`${this.mdEscape(scan.sourceUrl)}\`\n• Found: *${scan.items.length}* | 🆕 New: *${newItems.length}* | ⛔ Duplicate: *${scan.items.length - newItems.length}*`,
+      ),
+      '',
+    ];
+
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+    if (slice.length === 0) {
+      lines.push(this.tr(lang, 'فایل صوتی در این صفحه پیدا نشد.', 'No audio files found on this page.'));
+    } else {
+      slice.forEach((item, off) => {
+        const idx = start + off;
+        const badge = item.duplicate ? '⛔' : '🆕';
+        lines.push(
+          `${idx + 1}. ${badge} *${this.mdEscape(item.title)}* — ${this.mdEscape(item.artist || this.tr(lang, 'نامشخص', 'Unknown'))}` +
+            (item.date ? ` _(${item.date})_` : ''),
+        );
+        if (!item.duplicate) {
+          keyboard.push([
+            {
+              text: `📥 ${idx + 1}. ${item.title.slice(0, 32)}`,
+              callback_data: `sc:pick:${idx}`,
+            },
+          ]);
+        }
+      });
+    }
+
+    if (newItems.length > 0) {
+      keyboard.unshift([
+        {
+          text: this.tr(lang, `📦 افزودن همه جدیدها به صف گروهی (${newItems.length})`, `📦 Queue All New (${newItems.length})`),
+          callback_data: 'sc:batch',
+        },
+      ]);
+    }
+
+    const nav: Array<{ text: string; callback_data: string }> = [];
+    if (page > 0) nav.push({ text: this.tr(lang, '◀ قبلی', '◀ Prev'), callback_data: `sc:page:${page - 1}` });
+    if (page < totalPages - 1) nav.push({ text: this.tr(lang, 'بعدی ▶', 'Next ▶'), callback_data: `sc:page:${page + 1}` });
+    if (nav.length) keyboard.push(nav);
+
+    if (scan.mode === 'sarallah_api') {
+      const apiNav: Array<{ text: string; callback_data: string }> = [];
+      if (scan.remotePage > 1) {
+        apiNav.push({
+          text: this.tr(lang, `⏪ صفحه سایت ${scan.remotePage - 1}`, `⏪ Site Page ${scan.remotePage - 1}`),
+          callback_data: `sc:run:sarallah:${scan.remotePage - 1}`,
+        });
+      }
+      apiNav.push({
+        text: this.tr(lang, `⏩ صفحه سایت ${scan.remotePage + 1}`, `⏩ Site Page ${scan.remotePage + 1}`),
+        callback_data: `sc:run:sarallah:${scan.remotePage + 1}`,
+      });
+      keyboard.push(apiNav);
+    }
+
+    keyboard.push([
+      { text: this.tr(lang, '🔙 بازگشت', '🔙 Back'), callback_data: 'menu:scan' },
+      { text: this.tr(lang, '🏠 منو', '🏠 Menu'), callback_data: 'menu:main' },
+    ]);
+
+    const msgId = await this.editOrSendMessage(token, chatId, editMessageId ?? scan.activeMessageId, {
+      text: lines.join('\n'),
+      parse_mode: 'Markdown',
+      reply_markup: { inline_keyboard: keyboard },
+    });
+    scan.activeMessageId = msgId;
+    this.scanSessions.set(sessionKey, scan);
+  }
+
+  private async downloadScannedItemToTemp(
+    item: ScannedSiteAudioItem,
+  ): Promise<{
+    audioTempPath: string;
+    ext: string;
+    coverTempPath?: string;
+    coverExt?: string;
+  }> {
+    const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const rawExt = path.extname(item.filename || '').toLowerCase();
+    const ext = ALLOWED_AUDIO_EXTS.includes(rawExt) ? rawExt : '.mp3';
+    const audioTempPath = path.join(this.uploadTmpDir, `sc_${id}${ext}`);
+    await downloadAllowlistedMedia(item.audioUrl, audioTempPath, {
+      referer: item.sourceSite.includes('sarallah') ? SARALLAH_REFERER : undefined,
+      kind: 'audio',
+    });
+
+    let coverTempPath: string | undefined;
+    let coverExt: string | undefined;
+    if (item.coverUrl && isAllowedScannerUrl(item.coverUrl)) {
+      try {
+        const rawCExt = path.extname(new URL(item.coverUrl).pathname).toLowerCase();
+        coverExt = IMAGE_COVER_EXTS.includes(rawCExt) ? (rawCExt === '.jpeg' ? '.jpg' : rawCExt) : '.jpg';
+        coverTempPath = path.join(this.uploadTmpDir, `sc_cov_${id}${coverExt}`);
+        await downloadAllowlistedMedia(item.coverUrl, coverTempPath, {
+          referer: item.sourceSite.includes('sarallah') ? SARALLAH_REFERER : undefined,
+          kind: 'cover',
+        });
+      } catch {
+        coverTempPath = undefined;
+        coverExt = undefined;
+      }
+    }
+    return { audioTempPath, ext, coverTempPath, coverExt };
+  }
+
+  private async handleSiteScanCallback(
+    token: string,
+    data: string,
+    sessionKey: string,
+    chatId: string,
+    userId: string,
+    actorLabel: string,
+    lang: 'fa' | 'en',
+    msgId?: number,
+  ): Promise<void> {
+    if (data.startsWith('sc:run:sarallah:')) {
+      const remotePage = Math.max(1, Math.floor(Number(data.slice('sc:run:sarallah:'.length)) || 1));
+      await this.runExternalSiteScanAndShow(token, chatId, sessionKey, lang, SARALLAH_MEDIA_PAGE_URL, remotePage, msgId);
+      return;
+    }
+    const scan = this.scanSessions.get(sessionKey);
+    if (!scan) {
+      await this.sendSiteScanMenu(token, chatId, lang, msgId);
+      return;
+    }
+    if (data.startsWith('sc:page:')) {
+      scan.displayPage = Math.max(0, Math.floor(Number(data.slice('sc:page:'.length)) || 0));
+      await this.renderSiteScanResults(token, chatId, scan, sessionKey, lang, msgId);
+      return;
+    }
+    if (data.startsWith('sc:pick:')) {
+      const idx = Math.floor(Number(data.slice('sc:pick:'.length)));
+      const item = Number.isInteger(idx) && idx >= 0 && idx < scan.items.length ? scan.items[idx] : null;
+      if (!item) return;
+      if (item.duplicate) {
+        await this.sendText(token, chatId, this.tr(lang, '⛔ این اثر قبلاً در سایت ثبت شده است.', '⛔ This track already exists in Khime.'));
+        return;
+      }
+      const statusMsgId = await this.editOrSendMessage(token, chatId, msgId, {
+        text: this.tr(lang, `📥 در حال دریافت «${this.mdEscape(item.title)}» و کاور...`, `📥 Downloading "${this.mdEscape(item.title)}" & cover...`),
+        parse_mode: 'Markdown',
+      });
+      try {
+        const dl = await this.downloadScannedItemToTemp(item);
+        this.cleanupUploadSession(sessionKey);
+        await this.startUploadWizardFromTempFile({
+          token,
+          chatId,
+          userId,
+          sessionKey,
+          actorLabel,
+          lang,
+          sessionId: `sc_${Date.now().toString(36)}`,
+          tempFilePath: dl.audioTempPath,
+          originalName: item.filename,
+          ext: dl.ext,
+          initialTitle: item.title,
+          initialArtist: item.artist,
+          customCoverTempPath: dl.coverTempPath,
+          customCoverExt: dl.coverExt,
+          coverSource: dl.coverTempPath ? 'external' : 'none',
+          caption: item.caption,
+          statusMsgId,
+        });
+      } catch (err) {
+        await this.sendSiteScanMenu(
+          token,
+          chatId,
+          lang,
+          statusMsgId,
+          this.tr(lang, `❌ خطا در دانلود اثر: ${this.mdEscape(err instanceof Error ? err.message : String(err))}`, `❌ Download failed: ${this.mdEscape(err instanceof Error ? err.message : String(err))}`),
+        );
+      }
+      return;
+    }
+    if (data === 'sc:batch') {
+      const fresh = scan.items.filter((i) => !i.duplicate).slice(0, 10);
+      if (fresh.length === 0) {
+        await this.sendText(token, chatId, this.tr(lang, 'اثر جدیدی برای افزودن وجود ندارد.', 'No new tracks to queue.'));
+        return;
+      }
+      const waitId = await this.editOrSendMessage(token, chatId, msgId, {
+        text: this.tr(lang, `⏳ در حال دریافت ${fresh.length} اثر جدید و افزودن به صف گروهی...`, `⏳ Downloading ${fresh.length} new tracks into batch queue...`),
+        parse_mode: 'Markdown',
+      });
+      const batch = await this.createBatchSession(chatId, userId, actorLabel, lang, false);
+      batch.activeMessageId = waitId;
+      for (const item of fresh) {
+        try {
+          const dl = await this.downloadScannedItemToTemp(item);
+          batch.items.push(
+            this.buildBatchItemFromTempFile({
+              id: `sc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+              tempFilePath: dl.audioTempPath,
+              originalName: item.filename,
+              ext: dl.ext,
+              title: item.title,
+              artist: item.artist,
+              hasCover: Boolean(dl.coverTempPath),
+              customCoverTempPath: dl.coverTempPath,
+              customCoverExt: dl.coverExt,
+              coverSource: dl.coverTempPath ? 'external' : 'none',
+              captionRaw: item.caption,
+            }),
+          );
+        } catch {
+          /* skip single failed item so rest still queue */
+        }
+      }
+      this.batchSessions.set(sessionKey, batch);
+      await this.renderBatchDashboard(token, batch, sessionKey, waitId);
+      return;
+    }
   }
 
   private async sendLanguageMenu(
@@ -4008,16 +5623,27 @@ export class TelegramBotService {
   ): Promise<void> {
     const channels = this.config.watchedChannels || [];
     const listText = channels.length
-      ? channels.map((c) => `• @${this.mdEscape(c)} (https://t.me/${c})`).join('\n')
+      ? channels
+          .map((c) => {
+            const st = this.channelWatchStats[c];
+            const lastId = Number(this.config.channelWatchLastPostIds?.[c] || 0);
+            const detail = st
+              ? this.tr(lang, ` — ${st.found} صوتی | آخرین پست: #${st.latestPostId || lastId || 0}`, ` — ${st.found} audio | last #${st.latestPostId || lastId || 0}`)
+              : lastId > 0
+                ? this.tr(lang, ` — آخرین پست: #${lastId}`, ` — last #${lastId}`)
+                : '';
+            return `• @${this.mdEscape(c)} (https://t.me/${c})${detail}`;
+          })
+          .join('\n')
       : this.tr(lang, 'هیچ کانالی ثبت نشده است.', 'No channels configured.');
 
     const text = [
-      this.tr(lang, '📡 *پایش هوشمند کانال‌ها*', '📡 *Smart Channel Watcher*'),
+      this.tr(lang, '📡 *پایش مداوم کانال‌های عمومی*', '📡 *Continuous Public Channel Watcher*'),
       '',
       this.tr(
         lang,
-        `• وضعیت: ${this.config.channelWatchEnabled ? '✅ فعال' : '⏸ متوقف'}\n• بازه بررسی: هر ${this.config.channelWatchIntervalMinutes} دقیقه`,
-        `• Status: ${this.config.channelWatchEnabled ? '✅ Active' : '⏸ Paused'}\n• Interval: every ${this.config.channelWatchIntervalMinutes} min`,
+        `• وضعیت: ${this.config.channelWatchEnabled ? '✅ فعال' : '⏸ متوقف'}\n• بازه پایش: هر ${this.config.channelWatchIntervalMinutes} دقیقه\n• حالت: پایش مستقیم لینک عمومی \`t.me/s\` *(بدون نیاز به ادمین بودن ربات در کانال)*`,
+        `• Status: ${this.config.channelWatchEnabled ? '✅ Active' : '⏸ Paused'}\n• Interval: every ${this.config.channelWatchIntervalMinutes} min\n• Mode: Public \`t.me/s\` polling *(no bot admin role required)*`,
       ),
       '',
       listText,
@@ -4197,6 +5823,11 @@ export class TelegramBotService {
           if (posts.length === 0) continue;
 
           const maxId = posts[posts.length - 1].postId;
+          this.channelWatchStats[username] = {
+            found: posts.length,
+            latestPostId: maxId,
+            checkedAt: Date.now(),
+          };
           const prevLast = Number(this.config.channelWatchLastPostIds?.[username] || 0);
 
           if (prevLast <= 0 && !opts?.manual) {
@@ -4246,9 +5877,16 @@ export class TelegramBotService {
       if (updatedWatermark) {
         await this.saveConfig().catch(() => {});
       }
+      const statSummary = channels
+        .map((c) => {
+          const st = this.channelWatchStats[c];
+          return st ? `@${c}: ${st.found} فایل صوتی (آخرین پست #${st.latestPostId})` : '';
+        })
+        .filter(Boolean)
+        .join(' | ');
       return newAlerts > 0
-        ? `✅ ${newAlerts} پست جدید شناسایی و به مدیران اطلاع داده شد.`
-        : 'ℹ️ پست صوتی جدیدی در کانال‌های پایش‌شده یافت نشد.';
+        ? `✅ ${newAlerts} پست جدید شناسایی و به مدیران اطلاع داده شد.${statSummary ? `\n${statSummary}` : ''}`
+        : `ℹ️ پست صوتی جدیدی یافت نشد.${statSummary ? `\n${statSummary}` : ''}`;
     } finally {
       this.channelWatchInFlight = false;
     }
@@ -4400,17 +6038,19 @@ export class TelegramBotService {
     const text = this.tr(
       lang,
       `🎵 *راهنمای آپلود هوشمند نوا*\n\n` +
-        `۱. فایل صوتی را مستقیم برای ربات بفرستید.\n` +
-        `۲. نام اثر و مداح بررسی می‌شود و *آلبوم همیشه پاک می‌شود*.\n` +
-        `۳. در مرحله بعد از لیست پلی‌لیست‌های موجود انتخاب می‌کنید (یا *بدون پلی‌لیست*).\n` +
-        `۴. سپس سبک‌ها را به‌صورت چندانتخابی تیک می‌زنید (یا *بدون سبک*).\n` +
-        `۵. در پیش‌نمایش نهایی، با تأیید یا لغو، پیام دکمه‌ها پاک شده و نتیجه تمیز ارسال می‌شود.`,
+        `۱. فایل صوتی را مستقیم بفرستید (یا چند فایل پشت سر هم برای *آپلود گروهی* / \`/batch\`).\n` +
+        `۲. اگر عنوان، مداح یا **کاور** ناقص باشد، ربات مرحله‌به‌مرحله آن را می‌پرسد (ارسال عکس برای کاور پشتیبانی می‌شود).\n` +
+        `۳. *آلبوم همیشه پاک می‌شود* و نام مداح با هنرمندان موجود سایت تطبیق داده می‌شود.\n` +
+        `۴. پلی‌لیست‌ها از استودیو پنل ادمین (\`/admin/suggestion\`) خوانده می‌شوند و **چندانتخابی** هستند.\n` +
+        `۵. اثر تکراری (هم‌نام و هم‌مداح) به‌طور کامل مسدود می‌شود.\n` +
+        `۶. با \`/scan\` می‌توانید آثار جدید سایت \`sarallah-zn.com/media\` را اسکن و تکی یا گروهی وارد کنید.`,
       `🎵 *Smart Track Upload Guide*\n\n` +
-        `1. Send any audio file directly to the bot.\n` +
-        `2. Title & artist are read; *album metadata is always cleared*.\n` +
-        `3. Pick one existing playlist (or tap *No playlist*).\n` +
-        `4. Multi-select genres with checkboxes (or tap *No genres*).\n` +
-        `5. Confirm or cancel in the final preview—the inline button card is deleted and replaced by a clean status message.`,
+        `1. Send any audio file (or multiple files together for *Batch Upload* / \`/batch\`).\n` +
+        `2. Missing title, artist, or **cover image** is prompted interactively (send a photo/image).\n` +
+        `3. *Album metadata is always cleared*, and artists are matched against existing profiles.\n` +
+        `4. Playlists sync directly from Admin Studio (\`/admin/suggestion\`) and support **multi-select**.\n` +
+        `5. Strict duplicates (same artist + same title) are hard-blocked.\n` +
+        `6. Use \`/scan\` to scan \`sarallah-zn.com/media\` and import new tracks individually or in batch.`,
     );
     await this.editOrSendMessage(token, chatId, editMessageId, {
       text,
@@ -4435,11 +6075,14 @@ export class TelegramBotService {
         ``,
         `📌 *دستورات:*`,
         `/menu — داشبورد دکمه‌ای اصلی`,
+        `/batch — شروع آپلود گروهی (یا فوروارد چند فایل پشت سر هم)`,
+        `/batchdone — نمایش داشبورد صف گروهی`,
+        `/scan — اسکن سایت‌های صوتی مجاز (sarallah-zn.com/media)`,
+        `/watch — پایش مداوم کانال‌های عمومی (بدون نیاز به ادمین)`,
+        `/playlists — لیست پلی‌لیست‌های پنل ادمین`,
+        `/genres — لیست سبک‌های فعال`,
         `/status — وضعیت لحظه‌ای CPU، RAM و دیسک`,
         `/backup — تهیه و ارسال فوری بکاپ`,
-        `/playlists — لیست همه پلی‌لیست‌ها (سرور + پنل ادمین)`,
-        `/genres — لیست سبک‌های فعال`,
-        `/watch — پایش هوشمند کانال‌ها (@namahang1446)`,
         `/settings — تنظیمات ربات و بکاپ`,
         `/lang — تغییر زبان (فارسی / English)`,
         `/version — نسخه سرویس`,
@@ -4450,11 +6093,14 @@ export class TelegramBotService {
         ``,
         `📌 *Commands:*`,
         `/menu — Interactive main dashboard`,
+        `/batch — Start batch upload queue`,
+        `/batchdone — Show active batch dashboard`,
+        `/scan — Scan allowlisted audio sites (sarallah-zn.com/media)`,
+        `/watch — Continuous public channel watcher (no admin needed)`,
+        `/playlists — List playlists from Admin Studio`,
+        `/genres — List available genres`,
         `/status — Live CPU, RAM & Disk status`,
         `/backup — Create and send backup now`,
-        `/playlists — List all playlists (server + admin panel)`,
-        `/genres — List available genres`,
-        `/watch — Smart channel watcher (@namahang1446)`,
         `/settings — Bot & backup settings`,
         `/lang — Switch language (FA / EN)`,
         `/version — Service version info`,
