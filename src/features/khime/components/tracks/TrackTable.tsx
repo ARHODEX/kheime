@@ -9,6 +9,7 @@ import { formatTrackPlayCount, resolveTrackPlayCounts } from '../../../../lib/tr
 import { trackArtistUsername } from '../../utils/trackArtist';
 import { applyCoverImageFallback } from '../../../../lib/coverFallback';
 import { UnifiedTrackRow } from '../../../../components/khime/components/tracks/UnifiedTrackRow';
+import { endKhimeDrag, startKhimeDrag } from '../../../../lib/dragTrack';
 
 function trackDurationLabel(track: Track): string {
   const d = track.duration;
@@ -258,6 +259,9 @@ export function TrackTable({
                 key={track.path}
                 role="button"
                 tabIndex={0}
+                draggable
+                onDragStart={(e) => startKhimeDrag(e, { type: 'track', track })}
+                onDragEnd={endKhimeDrag}
                 onClick={playRow}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {

@@ -74,6 +74,7 @@ import { AdminNotificationsPanel } from './admin/AdminNotificationsPanel';
 import { AdminTelegramBotPanel } from './admin/AdminTelegramBotPanel';
 import { AdminIntegrationsPanel } from './admin/AdminIntegrationsPanel';
 import { AdminDeepLinksSection } from './admin/AdminDeepLinksSection';
+import { AdminSiteLinksSection } from './admin/AdminSiteLinksSection';
 import AdminPlaylistsWorkspace, { type DailyPlaylistEditorRow } from './admin/AdminPlaylistsWorkspace';
 import {
   ALL_VALID_ADMIN_TABS,
@@ -2928,6 +2929,7 @@ export default function AdminPanel() {
               />
 
               <AdminDeepLinksSection adminFetch={adminFetch} />
+              <AdminSiteLinksSection adminFetch={adminFetch} />
 
               <AdminSection
                 title="رمز فایل‌منیجر"

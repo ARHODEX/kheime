@@ -119,6 +119,8 @@ import { registerAdminManagerRoutes } from './lib/routes/registerAdminManagerRou
 import { createManagerAuthenticate, createManagerSessionMiddleware } from './lib/utils/managerAuth';
 import { assertProductionSessionSecret, sessionCookieOptions } from './lib/utils/sessionHardening';
 import { registerDonateLinkRoutes } from './lib/routes/registerDonateLinkRoutes';
+import { registerSiteLinksRoutes } from './lib/routes/registerSiteLinksRoutes';
+import { registerUserLibraryRoutes } from './lib/routes/registerUserLibraryRoutes';
 import { registerAppVersionRoutes } from './lib/routes/registerAppVersionRoutes';
 import { registerAppDeepLinksRoutes } from './lib/routes/registerAppDeepLinksRoutes';
 import {
@@ -2087,6 +2089,7 @@ async function startServer() {
                 .sort((a, b) => b.count - a.count),
             featuredArtists: explore.featuredArtists,
             latestUploads: explore.latestUploads,
+            topTracks: explore.topTracks,
             newReleases: explore.newReleases,
             artists: [],
             trendingArtists: [],
@@ -6112,6 +6115,8 @@ async function startServer() {
     });
 
     registerDonateLinkRoutes(app, { store, adminAuthenticate });
+    registerSiteLinksRoutes(app, { store, adminAuthenticate });
+    registerUserLibraryRoutes(app, { store, authenticate, getMusicIndex: () => musicIndex });
 
     registerAppVersionRoutes(app, { store, adminAuthenticate });
 
@@ -8238,13 +8243,16 @@ async function startServer() {
         if (!row) return res.status(404).json({ error: 'User not found' });
         const playlists = row.playlists as any[];
 
+        const now = Date.now();
         const newPlaylist = {
-            id: Date.now().toString(),
+            id: String(now),
             name,
             cover: null,
             tracks: [],
             owner: username,
             isPublic: Boolean(isPublic),
+            createdAt: now,
+            updatedAt: now,
         };
         playlists.push(newPlaylist);
         row.playlists = playlists;

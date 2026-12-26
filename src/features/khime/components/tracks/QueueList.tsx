@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { GripVertical, Music, Trash2, X } from 'lucide-react';
+import { GripVertical, MoreVertical, Music, PlusCircle, Trash2 } from 'lucide-react';
 import type { Track } from '../../types';
 
 export function QueueList({
@@ -9,6 +9,7 @@ export function QueueList({
   onRemove,
   onReorder,
   onArtistClick,
+  onAddToPlaylist,
 }: {
   items: Track[];
   currentTrackPath?: string;
@@ -16,9 +17,11 @@ export function QueueList({
   onRemove: (index: number) => void;
   onReorder: (fromIndex: number, toIndex: number) => void;
   onArtistClick?: (artist: string) => void;
+  onAddToPlaylist?: (track: Track) => void;
 }) {
   const dragSource = useRef<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [openMenuIdx, setOpenMenuIdx] = useState<number | null>(null);
   const [swipe, setSwipe] = useState<{ index: number; dx: number } | null>(null);
   const touchStart = useRef<{ x: number; y: number; index: number } | null>(null);
   const REMOVE_THRESHOLD = 90;
@@ -53,6 +56,7 @@ export function QueueList({
         const isThisSwiping = swipe?.index === i;
         const dx = isThisSwiping ? swipe!.dx : 0;
         const isDragTarget = dragOverIdx === i;
+        const isMenuOpen = openMenuIdx === i;
         return (
           <li
             key={`${track.path}-${i}`}
@@ -76,7 +80,7 @@ export function QueueList({
           >
             {isThisSwiping && dx < 0 ? (
               <div className="absolute inset-y-0 right-0 flex items-center pr-4 text-red-300 font-bold text-sm">
-                <Trash2 size={16} className="mr-1" /> Remove
+                <Trash2 size={16} className="mr-1" /> حذف
               </div>
             ) : null}
             <div
@@ -93,7 +97,7 @@ export function QueueList({
                 transition: dx === 0 ? 'transform 0.2s ease-out' : 'none',
               }}
             >
-              <span className="hidden md:flex shrink-0 text-gray-500 cursor-grab active:cursor-grabbing" title="Drag to reorder">
+              <span className="hidden md:flex shrink-0 text-gray-500 cursor-grab active:cursor-grabbing" title="جابه‌جایی ترتیب">
                 <GripVertical size={14} />
               </span>
               <div className="w-10 h-10 bg-[#282828] rounded-md flex items-center justify-center overflow-hidden shrink-0 relative">
@@ -118,7 +122,7 @@ export function QueueList({
                               .split(/[,&،]+/)
                               .map((s) => s.trim())
                               .filter(Boolean)
-                        ).slice(0, 4).map((a, idx) => (
+                        ).slice(0, 4).map((a, idx, arr) => (
                           <React.Fragment key={`${a}-${idx}`}>
                             <button
                               type="button"
@@ -130,7 +134,7 @@ export function QueueList({
                             >
                               {a}
                             </button>
-                            {idx < 3 ? <span className="text-gray-600 mx-1">·</span> : null}
+                            {idx < arr.length - 1 ? <span className="text-gray-600 mx-1">·</span> : null}
                           </React.Fragment>
                         ))}
                       </span>
@@ -141,25 +145,66 @@ export function QueueList({
                               .split(/[,&،]+/)
                               .map((s) => s.trim())
                               .filter(Boolean)
-                        ).join(' · ') || 'Unknown Artist'}
+                        ).join(' · ') || 'هنرمند نامشخص'}
                       </span>
                     </>
                   ) : (
-                    <span>{track.artist || 'Unknown Artist'}</span>
+                    <span>{track.artist || 'هنرمند نامشخص'}</span>
                   )}
                   {track.addedByDisplayName ? (
-                    <span className="ml-1.5 text-teal-300/80">• by {track.addedByDisplayName}</span>
+                    <span className="mr-1.5 text-teal-300/80">• توسط {track.addedByDisplayName}</span>
                   ) : null}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); onRemove(i); }}
-                className="shrink-0 p-1.5 rounded-full text-gray-400 hover:text-red-300 hover:bg-white/10"
-                aria-label="حذف از صف"
-              >
-                <X size={14} />
-              </button>
+              <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => setOpenMenuIdx((cur) => (cur === i ? null : i))}
+                  className="p-1.5 rounded-full text-gray-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                  aria-label="گزینه‌های نوا در صف"
+                  aria-expanded={isMenuOpen}
+                >
+                  <MoreVertical size={15} />
+                </button>
+                {isMenuOpen ? (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setOpenMenuIdx(null)}
+                      aria-hidden
+                    />
+                    <div
+                      dir="rtl"
+                      className="absolute left-0 top-full mt-1 z-50 w-44 rounded-xl border border-white/10 bg-[#1f2424] p-1 shadow-2xl"
+                    >
+                      {onAddToPlaylist ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenMenuIdx(null);
+                            onAddToPlaylist(track);
+                          }}
+                          className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-white hover:bg-white/10 text-start cursor-pointer"
+                        >
+                          <PlusCircle size={14} className="text-teal-400 shrink-0" />
+                          <span>افزودن به پلی‌لیست</span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenMenuIdx(null);
+                          onRemove(i);
+                        }}
+                        className="w-full flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-bold text-red-300 hover:bg-red-500/15 text-start cursor-pointer"
+                      >
+                        <Trash2 size={14} className="shrink-0" />
+                        <span>حذف از صف</span>
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+              </div>
             </div>
           </li>
         );

@@ -25,9 +25,8 @@ export const UnifiedPlaylistCard: React.FC<UnifiedPlaylistCardProps> = ({
     <button
       type="button"
       onClick={onClick}
-      dir="rtl"
       className={[
-        'group w-full min-w-0 rounded-2xl border border-white/[0.07] bg-[#141818] p-3 sm:p-3.5 text-right shadow-lg transition-all duration-200 hover:border-teal-500/35 hover:bg-[#1a2020] active:scale-[0.98] cursor-pointer flex flex-col',
+        'group w-full min-w-0 rounded-2xl border border-white/[0.07] bg-[#141818] p-3 sm:p-3.5 text-start shadow-lg transition-all duration-200 hover:border-teal-500/35 hover:bg-[#1a2020] active:scale-[0.98] cursor-pointer flex flex-col',
         className,
       ]
         .filter(Boolean)
@@ -37,10 +36,10 @@ export const UnifiedPlaylistCard: React.FC<UnifiedPlaylistCardProps> = ({
         {media}
         {showPlayButton ? (
           <span
-            className="absolute bottom-2.5 right-2.5 flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full bg-teal-400 text-black shadow-xl transition-all duration-200 opacity-0 sm:translate-y-2 sm:group-hover:opacity-100 sm:group-hover:translate-y-0"
+            className="absolute bottom-2.5 end-2.5 flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full bg-teal-400 text-black shadow-xl transition-all duration-200 opacity-0 sm:translate-y-2 sm:group-hover:opacity-100 sm:group-hover:translate-y-0"
             aria-hidden
           >
-            <Play fill="black" size={16} className="ml-0.5" />
+            <Play fill="black" size={16} className="ms-0.5" />
           </span>
         ) : null}
       </div>

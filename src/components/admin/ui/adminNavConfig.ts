@@ -309,9 +309,9 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         id: 'settings',
         label: 'تنظیمات سیستم',
         shortLabel: 'تنظیمات',
-        description: 'لینک مستقیم اپلیکیشن (.well-known)، رمز فایل‌منیجر و پیش‌ثبت‌نام سریع',
+        description: 'لینک مستقیم اپلیکیشن (.well-known)، لینک‌های منو/فوتر/دانلود، رمز فایل‌منیجر و پیش‌ثبت‌نام سریع',
         icon: Settings,
-        keywords: 'settings config fm password deep links assetlinks apple-app-site-association sha256 android ios تنظیمات لینک مستقیم اثر انگشت',
+        keywords: 'settings config fm password deep links assetlinks apple-app-site-association sha256 android ios footer drawer download bazaar myket apk تنظیمات لینک مستقیم اثر انگشت فوتر منو کافه‌بازار مایکت دانلود',
       },
       {
         id: 'home-explore',

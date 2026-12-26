@@ -112,6 +112,9 @@ export async function toggleArtistFollow(
   if (!res.ok) {
     throw new Error((data as { error?: string }).error || 'follow_failed');
   }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('khime:follows-updated'));
+  }
   return data as ArtistFollowState;
 }
 

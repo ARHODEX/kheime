@@ -5,7 +5,11 @@ import sharp from 'sharp';
 import type { Express, Request, Response } from 'express';
 import { invalidateCatalogArtistsCache } from '../services/catalogArtistsCache';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
-import { buildGenreRowsFromRegistry, loadCatalogGenreRegistry } from '../services/catalogGenreRegistry';
+import {
+  buildGenreRowsFromRegistry,
+  enrichGenreRowsWithCoverMosaic,
+  loadCatalogGenreRegistry,
+} from '../services/catalogGenreRegistry';
 import {
   emptyHomeExploreCuration,
   loadHomeExploreCuration,
@@ -19,7 +23,12 @@ import {
 import { loadArtistIndex, rebuildArtistIndex, resolveArtistUsername } from '../services/artistIndex';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
 import { containInsideStorage } from '../utils/storagePath';
-import { loadSuggestionsConfig } from '../services/suggestionsHelper';
+import { loadSuggestionsConfig, pickMosaic } from '../services/suggestionsHelper';
+import {
+  serializeLatestUploadTrack,
+  trackReleaseTimestamp,
+  type MusicIndexTrack,
+} from '../services/latestUploads';
 import { buildNewReleasesExplorePreview } from '../../src/shared/newReleasesPlaylist';
 import {
   getArtistVerification,
@@ -486,9 +495,36 @@ export async function buildBrowseInitExploreExtras(
   const curation = await loadHomeExploreCuration(store);
   const registry = await loadCatalogGenreRegistry(store);
   const genreCounts = countGenresFromIndex(musicIndex);
-  const genres = buildGenreRowsFromRegistry(registry, genreCounts);
+  const baseGenres = buildGenreRowsFromRegistry(registry, genreCounts);
+  const genres = enrichGenreRowsWithCoverMosaic(baseGenres, musicIndex, pickMosaic).map((g) => ({
+    ...g,
+    latestCoverPath: g.coverMosaic[0] || null,
+  }));
   const featuredArtists = await buildFeaturedArtistsList(store, musicIndex, curation);
   const latestUploads = buildNewReleasesExplorePreview(musicIndex);
+
+  const playStats = await loadTrackPlayStats(store).catch(() => ({
+    version: 1 as const,
+    updatedAt: 0,
+    tracks: {} as Record<string, { playCount: number }>,
+  }));
+  const topTracks = [...musicIndex]
+    .filter((t) => String(t.path || '').trim())
+    .map((track) => {
+      const key = trackStatsKey(String(track.path || ''));
+      const playCount = Number(playStats.tracks?.[key]?.playCount || 0);
+      return {
+        track,
+        playCount,
+        ts: trackReleaseTimestamp(track as MusicIndexTrack),
+      };
+    })
+    .sort((a, b) => b.playCount - a.playCount || b.ts - a.ts)
+    .slice(0, 20)
+    .map(({ track, playCount }) => ({
+      ...serializeLatestUploadTrack(track as MusicIndexTrack),
+      playCount,
+    }));
 
   void storageDir;
   void playlistsDir;
@@ -498,6 +534,7 @@ export async function buildBrowseInitExploreExtras(
     genres,
     featuredArtists,
     latestUploads,
+    topTracks,
     /** @deprecated manual curation removed � use latestUploads */
     newReleases: [],
     curationUpdatedAt: curation.updatedAt,

@@ -4,6 +4,15 @@ import { PlaylistTrackListSkeleton } from './components/PlaylistTrackListSkeleto
 import { LyricsMainPanel } from './components/lyrics/LyricsMainPanel';
 import { UnifiedGenreCard } from './components/discovery/UnifiedGenreCard';
 import { UnifiedPlaylistCard } from './components/discovery/UnifiedPlaylistCard';
+import { HomeCarouselRow } from './components/home/HomeCarouselRow';
+import { TopTrackCard } from './components/home/TopTrackCard';
+import { TopArtistCard } from './components/home/TopArtistCard';
+import {
+  OpenAppSheet,
+  usePwaInstallPrompt,
+  type AppDownloadLinksPublic,
+} from './components/mobile/OpenAppSheet';
+import { SiteFooter, type PublicSiteLink } from './components/SiteFooter';
 import { createPortal } from 'react-dom';
 import { 
   Play, 
@@ -77,6 +86,10 @@ import {
   Radio,
   Clapperboard,
   Video,
+  Menu,
+  ExternalLink,
+  Smartphone,
+  LayoutGrid,
 } from 'lucide-react';
 import { motion, AnimatePresence, LayoutGroup } from 'motion/react';
 import { APP_LOGO_URL, applyBrandDocumentTitle, BRAND_NAME, SUPPORT } from '../../lib/brand';
@@ -84,7 +97,6 @@ import { getPlaybackDeviceId, getPlaybackDeviceLabel } from '../../lib/playbackD
 import { publicUserLabel } from '../../lib/publicUser';
 import { PlaybackDeviceGateModal } from './components/playback/PlaybackDeviceGateModal';
 import { VerifiedBadge } from '../VerifiedBadge';
-import { BrandWordmark } from '../BrandWordmark';
 import JamView from '../../features/khime/components/views/JamView';
 import { TelpatLobbyModal } from '../../features/khime/components/jam/TelpatLobbyModal';
 import { copyTelpatCode, copyTelpatInviteLink } from '../../features/khime/utils/telpat';
@@ -117,6 +129,17 @@ import { sanitizeHighlightHtml } from '../../shared/highlightHtml';
 import { fetchLyricsForPath, normalizeLyricsJson, lyricsDisplayText, type LyricsPayload } from '../../lib/lyricsApi';
 import { PlayerSeekBar } from './components/player/PlayerSeekBar';
 import { MiniPlayerProgress } from './components/player/MiniPlayerProgress';
+import { DesktopPlayerBar } from './components/player/DesktopPlayerBar';
+import { NowPlayingPanel } from './components/player/NowPlayingPanel';
+import { FloatingMiniPlayer } from './components/player/FloatingMiniPlayer';
+import { FullscreenPlayerOverlay } from './components/player/FullscreenPlayerOverlay';
+import { AddToPlaylistModal } from './components/player/AddToPlaylistModal';
+import {
+  YourLibrarySidebar,
+  type FollowedArtistItem,
+  type LibraryFolder,
+} from './components/sidebar/YourLibrarySidebar';
+import { UserInitialAvatar } from './components/UserInitialAvatar';
 import { formatPlaylistShareMessage } from '../../lib/playlistShare';
 import { NewReleasesHorizontalSection } from './components/home/NewReleasesHorizontalSection';
 import ForYouPromoSlider from './components/home/ForYouPromoSlider';
@@ -269,10 +292,11 @@ const BROWSE_CACHE_TTL = 5 * 60 * 1000;
 
 type BrowseCache = {
   ts: number;
-  genres: { name: string; count: number }[];
+  genres: { name: string; count: number; latestCoverPath?: string | null; coverMosaic?: string[] }[];
   categories: { name: string; count: number }[];
   featuredArtists: { name: string; displayName: string; count: number; image: string | null; username?: string | null; verified?: boolean }[];
   latestUploadsPreview: Track[];
+  topTracks?: Track[];
   latestUploadsPlaylistMeta: { id: string; name: string; owner: string; trackCount: number } | null;
 };
 
@@ -458,6 +482,18 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [newPlaylistIsPublic, setNewPlaylistIsPublic] = useState(false);
   const [isAppMenuOpen, setIsAppMenuOpen] = useState(false);
   const [isSupportOpen, setIsSupportOpen] = useState(false);
+  const [isOpenAppSheetOpen, setIsOpenAppSheetOpen] = useState(false);
+  const [siteLinks, setSiteLinks] = useState<PublicSiteLink[]>([]);
+  const [appDownloads, setAppDownloads] = useState<AppDownloadLinksPublic>({
+    androidDirectUrl: null,
+    cafeBazaarUrl: null,
+    myketUrl: null,
+  });
+  const {
+    canPromptInstall: canPwaPromptInstall,
+    isInstalled: isPwaInstalled,
+    triggerInstall: triggerPwaInstall,
+  } = usePwaInstallPrompt();
   const [donateLink, setDonateLink] = useState<{ url: string; label: string } | null>(null);
   const [mobileLyrics, setMobileLyrics] = useState<string | null>(null);
   const [mobileLyricsStatus, setMobileLyricsStatus] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
@@ -543,6 +579,12 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [activeExploreSection, setActiveExploreSection] = useState<'all' | 'genres' | 'artists' | 'playlists'>('all');
   const [isPlayerExpanded, setIsPlayerExpanded] = useState(false);
+  const [isNowPlayingOpen, setIsNowPlayingOpen] = useState(false);
+  const [isFloatingMiniPlayerOpen, setIsFloatingMiniPlayerOpen] = useState(false);
+  const [isFullscreenPlayerOpen, setIsFullscreenPlayerOpen] = useState(false);
+  const [addToPlaylistTarget, setAddToPlaylistTarget] = useState<Track | null>(null);
+  const [libraryFolders, setLibraryFolders] = useState<LibraryFolder[]>([]);
+  const [libraryFollowedArtists, setLibraryFollowedArtists] = useState<FollowedArtistItem[]>([]);
   const [mobilePlayerCoverReady, setMobilePlayerCoverReady] = useState(false);
   const [playlistShellLoading, setPlaylistShellLoading] = useState(false);
   const playlistLoadGenRef = useRef(0);
@@ -557,7 +599,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [namayehScrollCtx, setNamayehScrollCtx] = useState<{ itemId: string; scrollIndex: number } | null>(null);
 
   // Browsing State
-  const [genres, setGenres] = useState<{name: string, count: number}[]>([]);
+  const [genres, setGenres] = useState<
+    { name: string; count: number; latestCoverPath?: string | null; coverMosaic?: string[] }[]
+  >([]);
   const [categories, setCategories] = useState<{name: string, count: number}[]>([]);
   const [featuredArtists, setFeaturedArtists] = useState<
     { name: string; displayName: string; count: number; image: string | null; username?: string | null; verified?: boolean }[]
@@ -570,6 +614,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [allArtistsHasMore, setAllArtistsHasMore] = useState(false);
   const [allArtistsTotal, setAllArtistsTotal] = useState(0);
   const [latestUploadsPreview, setLatestUploadsPreview] = useState<Track[]>([]);
+  const [topTracks, setTopTracks] = useState<Track[]>([]);
   const [latestUploadsPlaylistMeta, setLatestUploadsPlaylistMeta] = useState<{
     id: string;
     name: string;
@@ -1102,6 +1147,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     setUnreadNotifications(0);
     setIsNotificationsOpen(false);
     setNotifsPanelLoading(false);
+    setLibraryFolders([]);
+    setLibraryFollowedArtists([]);
     if (prev && !next) {
       setCurrentTrack(null);
       setIsPlaying(false);
@@ -1138,6 +1185,23 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   }, [refreshDonateLink]);
 
   useEffect(() => {
+    void fetch('/api/public/site-links')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d || typeof d !== 'object') return;
+        if (Array.isArray(d.links)) setSiteLinks(d.links);
+        if (d.appDownloads && typeof d.appDownloads === 'object') {
+          setAppDownloads({
+            androidDirectUrl: typeof d.appDownloads.androidDirectUrl === 'string' ? d.appDownloads.androidDirectUrl : null,
+            cafeBazaarUrl: typeof d.appDownloads.cafeBazaarUrl === 'string' ? d.appDownloads.cafeBazaarUrl : null,
+            myketUrl: typeof d.appDownloads.myketUrl === 'string' ? d.appDownloads.myketUrl : null,
+          });
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
     if (isAppMenuOpen) refreshDonateLink();
   }, [isAppMenuOpen, refreshDonateLink]);
 
@@ -1172,9 +1236,41 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     void loadAllUsers();
     void loadUserStats();
     void loadNotifications();
+    void (async () => {
+      try {
+        const res = await fetch('/api/user/library/folders', authFetchInit());
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.folders)) setLibraryFolders(data.folders);
+        }
+      } catch {
+        /* ignore */
+      }
+    })();
+    void (async () => {
+      try {
+        const res = await fetch('/api/user/library/following-artists', authFetchInit());
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data?.artists)) setLibraryFollowedArtists(data.artists);
+        }
+      } catch {
+        /* ignore */
+      }
+    })();
     if (user.username === 'amirmahdimon') {
       loadAdminUsers();
     }
+
+    const onFollowsUpdated = () => {
+      void fetch('/api/user/library/following-artists', authFetchInit())
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (Array.isArray(d?.artists)) setLibraryFollowedArtists(d.artists);
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener('khime:follows-updated', onFollowsUpdated);
 
     const onSuggestionsVisibility = () => {
       if (document.visibilityState !== 'visible' || !sessionUserRef.current) return;
@@ -1184,6 +1280,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     document.addEventListener('visibilitychange', onSuggestionsVisibility);
 
     return () => {
+      window.removeEventListener('khime:follows-updated', onFollowsUpdated);
       document.removeEventListener('visibilitychange', onSuggestionsVisibility);
     };
   }, [user, isAuthLoading]);
@@ -1222,12 +1319,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     try {
       // Populate state from localStorage cache immediately (stale-while-revalidate)
       if (!forceRefresh) {
-        if (browserCache.has('explore:init:v7')) {
-          const cached = browserCache.get('explore:init:v7');
+        if (browserCache.has('explore:init:v8')) {
+          const cached = browserCache.get('explore:init:v8');
           setGenres(cached.genres || []);
           setCategories(cached.categories || []);
           setFeaturedArtists(cached.featuredArtists || cached.trendingArtists || []);
           setLatestUploadsPreview(cached.latestUploads?.preview || []);
+          setTopTracks(cached.topTracks || cached.latestUploads?.preview || []);
           setLatestUploadsPlaylistMeta(cached.latestUploads?.playlist || null);
           setBrowseReady(true);
           // Revalidate in the background too — otherwise featured/popular artists keep showing
@@ -1242,13 +1340,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               setCategories(fresh.categories || []);
               setFeaturedArtists(fresh.featuredArtists || []);
               setLatestUploadsPreview(fresh.latestUploads?.preview || []);
+              setTopTracks(fresh.topTracks || fresh.latestUploads?.preview || []);
               setLatestUploadsPlaylistMeta(fresh.latestUploads?.playlist || null);
-              browserCache.set('explore:init:v7', fresh);
+              browserCache.set('explore:init:v8', fresh);
               writeBrowseCache({
                 genres: fresh.genres || [],
                 categories: fresh.categories || [],
                 featuredArtists: fresh.featuredArtists || [],
                 latestUploadsPreview: fresh.latestUploads?.preview || [],
+                topTracks: fresh.topTracks || fresh.latestUploads?.preview || [],
                 latestUploadsPlaylistMeta: fresh.latestUploads?.playlist || null,
               });
             } catch {}
@@ -1261,6 +1361,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           setCategories(lsCache.categories);
           setFeaturedArtists(lsCache.featuredArtists);
           setLatestUploadsPreview(lsCache.latestUploadsPreview);
+          setTopTracks(lsCache.topTracks || lsCache.latestUploadsPreview || []);
           setLatestUploadsPlaylistMeta(lsCache.latestUploadsPlaylistMeta);
           setBrowseReady(true);
           // Revalidate in background — don't await, don't block
@@ -1273,13 +1374,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               setCategories(fresh.categories || []);
               setFeaturedArtists(fresh.featuredArtists || []);
               setLatestUploadsPreview(fresh.latestUploads?.preview || []);
+              setTopTracks(fresh.topTracks || fresh.latestUploads?.preview || []);
               setLatestUploadsPlaylistMeta(fresh.latestUploads?.playlist || null);
-              browserCache.set('explore:init:v7', fresh);
+              browserCache.set('explore:init:v8', fresh);
               writeBrowseCache({
                 genres: fresh.genres || [],
                 categories: fresh.categories || [],
                 featuredArtists: fresh.featuredArtists || [],
                 latestUploadsPreview: fresh.latestUploads?.preview || [],
+                topTracks: fresh.topTracks || fresh.latestUploads?.preview || [],
                 latestUploadsPlaylistMeta: fresh.latestUploads?.playlist || null,
               });
             } catch {}
@@ -1294,13 +1397,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       setCategories(data.categories || []);
       setFeaturedArtists(data.featuredArtists || []);
       setLatestUploadsPreview(data.latestUploads?.preview || []);
+      setTopTracks(data.topTracks || data.latestUploads?.preview || []);
       setLatestUploadsPlaylistMeta(data.latestUploads?.playlist || null);
-      browserCache.set('explore:init:v7', data);
+      browserCache.set('explore:init:v8', data);
       writeBrowseCache({
         genres: data.genres || [],
         categories: data.categories || [],
         featuredArtists: data.featuredArtists || [],
         latestUploadsPreview: data.latestUploads?.preview || [],
+        topTracks: data.topTracks || data.latestUploads?.preview || [],
         latestUploadsPlaylistMeta: data.latestUploads?.playlist || null,
       });
       setBrowseReady(true);
@@ -4162,7 +4267,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         cache: 'no-store',
         body: JSON.stringify({ track })
       });
-      if (!res.ok) {
+      if (res.ok) {
+        toast.success('به لیست پخش اضافه شد');
+      } else {
         // Rollback
         loadUserPlaylists();
       }
@@ -4172,6 +4279,100 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       loadUserPlaylists();
     }
   };
+
+  const persistLibraryFolders = useCallback((updater: (prev: LibraryFolder[]) => LibraryFolder[]) => {
+    setLibraryFolders((prev) => {
+      const next = updater(prev);
+      void fetch('/api/user/library/folders', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ folders: next }),
+      }).catch(() => undefined);
+      return next;
+    });
+  }, []);
+
+  const handleCreateLibraryFolder = useCallback(
+    (name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const now = Date.now();
+      const folder: LibraryFolder = {
+        id: `folder-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmed,
+        createdAt: now,
+        updatedAt: now,
+        playlistIds: [],
+        tracks: [],
+      };
+      persistLibraryFolders((prev) => [folder, ...prev]);
+      toast.success(`پوشه «${trimmed}» ساخته شد`);
+    },
+    [persistLibraryFolders],
+  );
+
+  const handleDeleteLibraryFolder = useCallback(
+    (folderId: string) => {
+      persistLibraryFolders((prev) => prev.filter((f) => f.id !== folderId));
+      toast.success('پوشه حذف شد');
+    },
+    [persistLibraryFolders],
+  );
+
+  const handleDropTrackToFolder = useCallback(
+    (folderId: string, track: Track) => {
+      persistLibraryFolders((prev) =>
+        prev.map((f) => {
+          if (f.id !== folderId) return f;
+          if (f.tracks.some((t) => t.path === track.path)) return f;
+          return { ...f, updatedAt: Date.now(), tracks: [track, ...f.tracks] };
+        }),
+      );
+      toast.success(`«${track.title || track.name}» به پوشه اضافه شد`);
+    },
+    [persistLibraryFolders],
+  );
+
+  const handleDropPlaylistToFolder = useCallback(
+    (folderId: string, playlistId: string) => {
+      persistLibraryFolders((prev) =>
+        prev.map((f) => {
+          if (f.id !== folderId) return f;
+          if (f.playlistIds.includes(playlistId)) return f;
+          return { ...f, updatedAt: Date.now(), playlistIds: [playlistId, ...f.playlistIds] };
+        }),
+      );
+      toast.success('پلی‌لیست به پوشه اضافه شد');
+    },
+    [persistLibraryFolders],
+  );
+
+  const handleRemoveTrackFromFolder = useCallback(
+    (folderId: string, trackPath: string) => {
+      persistLibraryFolders((prev) =>
+        prev.map((f) =>
+          f.id === folderId
+            ? { ...f, updatedAt: Date.now(), tracks: f.tracks.filter((t) => t.path !== trackPath) }
+            : f,
+        ),
+      );
+    },
+    [persistLibraryFolders],
+  );
+
+  const handleRemovePlaylistFromFolder = useCallback(
+    (folderId: string, playlistId: string) => {
+      persistLibraryFolders((prev) =>
+        prev.map((f) =>
+          f.id === folderId
+            ? { ...f, updatedAt: Date.now(), playlistIds: f.playlistIds.filter((id) => id !== playlistId) }
+            : f,
+        ),
+      );
+    },
+    [persistLibraryFolders],
+  );
 
   const handleUserClick = async (u: User) => {
     setSelectedUser(u);
@@ -5785,273 +5986,350 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             </div>
           </div>
 
-          {/* Search */}
-          <div className="px-4 pt-3">
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" size={16} />
-              <input
-                type="text"
-                value={libraryQuery}
-                onChange={(e) => setLibraryQuery(e.target.value)}
-                placeholder="جستجو در کتابخانه شما"
-                className="w-full bg-white/5 border border-white/10 rounded-xl py-2.5 pl-9 pr-9 text-sm focus:ring-1 focus:ring-white outline-none"
-              />
-              {libraryQuery ? (
-                <button
-                  type="button"
-                  onClick={() => setLibraryQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-gray-400 hover:text-white hover:bg-white/10"
-                  aria-label="پاک کردن"
-                >
-                  <X size={14} />
-                </button>
-              ) : null}
-            </div>
-          </div>
-
-          {/* Tabs */}
-          <div className="px-4 pt-3">
-            <div className="flex items-center gap-1 bg-white/5 rounded-xl p-1 border border-white/10">
-              {([
-                { id: 'all', label: 'همه' },
-                { id: 'playlists', label: 'لیست‌پخش‌ها' },
-              ] as const).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setLibraryTab(t.id)}
-                  className={`flex-1 px-2 py-2 rounded-lg text-[11px] font-black uppercase tracking-wider transition-colors ${libraryTab === t.id ? 'bg-white text-black' : 'text-gray-300'}`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* List — only user-related items */}
-          <div className="flex-1 overflow-y-auto custom-scrollbar px-2 pt-2 pb-[calc(9.5rem+env(safe-area-inset-bottom,0px))] space-y-0.5" dir="rtl">
-            {!libraryQuery && (
-              <button
-                type="button"
-                onClick={createPlaylist}
-                className="w-full flex items-center gap-2.5 px-3 py-2.5 mb-3 rounded-xl border border-dashed border-white/15 text-teal-400 hover:bg-white/5 transition active:scale-[0.99]"
-              >
-                <PlusSquare size={18} />
-                <span className="text-sm font-bold">ایجاد پلی‌لیست</span>
-              </button>
-            )}
-            {libraryTab === 'all' && !libraryQuery && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (!requireAuth('برای مشاهده نواهای پسندیده وارد شوید.')) return;
-                  setView('favorites');
-                  navigate('/favorites');
-                  setIsMobileMenuOpen(false);
-                }}
-                className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
-              >
-                <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-purple-600 to-blue-500 flex items-center justify-center shrink-0 shadow-lg">
-                  <Heart size={18} fill="white" className="text-white" />
+          {/* Search & Tabs (only for logged-in users with library items) */}
+          {user ? (
+            <>
+              <div className="px-4 pt-3">
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" size={16} />
+                  <input
+                    type="text"
+                    value={libraryQuery}
+                    onChange={(e) => setLibraryQuery(e.target.value)}
+                    placeholder="جستجو در کتابخانه شما"
+                    className="w-full bg-white/5 border border-white/10 rounded-xl py-2.5 pl-9 pr-9 text-sm focus:ring-1 focus:ring-white outline-none"
+                  />
+                  {libraryQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => setLibraryQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-gray-400 hover:text-white hover:bg-white/10"
+                      aria-label="پاک کردن"
+                    >
+                      <X size={14} />
+                    </button>
+                  ) : null}
                 </div>
-                <div className="min-w-0 flex-1 text-right">
-                  <p className="font-bold text-sm truncate">نواهای پسندیده</p>
-                  <p className="text-[11px] text-gray-400">
-                    لیست پخش • {formatNoheCountMicro(favorites.length)}{' '}
-                    <span className="text-[9px] text-gray-500">نوحه / نوا</span>
+              </div>
+
+              <div className="px-4 pt-3">
+                <div className="flex items-center gap-1 bg-white/5 rounded-xl p-1 border border-white/10">
+                  {([
+                    { id: 'all', label: 'همه' },
+                    { id: 'playlists', label: 'لیست‌پخش‌ها' },
+                  ] as const).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setLibraryTab(t.id)}
+                      className={`flex-1 px-2 py-2 rounded-lg text-[11px] font-black uppercase tracking-wider transition-colors ${libraryTab === t.id ? 'bg-white text-black' : 'text-gray-300'}`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : null}
+
+          {/* Drawer Content */}
+          <div className="flex-1 overflow-y-auto custom-scrollbar px-3 pt-3 pb-[calc(9.5rem+env(safe-area-inset-bottom,0px))] space-y-1" dir="rtl">
+            {!user ? (
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-teal-500/20 bg-teal-500/[0.06] p-4 space-y-3">
+                  <p className="text-sm font-black text-white">به خیمه خوش آمدید</p>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    برای ذخیره نواهای پسندیده، ساخت پلی‌لیست و همگام‌سازی روی همه دستگاه‌ها وارد شوید.
                   </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      setAuthMode('login');
+                      setIsAuthModalOpen(true);
+                    }}
+                    className="w-full min-h-[44px] rounded-xl bg-teal-500 hover:bg-teal-400 text-[#041412] text-sm font-black transition-colors cursor-pointer"
+                  >
+                    ورود / ثبت‌نام
+                  </button>
                 </div>
-              </button>
+
+                {!isPwaInstalled ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMenuOpen(false);
+                      setIsOpenAppSheetOpen(true);
+                    }}
+                    className="w-full min-h-[48px] flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border border-white/10 bg-white/[0.04] text-teal-300 hover:bg-white/[0.08] transition cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2.5 text-sm font-bold">
+                      <Smartphone size={18} aria-hidden />
+                      باز کردن اپلیکیشن
+                    </span>
+                    <ChevronDown size={15} className="-rotate-90 rtl:rotate-90 opacity-70" aria-hidden />
+                  </button>
+                ) : null}
+
+                {siteLinks.filter((l) => (l.placement === 'drawer' || l.placement === 'both') && l.url).length > 0 ? (
+                  <nav aria-label="لینک‌های خیمه" className="pt-2 border-t border-white/10 space-y-1">
+                    {siteLinks
+                      .filter((l) => (l.placement === 'drawer' || l.placement === 'both') && l.url)
+                      .map((item) => {
+                        const isExternal = /^https?:\/\//i.test(item.url);
+                        const openNew = item.openInNewTab && isExternal;
+                        return (
+                          <a
+                            key={item.id}
+                            href={item.url}
+                            target={openNew ? '_blank' : undefined}
+                            rel={isExternal ? 'noopener noreferrer' : undefined}
+                            onClick={() => setIsMobileMenuOpen(false)}
+                            className="w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm font-bold text-slate-200 hover:bg-white/5 hover:text-teal-300 transition-colors"
+                          >
+                            <span className="truncate">{item.label}</span>
+                            {openNew ? <ExternalLink size={14} className="shrink-0 opacity-60" aria-hidden /> : null}
+                          </a>
+                        );
+                      })}
+                  </nav>
+                ) : null}
+              </div>
+            ) : (
+              <>
+                {!libraryQuery && (
+                  <button
+                    type="button"
+                    onClick={createPlaylist}
+                    className="w-full flex items-center gap-2.5 px-3 py-2.5 mb-3 rounded-xl border border-dashed border-white/15 text-teal-400 hover:bg-white/5 transition active:scale-[0.99]"
+                  >
+                    <PlusSquare size={18} />
+                    <span className="text-sm font-bold">ایجاد پلی‌لیست</span>
+                  </button>
+                )}
+                {libraryTab === 'all' && !libraryQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!requireAuth('برای مشاهده نواهای پسندیده وارد شوید.')) return;
+                      setView('favorites');
+                      navigate('/favorites');
+                      setIsMobileMenuOpen(false);
+                    }}
+                    className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
+                  >
+                    <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-purple-600 to-blue-500 flex items-center justify-center shrink-0 shadow-lg">
+                      <Heart size={18} fill="white" className="text-white" />
+                    </div>
+                    <div className="min-w-0 flex-1 text-right">
+                      <p className="font-bold text-sm truncate">نواهای پسندیده</p>
+                      <p className="text-[11px] text-gray-400">
+                        لیست پخش • {formatNoheCountMicro(favorites.length)}{' '}
+                        <span className="text-[9px] text-gray-500">نوحه / نوا</span>
+                      </p>
+                    </div>
+                  </button>
+                )}
+                {favoritePlaylists
+                  .filter((p) => !libraryQuery || (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase()))
+                  .map((playlist) => (
+                    <button
+                      key={`fav-${playlist.id || playlist.path || playlist.name}`}
+                      type="button"
+                      onClick={() => { openSavedLibraryPlaylist(playlist); setIsMobileMenuOpen(false); }}
+                      className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
+                    >
+                      <div className="w-10 h-10 rounded-lg bg-[#282828] overflow-hidden shrink-0">
+                        <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={22} />
+                      </div>
+                      <div className="min-w-0 flex-1 text-right">
+                        <p className="font-bold text-sm truncate">{playlist.name}</p>
+                        <p className="text-[11px] text-gray-400 truncate">{playlistLibrarySubtitle(playlist)}</p>
+                      </div>
+                    </button>
+                  ))}
+                {privateLibraryPlaylists
+                  .filter((p) => !libraryQuery || (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase()))
+                  .map((playlist) => (
+                    <button
+                      key={`mine-${playlist.id}`}
+                      type="button"
+                      onClick={() => { setCurrentPlaylist(playlist); setView('playlist'); navigate(`/playlist/${playlist.owner || user?.username}/${playlist.id}`); setIsMobileMenuOpen(false); }}
+                      className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
+                    >
+                      <div className="w-10 h-10 rounded-lg bg-[#282828] overflow-hidden shrink-0">
+                        <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={22} />
+                      </div>
+                      <div className="min-w-0 flex-1 text-right">
+                        <p className="font-bold text-sm truncate">{playlist.name}</p>
+                        <p className="text-[11px] text-gray-400 truncate">{playlistLibrarySubtitle(playlist, { userDisplayName: user?.displayName })}</p>
+                      </div>
+                    </button>
+                  ))}
+                {libraryQuery && (favoritePlaylists.filter((p) => (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase())).length + userPlaylists.filter((p) => (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase())).length) === 0 ? (
+                  <div className="py-10 text-center text-gray-500 text-sm">هیچ موردی یافت نشد "{libraryQuery}"</div>
+                ) : null}
+                {!libraryQuery && favoritePlaylists.length === 0 && userPlaylists.length === 0 && libraryTab === 'playlists' ? (
+                  <div className="py-10 text-center text-gray-500 text-sm">هنوز لیست پخشی ندارید. با استفاده از دکمه + در صفحه اصلی یکی بسازید.</div>
+                ) : null}
+
+                {siteLinks.filter((l) => (l.placement === 'drawer' || l.placement === 'both') && l.url).length > 0 ? (
+                  <nav aria-label="لینک‌های خیمه" className="mt-4 pt-3 border-t border-white/10 space-y-1">
+                    {siteLinks
+                      .filter((l) => (l.placement === 'drawer' || l.placement === 'both') && l.url)
+                      .map((item) => {
+                        const isExternal = /^https?:\/\//i.test(item.url);
+                        const openNew = item.openInNewTab && isExternal;
+                        return (
+                          <a
+                            key={item.id}
+                            href={item.url}
+                            target={openNew ? '_blank' : undefined}
+                            rel={isExternal ? 'noopener noreferrer' : undefined}
+                            onClick={() => setIsMobileMenuOpen(false)}
+                            className="w-full min-h-[40px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-bold text-slate-300 hover:bg-white/5 hover:text-teal-300 transition-colors"
+                          >
+                            <span className="truncate">{item.label}</span>
+                            {openNew ? <ExternalLink size={13} className="shrink-0 opacity-60" aria-hidden /> : null}
+                          </a>
+                        );
+                      })}
+                  </nav>
+                ) : null}
+              </>
             )}
-            {favoritePlaylists
-              .filter((p) => !libraryQuery || (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase()))
-              .map((playlist) => (
-                <button
-                  key={`fav-${playlist.id || playlist.path || playlist.name}`}
-                  type="button"
-                  onClick={() => { openSavedLibraryPlaylist(playlist); setIsMobileMenuOpen(false); }}
-                  className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
-                >
-                  <div className="w-10 h-10 rounded-lg bg-[#282828] overflow-hidden shrink-0">
-                    <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={22} />
-                  </div>
-                  <div className="min-w-0 flex-1 text-right">
-                    <p className="font-bold text-sm truncate">{playlist.name}</p>
-                    <p className="text-[11px] text-gray-400 truncate">{playlistLibrarySubtitle(playlist)}</p>
-                  </div>
-                </button>
-              ))}
-            {privateLibraryPlaylists
-              .filter((p) => !libraryQuery || (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase()))
-              .map((playlist) => (
-                <button
-                  key={`mine-${playlist.id}`}
-                  type="button"
-                  onClick={() => { setCurrentPlaylist(playlist); setView('playlist'); navigate(`/playlist/${playlist.owner || user?.username}/${playlist.id}`); setIsMobileMenuOpen(false); }}
-                  className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
-                >
-                  <div className="w-10 h-10 rounded-lg bg-[#282828] overflow-hidden shrink-0">
-                    <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={22} />
-                  </div>
-                  <div className="min-w-0 flex-1 text-right">
-                    <p className="font-bold text-sm truncate">{playlist.name}</p>
-                    <p className="text-[11px] text-gray-400 truncate">{playlistLibrarySubtitle(playlist, { userDisplayName: user?.displayName })}</p>
-                  </div>
-                </button>
-              ))}
-            {libraryQuery && (favoritePlaylists.filter((p) => (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase())).length + userPlaylists.filter((p) => (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase())).length) === 0 ? (
-              <div className="py-10 text-center text-gray-500 text-sm">هیچ موردی یافت نشد "{libraryQuery}"</div>
-            ) : null}
-            {!libraryQuery && favoritePlaylists.length === 0 && userPlaylists.length === 0 && libraryTab === 'playlists' ? (
-              <div className="py-10 text-center text-gray-500 text-sm">هنوز لیست پخشی ندارید. با استفاده از دکمه + در صفحه اصلی یکی بسازید.</div>
-            ) : null}
           </div>
 
         </aside>
       </div>
 
       {/* Sidebar (desktop only) */}
-      <aside className="hidden md:flex md:relative z-50 w-64 shrink-0 min-h-0 h-[100dvh] max-h-[100dvh] bg-black flex-col p-2 gap-2 border-l border-white/5 overflow-hidden">
-        <div className="bg-[#121212] rounded-lg p-4 space-y-4 shrink-0">
-          <div 
-            onClick={() => { setView('home'); navigate('/'); setIsMobileMenuOpen(false); }}
-            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'home' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
-          >
-            <Home size={24} />
-            <span className="font-bold">خانه</span>
-          </div>
-          <div 
-            onClick={() => { setView('search'); navigate('/search'); setIsMobileMenuOpen(false); }}
-            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'search' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
-          >
-            <Search size={24} />
-            <span className="font-bold">جستجو</span>
-          </div>
-          <div 
-            onClick={() => {
-              if (!requireAuth('برای مشاهده آمار شخصی وارد شوید.')) return;
-              setView('stats');
-              navigate('/stats');
-              setIsMobileMenuOpen(false);
-            }}
-            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'stats' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
-          >
-            <BarChart2 size={24} />
-            <span className="font-bold">آمار و تحلیل</span>
-          </div>
-          <div 
-            onClick={() => { openExplore('all'); setIsMobileMenuOpen(false); }}
-            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'text-white' : 'text-gray-400 hover:text-white'}`}
-          >
-            <Compass size={24} />
-            <span className="font-bold">کاوش</span>
-          </div>
-
-          <div
-            onClick={() => { setView('namayeh'); navigate('/namayeh'); setIsMobileMenuOpen(false); }}
-            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'namayeh' ? 'text-teal-400' : 'text-gray-400 hover:text-white'}`}
-          >
-            <Clapperboard size={24} />
-            <span className="font-bold">نمایه‌ها</span>
-          </div>
-          <div
-            onClick={() => {
-              if (jamSession) {
-                setView('jam');
-                navigate('/telpat');
-              } else {
-                setIsAvailableTelpatOpen(true);
-              }
-              setIsMobileMenuOpen(false);
-            }}
-            className={`flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer ${view === 'jam' ? 'text-[var(--kh-accent)]' : 'text-gray-400 hover:text-white'}`}
-          >
-            <Radio size={24} />
-            <span className="font-bold flex-1">محفل</span>
-            {jamSession ? (
-              <span className="w-2 h-2 rounded-full bg-[var(--kh-accent)]" aria-label="اتاق فعال" />
-            ) : null}
-          </div>
-          {donateLink ? (
-            <div
+      <aside className="hidden md:flex md:relative z-50 w-72 lg:w-[308px] shrink-0 min-h-0 h-[100dvh] max-h-[100dvh] bg-black flex-col p-2 gap-2 border-l border-white/5 overflow-hidden">
+        {user ? (
+          <div className="bg-[#121212] rounded-lg p-3.5 space-y-3 shrink-0">
+            <div 
+              onClick={() => { setView('home'); navigate('/'); setIsMobileMenuOpen(false); }}
+              className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${view === 'home' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
+            >
+              <Home size={22} />
+              <span className="font-bold text-sm">خانه</span>
+            </div>
+            <div 
+              onClick={() => { setView('search'); navigate('/search'); setIsMobileMenuOpen(false); }}
+              className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${view === 'search' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
+            >
+              <Search size={22} />
+              <span className="font-bold text-sm">جستجو</span>
+            </div>
+            <div 
               onClick={() => {
-                openSafeExternalUrl(donateLink.url);
+                setView('stats');
+                navigate('/stats');
                 setIsMobileMenuOpen(false);
               }}
-              className="flex items-center gap-4 transition-colors px-2 py-1 cursor-pointer text-amber-300/90 hover:text-amber-200"
+              className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${view === 'stats' ? 'text-white' : 'text-gray-400 hover:text-white'}`}
             >
-              <Coffee size={24} />
-              <span className="font-bold">{donateLink.label}</span>
+              <BarChart2 size={22} />
+              <span className="font-bold text-sm">آمار و تحلیل</span>
             </div>
-          ) : null}
-        </div>
-
-          <div className="bg-[#121212] rounded-lg flex-1 flex flex-col min-h-0 overflow-hidden">
-            <div className="p-4 pb-2 flex items-center justify-between text-gray-400 shrink-0 border-b border-white/5">
-              <div className="flex items-center gap-2 text-white">
-                <Library size={22} />
-                <span className="font-bold text-sm">کتابخانه شما</span>
-              </div>
-              <PlusSquare size={18} className="hover:text-white cursor-pointer" onClick={createPlaylist} />
+            <div 
+              onClick={() => { openExplore('all'); setIsMobileMenuOpen(false); }}
+              className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'text-white' : 'text-gray-400 hover:text-white'}`}
+            >
+              <Compass size={22} />
+              <span className="font-bold text-sm">کاوش</span>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pt-3 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] space-y-0.5 custom-scrollbar" dir="rtl">
-              <div 
-                onClick={() => {
-                  if (!requireAuth('برای مشاهده نواهای پسندیده وارد شوید.')) return;
-                  setView('favorites');
-                  navigate('/favorites');
-                  setIsMobileMenuOpen(false);
-                }}
-                className={`flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-md cursor-pointer transition-colors text-right ${view === 'favorites' ? 'bg-white/10 text-white' : 'text-gray-400 hover:bg-white/5 hover:text-white'}`}
-              >
-                <div className="w-10 h-10 bg-gradient-to-br from-purple-700 to-blue-500 rounded flex items-center justify-center shadow-lg shrink-0">
-                  <Heart size={18} fill="white" className="text-white" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="font-bold truncate text-sm">نواهای پسندیده شده</p>
-                  <p className="text-xs text-gray-500">
-                    لیست پخش • {formatNoheCountMicro(favorites.length)}{' '}
-                    <span className="text-[10px] text-gray-600">نوحه / نوا</span>
-                  </p>
-                </div>
-              </div>
-              {favoritePlaylists.map(playlist => (
-                <div 
-                  key={playlist.id || playlist.path}
-                  onClick={() => { openSavedLibraryPlaylist(playlist); setIsMobileMenuOpen(false); }}
-                  className={`flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-md cursor-pointer transition-colors text-right ${currentPlaylist?.id === (playlist.id || playlist.name) && view === 'playlist' ? 'bg-white/10 text-white' : 'text-gray-400 hover:bg-white/5 hover:text-white'}`}
-                >
-                  <div className="w-10 h-10 bg-[#282828] rounded flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
-                    <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={22} />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-bold truncate text-sm">{playlist.name}</p>
-                    <p className="text-xs text-gray-400">لیست پخش • {playlist.owner || 'خیمه'}</p>
-                  </div>
-                </div>
-              ))}
-              {privateLibraryPlaylists.length > 0 ? (
-                <div className="mt-3 pt-2 border-t border-white/5 space-y-0.5 mx-1">
-              {privateLibraryPlaylists.map(playlist => (
-                <div 
-                  key={playlist.id}
-                  onClick={() => { setCurrentPlaylist(playlist); setView('playlist'); navigate(`/playlist/${playlist.owner || user?.username}/${playlist.id}`); setIsMobileMenuOpen(false); }}
-                  className={`flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-md cursor-pointer transition-colors text-right ${currentPlaylist?.id === playlist.id && view === 'playlist' ? 'bg-white/10 text-white' : 'text-gray-400 hover:bg-white/5 hover:text-white'}`}
-                >
-                  <div className="w-10 h-10 bg-[#282828] rounded flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
-                    <PlaylistCoverThumb playlist={playlist} className="w-full h-full object-cover" iconSize={22} />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="font-bold truncate text-sm">{playlist.name}</p>
-                    <p className="text-xs text-gray-500">لیست پخش • {user?.displayName}</p>
-                  </div>
-                </div>
-              ))}
-                </div>
+            <div
+              onClick={() => { setView('namayeh'); navigate('/namayeh'); setIsMobileMenuOpen(false); }}
+              className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${view === 'namayeh' ? 'text-teal-400' : 'text-gray-400 hover:text-white'}`}
+            >
+              <Clapperboard size={22} />
+              <span className="font-bold text-sm">نمایه‌ها</span>
+            </div>
+            <div
+              onClick={() => {
+                if (jamSession) {
+                  setView('jam');
+                  navigate('/telpat');
+                } else {
+                  setIsAvailableTelpatOpen(true);
+                }
+                setIsMobileMenuOpen(false);
+              }}
+              className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${view === 'jam' ? 'text-[var(--kh-accent)]' : 'text-gray-400 hover:text-white'}`}
+            >
+              <Radio size={22} />
+              <span className="font-bold text-sm flex-1">محفل</span>
+              {jamSession ? (
+                <span className="w-2 h-2 rounded-full bg-[var(--kh-accent)]" aria-label="اتاق فعال" />
               ) : null}
             </div>
+            {donateLink ? (
+              <div
+                onClick={() => {
+                  openSafeExternalUrl(donateLink.url);
+                  setIsMobileMenuOpen(false);
+                }}
+                className="flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer text-amber-300/90 hover:text-amber-200"
+              >
+                <Coffee size={22} />
+                <span className="font-bold text-sm">{donateLink.label}</span>
+              </div>
+            ) : null}
           </div>
+        ) : null}
+
+        <YourLibrarySidebar
+          isAuthenticated={Boolean(user)}
+          userDisplayName={user?.displayName}
+          userUsername={user?.username}
+          favoritesCount={favorites.length}
+          favoritePlaylists={favoritePlaylists}
+          privatePlaylists={privateLibraryPlaylists}
+          followedArtists={libraryFollowedArtists}
+          folders={libraryFolders}
+          activeView={view}
+          activePlaylistId={currentPlaylist?.id || currentPlaylist?.name || null}
+          siteLinks={siteLinks}
+          onRequestAuthForCreate={() => {
+            setAuthMode('login');
+            setIsAuthModalOpen(true);
+          }}
+          onCreatePlaylist={createPlaylist}
+          onCreateFolder={handleCreateLibraryFolder}
+          onDeleteFolder={handleDeleteLibraryFolder}
+          onDropTrackToPlaylist={(pid, tr) => void addToPlaylist(pid, tr)}
+          onDropTrackToFolder={handleDropTrackToFolder}
+          onDropPlaylistToFolder={handleDropPlaylistToFolder}
+          onRemoveTrackFromFolder={handleRemoveTrackFromFolder}
+          onRemovePlaylistFromFolder={handleRemovePlaylistFromFolder}
+          onOpenFavorites={() => {
+            if (!requireAuth('برای مشاهده نواهای پسندیده وارد شوید.')) return;
+            setView('favorites');
+            navigate('/favorites');
+            setIsMobileMenuOpen(false);
+          }}
+          onOpenSavedPlaylist={(pl) => {
+            openSavedLibraryPlaylist(pl);
+            setIsMobileMenuOpen(false);
+          }}
+          onOpenMyPlaylist={(pl) => {
+            setCurrentPlaylist(pl);
+            setView('playlist');
+            navigate(`/playlist/${pl.owner || user?.username}/${pl.id}`);
+            setIsMobileMenuOpen(false);
+          }}
+          onOpenArtist={(art) => {
+            if (art.username) {
+              openArtistProfile(art.username);
+            } else {
+              goToArtistIfKnown(art.displayName || art.name);
+            }
+            setIsMobileMenuOpen(false);
+          }}
+          onPlayTrack={(tr, q) => void playTrack(tr, q)}
+        />
       </aside>
 
       {/* Mobile Navigation Bar */}
@@ -6156,231 +6434,304 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         {/* Header */}
         {!immersiveNamayeh ? (
         <header
-          className={`h-[calc(3.75rem+env(safe-area-inset-top,0px))] sm:h-[calc(4.25rem+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] shrink-0 relative flex items-center justify-between gap-3 px-4 sm:px-6 md:px-8 sticky top-0 z-20 backdrop-blur-xl border-b transition-all ${
+          className={`h-[calc(3.75rem+env(safe-area-inset-top,0px))] sm:h-[calc(4.25rem+env(safe-area-inset-top,0px))] pt-[env(safe-area-inset-top,0px)] shrink-0 relative flex items-center justify-between gap-3 px-4 sm:px-6 md:px-7 sticky top-0 z-20 backdrop-blur-xl border-b transition-all ${
             view === 'playlist' || view === 'artist' || view === 'genre' || view === 'category'
               ? 'bg-[#080808]/92 border-white/[0.08] shadow-[0_12px_40px_rgba(0,0,0,0.55)]'
               : 'bg-[#0a0f0e]/85 border-white/[0.07] shadow-[0_6px_24px_rgba(0,0,0,0.28)]'
           }`}
-          dir="ltr"
+          dir="rtl"
         >
-          {view === 'search' ? (
-            <div className="pointer-events-none absolute left-1/2 top-1/2 z-10 hidden md:flex w-full max-w-xl -translate-x-1/2 -translate-y-1/2 px-4">
-              <div className="pointer-events-auto relative w-full flex flex-col gap-1">
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" size={18} />
-                  <input 
+          {/* RTL Start (Right Side): Brand Logo (+ Wordmark for Guest only; Logo-only for Logged-In) */}
+          <div className="flex items-center gap-2.5 shrink-0 min-w-0">
+            <button
+              type="button"
+              onClick={() => { setView('home'); navigate('/'); }}
+              className="flex items-center gap-2.5 min-w-0 hover:opacity-90 transition-opacity cursor-pointer"
+              aria-label={BRAND_NAME}
+            >
+              <img
+                src={APP_LOGO_URL}
+                alt={BRAND_NAME}
+                width={42}
+                height={42}
+                className="h-9 w-9 sm:h-10 sm:w-10 object-contain shrink-0"
+                decoding="async"
+              />
+            </button>
+          </div>
+
+          {/* Center (Desktop md+): Home Icon + Unified Search Box with Minimal Divider & Genres Icon */}
+          <div className="hidden md:flex items-center justify-center flex-1 max-w-xl mx-auto px-2 min-w-0">
+            <div className="flex items-center gap-2 w-full">
+              {user ? (
+                <button
+                  type="button"
+                  onClick={() => { setView('home'); navigate('/'); }}
+                  aria-label="خانه"
+                  title="خانه"
+                  className={`w-10 h-10 rounded-full flex items-center justify-center border transition shrink-0 cursor-pointer ${
+                    view === 'home'
+                      ? 'bg-white/15 border-white/20 text-white'
+                      : 'bg-[#1c2121] border-white/[0.08] text-slate-300 hover:text-white hover:bg-[#242a2a]'
+                  }`}
+                >
+                  <Home size={19} />
+                </button>
+              ) : null}
+
+              <div className="relative flex-1 min-w-0 flex flex-col">
+                <div className="flex items-center w-full rounded-full bg-[#1f2424] border border-white/[0.08] focus-within:ring-2 focus-within:ring-teal-400/70 transition overflow-hidden">
+                  <Search className="mr-3.5 text-gray-400 shrink-0 pointer-events-none" size={17} />
+                  <input
                     ref={searchInputRef}
                     type="text"
                     value={searchQuery}
-                    onChange={(e) => handleSearch(e.target.value)}
+                    onFocus={() => {
+                      if (view !== 'search') {
+                        setView('search');
+                        navigate('/search');
+                      }
+                    }}
+                    onChange={(e) => {
+                      if (view !== 'search') {
+                        setView('search');
+                        navigate('/search');
+                      }
+                      handleSearch(e.target.value);
+                    }}
                     onKeyDown={onSearchKeyDown}
                     placeholder="دوست دارید به چه چیزی گوش دهید؟"
-                    className="w-full min-w-0 bg-[#242424] rounded-full py-2 pl-10 pr-9 text-sm focus:ring-2 focus:ring-white outline-none transition-[box-shadow,background-color] duration-200"
-                    autoFocus
+                    className="flex-1 min-w-0 bg-transparent py-2.5 px-2.5 text-xs sm:text-sm text-white placeholder:text-slate-400 outline-none"
                     aria-busy={searchWorking}
                   />
                   {searchQuery ? (
                     <button
                       type="button"
                       onClick={() => { handleSearch(''); searchInputRef.current?.focus(); }}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-full text-gray-400 hover:text-white hover:bg-white/10"
+                      className="p-1.5 rounded-full text-gray-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
                       aria-label="پاک کردن جستجو"
                     >
                       <X size={14} />
                     </button>
                   ) : null}
+
+                  {/* Subtle Minimal Divider + Genres Browse Icon Inside Search Box */}
+                  <span className="h-5 w-px bg-white/15 mx-1.5 shrink-0" aria-hidden />
+                  <button
+                    type="button"
+                    onClick={() => openExplore('genres')}
+                    title="سبک‌ها و دسته‌بندی‌ها"
+                    aria-label="سبک‌ها"
+                    className={`pl-3.5 pr-2 py-2 flex items-center justify-center transition cursor-pointer shrink-0 ${
+                      view === 'genres_list' && activeExploreSection === 'genres'
+                        ? 'text-teal-300'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <LayoutGrid size={17} />
+                  </button>
                 </div>
-                {searchWorking ? (
-                  <div className="search-progress-track w-full" role="progressbar" aria-valuetext="در حال جستجو">
+
+                {view === 'search' && searchWorking ? (
+                  <div className="search-progress-track w-full mt-1" role="progressbar" aria-valuetext="در حال جستجو">
                     <div className="search-progress-fill" />
                   </div>
                 ) : null}
               </div>
             </div>
-          ) : null}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-            {user ? (
-              <>
-                {/* Notifications Icon */}
-                <div className="relative">
-              <button 
-                type="button"
-                onClick={() => {
-                  const next = !isNotificationsOpen;
-                  if (next) {
-                    isNotificationsOpenRef.current = true;
-                    setNotifsPanelLoading(true);
-                    void loadNotifications().finally(() => setNotifsPanelLoading(false));
-                  } else {
-                    isNotificationsOpenRef.current = false;
-                  }
-                  setIsNotificationsOpen(next);
-                }}
-                className="p-2 text-gray-400 hover:text-white transition-colors relative rounded-full hover:bg-white/5"
-                aria-expanded={isNotificationsOpen}
-                aria-haspopup="dialog"
-              >
-                <Bell size={20} />
-                {unreadNotifications > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[1.125rem] h-[1.125rem] px-0.5 bg-red-500 text-white text-[10px] font-black rounded-full flex items-center justify-center shadow-lg border-2 border-[#121212]">
-                    {unreadNotifications > 99 ? '99+' : unreadNotifications}
-                  </span>
-                )}
-              </button>
-              
-              {typeof document !== 'undefined' && isNotificationsOpen
-                ? createPortal(
-                    <>
-                      <div
-                        className="fixed inset-0 z-[480] bg-black/75 backdrop-blur-md"
-                        onClick={() => {
-                          isNotificationsOpenRef.current = false;
-                          setIsNotificationsOpen(false);
-                        }}
-                        aria-hidden
-                      />
-                      <div
-                        className="khime-notification-ui fixed z-[481] w-[min(26rem,calc(100vw-1.5rem))] max-h-[min(34rem,82vh)] left-1/2 -translate-x-1/2 top-[max(4.75rem,calc(env(safe-area-inset-top,0px)+3.75rem))] md:left-auto md:right-6 md:translate-x-0 md:top-[4.75rem] rounded-[1.35rem] overflow-hidden flex flex-col border border-white/[0.1] bg-[#0a0a0a]/95 shadow-[0_40px_100px_rgba(0,0,0,0.85)] ring-1 ring-teal-500/10 backdrop-blur-2xl"
-                        onClick={(e) => e.stopPropagation()}
-                        role="dialog"
-                        aria-label="اعلان‌ها"
-                      >
-                        <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between bg-gradient-to-r from-teal-950/40 via-black/40 to-black/60">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-teal-500/20 border border-teal-400/25 text-teal-300 shadow-inner shrink-0">
-                              <Bell size={18} />
-                            </span>
-                            <div className="min-w-0">
-                              <h3 className="text-base font-black text-white tracking-tight">اعلان‌ها</h3>
-                              <p className="text-[11px] text-teal-200/70 font-medium truncate">اخبار و به‌روزرسانی‌ها</p>
-                            </div>
-                          </div>
-                    <button 
-                            type="button"
-                            onClick={() => {
-                              setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-                              setUnreadNotifications(0);
-                              if (user) {
-                                localStorage.setItem(`lastReadNotif_${user.username}`, Date.now().toString());
-                              }
-                            }}
-                            className="text-[11px] text-teal-300 hover:text-white font-black uppercase tracking-wider shrink-0 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 transition-colors"
-                          >
-                            پاک کردن همه
-                    </button>
-                  </div>
-                        <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar bg-gradient-to-b from-black/20 to-transparent">
-                          {notifsPanelLoading ? (
-                            <div className="flex flex-col items-center justify-center gap-3 py-20 text-gray-500">
-                              <Loader2 size={32} className="animate-spin text-teal-400" />
-                              <p className="text-xs font-bold tracking-wide">در حال همگام‌سازی…</p>
-                            </div>
-                          ) : notifications.length > 0 ? (
-                            <div className="p-3 space-y-2.5">
-                              {notifications.map((n) => {
-                                const ring =
-                                  n.type === 'success'
-                                    ? 'ring-teal-500/25'
-                                    : n.type === 'warning'
-                                      ? 'ring-amber-500/25'
-                                      : n.type === 'error'
-                                        ? 'ring-red-500/25'
-                                        : 'ring-sky-500/25';
-                                const dot =
-                                  n.type === 'success'
-                                    ? 'bg-teal-400'
-                                    : n.type === 'warning'
-                                      ? 'bg-amber-400'
-                                      : n.type === 'error'
-                                        ? 'bg-red-400'
-                                        : 'bg-sky-400';
-                                return (
-                                  <article
-                          key={n.id} 
-                                    className={`rounded-2xl border border-white/[0.06] bg-white/[0.03] p-4 shadow-sm ring-1 ${ring} ${!n.read ? 'bg-white/[0.055]' : ''}`}
-                        >
-                          <div className="flex gap-3">
-                                      <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dot} shadow-[0_0_12px_currentColor]`} aria-hidden />
-                                      <div className="flex-1 min-w-0">
-                                        <h4 className="text-[15px] font-black text-white leading-snug tracking-tight">{notificationDisplayTitle(n.title)}</h4>
-                                        <p className="text-[13px] text-gray-300/95 leading-relaxed mt-1.5">{notificationDisplayMessage(n.message)}</p>
-                                        <time className="text-[11px] text-gray-500 mt-2 block font-semibold tabular-nums">
-                                          {formatNotificationRelativeTime(n.timestamp)}
-                                        </time>
-                            </div>
-                            </div>
-                                  </article>
-                                );
-                              })}
-                          </div>
-                          ) : (
-                            <div className="px-8 py-16 text-center">
-                              <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/[0.04] border border-white/10">
-                                <Bell size={26} className="text-gray-500" />
-                              </div>
-                              <p className="text-base font-black text-white">مورد جدیدی نیست</p>
-                              <p className="text-sm text-gray-500 mt-1.5">وقتی خبری باشد اینجا نشان داده می‌شود.</p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-                    </>,
-                    document.body,
-                  )
-                : null}
-            </div>
-
-            <div 
-              dir="rtl"
-              onClick={() => setIsAppMenuOpen((v) => !v)}
-              className="flex items-center gap-2.5 sm:gap-3 bg-black/40 p-1 pl-3 sm:pl-4 pr-1 rounded-full hover:bg-black/60 transition-colors cursor-pointer relative"
-            >
-              <UserAvatar
-                profilePic={user.profilePic}
-                profileColor={user.profileColor}
-                className="w-10 h-10 sm:w-9 sm:h-9"
-                iconClassName="w-[46%] h-[46%]"
-              />
-              <span className="text-sm font-bold hidden sm:inline truncate">{user.displayName}</span>
-              <ChevronDown size={14} className={`text-gray-400 transition-transform shrink-0 ${isAppMenuOpen ? 'rotate-180' : ''}`} />
-            </div>
-              </>
-            ) : (
-              <button
-                type="button"
-                dir="rtl"
-                onClick={() => setIsAuthModalOpen(true)}
-                className="inline-flex items-center gap-2 rounded-full bg-teal-500 hover:bg-teal-400 active:scale-[0.98] text-[#041412] font-black text-xs sm:text-sm px-4 sm:px-5 py-2 sm:py-2.5 transition-all shadow-lg shadow-teal-950/50 cursor-pointer whitespace-nowrap"
-              >
-                <UserIcon size={16} />
-                <span>ورود / ثبت‌نام</span>
-              </button>
-            )}
           </div>
-          <div className="flex items-center gap-2.5 shrink-0 min-w-0 ml-auto">
-            <button
-              type="button"
-              onClick={() => { setView('home'); navigate('/'); }}
-              className={`${view !== 'home' ? 'hidden md:flex' : 'hidden'} w-9 h-9 rounded-full bg-white/[0.06] border border-white/[0.08] items-center justify-center hover:bg-white/[0.12] transition-colors shrink-0 cursor-pointer`}
-              aria-label="بازگشت به خانه"
-            >
-              <ArrowLeft size={18} />
-            </button>
-            <button
-              type="button"
-              onClick={() => { setView('home'); navigate('/'); }}
-              className="flex items-center gap-2.5 min-w-0 hover:opacity-90 transition-opacity cursor-pointer"
-            >
-              <img
-                src={APP_LOGO_URL}
-                alt={BRAND_NAME}
-                width={44}
-                height={44}
-                className="h-10 w-10 sm:h-11 sm:w-11 object-contain shrink-0"
-                decoding="async"
-              />
-              <BrandWordmark as="span" className="text-xl sm:text-2xl truncate" />
-            </button>
+
+          {/* RTL End (Left Side): Logged-In = Install App + spacing (~15px) + Notification Bell + Circular Avatar */}
+          <div className="flex items-center gap-2 shrink-0">
+            {user ? (
+              <div className="flex items-center">
+                {/* Install App Button with ~15px spacing before notification/avatar */}
+                <button
+                  type="button"
+                  onClick={() => setIsOpenAppSheetOpen(true)}
+                  className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-white text-xs font-bold px-3.5 py-2 transition cursor-pointer me-4"
+                >
+                  <Smartphone size={15} className="text-teal-300 shrink-0" />
+                  <span>نصب برنامه</span>
+                </button>
+
+                <div className="flex items-center gap-2.5">
+                  {/* Notifications Bell */}
+                  <div className="relative">
+                    <button 
+                      type="button"
+                      onClick={() => {
+                        const next = !isNotificationsOpen;
+                        if (next) {
+                          isNotificationsOpenRef.current = true;
+                          setNotifsPanelLoading(true);
+                          void loadNotifications().finally(() => setNotifsPanelLoading(false));
+                        } else {
+                          isNotificationsOpenRef.current = false;
+                        }
+                        setIsNotificationsOpen(next);
+                      }}
+                      className="w-9 h-9 flex items-center justify-center text-gray-300 hover:text-white transition-colors relative rounded-full hover:bg-white/10 cursor-pointer"
+                      aria-expanded={isNotificationsOpen}
+                      aria-haspopup="dialog"
+                      aria-label="اعلان‌ها"
+                    >
+                      <Bell size={19} />
+                      {unreadNotifications > 0 && (
+                        <span className="absolute -top-0.5 -right-0.5 min-w-[1.125rem] h-[1.125rem] px-0.5 bg-red-500 text-white text-[10px] font-black rounded-full flex items-center justify-center shadow-lg border-2 border-[#121212]">
+                          {unreadNotifications > 99 ? '99+' : unreadNotifications}
+                        </span>
+                      )}
+                    </button>
+
+                    {typeof document !== 'undefined' && isNotificationsOpen
+                      ? createPortal(
+                          <>
+                            <div
+                              className="fixed inset-0 z-[480] bg-black/75 backdrop-blur-md"
+                              onClick={() => {
+                                isNotificationsOpenRef.current = false;
+                                setIsNotificationsOpen(false);
+                              }}
+                              aria-hidden
+                            />
+                            <div
+                              className="khime-notification-ui fixed z-[481] w-[min(26rem,calc(100vw-1.5rem))] max-h-[min(34rem,82vh)] left-1/2 -translate-x-1/2 top-[max(4.75rem,calc(env(safe-area-inset-top,0px)+3.75rem))] md:left-6 md:right-auto md:translate-x-0 md:top-[4.75rem] rounded-[1.35rem] overflow-hidden flex flex-col border border-white/[0.1] bg-[#0a0a0a]/95 shadow-[0_40px_100px_rgba(0,0,0,0.85)] ring-1 ring-teal-500/10 backdrop-blur-2xl"
+                              onClick={(e) => e.stopPropagation()}
+                              role="dialog"
+                              aria-label="اعلان‌ها"
+                            >
+                              <div className="px-5 py-4 border-b border-white/[0.07] flex items-center justify-between bg-gradient-to-r from-teal-950/40 via-black/40 to-black/60">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-teal-500/20 border border-teal-400/25 text-teal-300 shadow-inner shrink-0">
+                                    <Bell size={18} />
+                                  </span>
+                                  <div className="min-w-0">
+                                    <h3 className="text-base font-black text-white tracking-tight">اعلان‌ها</h3>
+                                    <p className="text-[11px] text-teal-200/70 font-medium truncate">اخبار و به‌روزرسانی‌ها</p>
+                                  </div>
+                                </div>
+                                <button 
+                                  type="button"
+                                  onClick={() => {
+                                    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+                                    setUnreadNotifications(0);
+                                    if (user) {
+                                      localStorage.setItem(`lastReadNotif_${user.username}`, Date.now().toString());
+                                    }
+                                  }}
+                                  className="text-[11px] text-teal-300 hover:text-white font-black uppercase tracking-wider shrink-0 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 transition-colors"
+                                >
+                                  پاک کردن همه
+                                </button>
+                              </div>
+                              <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar bg-gradient-to-b from-black/20 to-transparent">
+                                {notifsPanelLoading ? (
+                                  <div className="flex flex-col items-center justify-center gap-3 py-20 text-gray-500">
+                                    <Loader2 size={32} className="animate-spin text-teal-400" />
+                                    <p className="text-xs font-bold tracking-wide">در حال همگام‌سازی…</p>
+                                  </div>
+                                ) : notifications.length > 0 ? (
+                                  <div className="p-3 space-y-2.5">
+                                    {notifications.map((n) => {
+                                      const ring =
+                                        n.type === 'success'
+                                          ? 'ring-teal-500/25'
+                                          : n.type === 'warning'
+                                            ? 'ring-amber-500/25'
+                                            : n.type === 'error'
+                                              ? 'ring-red-500/25'
+                                              : 'ring-sky-500/25';
+                                      const dot =
+                                        n.type === 'success'
+                                          ? 'bg-teal-400'
+                                          : n.type === 'warning'
+                                            ? 'bg-amber-400'
+                                            : n.type === 'error'
+                                              ? 'bg-red-400'
+                                              : 'bg-sky-400';
+                                      return (
+                                        <article
+                                          key={n.id} 
+                                          className={`rounded-2xl border border-white/[0.06] bg-white/[0.03] p-4 shadow-sm ring-1 ${ring} ${!n.read ? 'bg-white/[0.055]' : ''}`}
+                                        >
+                                          <div className="flex gap-3">
+                                            <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dot} shadow-[0_0_12px_currentColor]`} aria-hidden />
+                                            <div className="flex-1 min-w-0">
+                                              <h4 className="text-[15px] font-black text-white leading-snug tracking-tight">{notificationDisplayTitle(n.title)}</h4>
+                                              <p className="text-[13px] text-gray-300/95 leading-relaxed mt-1.5">{notificationDisplayMessage(n.message)}</p>
+                                              <time className="text-[11px] text-gray-500 mt-2 block font-semibold tabular-nums">
+                                                {formatNotificationRelativeTime(n.timestamp)}
+                                              </time>
+                                            </div>
+                                          </div>
+                                        </article>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <div className="px-8 py-16 text-center">
+                                    <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/[0.04] border border-white/10">
+                                      <Bell size={26} className="text-gray-500" />
+                                    </div>
+                                    <p className="text-base font-black text-white">مورد جدیدی نیست</p>
+                                    <p className="text-sm text-gray-500 mt-1.5">وقتی خبری باشد اینجا نشان داده می‌شود.</p>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </>,
+                          document.body,
+                        )
+                      : null}
+                  </div>
+
+                  {/* Circular User Profile Avatar */}
+                  <button
+                    type="button"
+                    onClick={() => setIsAppMenuOpen((v) => !v)}
+                    aria-label="حساب کاربری"
+                    className="rounded-full p-0.5 hover:ring-2 hover:ring-teal-400/60 transition cursor-pointer"
+                  >
+                    <UserInitialAvatar
+                      profilePic={user.profilePic}
+                      profileColor={user.profileColor}
+                      displayName={user.displayName}
+                      username={user.username}
+                      sizeClass="w-9 h-9"
+                    />
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                {!isPwaInstalled ? (
+                  <button
+                    type="button"
+                    onClick={() => setIsOpenAppSheetOpen(true)}
+                    className="md:hidden inline-flex items-center gap-1.5 rounded-full bg-white hover:bg-teal-300 active:scale-[0.98] text-[#041412] font-black text-xs px-3.5 py-2 min-h-[40px] transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <span>باز کردن اپلیکیشن</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setIsMobileMenuOpen(true)}
+                  aria-label="باز کردن منو"
+                  className="md:hidden flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-white/5 text-white hover:bg-white/10 active:scale-95 transition cursor-pointer shrink-0"
+                >
+                  <Menu size={20} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsAuthModalOpen(true)}
+                  className="hidden md:inline-flex items-center gap-2 rounded-full bg-teal-500 hover:bg-teal-400 active:scale-[0.98] text-[#041412] font-black text-xs sm:text-sm px-4 sm:px-5 py-2 sm:py-2.5 transition-all shadow-lg shadow-teal-950/50 cursor-pointer whitespace-nowrap"
+                >
+                  <UserIcon size={16} />
+                  <span>ورود / ثبت‌نام</span>
+                </button>
+              </div>
+            )}
           </div>
         </header>
         ) : null}
@@ -6552,9 +6903,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           {view === 'home' && !browseReady ? (
             <HomePageSkeleton />
           ) : view === 'home' ? (
-            <div className="relative z-10 w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 py-6 sm:py-8 lg:py-10 space-y-9 sm:space-y-12 lg:space-y-14 pb-36 md:pb-44">
-              {jamSession ? (
-                <section className="rounded-2xl border border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] p-4 sm:p-5 flex items-center justify-between gap-3">
+            <div className="relative z-10 w-full max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 py-5 sm:py-7 lg:py-8 pb-36 md:pb-44">
+              <h1 className="sr-only">خیمه — برترین نواها، هنرمندان و گلچین‌های مذهبی</h1>
+
+              {user && jamSession ? (
+                <section className="mb-6 rounded-2xl border border-[var(--kh-border-accent)] bg-[var(--kh-accent-soft)] p-4 sm:p-5 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-xs font-black text-[var(--kh-accent)]">محفل فعال</p>
                     <p className="text-sm sm:text-base font-bold text-[var(--kh-text-primary)] truncate">
@@ -6578,6 +6931,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   </button>
                 </section>
               ) : null}
+
               {user && !isNotificationsOpen && view === 'home' && notifications.length > 0
                 ? (() => {
                     let lr = 0;
@@ -6589,7 +6943,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     const fresh = notifications.filter((n: any) => (n.timestamp || 0) > lr).slice(0, 3);
                     if (fresh.length === 0) return null;
                     return (
-                      <section className="rounded-3xl border border-teal-500/25 bg-gradient-to-br from-teal-950/35 via-[#0f1412] to-black/90 p-4 sm:p-6 shadow-2xl backdrop-blur-md ring-1 ring-white/[0.05] w-[min(90vw,480px)] md:w-[min(90vw,680px)] mx-auto max-h-[80vh] flex flex-col">
+                      <section className="mb-6 rounded-3xl border border-teal-500/25 bg-gradient-to-br from-teal-950/35 via-[#0f1412] to-black/90 p-4 sm:p-6 shadow-2xl backdrop-blur-md ring-1 ring-white/[0.05] w-[min(90vw,480px)] md:w-[min(90vw,680px)] mx-auto max-h-[80vh] flex flex-col">
                         <div className="flex items-start justify-between gap-3 mb-4 shrink-0">
                           <div className="min-w-0">
                             <p className="text-[10px] font-black text-teal-300/90" dir="rtl">برای شما</p>
@@ -6634,158 +6988,160 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   })()
                 : null}
 
-              {/* 1. Daily Suggestions — curated collections lead the page for immediate discovery. */}
-              {dailySuggestions.length > 0 ? (
-                <section className="pt-1">
-                  <header className="flex items-end justify-between gap-3 mb-4 sm:mb-5" dir="rtl">
-                    <div className="min-w-0 flex-1 text-right">
-                      <p className="home-suggestion-kicker text-[11px] sm:text-xs font-bold text-teal-400 leading-relaxed">
-                        گلچینی از کتابخانه خیمه
-                      </p>
-                      <h2 className="text-xl sm:text-2xl lg:text-[26px] font-black tracking-tight text-white mt-0.5">
-                        انتخاب‌های روز
-                      </h2>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void openDailyAllModal()}
-                        className="inline-flex items-center gap-1 text-xs font-bold text-teal-300 hover:text-white hover:underline underline-offset-4 min-h-[36px] px-1 cursor-pointer"
-                      >
-                        مشاهده همه
-                      </button>
-                    </div>
-                  </header>
+              {/* Row 1: برترین نواها */}
+              {(topTracks.length > 0 || latestUploadsPreview.length > 0) ? (
+                <HomeCarouselRow
+                  id="home-top-tracks"
+                  title="برترین نواها"
+                  onShowAll={() => void openLatestUploadsPlaylist()}
+                >
+                  {(topTracks.length > 0 ? topTracks : latestUploadsPreview).map((track, idx, list) => {
+                    const coverUrl = track.hasCover && track.path
+                      ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=320`
+                      : null;
+                    const title = (track.title || track.name || 'بدون عنوان').trim();
+                    const artist = (track.artist || 'نامشخص').trim();
+                    const isCurrent = Boolean(currentTrack?.path && track.path && currentTrack.path === track.path);
+                    return (
+                      <TopTrackCard
+                        key={`top-track-${track.path || idx}`}
+                        title={title}
+                        artist={artist}
+                        coverUrl={coverUrl}
+                        track={track as Track}
+                        isCurrent={isCurrent}
+                        isPlaying={isPlaying}
+                        onClick={() => void playTrack(track as Track, list as Track[])}
+                      />
+                    );
+                  })}
+                </HomeCarouselRow>
+              ) : null}
 
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
-                    {dailySuggestions.map((pl) => (
+              {/* Row 2: برترین هنرمندان (minimum 20px top spacing) */}
+              {featuredArtists.length > 0 ? (
+                <HomeCarouselRow
+                  id="home-top-artists"
+                  title="برترین هنرمندان"
+                  className="mt-6 sm:mt-8"
+                  onShowAll={() => {
+                    setActiveExploreSection('artists');
+                    setView('genres_list');
+                    void loadAllCatalogArtists('');
+                  }}
+                >
+                  {featuredArtists.map((artist) => (
+                    <TopArtistCard
+                      key={`home-artist-${artist.username || artist.name}`}
+                      name={artist.displayName || artist.name}
+                      imageUrl={artist.image}
+                      verified={Boolean(artist.verified)}
+                      onClick={() => {
+                        returnViewRef.current = 'home';
+                        const u = (artist.username || '').trim();
+                        if (u) {
+                          openArtistProfile(u);
+                          return;
+                        }
+                        goToArtistIfKnown(artist.name, artist.username || undefined);
+                      }}
+                    />
+                  ))}
+                </HomeCarouselRow>
+              ) : null}
+
+              {/* Row 3: برترین گلچین‌ها */}
+              {dailySuggestions.length > 0 ? (
+                <HomeCarouselRow
+                  id="home-top-collections"
+                  title="برترین گلچین‌ها"
+                  className="mt-6 sm:mt-8"
+                  onShowAll={() => void openDailyAllModal()}
+                >
+                  {dailySuggestions.map((pl) => (
+                    <div
+                      key={pl.id}
+                      role="listitem"
+                      className="snap-start shrink-0 w-[160px] sm:w-[184px] md:w-[200px]"
+                    >
                       <UnifiedPlaylistCard
-                        key={pl.id}
                         title={suggestionDisplayName(pl.kind, pl.name)}
                         subtitle={`${suggestionDisplayDescription(pl.kind, pl.description, pl.genre ? [pl.genre] : undefined) || 'گلچین روزانه'} • ${formatNoheCount(pl.trackCount ?? pl.tracks?.length ?? 0)}`}
                         onClick={() => openSuggestionPlaylist(pl)}
                         media={<CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />}
                       />
-                    ))}
-                  </div>
-                </section>
+                    </div>
+                  ))}
+                </HomeCarouselRow>
               ) : null}
 
-              {/* 2. New Releases — immediately playable tracks right after curated collections */}
-              <NewReleasesHorizontalSection
-                tracks={latestUploadsPreview}
-                currentTrackPath={currentTrack?.path}
-                isPlaying={isPlaying}
-                isBuffering={isBuffering}
-                likedPaths={likedPathsSet}
-                onPlay={(track, queueList) => void playTrack(track as Track, queueList as Track[])}
-                onOpenArtist={(name) => goToArtistIfKnown(name, null)}
-                onToggleLike={(track) => void toggleFavorite(track as Track)}
-                onAddToQueue={(track) => addToQueue(track as Track)}
-                onShare={(track) => shareTrack(track as Track)}
-                onOpenAll={() => void openLatestUploadsPlaylist()}
-              />
-
-              {/* 3. For You & 3:1 Promo Slider — bounded width so 3:1 banners stay crisp across 10"–30" */}
-              <div className="max-w-[1200px] mx-auto w-full pt-1">
-                <ForYouPromoSlider
-                  forYouLoading={forYouLoading}
-                  forYou={forYou}
-                  preferredGenres={preferredGenres}
-                  showGenreEdit={forYou?.type === 'preferences'}
-                  onOpenPlaylist={(pl) => openSuggestionPlaylist(pl as DailyPlaylist)}
-                  onRetry={() => void loadForYouPlaylist()}
-                  onEditGenres={() => {
-                    if (requireAuth('برای شخصی‌سازی سبک‌ها وارد شوید.')) {
-                      setIsGenrePickerOpen(true);
-                    }
-                  }}
-                  onNavigateInternal={handlePromoRedirect}
-                />
-              </div>
-
-              {featuredArtists.length > 0 ? (
-                <section dir="rtl">
-                  <div className="flex items-baseline justify-between gap-3 mb-4 sm:mb-5">
-                    <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">هنرمندان برگزیده</h2>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveExploreSection('artists');
-                        setView('genres_list');
-                        void loadAllCatalogArtists('');
-                      }}
-                      className="text-xs font-bold text-teal-300 hover:text-white hover:underline underline-offset-4 shrink-0 cursor-pointer"
-                    >
-                      مشاهده همه
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3.5 sm:gap-4">
-                    {featuredArtists.slice(0, 6).map((artist) => (
-                      <button
-                        key={`home-artist-${artist.username || artist.name}`}
-                        type="button"
-                        onClick={() => {
-                          returnViewRef.current = 'home';
-                          const u = (artist.username || '').trim();
-                          if (u) {
-                            openArtistProfile(u);
-                            return;
-                          }
-                          goToArtistIfKnown(artist.name, artist.username || undefined);
-                        }}
-                        className="group min-w-0 bg-[#121717] hover:bg-[#192221] border border-white/[0.06] hover:border-teal-500/35 rounded-2xl p-3 text-center transition cursor-pointer"
-                      >
-                        <div className="w-full aspect-square max-w-[110px] mx-auto rounded-full overflow-hidden bg-[#1e2424] mb-2.5 border border-white/10">
-                          <UserAvatar profilePic={artist.image} className="w-full h-full" iconClassName="w-[38%] h-[38%]" />
-                        </div>
-                        <p className="text-xs sm:text-sm font-bold text-white flex items-center justify-center gap-1 min-w-0">
-                          <span className="truncate">{artist.displayName || artist.name}</span>
-                          {artist.verified ? <VerifiedBadge size={12} className="shrink-0" /> : null}
-                        </p>
-                        <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-                          {artist.count.toLocaleString('fa-IR')} نوا
-                        </p>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              ) : null}
-
+              {/* Row 4: سبک‌ها */}
               {genres.length > 0 ? (
-                <section dir="rtl">
-                  <div className="flex items-baseline justify-between gap-3 mb-4 sm:mb-5">
-                    <h2 className="text-xl sm:text-2xl font-black tracking-tight text-white">سبک‌ها</h2>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveExploreSection('genres');
-                        setView('genres_list');
-                      }}
-                      className="text-xs font-bold text-teal-300 hover:text-white hover:underline underline-offset-4 shrink-0 cursor-pointer"
+                <HomeCarouselRow
+                  id="home-genres"
+                  title="سبک‌ها"
+                  className="mt-6 sm:mt-8"
+                  onShowAll={() => {
+                    setActiveExploreSection('genres');
+                    setView('genres_list');
+                  }}
+                >
+                  {genres.map((genre) => (
+                    <div
+                      key={`home-genre-${genre.name}`}
+                      role="listitem"
+                      className="snap-start shrink-0 w-[166px] sm:w-[196px] md:w-[216px]"
                     >
-                      مشاهده همه
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-3.5">
-                    {genres.slice(0, 6).map((genre) => (
                       <UnifiedGenreCard
-                        key={`home-genre-${genre.name}`}
                         name={genre.name}
                         count={genre.count}
+                        coverPath={genre.latestCoverPath || genre.coverMosaic?.[0] || null}
+                        variant="tilted"
                         compact
                         onClick={() => {
                           returnViewRef.current = 'home';
                           navigate(`/genre/${encodeURIComponent(genre.name)}`);
                         }}
                       />
-                    ))}
-                  </div>
-                </section>
+                    </div>
+                  ))}
+                </HomeCarouselRow>
               ) : null}
 
+              {/* Logged-in personal modules preserved cleanly below core discovery rows */}
               {user ? (
-                <>
+                <div className="mt-8 sm:mt-12 space-y-9 sm:space-y-12">
+                  <NewReleasesHorizontalSection
+                    tracks={latestUploadsPreview}
+                    currentTrackPath={currentTrack?.path}
+                    isPlaying={isPlaying}
+                    isBuffering={isBuffering}
+                    likedPaths={likedPathsSet}
+                    onPlay={(track, queueList) => void playTrack(track as Track, queueList as Track[])}
+                    onOpenArtist={(name) => goToArtistIfKnown(name, null)}
+                    onToggleLike={(track) => void toggleFavorite(track as Track)}
+                    onAddToQueue={(track) => addToQueue(track as Track)}
+                    onShare={(track) => shareTrack(track as Track)}
+                    onOpenAll={() => void openLatestUploadsPlaylist()}
+                  />
+
+                  <div className="max-w-[1200px] mx-auto w-full">
+                    <ForYouPromoSlider
+                      forYouLoading={forYouLoading}
+                      forYou={forYou}
+                      preferredGenres={preferredGenres}
+                      showGenreEdit={forYou?.type === 'preferences'}
+                      onOpenPlaylist={(pl) => openSuggestionPlaylist(pl as DailyPlaylist)}
+                      onRetry={() => void loadForYouPlaylist()}
+                      onEditGenres={() => {
+                        if (requireAuth('برای شخصی‌سازی سبک‌ها وارد شوید.')) {
+                          setIsGenrePickerOpen(true);
+                        }
+                      }}
+                      onNavigateInternal={handlePromoRedirect}
+                    />
+                  </div>
+
                   {favorites.length > 0 ? (
                     <HomeLikedSongsGrid
                       tracks={favorites}
@@ -6811,8 +7167,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     }}
                     onCreatePlaylist={createPlaylist}
                   />
-                </>
+                </div>
               ) : null}
+
+              <SiteFooter links={siteLinks} />
             </div>
           ) : view === 'jam' ? (
             <JamView
@@ -7123,6 +7481,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                             key={genre.name}
                             name={genre.name}
                             count={genre.count}
+                            coverPath={genre.latestCoverPath || genre.coverMosaic?.[0] || null}
+                            variant="tilted"
                             onClick={() => {
                               returnViewRef.current = 'genres_list';
                               navigate(`/genre/${encodeURIComponent(genre.name)}`);
@@ -7423,19 +7783,21 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   )}
 
                   <section>
-                    <h3 className="text-lg sm:text-xl font-black text-white mb-4 sm:mb-5">گشت و گذار</h3>
+                    <h2 className="text-lg sm:text-xl font-black text-white mb-4 sm:mb-5">گشت و گذار</h2>
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
                       {([
                         { label: 'سبک‌ها', desc: 'مرور موضوعی نواها', icon: <Music size={22} />, color: 'from-purple-600/90 to-indigo-800', onClick: () => { setActiveExploreSection('genres'); setView('genres_list'); } },
                         { label: 'هنرمندان', desc: 'مداحان و ذاکرین', icon: <Users size={22} />, color: 'from-blue-600/90 to-cyan-800', onClick: () => { setActiveExploreSection('artists'); setView('genres_list'); void loadAllCatalogArtists(''); } },
                         { label: 'نمایه‌ها', desc: 'محتوای تصویری و کوتاه', icon: <Clapperboard size={22} />, color: 'from-teal-600/90 to-emerald-800', onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
-                        { label: 'پسندیده‌ها', desc: 'نواهای نشان‌شده شما', icon: <Heart size={22} />, color: 'from-rose-600/90 to-orange-800', onClick: () => { setView('favorites'); navigate('/favorites'); } },
+                        ...(user
+                          ? [{ label: 'پسندیده‌ها', desc: 'نواهای نشان‌شده شما', icon: <Heart size={22} />, color: 'from-rose-600/90 to-orange-800', onClick: () => { setView('favorites'); navigate('/favorites'); } }]
+                          : []),
                       ] as const).map((card) => (
                         <button
                           key={card.label}
                           type="button"
                           onClick={card.onClick}
-                          className={`min-h-[112px] sm:min-h-[132px] rounded-2xl bg-gradient-to-br ${card.color} p-4 sm:p-5 flex flex-col justify-between text-right font-black text-white shadow-xl border border-white/10 hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer`}
+                          className={`min-h-[112px] sm:min-h-[132px] rounded-2xl bg-gradient-to-br ${card.color} p-4 sm:p-5 flex flex-col justify-between text-start font-black text-white shadow-xl border border-white/10 hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer`}
                         >
                           <span className="w-10 h-10 rounded-xl bg-black/20 flex items-center justify-center self-end">
                             {card.icon}
@@ -7449,11 +7811,46 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     </div>
                   </section>
 
+                  {genres.length > 0 ? (
+                    <section aria-label="سبک‌ها و ژانرها">
+                      <div className="flex items-center justify-between mb-4 sm:mb-5">
+                        <h2 className="text-lg sm:text-xl font-black text-white">مرور سبک‌ها</h2>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveExploreSection('genres');
+                            setView('genres_list');
+                          }}
+                          className="text-xs font-bold text-slate-400 hover:text-teal-300 min-h-[36px] px-1 cursor-pointer"
+                        >
+                          نمایش همه
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                        {genres.map((genre) => (
+                          <UnifiedGenreCard
+                            key={`search-genre-${genre.name}`}
+                            name={genre.name}
+                            count={genre.count}
+                            coverPath={genre.latestCoverPath || genre.coverMosaic?.[0] || null}
+                            variant="tilted"
+                            onClick={() => {
+                              returnViewRef.current = 'search';
+                              navigate(`/genre/${encodeURIComponent(genre.name)}`);
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  ) : null}
+
                   <SearchRecentPlaysSection
                     tracks={searchPlayedTracks}
                     currentTrackPath={currentTrack?.path}
                     onPlay={(t, queue) => playTrack(t, queue)}
                   />
+
+                  <SiteFooter links={siteLinks} />
                 </div>
               ) : searchWorking ? (
                 <div className="flex flex-col items-center justify-center py-20 sm:py-28 gap-4 text-center px-6" dir="rtl" role="status" aria-live="polite">
@@ -8139,6 +8536,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                         items={queue}
                         currentTrackPath={currentTrack?.path}
                         onArtistClick={goToArtistIfKnown}
+                        onAddToPlaylist={(t) => {
+                          if (!requireAuth('برای افزودن به لیست پخش وارد شوید.')) return;
+                          setAddToPlaylistTarget(t);
+                        }}
                         onPlay={(i) => {
                           const item = queue[i];
                           if (!item) return;
@@ -8232,182 +8633,173 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         </div>
       ) : null}
 
-      {/* Player Bar - desktop & expanded mobile */}
-      <footer className={`bg-black/95 backdrop-blur-xl border-t border-white/5 hidden md:flex fixed left-0 right-0 bottom-0 z-50 h-24 px-6 items-center justify-between shadow-[0_-8px_30px_rgba(0,0,0,0.5)] transition-[height,bottom,transform] duration-400 ease-out ${immersiveNamayeh ? '!hidden' : ''} ${isPlayerExpanded ? 'inset-0 !h-full flex-col py-12 px-8 bottom-0' : ''}`}>
-        {/* Track Info */}
-        <div className={`flex items-center gap-4 ${isPlayerExpanded ? 'flex-col w-full text-center' : 'w-[30%]'}`}>
-          {currentTrack ? (
-            <>
-              <div className={`${isPlayerExpanded ? 'w-64 h-64 mb-8' : 'w-14 h-14'} bg-[#282828] rounded shadow-lg overflow-hidden flex items-center justify-center relative shrink-0`}>
-                <Music size={isPlayerExpanded ? 48 : 24} className="text-gray-500 absolute z-0" />
-                <img
-                  key={currentTrack.path}
-                  src={`/api/cover?file=${encodeURIComponent(currentTrack.path)}`}
-                  alt=""
-                  className="w-full h-full object-cover absolute inset-0 z-10"
-                  referrerPolicy="no-referrer"
-                  onError={applyCoverImageFallback}
-                />
-                {isPlayerExpanded && (
-                  <div className="absolute bottom-0 inset-x-0 z-20 flex items-center justify-end gap-1 px-2.5 py-2 pointer-events-none bg-gradient-to-t from-black/40 to-transparent">
-                    <img src="/khime.png" alt="خیمه" className="w-4 h-4 rounded-sm opacity-60" />
-                    <span className="text-[10px] font-bold text-white/60 tracking-wide">خیمه</span>
-                  </div>
-                )}
-              </div>
-              <div className={`flex-1 min-w-0 ${isPlayerExpanded ? 'mb-8' : ''}`}>
-                <p className={`${isPlayerExpanded ? 'text-2xl' : 'text-sm'} font-bold truncate hover:underline cursor-pointer`}>{currentTrack.title || currentTrack.name}</p>
-                <span
-                  className={`${isPlayerExpanded ? 'text-lg' : 'text-xs'} text-gray-400 truncate text-left inline-block max-w-full min-w-0`}
-                >
-                  {trackArtistsList(currentTrack).length ? (
-                    trackArtistsList(currentTrack).slice(0, 4).map((a, idx) => (
-                      <React.Fragment key={`${a}-${idx}`}>
-                        <button
-                          type="button"
-                          className="hover:text-white hover:underline"
-                          onClick={() => goToArtistIfKnown(a)}
-                        >
-                          {a}
-                        </button>
-                        {idx < trackArtistsList(currentTrack).length - 1 ? (
-                          <span className="text-gray-600 mx-1">·</span>
-                        ) : null}
-                      </React.Fragment>
-                    ))
-                  ) : (
-                    <span>هنرمند نامشخص</span>
-                  )}
-                </span>
-              </div>
-              {!isPlayerExpanded && (
-                <button
-                  type="button"
-                  onClick={(e) => { e.stopPropagation(); e.preventDefault(); toggleFavorite(currentTrack); }}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors hover:bg-white/5 ${favorites.some(f => f.path === currentTrack.path) ? 'text-[#14b8a6]' : 'text-gray-300 hover:text-white'}`}
-                  aria-label="پسندیدن"
-                >
-                  <Heart size={18} fill={favorites.some(f => f.path === currentTrack.path) ? 'currentColor' : 'none'} />
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={offlineBusyPath === currentTrack.path}
-                onClick={(e) => { e.stopPropagation(); e.preventDefault(); void toggleOfflineSave(currentTrack); }}
-                className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors hover:bg-white/5 disabled:opacity-50 ${offlineSaved.includes(currentTrack.path) ? 'text-teal-300' : 'text-gray-300 hover:text-white'}`}
-                aria-label={offlineSaved.includes(currentTrack.path) ? 'برداشتن از آفلاین' : 'ذخیره برای آفلاین'}
-                title={offlineSaved.includes(currentTrack.path) ? 'برداشتن از آفلاین' : 'ذخیره برای آفلاین'}
-              >
-                {offlineBusyPath === currentTrack.path ? <Loader2 size={16} className="animate-spin" /> : <CloudDownload size={18} />}
-              </button>
-            </>
-          ) : (
-            <div className="flex items-center gap-4 opacity-50">
-              <div className="w-14 h-14 bg-[#282828] rounded" />
-              <div className="space-y-2">
-                <div className="w-24 h-3 bg-[#282828] rounded" />
-                <div className="w-16 h-2 bg-[#282828] rounded" />
-              </div>
-            </div>
-          )}
-          {isPlayerExpanded && (
-            <button type="button" onClick={closeExpandedPlayer} className="absolute top-8 left-8 p-2 hover:bg-white/10 rounded-full">
-              <ChevronDown size={32} />
-            </button>
-          )}
-        </div>
+      {/* Desktop Bottom Player Bar + Now Playing + Floating Mini Player + Fullscreen */}
+      <DesktopPlayerBar
+        currentTrack={currentTrack}
+        artists={currentTrack ? trackArtistsList(currentTrack) : []}
+        isPlaying={isPlaying}
+        isBuffering={isBuffering}
+        isShuffle={isShuffle}
+        repeatMode={repeatMode}
+        isFavorite={Boolean(currentTrack && favorites.some((f) => f.path === currentTrack.path))}
+        isSavedToPlaylist={Boolean(
+          currentTrack &&
+            (privateLibraryPlaylists.some((p) => p.tracks?.some((t) => t.path === currentTrack.path)) ||
+              favorites.some((f) => f.path === currentTrack.path)),
+        )}
+        isOfflineSaved={Boolean(currentTrack && offlineSaved.includes(currentTrack.path))}
+        offlineBusy={Boolean(currentTrack && offlineBusyPath === currentTrack.path)}
+        isNowPlayingOpen={isNowPlayingOpen}
+        isQueueOpen={isRightSidebarVisible}
+        isMiniPlayerOpen={isFloatingMiniPlayerOpen}
+        isFullscreenOpen={isFullscreenPlayerOpen}
+        showLyricsButton={LYRICS_UI_ENABLED}
+        hidden={immersiveNamayeh || isPlayerExpanded}
+        volume={volume}
+        isMuted={isMuted}
+        seekBarSlot={<PlayerSeekBar variant="desktop" onSeek={seekToTime} />}
+        onToggleNowPlaying={() => {
+          if (currentTrack) setIsNowPlayingOpen((v) => !v);
+        }}
+        onArtistClick={goToArtistIfKnown}
+        onToggleFavorite={() => {
+          if (currentTrack) void toggleFavorite(currentTrack);
+        }}
+        onAddToPlaylist={() => {
+          if (!currentTrack) return;
+          if (!requireAuth('برای افزودن به لیست پخش وارد شوید.')) return;
+          setAddToPlaylistTarget(currentTrack);
+        }}
+        onToggleOffline={() => {
+          if (currentTrack) void toggleOfflineSave(currentTrack);
+        }}
+        onToggleShuffle={() => setIsShuffle(!isShuffle)}
+        onPrev={prevTrack}
+        onTogglePlay={togglePlay}
+        onNext={nextTrack}
+        onCycleRepeat={() =>
+          setRepeatMode(repeatMode === 'none' ? 'all' : repeatMode === 'all' ? 'one' : 'none')
+        }
+        onOpenLyrics={() => {
+          if (currentTrack) openLyricsView(currentTrack);
+        }}
+        onToggleQueue={() => setIsRightSidebarVisible(!isRightSidebarVisible)}
+        onToggleMute={toggleMute}
+        onVolumeChange={handleVolumeChange}
+        onToggleMiniPlayer={() => setIsFloatingMiniPlayerOpen((v) => !v)}
+        onOpenFullscreen={() => {
+          setIsFullscreenPlayerOpen(true);
+          try {
+            if (typeof document !== 'undefined' && document.documentElement?.requestFullscreen) {
+              void document.documentElement.requestFullscreen().catch(() => undefined);
+            }
+          } catch {
+            /* ignore */
+          }
+        }}
+        onCoverError={applyCoverImageFallback}
+      />
 
-        {/* Controls — every button is the same hit-area (w-9 h-9) so they line up */}
-        <div className={`flex flex-col items-center gap-2 ${isPlayerExpanded ? 'w-full' : 'flex w-[40%] max-w-[600px]'}`}>
-          <div className={`flex items-center ${isPlayerExpanded ? 'gap-6 mb-8 mt-2' : 'gap-1'}`} dir="ltr">
-            <button
-              type="button"
-              onClick={() => setIsShuffle(!isShuffle)}
-              className={`${isPlayerExpanded ? 'w-12 h-12' : 'w-9 h-9'} rounded-full flex items-center justify-center transition-colors hover:bg-white/5 ${isShuffle ? 'text-teal-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.4)]' : 'text-gray-300 hover:text-white'}`}
-              aria-label="تصادفی"
-            >
-              <Shuffle size={isPlayerExpanded ? 22 : 18} />
-            </button>
-            <button 
-              type="button"
-              onClick={prevTrack}
-              className={`${isPlayerExpanded ? 'w-12 h-12' : 'w-9 h-9'} rounded-full flex items-center justify-center text-gray-300 hover:text-white hover:bg-white/5 transition-colors`}
-              aria-label="قبلی"
-            >
-              <SkipBack size={isPlayerExpanded ? 26 : 20} fill="currentColor" />
-            </button>
-            <button
-              type="button"
-              onClick={togglePlay}
-              className={`${isPlayerExpanded ? 'w-16 h-16' : 'w-10 h-10'} bg-white rounded-full flex items-center justify-center text-black hover:scale-105 active:scale-95 transition-all shadow-lg`}
-              aria-label={isPlaying ? 'Pause' : 'Play'}
-            >
-              {isBuffering ? (
-                <Loader2 size={isPlayerExpanded ? 28 : 18} className="animate-spin text-black" />
-              ) : isPlaying ? (
-                <Pause fill="black" size={isPlayerExpanded ? 28 : 18} />
-              ) : (
-                <Play fill="black" size={isPlayerExpanded ? 28 : 18} className="ml-0.5" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={nextTrack}
-              className={`${isPlayerExpanded ? 'w-12 h-12' : 'w-9 h-9'} rounded-full flex items-center justify-center text-gray-300 hover:text-white hover:bg-white/5 transition-colors`}
-              aria-label="بعدی"
-            >
-              <SkipForward size={isPlayerExpanded ? 26 : 20} fill="currentColor" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setRepeatMode(repeatMode === 'none' ? 'all' : repeatMode === 'all' ? 'one' : 'none')}
-              className={`${isPlayerExpanded ? 'w-12 h-12' : 'w-9 h-9'} rounded-full flex items-center justify-center transition-colors hover:bg-white/5 ${repeatMode !== 'none' ? 'text-teal-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.4)]' : 'text-gray-300 hover:text-white'}`}
-              aria-label="تکرار"
-            >
-              <Repeat size={isPlayerExpanded ? 22 : 18} />
-            </button>
-          </div>
-          <PlayerSeekBar variant="desktop" onSeek={seekToTime} />
-        </div>
+      {isNowPlayingOpen && currentTrack && !isFullscreenPlayerOpen && !immersiveNamayeh ? (
+        <NowPlayingPanel
+          track={currentTrack}
+          artists={trackArtistsList(currentTrack)}
+          isFavorite={favorites.some((f) => f.path === currentTrack.path)}
+          isSavedToAnyPlaylist={
+            privateLibraryPlaylists.some((p) => p.tracks?.some((t) => t.path === currentTrack.path)) ||
+            favorites.some((f) => f.path === currentTrack.path)
+          }
+          onClose={() => setIsNowPlayingOpen(false)}
+          onArtistClick={goToArtistIfKnown}
+          onToggleFavorite={() => void toggleFavorite(currentTrack)}
+          onAddToPlaylist={() => {
+            if (!requireAuth('برای افزودن به لیست پخش وارد شوید.')) return;
+            setAddToPlaylistTarget(currentTrack);
+          }}
+          onOpenMiniPlayer={() => {
+            setIsNowPlayingOpen(false);
+            setIsFloatingMiniPlayerOpen(true);
+          }}
+          onOpenFullscreen={() => {
+            setIsNowPlayingOpen(false);
+            setIsFullscreenPlayerOpen(true);
+          }}
+          onCoverError={applyCoverImageFallback}
+        />
+      ) : null}
 
-        {/* Volume & Extra */}
-        <div className={`flex items-center justify-end gap-3 ${isPlayerExpanded ? 'w-full mt-8' : 'flex w-[30%]'}`}>
-          {LYRICS_UI_ENABLED && currentTrack ? (
-            <button
-              onClick={() => openLyricsView(currentTrack)}
-              className="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-black text-teal-200 hover:text-white bg-teal-500/10 hover:bg-teal-500/20 border border-teal-400/20 shadow-lg shadow-teal-500/5"
-              title="متن نوا"
-            >
-              <FileText size={12} /> متن نوا
-            </button>
-          ) : null}
-          <button 
-            onClick={() => setIsRightSidebarVisible(!isRightSidebarVisible)}
-            className={`p-2 transition-colors ${isRightSidebarVisible ? 'text-teal-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.3)]' : 'text-gray-400 hover:text-white'}`}
-            title="صف پخش"
-          >
-            <PanelRight size={20} />
-          </button>
-          <div className="flex items-center gap-2 group player-controls-ltr">
-            <button onClick={toggleMute}>
-              {isMuted || volume === 0 ? <VolumeX size={18} className="text-gray-400" /> : <Volume2 size={18} className="text-gray-400 group-hover:text-white" />}
-            </button>
-            <input 
-              type="range" 
-              min={0}
-              max={100}
-              step={1}
-              value={isMuted ? 0 : volume}
-              onChange={handleVolumeChange}
-              className="w-24 h-1 bg-white/10 rounded-full appearance-none cursor-pointer accent-teal-500 hover:accent-teal-400 transition-all"
-              aria-label="بلندی صدا"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={isMuted ? 0 : volume}
-            />
-          </div>
-        </div>
-      </footer>
+      {isFloatingMiniPlayerOpen && currentTrack && !isFullscreenPlayerOpen && !immersiveNamayeh ? (
+        <FloatingMiniPlayer
+          track={currentTrack}
+          artistLabel={trackArtistsList(currentTrack).join(' · ') || 'هنرمند نامشخص'}
+          isPlaying={isPlaying}
+          isBuffering={isBuffering}
+          isFavorite={favorites.some((f) => f.path === currentTrack.path)}
+          onTogglePlay={togglePlay}
+          onNext={nextTrack}
+          onPrev={prevTrack}
+          onToggleFavorite={() => void toggleFavorite(currentTrack)}
+          onExpandNowPlaying={() => {
+            setIsFloatingMiniPlayerOpen(false);
+            setIsNowPlayingOpen(true);
+          }}
+          onClose={() => setIsFloatingMiniPlayerOpen(false)}
+          onCoverError={applyCoverImageFallback}
+        />
+      ) : null}
+
+      {isFullscreenPlayerOpen && currentTrack && !immersiveNamayeh ? (
+        <FullscreenPlayerOverlay
+          track={currentTrack}
+          artists={trackArtistsList(currentTrack)}
+          contextLabel={currentPlaylist?.name || 'خیمه'}
+          isPlaying={isPlaying}
+          isBuffering={isBuffering}
+          isShuffle={isShuffle}
+          repeatMode={repeatMode}
+          isFavorite={favorites.some((f) => f.path === currentTrack.path)}
+          isSavedToPlaylist={
+            privateLibraryPlaylists.some((p) => p.tracks?.some((t) => t.path === currentTrack.path)) ||
+            favorites.some((f) => f.path === currentTrack.path)
+          }
+          isOfflineSaved={offlineSaved.includes(currentTrack.path)}
+          offlineBusy={offlineBusyPath === currentTrack.path}
+          isQueueOpen={isRightSidebarVisible}
+          showLyricsButton={LYRICS_UI_ENABLED}
+          volume={volume}
+          isMuted={isMuted}
+          seekBarSlot={<PlayerSeekBar variant="desktop" onSeek={seekToTime} />}
+          onExit={() => {
+            setIsFullscreenPlayerOpen(false);
+            try {
+              if (typeof document !== 'undefined' && document.fullscreenElement) {
+                void document.exitFullscreen().catch(() => undefined);
+              }
+            } catch {
+              /* ignore */
+            }
+          }}
+          onArtistClick={goToArtistIfKnown}
+          onToggleFavorite={() => void toggleFavorite(currentTrack)}
+          onAddToPlaylist={() => {
+            if (!requireAuth('برای افزودن به لیست پخش وارد شوید.')) return;
+            setAddToPlaylistTarget(currentTrack);
+          }}
+          onToggleOffline={() => void toggleOfflineSave(currentTrack)}
+          onToggleShuffle={() => setIsShuffle(!isShuffle)}
+          onPrev={prevTrack}
+          onTogglePlay={togglePlay}
+          onNext={nextTrack}
+          onCycleRepeat={() =>
+            setRepeatMode(repeatMode === 'none' ? 'all' : repeatMode === 'all' ? 'one' : 'none')
+          }
+          onOpenLyrics={() => openLyricsView(currentTrack)}
+          onToggleQueue={() => setIsRightSidebarVisible(true)}
+          onToggleMute={toggleMute}
+          onVolumeChange={handleVolumeChange}
+          onCoverError={applyCoverImageFallback}
+        />
+      ) : null}
 
       {/* Mobile Mini Player (above bottom nav) — swipe up opens queue */}
       {!isPlayerExpanded && !immersiveNamayeh && (
@@ -9616,6 +10008,24 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             setView('jam');
             navigate('/telpat');
           }}
+        />
+        <OpenAppSheet
+          open={isOpenAppSheetOpen}
+          onClose={() => setIsOpenAppSheetOpen(false)}
+          appDownloads={appDownloads}
+          canPromptInstall={canPwaPromptInstall}
+          onTriggerPwaInstall={triggerPwaInstall}
+        />
+        <AddToPlaylistModal
+          track={addToPlaylistTarget}
+          playlists={privateLibraryPlaylists}
+          isFavorite={Boolean(
+            addToPlaylistTarget && favorites.some((f) => f.path === addToPlaylistTarget.path),
+          )}
+          onClose={() => setAddToPlaylistTarget(null)}
+          onToggleFavorite={(t) => void toggleFavorite(t)}
+          onAddToPlaylist={(pid, t) => void addToPlaylist(pid, t)}
+          onCreatePlaylist={createPlaylist}
         />
       </AnimatePresence>
     </div>
