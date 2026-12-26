@@ -3,6 +3,8 @@
 
 export interface SeoTrackLike {
   path: string;
+  trackId?: string;
+  mediaAssetId?: string;
   name?: string;
   title?: string;
   artist?: string;
@@ -231,6 +233,20 @@ export function matchTrackBySlugOrRef<T extends SeoTrackLike>(
   if (!clean) return null;
   const lower = clean.toLowerCase();
 
+  // 0. Exact canonical trackId (trk_...) or mediaAssetId (med_...) match
+  if (lower.startsWith('trk_')) {
+    const exactTrackId = tracks.find(
+      (t) => t.trackId && t.trackId.trim().toLowerCase() === lower,
+    );
+    if (exactTrackId) return exactTrackId;
+  }
+  if (lower.startsWith('med_')) {
+    const exactMediaId = tracks.find(
+      (t) => t.mediaAssetId && t.mediaAssetId.trim().toLowerCase() === lower,
+    );
+    if (exactMediaId) return exactMediaId;
+  }
+
   // 1. Exact custom lyricsSlug match
   const exactCustom = tracks.find(
     (t) => t.lyricsSlug && t.lyricsSlug.trim().toLowerCase() === lower,
@@ -247,8 +263,8 @@ export function matchTrackBySlugOrRef<T extends SeoTrackLike>(
   const exactPath = tracks.find((t) => t.path === clean);
   if (exactPath) return exactPath;
 
-  // 4. Trailing deterministic hash match (-xxxxxx)
-  const hashMatch = lower.match(/-([0-9a-z]{5,8})$/);
+  // 4. Trailing deterministic hash match (-xxxxxx) or pure 6-char hash
+  const hashMatch = lower.match(/(?:^|-)([0-9a-z]{6})$/);
   if (hashMatch) {
     const h = hashMatch[1];
     const byHash = tracks.find((t) => trackPathHash(t.path) === h);
@@ -273,4 +289,11 @@ export function matchTrackBySlugOrRef<T extends SeoTrackLike>(
   if (byStem) return byStem;
 
   return null;
+}
+
+/** Safe public track reference for URLs/deep-links (prefers trk_... trackId, else SEO slug; never raw .mp3 path). */
+export function trackPublicRef(track: SeoTrackLike): string {
+  const tid = String(track.trackId || '').trim();
+  if (tid) return tid;
+  return buildTrackSeoSlug(track);
 }

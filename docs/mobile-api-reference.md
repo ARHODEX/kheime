@@ -66,6 +66,17 @@ npm run openapi
 
 همان مسیرهای `/api/namayeh/*`, `/api/artists/*`, `/api/browse/*`, `/api/suggestions/*` — جزئیات در OpenAPI.
 
+## اشتراک‌گذاری یکپارچه (Share & Deep Links)
+
+اندپوینت یکپارچه برای وب، اندروید و iOS بدون افشای مسیر فایل `.mp3`:
+
+- ساخت لینک اشتراک‌گذاری: `POST /api/share`
+- بازیابی لینک یا `trackId`: `GET /api/share/:ref` و `GET /api/share/track/:ref`
+- پخش و کاور امن بر اساس `trackId` / `shareCode`: `GET /api/share/stream/:ref` و `GET /api/share/cover/:ref`
+- تایید App Links: `GET /.well-known/assetlinks.json`
+
+مستندات کامل پیاده‌سازی اندروید (Kotlin / Retrofit / App Links / ExoPlayer): **[ANDROID_SHARE_INTEGRATION.md](ANDROID_SHARE_INTEGRATION.md)**
+
 ## آمار کمپین (اجباری برای iOS/Android)
 
 برای تفکیک دستگاه، لایو «در حال پخش»، و رتبه‌بندی زمان گوش دادن:

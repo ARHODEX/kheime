@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { AlertCircle, Loader2, Phone, Key, User, X } from 'lucide-react';
+import { AlertCircle, Loader2, Phone, Key, User, X, CheckCircle2 } from 'lucide-react';
 import { APP_LOGO_URL, BRAND, BRAND_NAME } from '../lib/brand';
 import { BrandWordmark } from './BrandWordmark';
-import { isValidIranMobile, normalizePhone, toAsciiDigits } from '../shared/phoneNormalize';
+import { isValidIranMobile, normalizePhone, toAsciiDigits, formatIranMobileInternational } from '../shared/phoneNormalize';
 import { transliterateDisplayNameToSlug, validateCustomUsername } from '../shared/usernameValidation';
 import { setStoredAccessToken } from '../lib/accessToken';
 import { toast } from 'sonner';
@@ -82,6 +82,15 @@ export function AuthScreen(props: Props) {
   const verifyInFlightRef = useRef(false);
 
   const suggestedUsername = transliterateDisplayNameToSlug(displayName);
+  const isMobileValid = isValidIranMobile(mobile);
+  const previewFormatted = formatIranMobileInternational(mobile);
+
+  const parseApiError = (data: any, fallback: string): string => {
+    if (typeof data?.error === 'string') return data.error;
+    if (typeof data?.error?.message === 'string') return data.error.message;
+    if (typeof data?.message === 'string') return data.message;
+    return fallback;
+  };
 
   const startTimer = useCallback((seconds: number) => {
     setTimer(seconds);
@@ -158,7 +167,7 @@ export function AuthScreen(props: Props) {
         setStep('code');
         startTimer(OTP_DURATION_SEC);
       } else {
-        setError(data.error || 'خطایی در ارسال کد تایید رخ داد.');
+        setError(parseApiError(data, 'خطایی در ارسال کد تایید رخ داد.'));
       }
     } catch {
       setError('اتصال با سرور برقرار نشد. دسترسی اینترنت خود را بررسی کنید.');
@@ -202,7 +211,7 @@ export function AuthScreen(props: Props) {
           setStep('name');
         }
       } else {
-        setError(data.error || 'کد تایید نادرست یا منقضی شده است.');
+        setError(parseApiError(data, 'کد تایید نادرست یا منقضی شده است.'));
         setCode('');
       }
     } catch {
@@ -269,7 +278,7 @@ export function AuthScreen(props: Props) {
           window.location.replace(cur === '/login' || cur === '/register' ? '/' : `${cur}${window.location.search}`);
         }
       } else {
-        setError(data.message || data.error || 'خطایی در ثبت‌نام رخ داد.');
+        setError(parseApiError(data, 'خطایی در ثبت‌نام رخ داد.'));
       }
     } catch {
       setError('خطایی در ارتباط با سرور رخ داد.');
@@ -332,7 +341,9 @@ export function AuthScreen(props: Props) {
         {step === 'code' && (
           <p className="text-slate-400 text-center mb-6 text-sm">
             کد تایید ۵ رقمی ارسال شده به شماره{' '}
-            <span className="font-bold text-white tracking-wide">{mobile}</span> را وارد کنید.
+            <span className="font-bold text-teal-300 tracking-wider font-mono" dir="ltr">
+              {formatIranMobileInternational(mobile)}
+            </span> را وارد کنید.
           </p>
         )}
         {step === 'name' && (
@@ -354,24 +365,92 @@ export function AuthScreen(props: Props) {
         {step === 'mobile' && (
           <form onSubmit={handleSendOtp} className="space-y-4">
             <div>
-              <label htmlFor="auth-mobile" className="block text-xs font-bold text-[var(--kh-text-secondary)] mb-2 mr-1">شماره موبایل</label>
+              <label htmlFor="auth-mobile" className="block text-xs font-bold text-[var(--kh-text-secondary)] mb-2 mr-1">
+                شماره موبایل
+              </label>
               <div className="relative">
                 <input
                   id="auth-mobile"
                   type="tel"
                   inputMode="numeric"
-                  pattern="[0-9]*"
+                  autoComplete="tel"
                   required
                   value={mobile}
-                  onChange={(e) => setMobile(toAsciiDigits(e.target.value))}
+                  onChange={(e) => {
+                    const ascii = toAsciiDigits(e.target.value);
+                    const sanitized = ascii.replace(/[^\d\s+-]/g, '').slice(0, 18);
+                    setMobile(sanitized);
+                    if (error) setError(null);
+                  }}
                   disabled={submitting}
-                  className="w-full min-h-[48px] bg-[var(--kh-bg-surface)] border border-[var(--kh-border-default)] rounded-xl pr-11 pl-4 py-3 text-base text-right tracking-widest focus:border-[var(--kh-accent)] transition-colors outline-none disabled:opacity-50 text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] kh-num"
+                  className={`w-full min-h-[48px] bg-[var(--kh-bg-surface)] border rounded-xl pr-11 py-3 text-base text-right tracking-widest transition-all outline-none disabled:opacity-50 text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] kh-num ${
+                    mobile.length > 0 ? (isMobileValid ? 'pl-20' : 'pl-11') : 'pl-4'
+                  } ${
+                    isMobileValid
+                      ? 'border-teal-500/60 focus:border-teal-400 focus:ring-1 focus:ring-teal-400/30'
+                      : 'border-[var(--kh-border-default)] focus:border-[var(--kh-accent)]'
+                  }`}
                   placeholder="۰۹۱۲۳۴۵۶۷۸۹"
-                  maxLength={11}
+                  maxLength={18}
                   dir="ltr"
                 />
-                <Phone size={18} className="absolute right-4 top-1/2 -translate-y-1/2 text-[var(--kh-text-muted)]" aria-hidden />
+                <Phone
+                  size={18}
+                  className="absolute right-4 top-1/2 -translate-y-1/2 text-[var(--kh-text-muted)] pointer-events-none"
+                  aria-hidden
+                />
+
+                {/* Left side actions: Quick clear button (×) and live validation checkmark */}
+                <div className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 z-10">
+                  {mobile.length > 0 && !submitting && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobile('');
+                        setError(null);
+                        const inputEl = document.getElementById('auth-mobile');
+                        if (inputEl) inputEl.focus();
+                      }}
+                      tabIndex={-1}
+                      aria-label="پاک‌کردن شماره"
+                      title="پاک‌کردن شماره"
+                      className="w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-white bg-white/5 hover:bg-white/15 transition-all cursor-pointer"
+                    >
+                      <X size={13} strokeWidth={2.5} />
+                    </button>
+                  )}
+
+                  {isMobileValid && (
+                    <span
+                      title="شماره موبایل تایید شد"
+                      className="w-6 h-6 rounded-full flex items-center justify-center text-teal-400 bg-teal-500/15 animate-in zoom-in-75 fade-in duration-200"
+                    >
+                      <CheckCircle2 size={16} strokeWidth={2.5} className="text-teal-400" />
+                    </span>
+                  )}
+                </div>
               </div>
+
+              {/* Transparent verified preview badge under field */}
+              {isMobileValid && (
+                <div
+                  className="mt-2.5 px-3.5 py-2.5 rounded-xl bg-teal-500/10 border border-teal-500/30 backdrop-blur-md flex items-center justify-between gap-2 transition-all animate-in fade-in slide-in-from-top-1 duration-200"
+                  aria-live="polite"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CheckCircle2 size={16} className="text-teal-400 shrink-0" />
+                    <span className="text-teal-200/90 text-xs font-medium truncate">
+                      ارسال کد تأیید به شماره مقصد:
+                    </span>
+                  </div>
+                  <span
+                    className="font-mono font-bold text-teal-300 tracking-wider text-sm select-all shrink-0"
+                    dir="ltr"
+                  >
+                    {previewFormatted}
+                  </span>
+                </div>
+              )}
             </div>
 
             <button

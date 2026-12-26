@@ -100,6 +100,7 @@ import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoute
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { registerPlaylistPlayRoutes } from './lib/routes/registerPlaylistPlayRoutes';
 import { registerPlaylistShortLinkRoutes } from './lib/routes/registerPlaylistShortLinkRoutes';
+import { registerShareRoutes } from './lib/routes/registerShareRoutes';
 import { followArtist, followState, loadArtistFollows, unfollowArtist } from './lib/services/artistFollows';
 import {
     registerPreRegistrationRoutes,
@@ -546,9 +547,11 @@ async function startServer() {
             const p = req.originalUrl.split('?')[0];
             return (
                 p.startsWith('/api/stream') ||
+                p.startsWith('/api/share/stream') ||
                 p.startsWith('/api/file/') ||
                 p.startsWith('/api/music/download') ||
                 p.startsWith('/api/cover') ||
+                p.startsWith('/api/share/cover') ||
                 p.startsWith('/api/playlist/cover') ||
                 p.startsWith('/api/artist/banner') ||
                 p.startsWith('/api/artist-banner') ||
@@ -565,6 +568,7 @@ async function startServer() {
         const p = req.originalUrl ? req.originalUrl.split('?')[0] : req.path;
         if (
             p.startsWith('/api/stream') ||
+            p.startsWith('/api/share/stream') ||
             p.startsWith('/api/music/download') ||
             p.startsWith('/api/file/') ||
             p.startsWith('/api/backup-platform/') ||
@@ -1520,6 +1524,65 @@ async function startServer() {
             return;
         }
         await saveTrackIdentityBook(store, trackIdentityBook);
+    };
+
+    const ensureTrackIdentity = async (track: any) => {
+        if (!track || !track.path) return track;
+        if (isTrackId(track.trackId)) return track;
+        const identityBefore = trackIdentityBook.toJSON();
+        const ensured = trackIdentityBook.ensure(track, { assign: true, actor: 'share' });
+        if (ensured.changed) {
+            Object.assign(track, ensured.track);
+            rebuildMusicIndexPathMap();
+            await persistTrackIdentityIfSafe(identityBefore, true);
+        }
+        return track;
+    };
+
+    const hydratePlaylistTracks = async (rawTracks: any[]): Promise<any[]> => {
+        if (!Array.isArray(rawTracks) || rawTracks.length === 0) return [];
+        await reloadMusicIndexFromCacheIfStale().catch(() => undefined);
+        const identityBefore = trackIdentityBook.toJSON();
+        let anyChanged = false;
+        const out = rawTracks.map((raw) => {
+            if (!raw || typeof raw !== 'object') return raw;
+            const relPath = String(raw.path || '').trim();
+            const indexed = relPath ? lookupMusicIndexByRelativePath(relPath) : null;
+            const merged: any = indexed
+                ? {
+                      ...indexed,
+                      ...raw,
+                      trackId: raw.trackId || indexed.trackId,
+                      mediaAssetId: raw.mediaAssetId || indexed.mediaAssetId,
+                      hasCover: raw.hasCover !== undefined ? raw.hasCover : indexed.hasCover,
+                      coverBust: raw.coverBust ?? indexed.coverBust,
+                      duration: typeof raw.duration === 'number' && raw.duration > 0 ? raw.duration : indexed.duration,
+                  }
+                : { ...raw };
+            if (merged.path && !isTrackId(merged.trackId)) {
+                const ensured = trackIdentityBook.ensure(merged, { assign: true, actor: 'playlist' });
+                if (ensured.changed) {
+                    anyChanged = true;
+                    Object.assign(merged, ensured.track);
+                    if (indexed) {
+                        Object.assign(indexed, {
+                            trackId: merged.trackId,
+                            mediaAssetId: merged.mediaAssetId,
+                            trackPathHash: merged.trackPathHash,
+                        });
+                    }
+                }
+            }
+            return {
+                ...merged,
+                slug: merged.slug || buildTrackSeoSlug(merged),
+            };
+        });
+        if (anyChanged) {
+            rebuildMusicIndexPathMap();
+            await persistTrackIdentityIfSafe(identityBefore, true).catch(() => undefined);
+        }
+        return out;
     };
 
     const musicIndexPurgeDeps = {
@@ -4349,6 +4412,8 @@ async function startServer() {
         return scored.slice(0, limit).map(({ track }) => ({
             name: track.name,
             path: track.path,
+            ...(isTrackId(track.trackId) ? { trackId: track.trackId } : {}),
+            ...(isMediaAssetId(track.mediaAssetId) ? { mediaAssetId: track.mediaAssetId } : {}),
             title: track.title || track.name,
             artist: track.artist,
             artists: track.artists,
@@ -4378,6 +4443,8 @@ async function startServer() {
             .map((t: any) => ({
                 name: t.name,
                 path: t.path,
+                ...(isTrackId(t.trackId) ? { trackId: t.trackId } : {}),
+                ...(isMediaAssetId(t.mediaAssetId) ? { mediaAssetId: t.mediaAssetId } : {}),
                 title: t.title,
                 artist: t.artist,
                 artists: t.artists,
@@ -4435,6 +4502,8 @@ async function startServer() {
             track: {
                 name: matched.name,
                 path: matched.path,
+                ...(isTrackId(matched.trackId) ? { trackId: matched.trackId } : {}),
+                ...(isMediaAssetId(matched.mediaAssetId) ? { mediaAssetId: matched.mediaAssetId } : {}),
                 title: matched.title,
                 artist: matched.artist,
                 artists: matched.artists,
@@ -4466,7 +4535,8 @@ async function startServer() {
             await reloadMusicIndexFromCacheIfStale();
             const matched = matchTrackBySlugOrRef(musicIndex, slugParam);
             if (!matched) return res.status(404).json({ error: 'track_not_found' });
-            const payload = await buildPublicTrackPayload(matched);
+            const hydrated = await ensureTrackIdentity(matched);
+            const payload = await buildPublicTrackPayload(hydrated);
             res.setHeader('Cache-Control', 'public, max-age=120');
             res.json(payload);
         } catch (err) {
@@ -4475,112 +4545,317 @@ async function startServer() {
         }
     });
 
-    app.get('/api/share/resolve', async (req, res) => {
-        const kind = String(req.query.kind || '').trim();
-        const ref = String(req.query.ref || '').trim();
-        if (!kind || !ref) return res.status(400).json({ error: 'kind and ref are required' });
+    const resolvePlaylistForShare = async (params: {
+        scope?: string;
+        owner?: string;
+        playlistId?: string;
+        name?: string;
+        viewerUsername?: string;
+        isAdmin?: boolean;
+        allowPrivateUnlisted?: boolean;
+    }): Promise<
+        | { status: 'not_found' | 'forbidden' }
+        | {
+              status: 'ok';
+              scope: 'public' | 'album' | 'user';
+              owner: string;
+              playlistId: string;
+              name: string;
+              description?: string;
+              curatorId?: string;
+              cover?: string | null;
+              isPublic: boolean;
+              tracks: any[];
+          }
+    > => {
+        const rawScope = String(params.scope || '').trim().toLowerCase();
+        const rawOwner = String(params.owner || '').trim();
+        const rawPid = String(params.playlistId || params.name || '').trim();
+        const rawName = String(params.name || '').trim();
+        const musicExts = new Set(['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.wma']);
 
-        if (kind === 'track') {
-            await reloadMusicIndexFromCacheIfStale();
-            const track = matchTrackBySlugOrRef(musicIndex, ref);
-            if (!track) return res.status(404).json({ error: 'Track not found' });
-            const payload = await buildPublicTrackPayload(track);
-            return res.json({
-                kind: 'track',
-                ...payload,
-            });
-        }
-
-        if (kind === 'artist') {
-            const row = await resolveUserRowByIdentifier(store, ref).catch(() => null);
-            if (row) {
-                const profile = (row.profile || {}) as Record<string, unknown>;
-                const handle = safeSeoHandle(safePublicUsername(profile, row.username));
-                return res.json({
-                    kind: 'artist',
-                    username: handle || safePublicUsername(profile, row.username),
-                    displayName: publicStageName(profile, handle),
-                    isArtist: isArtistUser(profile),
-                    verified: Boolean(getArtistVerification(profile)),
-                });
+        const readFolderTracks = async (baseDir: string, prefix: 'Playlists' | 'Albums', folderName: string) => {
+            const safeFolder = path.basename(folderName);
+            const targetDir = resolveInsideStorage(baseDir, safeFolder);
+            if (!targetDir || !fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+                return null;
             }
-            const byName = await resolveArtistUsername(store, ref).catch(() => null);
-            if (byName) {
-                const resolvedRow = await resolveUserRowByIdentifier(store, byName).catch(() => null);
-                const profile = (resolvedRow?.profile || {}) as Record<string, unknown>;
-                const handle = safeSeoHandle(safePublicUsername(profile, resolvedRow?.username || byName));
-                return res.json({
-                    kind: 'artist',
-                    username: handle || byName,
-                    displayName: resolvedRow ? publicStageName(profile, handle) : ref,
-                    isArtist: true,
-                    verified: Boolean(getArtistVerification(profile)),
-                });
-            }
-            return res.status(404).json({ error: 'Artist not found' });
-        }
-
-        if (kind === 'user') {
-            const row = await resolveUserRowByIdentifier(store, ref).catch(() => null);
-            if (!row) return res.status(404).json({ error: 'User not found' });
-            const profile = (row.profile || {}) as Record<string, unknown>;
-            if (!isProfilePublic(profile, row.username)) {
-                return res.status(404).json({ error: 'User not found' });
-            }
-            const handle = safeSeoHandle(safePublicUsername(profile, row.username));
-            return res.json({
-                kind: 'user',
-                username: handle || safePublicUsername(profile, row.username),
-                displayName: String(profile.displayName || handle),
-            });
-        }
-
-        if (kind === 'playlist') {
-            // ref is `<scope>:<name>` where scope is 'public' or 'album'
-            const [scope, ...rest] = ref.split(':');
-            const name = rest.join(':');
-            if (!scope || !name) return res.status(400).json({ error: 'Invalid playlist ref' });
-            return res.json({ kind: 'playlist', scope, name });
-        }
-
-        if (kind === 'playlist-code') {
-            const code = ref.toUpperCase().trim();
-            const map = await loadPlaylistShareMap();
-            const entry = map[code];
-            if (!entry) return res.status(404).json({ error: 'Share code not found' });
-            return res.json({ kind: 'playlist', code, scope: entry.scope, name: entry.name, path: entry.path, owner: entry.owner, playlistId: entry.playlistId });
-        }
-
-        return res.status(400).json({ error: 'Unsupported share kind' });
-    });
-
-    app.post('/api/share/playlist', authenticate, async (req, res) => {
-        const body = (req.body || {}) as { owner?: string; id?: string; name?: string; path?: string; scope?: string };
-        const owner = String(body.owner || '').trim();
-        const name = String(body.name || body.id || '').trim();
-        if (!name) return res.status(400).json({ error: 'Playlist name required' });
-
-        let scope: 'public' | 'album' | 'user' = 'public';
-        if (body.scope === 'album' || owner === 'public-album') scope = 'album';
-        else if (owner && owner !== 'public' && owner !== 'montify' && owner !== 'public-album') scope = 'user';
-
-        const { generatePlaylistShareCode } = await import('./lib/services/playlistShare');
-        const map = await loadPlaylistShareMap();
-        let code = generatePlaylistShareCode();
-        while (map[code]) code = generatePlaylistShareCode();
-
-        map[code] = {
-            code,
-            scope,
-            name,
-            path: body.path ? String(body.path) : undefined,
-            owner: owner || undefined,
-            playlistId: body.id ? String(body.id) : undefined,
-            createdAt: Date.now(),
-            createdBy: req.session.user!.username,
+            const files =
+                prefix === 'Albums'
+                    ? await sortedMusicFilesInAlbumFolder(targetDir)
+                    : fs
+                          .readdirSync(targetDir)
+                          .filter((f) => musicExts.has(path.extname(f).toLowerCase()));
+            const rawList = await Promise.all(
+                files.map(async (file) => {
+                    const relPath = `${prefix}/${safeFolder}/${file}`;
+                    const indexed = lookupMusicIndexByRelativePath(relPath);
+                    if (indexed) return indexed;
+                    const fullPath = path.join(targetDir, file);
+                    const stats = fs.statSync(fullPath);
+                    let metadata: any = {};
+                    try {
+                        const m = await parseFile(fullPath);
+                        metadata = {
+                            artist: m.common.artist || (prefix === 'Albums' ? 'Unknown Artist' : undefined),
+                            album: m.common.album || (prefix === 'Albums' ? safeFolder : undefined),
+                            title: m.common.title || file,
+                            duration: m.format.duration,
+                            hasCover: Boolean(m.common.picture?.[0]),
+                        };
+                    } catch {
+                        // ignore parse error
+                    }
+                    return enrichTrackDuration({
+                        name: file,
+                        path: relPath,
+                        size: stats.size,
+                        modified: stats.mtime.getTime(),
+                        ...metadata,
+                    });
+                }),
+            );
+            return hydratePlaylistTracks(rawList);
         };
-        await savePlaylistShareMap(map);
-        res.json({ code, scope, name });
+
+        // 1. System new releases playlist
+        if (
+            rawPid === 'latest-new-uploads' ||
+            rawOwner === 'khime-system'
+        ) {
+            const cfg = await loadSuggestionsConfig().catch(() => null);
+            const latestCfg = cfg?.customDailyPlaylists?.find((c: any) => c.id === 'latest-new-uploads');
+            const payload = buildNewReleasesPlaylistPayload(musicIndex);
+            const hydrated = await hydratePlaylistTracks(Array.isArray(payload.tracks) ? payload.tracks : []);
+            return {
+                status: 'ok',
+                scope: 'public',
+                owner: 'khime-system',
+                playlistId: 'latest-new-uploads',
+                name: latestCfg?.name || payload.playlist?.name || '۵۰ نوای اخیراً منتشر شده',
+                cover: latestCfg?.coverPath ? `/api/cover?file=${encodeURIComponent(latestCfg.coverPath)}` : null,
+                isPublic: true,
+                tracks: hydrated,
+            };
+        }
+
+        // 2. Curated daily playlists (owner khime-daily / montify-daily / khime OR daily:... OR matching customDailyPlaylists curatorId)
+        const isDailyOwner =
+            rawOwner === 'khime-daily' ||
+            rawOwner === 'montify-daily' ||
+            rawOwner === 'khime';
+        if (isDailyOwner || rawPid.startsWith('daily:')) {
+            const personalize = params.viewerUsername
+                ? {
+                      username: params.viewerUsername,
+                      preferredGenres: extractUserPreferredGenres(
+                          await store.getUserRow(params.viewerUsername).catch(() => null),
+                      ),
+                  }
+                : undefined;
+            const resolved = await resolveDailyPlaylistTracks(store, () => musicIndex, rawPid || rawName, personalize);
+            if (resolved) {
+                const plMeta = resolved.playlist as Record<string, any>;
+                const curatorId = String(plMeta.curatorId || '').trim() || undefined;
+                const pid = curatorId || String(plMeta.id || rawPid);
+                const hydrated = await hydratePlaylistTracks(resolved.tracks || []);
+                const cover = curatorId
+                    ? `/api/playlist/cover/curated/${encodeURIComponent(curatorId)}`
+                    : plMeta.coverPath
+                      ? `/api/cover?file=${encodeURIComponent(String(plMeta.coverPath))}`
+                      : null;
+                return {
+                    status: 'ok',
+                    scope: 'public',
+                    owner: 'khime-daily',
+                    playlistId: pid,
+                    curatorId,
+                    name: String(plMeta.name || rawName || pid),
+                    description: typeof plMeta.description === 'string' ? plMeta.description : undefined,
+                    cover,
+                    isPublic: true,
+                    tracks: hydrated,
+                };
+            }
+            if (isDailyOwner) return { status: 'not_found' };
+        }
+
+        // 3. Public albums (scope album OR owner public-album OR Albums/... prefix)
+        if (rawScope === 'album' || rawOwner === 'public-album' || rawPid.startsWith('Albums/')) {
+            const cfg = await loadSuggestionsConfig().catch(() => null);
+            let folderCandidate = rawPid.replace(/^Albums\//, '');
+            const configHit = (cfg?.customDailyPlaylists || []).find(
+                (c: any) =>
+                    String(c.id || '').startsWith('Albums/') &&
+                    (c.id === rawPid || c.id === `Albums/${folderCandidate}` || c.name === rawPid || c.name === rawName),
+            );
+            if (configHit) {
+                folderCandidate = String(configHit.id).replace(/^Albums\//, '');
+            }
+            const folderTracks = await readFolderTracks(albumsDir, 'Albums', folderCandidate);
+            if (folderTracks !== null) {
+                const cover = configHit?.coverPath
+                    ? `/api/cover?file=${encodeURIComponent(configHit.coverPath)}`
+                    : `/api/playlist/cover/public-album/${encodeURIComponent(folderCandidate)}`;
+                return {
+                    status: 'ok',
+                    scope: 'album',
+                    owner: 'public-album',
+                    playlistId: folderCandidate,
+                    name: String(configHit?.name || rawName || folderCandidate),
+                    cover,
+                    isPublic: true,
+                    tracks: folderTracks,
+                };
+            }
+            // Fallback: album tag from musicIndex (for ID3-only albums)
+            await reloadMusicIndexFromCacheIfStale().catch(() => undefined);
+            const albumMatchKey = (rawName || folderCandidate).toLowerCase();
+            const matchedByTag = musicIndex.filter(
+                (t: any) => String(t?.album || '').trim().toLowerCase() === albumMatchKey,
+            );
+            if (matchedByTag.length > 0) {
+                const hydrated = await hydratePlaylistTracks(matchedByTag);
+                return {
+                    status: 'ok',
+                    scope: 'album',
+                    owner: 'public-album',
+                    playlistId: rawName || folderCandidate,
+                    name: rawName || folderCandidate,
+                    cover: hydrated[0]?.hasCover && hydrated[0]?.trackId
+                        ? `/api/share/cover/${encodeURIComponent(hydrated[0].trackId)}`
+                        : null,
+                    isPublic: true,
+                    tracks: hydrated,
+                };
+            }
+            return { status: 'not_found' };
+        }
+
+        // 4. Public folder playlists (owner public / montify / empty OR Playlists/... prefix)
+        const isPublicOwner = !rawOwner || rawOwner === 'public' || rawOwner === 'montify' || rawPid.startsWith('Playlists/');
+        if (rawScope === 'public' || (rawScope !== 'user' && isPublicOwner)) {
+            const cfg = await loadSuggestionsConfig().catch(() => null);
+            let folderCandidate = rawPid.replace(/^Playlists\//, '');
+            const configHit = (cfg?.customDailyPlaylists || []).find(
+                (c: any) =>
+                    String(c.id || '').startsWith('Playlists/') &&
+                    (c.id === rawPid || c.id === `Playlists/${folderCandidate}` || c.name === rawPid || c.name === rawName),
+            );
+            if (configHit) {
+                folderCandidate = String(configHit.id).replace(/^Playlists\//, '');
+            }
+            const folderTracks = await readFolderTracks(playlistsDir, 'Playlists', folderCandidate);
+            if (folderTracks !== null) {
+                const cover = configHit?.coverPath
+                    ? `/api/cover?file=${encodeURIComponent(configHit.coverPath)}`
+                    : `/api/playlist/cover/public/${encodeURIComponent(folderCandidate)}`;
+                return {
+                    status: 'ok',
+                    scope: 'public',
+                    owner: 'public',
+                    playlistId: folderCandidate,
+                    name: String(configHit?.name || rawName || folderCandidate),
+                    cover,
+                    isPublic: true,
+                    tracks: folderTracks,
+                };
+            }
+            // Fallback to curated daily playlist if matched by curatorId / id / name
+            const dailyHit = await resolveDailyPlaylistTracks(store, () => musicIndex, rawPid || rawName).catch(() => null);
+            if (dailyHit) {
+                const plMeta = dailyHit.playlist as Record<string, any>;
+                const curatorId = String(plMeta.curatorId || '').trim() || undefined;
+                const pid = curatorId || String(plMeta.id || rawPid);
+                const hydrated = await hydratePlaylistTracks(dailyHit.tracks || []);
+                return {
+                    status: 'ok',
+                    scope: 'public',
+                    owner: 'khime-daily',
+                    playlistId: pid,
+                    curatorId,
+                    name: String(plMeta.name || rawName || pid),
+                    description: typeof plMeta.description === 'string' ? plMeta.description : undefined,
+                    cover: curatorId
+                        ? `/api/playlist/cover/curated/${encodeURIComponent(curatorId)}`
+                        : plMeta.coverPath
+                          ? `/api/cover?file=${encodeURIComponent(String(plMeta.coverPath))}`
+                          : null,
+                    isPublic: true,
+                    tracks: hydrated,
+                };
+            }
+            return { status: 'not_found' };
+        }
+
+        // 5. User-owned playlists
+        if (rawOwner) {
+            const ownerRow = await resolveUserRowByIdentifier(store, rawOwner).catch(() => null);
+            if (!ownerRow) return { status: 'not_found' };
+            const playlists = Array.isArray(ownerRow.playlists) ? (ownerRow.playlists as Record<string, any>[]) : [];
+            const foundPl = playlists.find(
+                (p) =>
+                    String(p?.id || '') === rawPid ||
+                    String(p?.name || '') === rawPid ||
+                    (rawName && String(p?.name || '') === rawName),
+            );
+            if (!foundPl) return { status: 'not_found' };
+
+            const isOwnerOrAdmin =
+                Boolean(params.isAdmin) ||
+                (Boolean(params.viewerUsername) &&
+                    String(params.viewerUsername).toLowerCase() === String(ownerRow.username || '').toLowerCase());
+            if (foundPl.isPublic === false && !isOwnerOrAdmin && !params.allowPrivateUnlisted) {
+                return { status: 'forbidden' };
+            }
+
+            const publicOwner = safePublicUsername(ownerRow.profile as Record<string, unknown>, ownerRow.username);
+            const pid = String(foundPl.id || foundPl.name || rawPid);
+            const hydrated = await hydratePlaylistTracks(Array.isArray(foundPl.tracks) ? foundPl.tracks : []);
+            const cover = foundPl.cover
+                ? String(foundPl.cover)
+                : `/api/playlist/cover/${encodeURIComponent(publicOwner)}/${encodeURIComponent(pid)}`;
+
+            return {
+                status: 'ok',
+                scope: 'user',
+                owner: publicOwner,
+                playlistId: pid,
+                name: String(foundPl.name || pid),
+                cover,
+                isPublic: Boolean(foundPl.isPublic),
+                tracks: hydrated,
+            };
+        }
+
+        return { status: 'not_found' };
+    };
+
+    registerShareRoutes(app, {
+        store,
+        storageDir,
+        authenticate,
+        getAuthUser: (req) => getRequestUser(req),
+        getMusicIndex: () => musicIndex,
+        reloadMusicIndexFromCacheIfStale,
+        lookupCatalogTrack,
+        ensureTrackIdentity,
+        buildPublicTrackPayload,
+        resolvePlaylistForShare,
+        resolvePlaylistShortCode: async (code: string) => {
+            const { resolvePlaylistShortLink } = await import('./lib/services/playlistShortLinks');
+            return resolvePlaylistShortLink(store, code);
+        },
+        resolveUserRowByIdentifier,
+        resolveArtistUsername,
+        safePublicUsername,
+        publicStageName,
+        isArtistUser,
+        isProfilePublic,
+        getArtistVerification,
+        loadNamayehCatalog,
+        loadPlaylistShareMap,
+        savePlaylistShareMap,
     });
 
     // ---------------------------------------------------------------------
@@ -7113,7 +7388,7 @@ async function startServer() {
                 const apiKey = (process.env.SMS_IR_API_KEY || '').trim();
                 const templateId = Number(process.env.SMS_IR_OTP_TEMPLATE_ID || 819945);
                 if (!apiKey) {
-                    console.warn('[sms.ir] SMS_IR_API_KEY is not configured; skipping SMS send.');
+                    console.warn(`[sms.ir] WARNING: SMS_IR_API_KEY is not configured in .env! SMS will not be sent to network. Sandbox OTP: ${code}`);
                 } else {
                     const response = await axios.post('https://api.sms.ir/v1/send/verify', {
                         mobile: mobile,
@@ -7133,7 +7408,11 @@ async function startServer() {
                         timeout: 5000
                     });
 
-                    console.log('[sms.ir response]', response.data);
+                    if (response.data?.status === 1) {
+                        console.log(`[sms.ir] OTP SMS delivered successfully to ${mobile}. MessageId:`, response.data?.data?.messageId);
+                    } else {
+                        console.warn(`[sms.ir response status ${response.data?.status}]`, response.data?.message || response.data);
+                    }
                 }
             } catch (smsError: any) {
                 console.error('[sms.ir send error]', smsError?.response?.data || smsError.message);
@@ -8316,7 +8595,7 @@ async function startServer() {
         if (!playlist.isPublic && !isOwner && !viewerIsAdmin) {
             return res.status(404).json({ error: 'Playlist not found' });
         }
-        const tracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
+        const tracks = await hydratePlaylistTracks(Array.isArray(playlist.tracks) ? playlist.tracks : []);
         res.json({
             playlist: {
                 id: playlist.id,
@@ -8516,7 +8795,7 @@ async function startServer() {
                 if (ta !== tb) return ta - tb;
                 return String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' });
             });
-            res.json({ tracks });
+            res.json({ tracks: await hydratePlaylistTracks(tracks) });
         } catch (err) {
             res.status(500).json({ error: 'Failed to read tracks' });
         }
@@ -8536,13 +8815,13 @@ async function startServer() {
         if (playlist.startsWith('daily:')) {
             const resolved = await resolveDailyPlaylistTracks(store, () => musicIndex, playlist, personalize);
             if (!resolved) return res.status(404).json({ error: 'Daily playlist not found', id: playlist });
-            return res.json(resolved);
+            return res.json({ ...resolved, tracks: await hydratePlaylistTracks(resolved.tracks || []) });
         }
 
         const playlistPath = path.join(playlistsDir, path.basename(playlist));
         if (!fs.existsSync(playlistPath)) {
             const resolved = await resolveDailyPlaylistTracks(store, () => musicIndex, playlist, personalize);
-            if (resolved) return res.json(resolved);
+            if (resolved) return res.json({ ...resolved, tracks: await hydratePlaylistTracks(resolved.tracks || []) });
             return res.status(404).json({ error: 'Playlist not found' });
         }
 
@@ -8578,7 +8857,7 @@ async function startServer() {
                     });
                 })
             );
-            res.json({ tracks });
+            res.json({ tracks: await hydratePlaylistTracks(tracks) });
         } catch (err) {
             res.status(500).json({ error: 'Failed to read tracks' });
         }

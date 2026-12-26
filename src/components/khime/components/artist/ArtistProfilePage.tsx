@@ -36,6 +36,7 @@ import { applyCoverImageFallback } from '../../../../lib/coverFallback';
 import { publicSafeUsername } from '../../../../lib/publicUser';
 import { normalizeUsernameInput, validateCustomUsername } from '../../../../shared/usernameValidation';
 import { safeSeoHandle } from '../../../../shared/seoSlug';
+import { createUniversalShareLink, triggerNativeOrClipboardShare } from '../../../../lib/shareClient';
 import { UnifiedTrackRow } from '../tracks/UnifiedTrackRow';
 
 type TrackLike = {
@@ -389,24 +390,16 @@ export function ArtistProfilePage({
 
   const shareProfile = async () => {
     const seoHandle = safeSeoHandle(displayHandle || data.username || userId);
-    const url = seoHandle
-      ? `${window.location.origin}/artist/${encodeURIComponent(seoHandle)}`
-      : `${window.location.origin}/creator/${encodeProfileId(userId)}`;
-    const title = `${stage} · خیمه`;
-    try {
-      if (typeof navigator !== 'undefined' && navigator.share) {
-        await navigator.share({ title, url });
-        return;
-      }
-    } catch (e) {
-      if ((e as Error)?.name === 'AbortError') return;
-    }
-    try {
-      await navigator.clipboard.writeText(url);
-      toast.success('لینک پروفایل کپی شد');
-    } catch {
-      toast.message(`لینک پروفایل: ${url}`);
-    }
+    const result = await createUniversalShareLink({
+      kind: 'artist',
+      username: seoHandle || data.username || userId,
+      displayName: stage,
+    });
+    await triggerNativeOrClipboardShare(
+      result,
+      () => toast.success('لینک پروفایل کپی شد'),
+      () => toast.message(`لینک پروفایل: ${result.shareUrl}`),
+    );
   };
 
   const handlePlayAll = () => {

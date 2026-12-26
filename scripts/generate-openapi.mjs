@@ -16,6 +16,7 @@ const docsPath = path.join(root, 'docs', 'API_REFERENCE.md');
 
 const sourceFiles = [
   'server.ts',
+  'lib/routes/registerShareRoutes.ts',
   'lib/registerNamayehRoutes.ts',
   'lib/registerPlaylistPlayRoutes.ts',
   'lib/registerCatalogAdminRoutes.ts',
@@ -38,6 +39,7 @@ for (const file of sourceFiles) {
 }
 
 const tagFor = (p) => {
+  if (p.startsWith('/api/share')) return 'Share';
   if (p.startsWith('/api/auth')) return 'Auth';
   if (p.startsWith('/api/namayeh')) return 'Namayeh';
   if (p.startsWith('/api/artists') || p.startsWith('/api/artist/')) return 'Artists';

@@ -3,6 +3,10 @@
 export type Track = {
   name: string;
   path: string;
+  trackId?: string;
+  mediaAssetId?: string;
+  slug?: string;
+  coverBust?: number;
   size: number;
   modified: number;
   artist?: string;

@@ -16,6 +16,7 @@ import { UserAvatar } from '../../../../features/khime/components/UserAvatar';
 import { NamayehFloatingPlayer } from './NamayehFloatingPlayer';
 import { NamayehProgressBar } from './NamayehProgressBar';
 import { ReportDialogModal } from './ReportDialogModal';
+import { createUniversalShareLink, triggerNativeOrClipboardShare } from '../../../../lib/shareClient';
 
 const MAX_CLIENT_DURATION_SEC = 240;
 const VIDEO_PRELOAD_RADIUS = 1;
@@ -351,18 +352,17 @@ export function NamayehFeed({
   };
 
   const handleShare = async (item: NamayehFeedItem) => {
-    const url = namayehShareUrl(item.id);
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: item.title, url });
-        return;
-      }
-      await navigator.clipboard.writeText(url);
-      toast.success('لینک نمایه کپی شد');
-    } catch (e) {
-      if ((e as Error)?.name === 'AbortError') return;
-      toast.message(`لینک نمایه: ${url}`);
-    }
+    const result = await createUniversalShareLink({
+      kind: 'namayeh',
+      namayehId: item.id,
+      title: item.title,
+    });
+    void namayehShareUrl;
+    await triggerNativeOrClipboardShare(
+      result,
+      () => toast.success('لینک نمایه کپی شد'),
+      () => toast.message(`لینک نمایه: ${result.shareUrl}`),
+    );
   };
 
   const shell = (

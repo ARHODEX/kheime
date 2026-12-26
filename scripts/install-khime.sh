@@ -388,11 +388,18 @@ TELEGRAM_TOKEN_ENCRYPTION_KEY_ID=primary
 BACKUP_LINK_SECRET=$(gen_hex)
 BACKUP_STORAGE_DIR=${DATA_DIR}/backups
 MEDIA_DIR=${DATA_DIR}/media
+SMS_IR_API_KEY=${SMS_IR_API_KEY:-PvFMhsBI5a9yIY088pv5oJh9mpqxLz9cR2wOCgS8vjvu5iaj}
+SMS_IR_OTP_TEMPLATE_ID=${SMS_IR_OTP_TEMPLATE_ID:-819945}
 EOF
   chown "${SERVICE_USER}:${SERVICE_USER}" "${ENV_FILE}"
   chmod 600 "${ENV_FILE}"
   log_ok "Created ${ENV_FILE} with mode 600."
 else
+  if ! grep -q "^SMS_IR_API_KEY=" "${ENV_FILE}" 2>/dev/null; then
+    echo "SMS_IR_API_KEY=\${SMS_IR_API_KEY:-PvFMhsBI5a9yIY088pv5oJh9mpqxLz9cR2wOCgS8vjvu5iaj}" >> "${ENV_FILE}"
+    echo "SMS_IR_OTP_TEMPLATE_ID=\${SMS_IR_OTP_TEMPLATE_ID:-819945}" >> "${ENV_FILE}"
+    log_info "Added missing SMS_IR credentials to existing ${ENV_FILE}."
+  fi
   chmod 600 "${ENV_FILE}"
   chown "${SERVICE_USER}:${SERVICE_USER}" "${ENV_FILE}"
   log_ok "Existing ${ENV_FILE} preserved (secrets untouched)."

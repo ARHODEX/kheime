@@ -16,7 +16,8 @@ export function toAsciiDigits(input: string): string {
 /** Normalize Iranian mobile numbers for lookup (digits only, leading 0). */
 export function normalizePhone(input: string): string {
   let d = toAsciiDigits(input).replace(/\D/g, '');
-  if (d.startsWith('98') && d.length >= 12) d = `0${d.slice(2)}`;
+  if (d.startsWith('0098') && d.length >= 14) d = `0${d.slice(4)}`;
+  else if (d.startsWith('98') && d.length >= 12) d = `0${d.slice(2)}`;
   if (d.length === 10 && !d.startsWith('0')) d = `0${d}`;
   return d;
 }
@@ -25,6 +26,24 @@ export function normalizePhone(input: string): string {
 export function isValidIranMobile(input: string): boolean {
   const p = normalizePhone(input);
   return /^09\d{9}$/.test(p);
+}
+
+/** Format an Iranian mobile into standard international display: +98 9XX XXX XXXX */
+export function formatIranMobileInternational(input: string): string {
+  const p = normalizePhone(input);
+  if (!p || !/^09\d{9}$/.test(p)) {
+    const rawDigits = toAsciiDigits(input).replace(/\D/g, '');
+    let norm = rawDigits;
+    if (norm.startsWith('0098')) norm = norm.slice(4);
+    else if (norm.startsWith('98')) norm = norm.slice(2);
+    else if (norm.startsWith('0')) norm = norm.slice(1);
+    if (!norm) return '+98';
+    return `+98 ${norm.slice(0, 3)}${norm.length > 3 ? ' ' + norm.slice(3, 6) : ''}${norm.length > 6 ? ' ' + norm.slice(6, 10) : ''}`;
+  }
+  const op = p.slice(1, 4); // 9XX
+  const mid = p.slice(4, 7); // XXX
+  const end = p.slice(7, 11); // XXXX
+  return `+98 ${op} ${mid} ${end}`;
 }
 
 /** Collect normalized phone candidates from a user profile row. */

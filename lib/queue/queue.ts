@@ -16,6 +16,7 @@
  */
 
 // Type-only imports are erased at build time (tsx/esbuild) — safe even if bullmq isn't installed.
+// @ts-ignore bullmq is an optional lazy dependency
 import type { Queue, Worker, Job, JobsOptions, Processor } from 'bullmq';
 
 // Evaluated inside initQueueInfra() — NOT at module load. ES imports run before server.ts
@@ -23,7 +24,8 @@ import type { Queue, Worker, Job, JobsOptions, Processor } from 'bullmq';
 // flag unset and disable the queue. We read it at init time, after env is loaded.
 let enabled = false;
 
-let bull: typeof import('bullmq') | null = null;
+// @ts-ignore bullmq is an optional lazy dependency
+let bull: any = null;
 let connection: import('ioredis').Redis | null = null;
 let ready = false;
 let initStarted = false;
@@ -50,6 +52,7 @@ export async function initQueueInfra(): Promise<void> {
   }
   try {
     const { default: IORedis } = await import('ioredis');
+    // @ts-ignore optional bullmq import
     bull = await import('bullmq');
     // BullMQ requires maxRetriesPerRequest=null on its connection.
     connection = new IORedis(process.env.REDIS_URL as string, {

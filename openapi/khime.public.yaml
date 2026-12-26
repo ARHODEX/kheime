@@ -2186,23 +2186,189 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /api/share:
+    post:
+      tags: [Public]
+      summary: ساخت لینک امن و یکپارچه اشتراک‌گذاری (وب، اندروید، iOS)
+      description: |
+        لینک کوتاه، امن و غیرمستقیم (`/s/<code>`) بدون افشای مسیر فایل `.mp3` تولید می‌کند.
+        از `trackId` (`trk_...`) یا `ref`/`slug` پشتیبانی می‌کند و هم لینک وب، هم Deep Link (`khime://...`)
+        و هم `androidIntentUri` و متن آماده اشتراک‌گذاری را برمی‌گرداند.
+      operationId: shareCreate
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind:
+                  type: string
+                  enum: [track, playlist, album, artist, namayeh]
+                  default: track
+                trackId:
+                  type: string
+                  example: "trk_550e8400-e29b-41d4-a716-446655440000"
+                ref:
+                  type: string
+                  description: "شناسه جایگزین (slug، mediaAssetId یا شناسه آیتم)"
+                platform:
+                  type: string
+                  enum: [android, ios, web, telegram, api]
+                autoplay:
+                  type: boolean
+                  default: false
+                owner: { type: string }
+                id: { type: string }
+                name: { type: string }
+                scope: { type: string, enum: [public, album, user] }
+                username: { type: string }
+                namayehId: { type: string }
+                album: { type: string }
+      responses:
+        '200':
+          description: لینک اشتراک‌گذاری ساخته شد
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  code: { type: string, example: "K7M4P9X2" }
+                  shareCode: { type: string, example: "K7M4P9X2" }
+                  kind: { type: string }
+                  trackId: { type: string }
+                  slug: { type: string }
+                  shareUrl: { type: string, example: "https://web.khime.app/s/K7M4P9X2" }
+                  trackIdUrl: { type: string, example: "https://web.khime.app/s/trk_..." }
+                  canonicalUrl: { type: string }
+                  appDeepLink: { type: string, example: "khime://share/K7M4P9X2" }
+                  entityDeepLink: { type: string, example: "khime://track/trk_..." }
+                  androidIntentUri: { type: string }
+                  streamUrl: { type: string, example: "https://web.khime.app/api/share/stream/trk_..." }
+                  coverUrl: { type: string, example: "https://web.khime.app/api/share/cover/trk_..." }
+                  shareText: { type: string }
+                  preview:
+                    type: object
+                    properties:
+                      title: { type: string }
+                      subtitle: { type: string }
+                      duration: { type: number }
+                      hasCover: { type: boolean }
+                      coverUrl: { type: string }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: آیتم یافت نشد
+
+  /api/share/{ref}:
+    get:
+      tags: [Public]
+      summary: بازیابی کامل محتوای اشتراک‌گذاری شده با کد، trackId یا slug
+      description: |
+        کد کوتاه (`K7M4P9X2`)، `trackId` (`trk_...`)، `mediaAssetId` (`med_...`) یا `slug` را می‌پذیرد
+        و مشخصات کامل، لینک پخش امن (`/api/share/stream/...`) و لینک کاور (`/api/share/cover/...`) را برمی‌گرداند.
+      operationId: shareGetByRef
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: اطلاعات محتوای اشتراک‌گذاری‌شده
+        '404':
+          description: یافت نشد
+
+  /api/share/track/{ref}:
+    get:
+      tags: [Public]
+      summary: دریافت اطلاعات اشتراک یک نوا با trackId یا کد اشتراک
+      operationId: shareGetTrack
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: جزئیات نوا و لینک پخش امن
+        '404':
+          description: نوا یافت نشد
+
+  /api/share/playlist/{ref}:
+    get:
+      tags: [Public]
+      summary: دریافت کامل پلی‌لیست اشتراک‌گذاری‌شده همراه با فهرست ترک‌ها
+      description: |
+        کد کوتاه اشتراک (`K7M4P9X2`)، کد `pl-xxxx`، نام پوشه عمومی، `curatorId` یا `owner:id` را می‌پذیرد
+        و مشخصات پلی‌لیست به همراه لیست کامل ترک‌ها (`trackId`, `streamUrl`, `coverUrl`) را برمی‌گرداند.
+      operationId: shareGetPlaylist
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: اطلاعات کامل پلی‌لیست و ترک‌ها
+        '404':
+          description: پلی‌لیست یافت نشد
+
+  /api/share/stream/{ref}:
+    get:
+      tags: [Stream]
+      summary: استریم امن صوتی با trackId یا shareCode (پشتیبانی کامل از HTTP Range)
+      description: بدون نیاز به مسیر `.mp3`؛ مناسب ExoPlayer/Media3 اندروید و پلیر وب.
+      operationId: shareStreamByRef
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: استریم کامل صوتی
+        '206':
+          description: استریم بخشی (HTTP Range)
+        '404':
+          description: یافت نشد
+
+  /api/share/cover/{ref}:
+    get:
+      tags: [Public]
+      summary: دریافت کاور نوا با trackId یا shareCode
+      operationId: shareCoverByRef
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: تصویر کاور
+        '404':
+          description: کاور یافت نشد
+
   /api/share/resolve:
     get:
       tags: [Public]
       summary: رفع‌ارجاع لینک اشتراک‌گذاری
       description: |
-        انواع پشتیبانی‌شده: `track`, `playlist`, `playlist-code`
+        انواع پشتیبانی‌شده: `track`, `playlist`, `playlist-code`, `album`, `artist`, `user`, `namayeh`.
+        در صورتی که `ref` کد اشتراک یا `trk_...` باشد، ارسال `kind` اختیاری است.
       operationId: shareResolve
       parameters:
         - name: kind
           in: query
-          required: true
-          schema: { type: string, enum: [track, playlist, playlist-code] }
+          required: false
+          schema: { type: string, enum: [track, playlist, playlist-code, album, artist, user, namayeh] }
         - name: ref
           in: query
           required: true
           schema: { type: string }
-          description: "track: base64url مسیر; playlist: scope:name; playlist-code: کد ۵ کاراکتری"
+          description: "کد اشتراک (K7M4P9X2)، trackId (trk_...)، اسلاگ، یا شناسه پلی‌لیست"
       responses:
         '200':
           description: آیتم یافت شد
@@ -2212,6 +2378,8 @@ paths:
                 type: object
                 properties:
                   kind: { type: string }
+                  shareCode: { type: string }
+                  trackId: { type: string }
                   track: { $ref: '#/components/schemas/Track' }
                   scope: { type: string }
                   name: { type: string }
@@ -2223,7 +2391,7 @@ paths:
   /api/share/playlist:
     post:
       tags: [User]
-      summary: ایجاد لینک اشتراک‌گذاری پلی‌لیست
+      summary: ایجاد لینک اشتراک‌گذاری پلی‌لیست (نسخه سازگار قدیمی)
       operationId: sharePlaylist
       security: [{ bearerToken: [] }, { sessionCookie: [] }]
       requestBody:
@@ -2247,7 +2415,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  code: { type: string, description: کد ۵ کاراکتری }
+                  code: { type: string, description: کد ۷ کاراکتری }
                   url: { type: string }
         '401':
           $ref: '#/components/responses/Unauthorized'

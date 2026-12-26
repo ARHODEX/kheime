@@ -1,0 +1,1479 @@
+import type { Express, Request, Response, NextFunction } from 'express';
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import rateLimit from 'express-rate-limit';
+import { parseFile } from 'music-metadata';
+import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { sendApiError, sendApiOk } from '../utils/http';
+import { containInsideStorage } from '../utils/storagePath';
+import { isAllowedPublicFile } from '../utils/publicMedia';
+import { isMediaAssetId, isTrackId } from '../identity/trackIdentity';
+import { buildTrackSeoSlug, matchTrackBySlugOrRef, safeSeoHandle } from '../../src/shared/seoSlug';
+import { resolveSiteOrigin, loadSeoSettings } from '../services/seoService';
+import {
+  buildCanonicalTargetKey,
+  buildUniversalShareLinks,
+  findShareByTargetKey,
+  formatUniversalShareText,
+  generateUniversalShareCode,
+  getAndroidPackageName,
+  getAndroidSha256Fingerprints,
+  isShareCodeFormat,
+  loadUniversalShareMap,
+  normalizeSharePlatform,
+  saveUniversalShareMap,
+  type UniversalShareKind,
+  type UniversalShareRecord,
+} from '../services/universalShare';
+
+export type ResolvedSharePlaylistResult =
+  | { status: 'not_found' | 'forbidden' }
+  | {
+      status: 'ok';
+      scope: 'public' | 'album' | 'user';
+      owner: string;
+      playlistId: string;
+      name: string;
+      description?: string;
+      curatorId?: string;
+      cover?: string | null;
+      isPublic: boolean;
+      tracks: any[];
+    };
+
+export interface ShareRoutesDeps {
+  store: MontiboxDataStore;
+  storageDir: string;
+  authenticate: (req: Request, res: Response, next: NextFunction) => void;
+  getAuthUser?: (req: Request) => { username?: string; displayName?: string } | null;
+  getMusicIndex: () => any[];
+  reloadMusicIndexFromCacheIfStale: () => Promise<void>;
+  lookupCatalogTrack: (key: unknown) => any | null;
+  ensureTrackIdentity: (track: any) => Promise<any>;
+  buildPublicTrackPayload: (matched: any) => Promise<Record<string, any>>;
+  resolvePlaylistForShare: (params: {
+    scope?: string;
+    owner?: string;
+    playlistId?: string;
+    name?: string;
+    viewerUsername?: string;
+    isAdmin?: boolean;
+    allowPrivateUnlisted?: boolean;
+  }) => Promise<ResolvedSharePlaylistResult>;
+  resolvePlaylistShortCode?: (code: string) => Promise<{ owner: string; id: string } | null>;
+  resolveUserRowByIdentifier: (store: MontiboxDataStore, id: string) => Promise<any | null>;
+  resolveArtistUsername: (store: MontiboxDataStore, name: string) => Promise<string | null>;
+  safePublicUsername: (profile: Record<string, unknown>, fallback: string) => string;
+  publicStageName: (profile: Record<string, unknown>, fallback: string) => string;
+  isArtistUser: (profile: Record<string, unknown>) => boolean;
+  isProfilePublic: (profile: Record<string, unknown>, username: string) => boolean;
+  getArtistVerification: (profile: Record<string, unknown>) => unknown;
+  loadNamayehCatalog: (store: MontiboxDataStore) => Promise<{ items: any[] }>;
+  loadPlaylistShareMap: () => Promise<Record<string, import('../services/playlistShare').PlaylistShareRecord>>;
+  savePlaylistShareMap: (map: Record<string, import('../services/playlistShare').PlaylistShareRecord>) => Promise<void>;
+}
+
+const streamAudioMime = (filePath: string): string => {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.mp3') return 'audio/mpeg';
+  if (ext === '.m4a' || ext === '.mp4') return 'audio/mp4';
+  if (ext === '.ogg') return 'audio/ogg';
+  if (ext === '.wav') return 'audio/wav';
+  if (ext === '.flac') return 'audio/flac';
+  if (ext === '.aac') return 'audio/aac';
+  if (ext === '.opus') return 'audio/opus';
+  return 'application/octet-stream';
+};
+
+const serveRangeAudioStream = (req: Request, res: Response, fullPath: string): void => {
+  const stat = fs.statSync(fullPath);
+  const fileSize = stat.size;
+  const contentType = streamAudioMime(fullPath);
+  const range = req.headers.range;
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+
+  const pipeWithGuard = (stream: fs.ReadStream) => {
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.destroy();
+    });
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  };
+
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (!m || (!m[1] && !m[2]) || fileSize === 0) {
+      res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
+      res.end();
+      return;
+    }
+    let start: number;
+    let end: number;
+    if (!m[1]) {
+      const suffix = parseInt(m[2], 10);
+      start = Math.max(0, fileSize - suffix);
+      end = fileSize - 1;
+    } else {
+      start = parseInt(m[1], 10);
+      end = m[2] ? Math.min(parseInt(m[2], 10), fileSize - 1) : fileSize - 1;
+    }
+    if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= fileSize) {
+      res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
+      res.end();
+      return;
+    }
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+    res.setHeader('Content-Length', end - start + 1);
+    res.setHeader('Content-Type', contentType);
+    pipeWithGuard(fs.createReadStream(fullPath, { start, end, highWaterMark: 64 * 1024 }));
+    return;
+  }
+
+  res.setHeader('Content-Length', fileSize);
+  res.setHeader('Content-Type', contentType);
+  pipeWithGuard(fs.createReadStream(fullPath, { highWaterMark: 64 * 1024 }));
+};
+
+function strField(val: unknown, maxLen = 500): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().slice(0, maxLen);
+}
+
+export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
+  const {
+    store,
+    storageDir,
+    authenticate,
+    getAuthUser,
+    getMusicIndex,
+    reloadMusicIndexFromCacheIfStale,
+    lookupCatalogTrack,
+    ensureTrackIdentity,
+    buildPublicTrackPayload,
+    resolvePlaylistForShare,
+    resolvePlaylistShortCode,
+    resolveUserRowByIdentifier,
+    resolveArtistUsername,
+    safePublicUsername,
+    publicStageName,
+    isArtistUser,
+    isProfilePublic,
+    getArtistVerification,
+    loadNamayehCatalog,
+    loadPlaylistShareMap,
+    savePlaylistShareMap,
+  } = deps;
+
+  const SYSTEM_PLAYLIST_OWNERS = new Set([
+    'public',
+    'montify',
+    'khime-system',
+    'public-album',
+    'khime-daily',
+    'montify-daily',
+    'khime',
+  ]);
+
+  const enrichTracksForShare = (tracks: any[], origin: string) =>
+    (Array.isArray(tracks) ? tracks : []).map((t) => {
+      const tid = isTrackId(t?.trackId) ? String(t.trackId) : undefined;
+      const slug = t?.slug || buildTrackSeoSlug(t);
+      const safeRef = tid || slug;
+      return {
+        ...t,
+        ...(tid ? { trackId: tid } : {}),
+        slug,
+        ...(safeRef
+          ? {
+              streamUrl: `${origin}/api/share/stream/${encodeURIComponent(safeRef)}`,
+              coverUrl: t?.hasCover ? `${origin}/api/share/cover/${encodeURIComponent(safeRef)}` : null,
+            }
+          : {}),
+      };
+    });
+
+  const formatAbsoluteCover = (rawCover: string | null | undefined, origin: string): string | null => {
+    const c = String(rawCover || '').trim();
+    if (!c) return null;
+    return c.startsWith('http://') || c.startsWith('https://') ? c : `${origin.replace(/\/+$/, '')}${c.startsWith('/') ? '' : '/'}${c}`;
+  };
+
+  const shareCreateLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      error: {
+        code: 'rate_limited',
+        message: 'تعداد درخواست‌های اشتراک‌گذاری بیش از حد مجاز است. کمی صبر کنید.',
+      },
+    },
+  });
+
+  /** Resolve a track from trackId, mediaAssetId, shareCode, SEO slug, or path. */
+  const resolveTrackByAnyRef = async (rawRef: string): Promise<{ track: any; shareRecord: UniversalShareRecord | null } | null> => {
+    const clean = strField(rawRef, 600);
+    if (!clean) return null;
+
+    await reloadMusicIndexFromCacheIfStale();
+    let shareRecord: UniversalShareRecord | null = null;
+
+    if (isShareCodeFormat(clean)) {
+      const map = await loadUniversalShareMap(store);
+      const hit = map[clean.toUpperCase()];
+      if (hit && hit.kind === 'track') {
+        shareRecord = hit;
+        const candidate = hit.trackId || hit.trackPath || hit.slug || '';
+        const byCodeTrack = lookupCatalogTrack(candidate) || matchTrackBySlugOrRef(getMusicIndex(), candidate);
+        if (byCodeTrack) return { track: byCodeTrack, shareRecord };
+      }
+    }
+
+    const direct = lookupCatalogTrack(clean) || matchTrackBySlugOrRef(getMusicIndex(), clean);
+    if (!direct) return null;
+
+    // Look up existing shareRecord for this track if one exists
+    const tid = isTrackId(direct.trackId) ? direct.trackId : '';
+    const map = await loadUniversalShareMap(store);
+    const key = buildCanonicalTargetKey({ kind: 'track', trackId: tid, trackPath: direct.path });
+    shareRecord = findShareByTargetKey(map, key);
+    if (!shareRecord && direct.path) {
+      shareRecord = findShareByTargetKey(map, buildCanonicalTargetKey({ kind: 'track', trackPath: direct.path }));
+    }
+
+    return { track: direct, shareRecord };
+  };
+
+  /** Ensure a share record exists for a resolved catalog track (mint on demand if missing). */
+  const buildTrackShareBundle = async (
+    req: Request,
+    track: any,
+    existingRecord?: UniversalShareRecord | null,
+    autoplay = false,
+  ) => {
+    const hydratedTrack = await ensureTrackIdentity(track);
+    const trackId = isTrackId(hydratedTrack?.trackId) ? String(hydratedTrack.trackId) : undefined;
+    const mediaAssetId = isMediaAssetId(hydratedTrack?.mediaAssetId) ? String(hydratedTrack.mediaAssetId) : undefined;
+    const slug = buildTrackSeoSlug(hydratedTrack);
+
+    const settings = await loadSeoSettings(store).catch(() => null);
+    const origin = resolveSiteOrigin(req, settings);
+    const siteName = settings?.siteName || 'خیمه';
+
+    let record: UniversalShareRecord | null = existingRecord || null;
+    if (!record) {
+      const map = await loadUniversalShareMap(store);
+      const targetKey = buildCanonicalTargetKey({ kind: 'track', trackId, trackPath: hydratedTrack.path });
+      record = findShareByTargetKey(map, targetKey);
+      if (!record && hydratedTrack.path) {
+        record = findShareByTargetKey(map, buildCanonicalTargetKey({ kind: 'track', trackPath: hydratedTrack.path }));
+      }
+      if (!record) {
+        let code = generateUniversalShareCode();
+        while (map[code]) code = generateUniversalShareCode();
+        record = {
+          code,
+          targetKey,
+          kind: 'track',
+          trackId,
+          mediaAssetId,
+          trackPath: String(hydratedTrack.path || ''),
+          slug,
+          title: String(hydratedTrack.title || hydratedTrack.name || 'نوا'),
+          subtitle: String(hydratedTrack.artist || ''),
+          hasCover: Boolean(hydratedTrack.hasCover),
+          duration: typeof hydratedTrack.duration === 'number' ? hydratedTrack.duration : undefined,
+          createdAt: Date.now(),
+          sourcePlatform: 'api',
+          clicks: 0,
+        };
+        map[code] = record;
+        await saveUniversalShareMap(store, map);
+      }
+    }
+
+    const links = buildUniversalShareLinks({ origin, record, autoplay });
+    const shareText = formatUniversalShareText(record, links.shareUrl, siteName);
+    return { hydratedTrack, trackId, mediaAssetId, slug, record, links, shareText, origin };
+  };
+
+  // =========================================================================
+  // 1. Android App Links & iOS Universal Links Verification (.well-known)
+  // =========================================================================
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const packageName = getAndroidPackageName();
+    const fingerprints = getAndroidSha256Fingerprints();
+    const statement = fingerprints.length
+      ? [
+          {
+            relation: ['delegate_permission/common.handle_all_urls'],
+            target: {
+              namespace: 'android_app',
+              package_name: packageName,
+              sha256_cert_fingerprints: fingerprints,
+            },
+          },
+        ]
+      : [
+          {
+            relation: ['delegate_permission/common.handle_all_urls'],
+            target: {
+              namespace: 'android_app',
+              package_name: packageName,
+              sha256_cert_fingerprints: [
+                // Set ANDROID_SHA256_CERT_FINGERPRINTS in server .env with your release/debug keystore SHA-256
+              ],
+            },
+          },
+        ];
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json(statement);
+  });
+
+  app.get('/.well-known/apple-app-site-association', (_req, res) => {
+    const iosBundle = String(process.env.IOS_APP_BUNDLE_ID || '').trim();
+    const details = iosBundle
+      ? [
+          {
+            appID: iosBundle,
+            paths: ['/s/*', '/track/*', '/share/*', '/playlist/*', '/artist/*', '/album/*'],
+          },
+        ]
+      : [];
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json({
+      applinks: {
+        apps: [],
+        details,
+      },
+    });
+  });
+
+  // =========================================================================
+  // 2. POST /api/share — Universal Cross-Platform Share Link Generator
+  //    Supports: track (via trackId / ref / slug / path), playlist, album,
+  //    artist, namayeh. Never exposes raw .mp3 paths in generated links.
+  // =========================================================================
+  app.post('/api/share', shareCreateLimiter, async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const rawKind = strField(body.kind, 32).toLowerCase();
+      const rawTrackId = strField(body.trackId, 128);
+      const rawRef = strField(body.ref, 600);
+      const rawPath = strField(body.path, 600);
+      const rawSlug = strField(body.slug, 200);
+      const rawOwner = strField(body.owner, 128);
+      const rawPlaylistId = strField(body.id || body.playlistId, 200);
+      const rawPlaylistName = strField(body.name || body.playlistName, 200);
+      const rawScope = strField(body.scope, 32).toLowerCase();
+      const rawAlbum = strField(body.album || body.albumName, 200);
+      const rawArtist = strField(body.username || body.artist, 200);
+      const rawNamayehId = strField(body.namayehId || body.videoId, 128);
+      const autoplay = body.autoplay === true || body.autoplay === '1';
+
+      const platformHeader = req.get('X-Khime-Client');
+      const sourcePlatform = normalizeSharePlatform(body.platform || platformHeader);
+
+      // Infer kind if omitted
+      let kind: UniversalShareKind = 'track';
+      if (rawKind === 'track' || rawKind === 'playlist' || rawKind === 'album' || rawKind === 'artist' || rawKind === 'namayeh') {
+        kind = rawKind;
+      } else if (rawNamayehId) {
+        kind = 'namayeh';
+      } else if (rawArtist && !rawTrackId && !rawPath && !rawSlug) {
+        kind = 'artist';
+      } else if (rawAlbum && !rawTrackId && !rawPath && !rawSlug) {
+        kind = 'album';
+      } else if ((rawPlaylistId || rawPlaylistName || rawOwner) && !rawTrackId && !rawPath && !rawSlug) {
+        kind = 'playlist';
+      }
+
+      const settings = await loadSeoSettings(store).catch(() => null);
+      const origin = resolveSiteOrigin(req, settings);
+      const siteName = settings?.siteName || 'خیمه';
+      const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
+      const actor = authUser?.username || req.session?.user?.username || undefined;
+      const isAdmin = Boolean(req.session?.adminRole);
+
+      const map = await loadUniversalShareMap(store);
+      let record: UniversalShareRecord | null = null;
+
+      if (kind === 'track') {
+        const candidate = rawTrackId || rawRef || rawSlug || rawPath;
+        if (!candidate) {
+          return sendApiError(res, 400, 'bad_request', 'شناسه نوا (trackId یا ref) الزامی است.');
+        }
+        await reloadMusicIndexFromCacheIfStale();
+        const found = lookupCatalogTrack(candidate) || matchTrackBySlugOrRef(getMusicIndex(), candidate);
+        if (!found) {
+          return sendApiError(res, 404, 'not_found', 'نوای مورد نظر یافت نشد.');
+        }
+        const hydrated = await ensureTrackIdentity(found);
+        const trackId = isTrackId(hydrated?.trackId) ? String(hydrated.trackId) : undefined;
+        const mediaAssetId = isMediaAssetId(hydrated?.mediaAssetId) ? String(hydrated.mediaAssetId) : undefined;
+        const slug = buildTrackSeoSlug(hydrated);
+        const targetKey = buildCanonicalTargetKey({ kind: 'track', trackId, trackPath: hydrated.path });
+
+        record =
+          findShareByTargetKey(map, targetKey) ||
+          (hydrated.path
+            ? findShareByTargetKey(map, buildCanonicalTargetKey({ kind: 'track', trackPath: hydrated.path }))
+            : null);
+
+        if (record) {
+          let dirty = false;
+          if (trackId && record.trackId !== trackId) {
+            record.trackId = trackId;
+            record.targetKey = targetKey;
+            dirty = true;
+          }
+          if (mediaAssetId && record.mediaAssetId !== mediaAssetId) {
+            record.mediaAssetId = mediaAssetId;
+            dirty = true;
+          }
+          if (slug && record.slug !== slug) {
+            record.slug = slug;
+            dirty = true;
+          }
+          if (dirty) await saveUniversalShareMap(store, map);
+        } else {
+          let code = generateUniversalShareCode();
+          while (map[code]) code = generateUniversalShareCode();
+          record = {
+            code,
+            targetKey,
+            kind: 'track',
+            trackId,
+            mediaAssetId,
+            trackPath: String(hydrated.path || ''),
+            slug,
+            title: String(hydrated.title || hydrated.name || 'نوا'),
+            subtitle: String(hydrated.artist || ''),
+            hasCover: Boolean(hydrated.hasCover),
+            duration: typeof hydrated.duration === 'number' ? hydrated.duration : undefined,
+            createdAt: Date.now(),
+            createdBy: actor,
+            sourcePlatform,
+            clicks: 0,
+          };
+          map[code] = record;
+          await saveUniversalShareMap(store, map);
+        }
+      } else if (kind === 'playlist') {
+        const pidInput = rawPlaylistId || rawPlaylistName || rawRef;
+        if (!pidInput) {
+          return sendApiError(res, 400, 'bad_request', 'شناسه یا نام پلی‌لیست الزامی است.');
+        }
+        const ownerInput = rawOwner || (rawScope === 'album' ? 'public-album' : 'public');
+        let inferredScope: 'public' | 'album' | 'user' = 'public';
+        if (rawScope === 'album' || ownerInput === 'public-album' || pidInput.startsWith('Albums/')) {
+          inferredScope = 'album';
+        } else if (rawScope === 'user' || (ownerInput && !SYSTEM_PLAYLIST_OWNERS.has(ownerInput) && !pidInput.startsWith('Playlists/') && !pidInput.startsWith('daily:'))) {
+          inferredScope = 'user';
+        }
+
+        const resolvedPl = await resolvePlaylistForShare({
+          scope: inferredScope,
+          owner: ownerInput,
+          playlistId: pidInput,
+          name: rawPlaylistName || pidInput,
+          viewerUsername: actor,
+          isAdmin,
+        });
+
+        if (resolvedPl.status !== 'ok') {
+          if (resolvedPl.status === 'forbidden') {
+            return sendApiError(res, 403, 'forbidden', 'این پلی‌لیست خصوصی است و فقط مالک آن می‌تواند لینک اشتراک بسازد.');
+          }
+          return sendApiError(res, 404, 'not_found', 'پلی‌لیست مورد نظر یافت نشد.');
+        }
+
+        const okPl = resolvedPl as Extract<ResolvedSharePlaylistResult, { status: 'ok' }>;
+        const targetKey = buildCanonicalTargetKey({
+          kind: 'playlist',
+          playlistScope: okPl.scope,
+          playlistOwner: okPl.owner,
+          playlistId: okPl.playlistId,
+        });
+        record = findShareByTargetKey(map, targetKey);
+        if (record) {
+          let dirty = false;
+          if (record.title !== okPl.name || record.playlistName !== okPl.name) {
+            record.title = okPl.name;
+            record.playlistName = okPl.name;
+            dirty = true;
+          }
+          if (okPl.cover && record.coverUrl !== okPl.cover) {
+            record.coverUrl = okPl.cover;
+            dirty = true;
+          }
+          if (okPl.curatorId && record.curatorId !== okPl.curatorId) {
+            record.curatorId = okPl.curatorId;
+            dirty = true;
+          }
+          if (record.trackCount !== okPl.tracks.length) {
+            record.trackCount = okPl.tracks.length;
+            dirty = true;
+          }
+          if (dirty) await saveUniversalShareMap(store, map);
+        } else {
+          let code = generateUniversalShareCode();
+          while (map[code]) code = generateUniversalShareCode();
+          record = {
+            code,
+            targetKey,
+            kind: 'playlist',
+            playlistOwner: okPl.owner,
+            playlistId: okPl.playlistId,
+            playlistScope: okPl.scope,
+            playlistName: okPl.name,
+            curatorId: okPl.curatorId,
+            coverUrl: okPl.cover || undefined,
+            trackCount: okPl.tracks.length,
+            title: okPl.name,
+            subtitle: okPl.scope === 'album' ? 'آلبوم' : 'پلی‌لیست',
+            createdAt: Date.now(),
+            createdBy: actor,
+            sourcePlatform,
+            clicks: 0,
+          };
+          map[code] = record;
+          await saveUniversalShareMap(store, map);
+        }
+      } else if (kind === 'album') {
+        const albumName = rawAlbum || rawPlaylistName || rawRef;
+        if (!albumName) {
+          return sendApiError(res, 400, 'bad_request', 'نام آلبوم الزامی است.');
+        }
+        const resolvedAlb = await resolvePlaylistForShare({
+          scope: 'album',
+          owner: 'public-album',
+          playlistId: albumName,
+          name: albumName,
+        });
+        const cleanName = resolvedAlb.status === 'ok' ? resolvedAlb.name : albumName;
+        const cover = resolvedAlb.status === 'ok' ? resolvedAlb.cover || undefined : undefined;
+        const trackCount = resolvedAlb.status === 'ok' ? resolvedAlb.tracks.length : undefined;
+
+        const targetKey = buildCanonicalTargetKey({ kind: 'album', albumName: cleanName });
+        record = findShareByTargetKey(map, targetKey);
+        if (!record) {
+          let code = generateUniversalShareCode();
+          while (map[code]) code = generateUniversalShareCode();
+          record = {
+            code,
+            targetKey,
+            kind: 'album',
+            albumName: cleanName,
+            coverUrl: cover,
+            trackCount,
+            title: cleanName,
+            subtitle: 'آلبوم',
+            createdAt: Date.now(),
+            createdBy: actor,
+            sourcePlatform,
+            clicks: 0,
+          };
+          map[code] = record;
+          await saveUniversalShareMap(store, map);
+        }
+      } else if (kind === 'artist') {
+        const artistRef = rawArtist || rawRef;
+        if (!artistRef) {
+          return sendApiError(res, 400, 'bad_request', 'شناسه مداح/هنرمند الزامی است.');
+        }
+        let handle = artistRef;
+        let displayName = artistRef;
+        const row = await resolveUserRowByIdentifier(store, artistRef).catch(() => null);
+        if (row) {
+          const prof = (row.profile || {}) as Record<string, unknown>;
+          handle = safeSeoHandle(safePublicUsername(prof, row.username)) || row.username;
+          displayName = publicStageName(prof, handle);
+        } else {
+          const byName = await resolveArtistUsername(store, artistRef).catch(() => null);
+          if (byName) {
+            const r2 = await resolveUserRowByIdentifier(store, byName).catch(() => null);
+            const prof = (r2?.profile || {}) as Record<string, unknown>;
+            handle = safeSeoHandle(safePublicUsername(prof, r2?.username || byName)) || byName;
+            displayName = r2 ? publicStageName(prof, handle) : artistRef;
+          }
+        }
+        const targetKey = buildCanonicalTargetKey({ kind: 'artist', artistUsername: handle });
+        record = findShareByTargetKey(map, targetKey);
+        if (!record) {
+          let code = generateUniversalShareCode();
+          while (map[code]) code = generateUniversalShareCode();
+          record = {
+            code,
+            targetKey,
+            kind: 'artist',
+            artistUsername: handle,
+            title: displayName,
+            subtitle: 'صفحه مداح',
+            createdAt: Date.now(),
+            createdBy: actor,
+            sourcePlatform,
+            clicks: 0,
+          };
+          map[code] = record;
+          await saveUniversalShareMap(store, map);
+        }
+      } else if (kind === 'namayeh') {
+        const nid = rawNamayehId || rawRef;
+        if (!nid) {
+          return sendApiError(res, 400, 'bad_request', 'شناسه نمایه الزامی است.');
+        }
+        const catalog = await loadNamayehCatalog(store).catch(() => ({ items: [] as any[] }));
+        const item = (catalog.items || []).find((v: any) => String(v?.id || '') === nid);
+        if (!item || (item.status && item.status !== 'published' && !req.session?.adminRole)) {
+          return sendApiError(res, 404, 'not_found', 'نمایه مورد نظر یافت نشد.');
+        }
+        const targetKey = buildCanonicalTargetKey({ kind: 'namayeh', namayehId: String(item.id) });
+        record = findShareByTargetKey(map, targetKey);
+        if (!record) {
+          let code = generateUniversalShareCode();
+          while (map[code]) code = generateUniversalShareCode();
+          record = {
+            code,
+            targetKey,
+            kind: 'namayeh',
+            namayehId: String(item.id),
+            title: String(item.title || 'نمایه'),
+            subtitle: String(item.artistName || item.artistUsername || ''),
+            createdAt: Date.now(),
+            createdBy: actor,
+            sourcePlatform,
+            clicks: 0,
+          };
+          map[code] = record;
+          await saveUniversalShareMap(store, map);
+        }
+      }
+
+      if (!record) {
+        return sendApiError(res, 400, 'bad_request', 'امکان ساخت لینک اشتراک‌گذاری با این مشخصات وجود ندارد.');
+      }
+
+      const links = buildUniversalShareLinks({ origin, record, autoplay });
+      const shareText = formatUniversalShareText(record, links.shareUrl, siteName);
+
+      return sendApiOk(res, {
+        success: true,
+        code: record.code,
+        shareCode: record.code,
+        kind: record.kind,
+        ...(record.trackId ? { trackId: record.trackId } : {}),
+        ...(record.mediaAssetId ? { mediaAssetId: record.mediaAssetId } : {}),
+        ...(record.slug ? { slug: record.slug } : {}),
+        ...links,
+        shareText,
+        preview: {
+          title: record.title || '',
+          subtitle: record.subtitle || '',
+          ...(record.duration !== undefined ? { duration: record.duration } : {}),
+          ...(record.hasCover !== undefined ? { hasCover: record.hasCover } : {}),
+          ...(links.coverUrl ? { coverUrl: links.coverUrl } : {}),
+        },
+      });
+    } catch (err) {
+      console.error('[POST /api/share]', err);
+      return sendApiError(res, 500, 'internal', 'خطایی در ایجاد لینک اشتراک‌گذاری رخ داد.');
+    }
+  });
+
+  // =========================================================================
+  // 3. GET /api/share/stream/:ref — Safe Audio Streaming by trackId / shareCode / slug
+  //    Never requires or exposes raw .mp3 file path in query string.
+  // =========================================================================
+  app.get('/api/share/stream/:ref', async (req, res) => {
+    try {
+      const ref = strField(req.params.ref, 600);
+      if (!ref) return sendApiError(res, 400, 'bad_request', 'Track reference required');
+
+      const resolved = await resolveTrackByAnyRef(ref);
+      if (!resolved?.track?.path) {
+        return sendApiError(res, 404, 'not_found', 'Track not found');
+      }
+
+      const relPath = String(resolved.track.path);
+      const fullPath = containInsideStorage(storageDir, relPath);
+      if (!fullPath || !isAllowedPublicFile(relPath, fullPath, ['audio'])) {
+        return sendApiError(res, 404, 'not_found', 'File not found');
+      }
+      if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+        return sendApiError(res, 404, 'not_found', 'File not found');
+      }
+      serveRangeAudioStream(req, res, fullPath);
+    } catch (err) {
+      console.error('[GET /api/share/stream/:ref]', err);
+      if (!res.headersSent) {
+        sendApiError(res, 500, 'internal', 'Stream error');
+      }
+    }
+  });
+
+  // =========================================================================
+  // 4. GET /api/share/cover/:ref — Safe Track Cover Art by trackId / shareCode / slug
+  // =========================================================================
+  app.get('/api/share/cover/:ref', async (req, res) => {
+    try {
+      const ref = strField(req.params.ref, 600);
+      if (!ref) return res.status(400).send('Missing ref');
+
+      const resolved = await resolveTrackByAnyRef(ref);
+      if (!resolved?.track?.path) {
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        return res.status(404).send();
+      }
+
+      const relPath = String(resolved.track.path);
+      const fullPath = containInsideStorage(storageDir, relPath);
+      if (!fullPath || !isAllowedPublicFile(relPath, fullPath, ['image', 'audio']) || !fs.existsSync(fullPath)) {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return res.status(404).send();
+      }
+
+      const ext = path.extname(fullPath).toLowerCase();
+      if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) {
+        res.set('Cache-Control', 'public, max-age=60, must-revalidate');
+        return res.sendFile(fullPath);
+      }
+
+      const sidecarDir = path.dirname(fullPath);
+      const sidecarBase = path.basename(fullPath, path.extname(fullPath));
+      for (const sidecarExt of ['.cover.webp', '.cover.jpg', '.cover.png']) {
+        const sp = path.join(sidecarDir, `${sidecarBase}${sidecarExt}`);
+        if (fs.existsSync(sp)) {
+          res.set('Cache-Control', 'public, max-age=60, must-revalidate');
+          return res.sendFile(sp);
+        }
+      }
+
+      try {
+        const metadata = await parseFile(fullPath);
+        const picture = metadata.common.picture?.[0];
+        if (picture) {
+          res.set('Content-Type', picture.format?.includes('/') ? picture.format : `image/${picture.format || 'jpeg'}`);
+          res.set('Cache-Control', 'public, max-age=60, must-revalidate');
+          return res.send(Buffer.from(picture.data));
+        }
+      } catch {
+        // ignore parse errors, check folder covers below
+      }
+
+      for (const cf of ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png', 'album.jpg', 'album.png']) {
+        const cp = path.join(sidecarDir, cf);
+        if (fs.existsSync(cp)) {
+          res.set('Cache-Control', 'public, max-age=60, must-revalidate');
+          return res.sendFile(cp);
+        }
+      }
+
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.status(404).send();
+    } catch {
+      return res.status(404).send();
+    }
+  });
+
+  // =========================================================================
+  // 5. Helper: Resolve any share payload to a rich unified JSON response
+  // =========================================================================
+  const buildUnifiedResolvedResponse = async (req: Request, record: UniversalShareRecord) => {
+    const settings = await loadSeoSettings(store).catch(() => null);
+    const origin = resolveSiteOrigin(req, settings);
+    const siteName = settings?.siteName || 'خیمه';
+    const links = buildUniversalShareLinks({ origin, record });
+    const shareText = formatUniversalShareText(record, links.shareUrl, siteName);
+
+    if (record.kind === 'track') {
+      await reloadMusicIndexFromCacheIfStale();
+      const candidate = record.trackId || record.trackPath || record.slug || '';
+      const matched = lookupCatalogTrack(candidate) || matchTrackBySlugOrRef(getMusicIndex(), candidate);
+      if (!matched) return null;
+      const hydrated = await ensureTrackIdentity(matched);
+      const basePayload = await buildPublicTrackPayload(hydrated);
+      const trackId = isTrackId(hydrated?.trackId) ? String(hydrated.trackId) : record.trackId;
+      return {
+        success: true,
+        kind: 'track' as const,
+        code: record.code,
+        shareCode: record.code,
+        ...(trackId ? { trackId } : {}),
+        ...(hydrated?.mediaAssetId ? { mediaAssetId: hydrated.mediaAssetId } : {}),
+        links,
+        shareText,
+        ...basePayload,
+        track: {
+          ...basePayload.track,
+          ...(trackId ? { trackId } : {}),
+          ...(hydrated?.mediaAssetId ? { mediaAssetId: hydrated.mediaAssetId } : {}),
+          slug: basePayload.slug,
+          streamUrl: links.streamUrl,
+          coverUrl: hydrated?.hasCover ? links.coverUrl : null,
+        },
+      };
+    }
+
+    if (record.kind === 'playlist') {
+      const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
+      const viewer = authUser?.username || req.session?.user?.username;
+      const resolvedPl = await resolvePlaylistForShare({
+        scope: record.playlistScope || 'public',
+        owner: record.playlistOwner || 'public',
+        playlistId: record.playlistId || record.playlistName,
+        name: record.playlistName || record.title,
+        viewerUsername: viewer,
+        isAdmin: Boolean(req.session?.adminRole),
+        allowPrivateUnlisted: Boolean(record.createdBy),
+      });
+      if (resolvedPl.status !== 'ok') {
+        return {
+          success: true,
+          kind: 'playlist' as const,
+          code: record.code,
+          shareCode: record.code,
+          scope: record.playlistScope || 'public',
+          owner: record.playlistOwner || 'public',
+          playlistId: record.playlistId || record.playlistName,
+          name: record.playlistName || record.title || record.playlistId,
+          coverUrl: formatAbsoluteCover(record.coverUrl, origin),
+          trackCount: record.trackCount || 0,
+          playlist: {
+            id: record.playlistId || record.playlistName,
+            name: record.playlistName || record.title || record.playlistId,
+            owner: record.playlistOwner || 'public',
+            scope: record.playlistScope || 'public',
+            cover: formatAbsoluteCover(record.coverUrl, origin),
+            tracks: [],
+          },
+          tracks: [],
+          links,
+          shareText,
+        };
+      }
+      const okPl = resolvedPl as Extract<ResolvedSharePlaylistResult, { status: 'ok' }>;
+      const enrichedTracks = enrichTracksForShare(okPl.tracks, origin);
+      const absCover = formatAbsoluteCover(okPl.cover || record.coverUrl, origin);
+      return {
+        success: true,
+        kind: 'playlist' as const,
+        code: record.code,
+        shareCode: record.code,
+        scope: okPl.scope,
+        owner: okPl.owner,
+        playlistId: okPl.playlistId,
+        ...(okPl.curatorId ? { curatorId: okPl.curatorId } : {}),
+        name: okPl.name,
+        ...(okPl.description ? { description: okPl.description } : {}),
+        coverUrl: absCover,
+        trackCount: enrichedTracks.length,
+        playlist: {
+          id: okPl.playlistId,
+          name: okPl.name,
+          owner: okPl.owner,
+          scope: okPl.scope,
+          ...(okPl.curatorId ? { curatorId: okPl.curatorId } : {}),
+          ...(okPl.description ? { description: okPl.description } : {}),
+          cover: absCover,
+          isPublic: okPl.isPublic,
+          trackCount: enrichedTracks.length,
+          tracks: enrichedTracks,
+        },
+        tracks: enrichedTracks,
+        links,
+        shareText,
+      };
+    }
+
+    if (record.kind === 'album') {
+      const albName = record.albumName || record.title || '';
+      const resolvedAlb = await resolvePlaylistForShare({
+        scope: 'album',
+        owner: 'public-album',
+        playlistId: albName,
+        name: albName,
+      });
+      const enrichedTracks = resolvedAlb.status === 'ok' ? enrichTracksForShare(resolvedAlb.tracks, origin) : [];
+      const absCover = formatAbsoluteCover(
+        (resolvedAlb.status === 'ok' ? resolvedAlb.cover : null) || record.coverUrl,
+        origin,
+      );
+      return {
+        success: true,
+        kind: 'album' as const,
+        code: record.code,
+        shareCode: record.code,
+        scope: 'album',
+        owner: 'public-album',
+        playlistId: resolvedAlb.status === 'ok' ? resolvedAlb.playlistId : albName,
+        name: resolvedAlb.status === 'ok' ? resolvedAlb.name : albName,
+        coverUrl: absCover,
+        trackCount: enrichedTracks.length,
+        playlist: {
+          id: resolvedAlb.status === 'ok' ? resolvedAlb.playlistId : albName,
+          name: resolvedAlb.status === 'ok' ? resolvedAlb.name : albName,
+          owner: 'public-album',
+          scope: 'album',
+          cover: absCover,
+          isPublic: true,
+          trackCount: enrichedTracks.length,
+          tracks: enrichedTracks,
+        },
+        tracks: enrichedTracks,
+        links,
+        shareText,
+      };
+    }
+
+    if (record.kind === 'artist') {
+      const uname = record.artistUsername || '';
+      const row = await resolveUserRowByIdentifier(store, uname).catch(() => null);
+      const profile = (row?.profile || {}) as Record<string, unknown>;
+      const handle = row ? safeSeoHandle(safePublicUsername(profile, row.username)) || row.username : uname;
+      return {
+        success: true,
+        kind: 'artist' as const,
+        code: record.code,
+        shareCode: record.code,
+        username: handle,
+        displayName: row ? publicStageName(profile, handle) : record.title || uname,
+        isArtist: row ? isArtistUser(profile) : true,
+        verified: row ? Boolean(getArtistVerification(profile)) : false,
+        links,
+        shareText,
+      };
+    }
+
+    if (record.kind === 'namayeh') {
+      const catalog = await loadNamayehCatalog(store).catch(() => ({ items: [] as any[] }));
+      const item = (catalog.items || []).find((v: any) => String(v?.id || '') === String(record.namayehId || ''));
+      return {
+        success: true,
+        kind: 'namayeh' as const,
+        code: record.code,
+        shareCode: record.code,
+        namayehId: record.namayehId,
+        item: item || null,
+        links,
+        shareText,
+      };
+    }
+
+    return null;
+  };
+
+  /** Mint/reuse a universal playlist share bundle from any ref (folder, daily:, curatorId, pl-xxxx, or shareCode). */
+  const resolveAndMintPlaylistBundle = async (req: Request, ref: string) => {
+    const clean = strField(ref, 400);
+    if (!clean) return null;
+    const settings = await loadSeoSettings(store).catch(() => null);
+    const origin = resolveSiteOrigin(req, settings);
+    const map = await loadUniversalShareMap(store);
+
+    if (isShareCodeFormat(clean)) {
+      const hit = map[clean.toUpperCase()];
+      if (hit && (hit.kind === 'playlist' || hit.kind === 'album')) {
+        return buildUnifiedResolvedResponse(req, hit);
+      }
+    }
+
+    let owner = 'public';
+    let pid = clean;
+    let scope: 'public' | 'album' | 'user' = 'public';
+
+    if (/^pl-/i.test(clean) && resolvePlaylistShortCode) {
+      const short = await resolvePlaylistShortCode(clean).catch(() => null);
+      if (short) {
+        owner = short.owner;
+        pid = short.id;
+        scope = owner === 'public-album' ? 'album' : SYSTEM_PLAYLIST_OWNERS.has(owner) ? 'public' : 'user';
+      }
+    } else if (clean.includes(':')) {
+      const idx = clean.indexOf(':');
+      const left = clean.slice(0, idx);
+      const right = clean.slice(idx + 1);
+      if (left !== 'daily' && left !== 'curated') {
+        owner = left;
+        pid = right;
+        scope = owner === 'public-album' ? 'album' : SYSTEM_PLAYLIST_OWNERS.has(owner) ? 'public' : 'user';
+      }
+    }
+
+    const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
+    const resolvedPl = await resolvePlaylistForShare({
+      scope,
+      owner,
+      playlistId: pid,
+      name: pid,
+      viewerUsername: authUser?.username,
+      isAdmin: Boolean(req.session?.adminRole),
+    });
+    if (resolvedPl.status !== 'ok') return null;
+
+    const targetKey = buildCanonicalTargetKey({
+      kind: 'playlist',
+      playlistScope: resolvedPl.scope,
+      playlistOwner: resolvedPl.owner,
+      playlistId: resolvedPl.playlistId,
+    });
+    let record = findShareByTargetKey(map, targetKey);
+    if (!record) {
+      let code = generateUniversalShareCode();
+      while (map[code]) code = generateUniversalShareCode();
+      record = {
+        code,
+        targetKey,
+        kind: 'playlist',
+        playlistOwner: resolvedPl.owner,
+        playlistId: resolvedPl.playlistId,
+        playlistScope: resolvedPl.scope,
+        playlistName: resolvedPl.name,
+        curatorId: resolvedPl.curatorId,
+        coverUrl: resolvedPl.cover || undefined,
+        trackCount: resolvedPl.tracks.length,
+        title: resolvedPl.name,
+        subtitle: resolvedPl.scope === 'album' ? 'آلبوم' : 'پلی‌لیست',
+        createdAt: Date.now(),
+        sourcePlatform: 'api',
+        clicks: 0,
+      };
+      map[code] = record;
+      await saveUniversalShareMap(store, map);
+    }
+    const enrichedTracks = enrichTracksForShare(resolvedPl.tracks, origin);
+    const links = buildUniversalShareLinks({ origin, record });
+    const siteName = settings?.siteName || 'خیمه';
+    const shareText = formatUniversalShareText(record, links.shareUrl, siteName);
+    const absCover = formatAbsoluteCover(resolvedPl.cover || record.coverUrl, origin);
+    return {
+      success: true,
+      kind: 'playlist' as const,
+      code: record.code,
+      shareCode: record.code,
+      scope: resolvedPl.scope,
+      owner: resolvedPl.owner,
+      playlistId: resolvedPl.playlistId,
+      ...(resolvedPl.curatorId ? { curatorId: resolvedPl.curatorId } : {}),
+      name: resolvedPl.name,
+      ...(resolvedPl.description ? { description: resolvedPl.description } : {}),
+      coverUrl: absCover,
+      trackCount: enrichedTracks.length,
+      playlist: {
+        id: resolvedPl.playlistId,
+        name: resolvedPl.name,
+        owner: resolvedPl.owner,
+        scope: resolvedPl.scope,
+        ...(resolvedPl.curatorId ? { curatorId: resolvedPl.curatorId } : {}),
+        ...(resolvedPl.description ? { description: resolvedPl.description } : {}),
+        cover: absCover,
+        isPublic: resolvedPl.isPublic,
+        trackCount: enrichedTracks.length,
+        tracks: enrichedTracks,
+      },
+      tracks: enrichedTracks,
+      links,
+      shareText,
+    };
+  };
+
+  // =========================================================================
+  // 6. GET /api/share/track/:ref — Dedicated Track Share Resolver
+  //    Accepts shareCode, trackId (trk_...), mediaAssetId (med_...), or SEO slug
+  // =========================================================================
+  app.get('/api/share/track/:ref', async (req, res) => {
+    try {
+      const ref = strField(req.params.ref, 600);
+      if (!ref) return sendApiError(res, 400, 'bad_request', 'Track reference required');
+
+      const resolved = await resolveTrackByAnyRef(ref);
+      if (!resolved) {
+        return sendApiError(res, 404, 'not_found', 'Track not found');
+      }
+
+      const { hydratedTrack, trackId, mediaAssetId, record, links, shareText } = await buildTrackShareBundle(
+        req,
+        resolved.track,
+        resolved.shareRecord,
+      );
+      const basePayload = await buildPublicTrackPayload(hydratedTrack);
+
+      return sendApiOk(res, {
+        success: true,
+        kind: 'track',
+        code: record.code,
+        shareCode: record.code,
+        ...(trackId ? { trackId } : {}),
+        ...(mediaAssetId ? { mediaAssetId } : {}),
+        links,
+        shareText,
+        ...basePayload,
+        track: {
+          ...basePayload.track,
+          ...(trackId ? { trackId } : {}),
+          ...(mediaAssetId ? { mediaAssetId } : {}),
+          slug: basePayload.slug,
+          streamUrl: links.streamUrl,
+          coverUrl: hydratedTrack?.hasCover ? links.coverUrl : null,
+        },
+      });
+    } catch (err) {
+      console.error('[GET /api/share/track/:ref]', err);
+      return sendApiError(res, 500, 'internal', 'Failed to resolve shared track');
+    }
+  });
+
+  // =========================================================================
+  // 6b. GET /api/share/playlist/:ref — Dedicated Playlist Share Resolver
+  //     Accepts shareCode, pl-xxxx short code, folder name, curatorId, or owner:id
+  // =========================================================================
+  app.get('/api/share/playlist/:ref', async (req, res) => {
+    try {
+      const ref = strField(req.params.ref, 400);
+      if (!ref) return sendApiError(res, 400, 'bad_request', 'شناسه پلی‌لیست الزامی است.');
+
+      const payload = await resolveAndMintPlaylistBundle(req, ref);
+      if (!payload) {
+        return sendApiError(res, 404, 'not_found', 'پلی‌لیست مورد نظر یافت نشد.');
+      }
+      return sendApiOk(res, payload);
+    } catch (err) {
+      console.error('[GET /api/share/playlist/:ref]', err);
+      return sendApiError(res, 500, 'internal', 'خطا در بازیابی پلی‌لیست');
+    }
+  });
+
+  // =========================================================================
+  // 7. GET /api/share/resolve — Unified Query Resolver (backward-compatible + enhanced)
+  // =========================================================================
+  app.get('/api/share/resolve', async (req, res) => {
+    try {
+      let kind = strField(req.query.kind, 40).toLowerCase();
+      const ref = strField(req.query.ref, 600);
+      if (!ref) {
+        return sendApiError(res, 400, 'bad_request', 'ref is required');
+      }
+
+      // If kind is omitted OR kind === 'code', auto-detect from shareCode / trk_ / med_
+      if (!kind || kind === 'code' || kind === 'share') {
+        if (isShareCodeFormat(ref)) {
+          const map = await loadUniversalShareMap(store);
+          const entry = map[ref.toUpperCase()];
+          if (entry) {
+            const payload = await buildUnifiedResolvedResponse(req, entry);
+            if (payload) return sendApiOk(res, payload);
+          }
+        }
+        if (ref.toLowerCase().startsWith('trk_') || ref.toLowerCase().startsWith('med_')) {
+          kind = 'track';
+        } else if (!kind) {
+          kind = 'track';
+        }
+      }
+
+      if (kind === 'track') {
+        const resolved = await resolveTrackByAnyRef(ref);
+        if (!resolved) return res.status(404).json({ error: 'Track not found' });
+        const { hydratedTrack, trackId, mediaAssetId, record, links, shareText } = await buildTrackShareBundle(
+          req,
+          resolved.track,
+          resolved.shareRecord,
+        );
+        const payload = await buildPublicTrackPayload(hydratedTrack);
+        return res.json({
+          success: true,
+          kind: 'track',
+          code: record.code,
+          shareCode: record.code,
+          ...(trackId ? { trackId } : {}),
+          ...(mediaAssetId ? { mediaAssetId } : {}),
+          links,
+          shareText,
+          ...payload,
+          track: {
+            ...payload.track,
+            ...(trackId ? { trackId } : {}),
+            ...(mediaAssetId ? { mediaAssetId } : {}),
+            slug: payload.slug,
+            streamUrl: links.streamUrl,
+            coverUrl: hydratedTrack?.hasCover ? links.coverUrl : null,
+          },
+        });
+      }
+
+      if (kind === 'artist') {
+        const row = await resolveUserRowByIdentifier(store, ref).catch(() => null);
+        if (row) {
+          const profile = (row.profile || {}) as Record<string, unknown>;
+          const handle = safeSeoHandle(safePublicUsername(profile, row.username));
+          return res.json({
+            kind: 'artist',
+            username: handle || safePublicUsername(profile, row.username),
+            displayName: publicStageName(profile, handle),
+            isArtist: isArtistUser(profile),
+            verified: Boolean(getArtistVerification(profile)),
+          });
+        }
+        const byName = await resolveArtistUsername(store, ref).catch(() => null);
+        if (byName) {
+          const resolvedRow = await resolveUserRowByIdentifier(store, byName).catch(() => null);
+          const profile = (resolvedRow?.profile || {}) as Record<string, unknown>;
+          const handle = safeSeoHandle(safePublicUsername(profile, resolvedRow?.username || byName));
+          return res.json({
+            kind: 'artist',
+            username: handle || byName,
+            displayName: resolvedRow ? publicStageName(profile, handle) : ref,
+            isArtist: true,
+            verified: Boolean(getArtistVerification(profile)),
+          });
+        }
+        return res.status(404).json({ error: 'Artist not found' });
+      }
+
+      if (kind === 'user') {
+        const row = await resolveUserRowByIdentifier(store, ref).catch(() => null);
+        if (!row) return res.status(404).json({ error: 'User not found' });
+        const profile = (row.profile || {}) as Record<string, unknown>;
+        if (!isProfilePublic(profile, row.username)) {
+          return res.status(404).json({ error: 'User not found' });
+        }
+        const handle = safeSeoHandle(safePublicUsername(profile, row.username));
+        return res.json({
+          kind: 'user',
+          username: handle || safePublicUsername(profile, row.username),
+          displayName: String(profile.displayName || handle),
+        });
+      }
+
+      if (kind === 'playlist') {
+        const [scope, ...rest] = ref.split(':');
+        const name = rest.join(':');
+        if (!scope || !name) return res.status(400).json({ error: 'Invalid playlist ref' });
+        return res.json({ kind: 'playlist', scope, name });
+      }
+
+      if (kind === 'album') {
+        return res.json({ kind: 'album', name: ref });
+      }
+
+      if (kind === 'namayeh') {
+        const catalog = await loadNamayehCatalog(store).catch(() => ({ items: [] as any[] }));
+        const item = (catalog.items || []).find((v: any) => String(v?.id || '') === ref);
+        if (!item) return res.status(404).json({ error: 'Namayeh not found' });
+        return res.json({ kind: 'namayeh', namayehId: item.id, item });
+      }
+
+      if (kind === 'playlist-code') {
+        const code = ref.toUpperCase().trim();
+        const map = await loadPlaylistShareMap();
+        const entry = map[code];
+        if (entry) {
+          return res.json({
+            kind: 'playlist',
+            code,
+            scope: entry.scope,
+            name: entry.name,
+            path: entry.path,
+            owner: entry.owner,
+            playlistId: entry.playlistId,
+          });
+        }
+        // Fallback to universal_share_links
+        const uMap = await loadUniversalShareMap(store);
+        const uEntry = uMap[code];
+        if (uEntry && uEntry.kind === 'playlist') {
+          return res.json({
+            kind: 'playlist',
+            code,
+            scope: uEntry.playlistScope || 'public',
+            name: uEntry.playlistName || uEntry.playlistId,
+            owner: uEntry.playlistOwner || 'public',
+            playlistId: uEntry.playlistId,
+          });
+        }
+        return res.status(404).json({ error: 'Share code not found' });
+      }
+
+      return res.status(400).json({ error: 'Unsupported share kind' });
+    } catch (err) {
+      console.error('[GET /api/share/resolve]', err);
+      return sendApiError(res, 500, 'internal', 'Failed to resolve share');
+    }
+  });
+
+  // =========================================================================
+  // 8. POST /api/share/playlist — Legacy Playlist Share Code (kept for compatibility)
+  // =========================================================================
+  app.post('/api/share/playlist', authenticate, async (req, res) => {
+    const body = (req.body || {}) as { owner?: string; id?: string; name?: string; path?: string; scope?: string };
+    const owner = String(body.owner || '').trim();
+    const name = String(body.name || body.id || '').trim();
+    if (!name) return res.status(400).json({ error: 'Playlist name required' });
+
+    let scope: 'public' | 'album' | 'user' = 'public';
+    if (body.scope === 'album' || owner === 'public-album') scope = 'album';
+    else if (owner && owner !== 'public' && owner !== 'montify' && owner !== 'public-album') scope = 'user';
+
+    const { generatePlaylistShareCode } = await import('../services/playlistShare');
+    const map = await loadPlaylistShareMap();
+    let code = generatePlaylistShareCode();
+    while (map[code]) code = generatePlaylistShareCode();
+
+    map[code] = {
+      code,
+      scope,
+      name,
+      path: body.path ? String(body.path) : undefined,
+      owner: owner || undefined,
+      playlistId: body.id ? String(body.id) : undefined,
+      createdAt: Date.now(),
+      createdBy: req.session.user!.username,
+    };
+    await savePlaylistShareMap(map);
+    res.json({ code, scope, name });
+  });
+
+  // =========================================================================
+  // 9. GET /api/share/:ref — Universal Single-Endpoint Resolver
+  //    Accepts shareCode (K7M4P9X2), trackId (trk_...), mediaAssetId (med_...),
+  //    or SEO slug. Increments share click counter on shareCode lookups.
+  // =========================================================================
+  app.get('/api/share/:ref', async (req, res) => {
+    try {
+      const ref = strField(req.params.ref, 600);
+      if (!ref) {
+        return sendApiError(res, 400, 'bad_request', 'شناسه اشتراک‌گذاری الزامی است.');
+      }
+
+      if (isShareCodeFormat(ref)) {
+        const upper = ref.toUpperCase();
+        const map = await loadUniversalShareMap(store);
+        const entry = map[upper];
+        if (entry) {
+          entry.clicks = (Number(entry.clicks) || 0) + 1;
+          entry.lastAccessedAt = Date.now();
+          void saveUniversalShareMap(store, map).catch(() => undefined);
+
+          const payload = await buildUnifiedResolvedResponse(req, entry);
+          if (!payload) {
+            return sendApiError(res, 404, 'not_found', 'محتوای اشتراک‌گذاری شده دیگر در دسترس نیست.');
+          }
+          res.setHeader('Cache-Control', 'no-cache');
+          return sendApiOk(res, payload);
+        }
+      }
+
+      // Direct trackId / mediaAssetId / slug lookup
+      const resolvedTrack = await resolveTrackByAnyRef(ref);
+      if (resolvedTrack) {
+        const { hydratedTrack, trackId, mediaAssetId, record, links, shareText } = await buildTrackShareBundle(
+          req,
+          resolvedTrack.track,
+          resolvedTrack.shareRecord,
+        );
+        const basePayload = await buildPublicTrackPayload(hydratedTrack);
+        return sendApiOk(res, {
+          success: true,
+          kind: 'track',
+          code: record.code,
+          shareCode: record.code,
+          ...(trackId ? { trackId } : {}),
+          ...(mediaAssetId ? { mediaAssetId } : {}),
+          links,
+          shareText,
+          ...basePayload,
+          track: {
+            ...basePayload.track,
+            ...(trackId ? { trackId } : {}),
+            ...(mediaAssetId ? { mediaAssetId } : {}),
+            slug: basePayload.slug,
+            streamUrl: links.streamUrl,
+            coverUrl: hydratedTrack?.hasCover ? links.coverUrl : null,
+          },
+        });
+      }
+
+      // Direct playlist fallback (pl-xxxx, curatorId, folder name, or legacy playlist code)
+      const resolvedPl = await resolveAndMintPlaylistBundle(req, ref);
+      if (resolvedPl) {
+        return sendApiOk(res, resolvedPl);
+      }
+
+      return sendApiError(res, 404, 'not_found', 'لینک اشتراک‌گذاری یافت نشد یا منقضی شده است.');
+    } catch (err) {
+      console.error('[GET /api/share/:ref]', err);
+      return sendApiError(res, 500, 'internal', 'خطا در بازیابی لینک اشتراک‌گذاری.');
+    }
+  });
+
+  // =========================================================================
+  // 10. GET /s/:ref — Cross-Platform Universal Short-Link Entry
+  //     - JSON API callers (?format=json or Accept: application/json) receive JSON
+  //     - Web browsers & social bots pass through to Vite/dist SSR HTML (with OG
+  //       & Android App Links meta tags injected by seoService)
+  // =========================================================================
+  app.get('/s/:ref', async (req, res, next) => {
+    const accept = String(req.headers.accept || '').toLowerCase();
+    const wantsJson =
+      req.query.format === 'json' ||
+      (accept.includes('application/json') && !accept.includes('text/html'));
+    if (!wantsJson) {
+      return next();
+    }
+    const ref = strField(req.params.ref, 600);
+    if (!ref) {
+      return sendApiError(res, 400, 'bad_request', 'Share reference required');
+    }
+    if (isShareCodeFormat(ref)) {
+      const map = await loadUniversalShareMap(store);
+      const entry = map[ref.toUpperCase()];
+      if (entry) {
+        const payload = await buildUnifiedResolvedResponse(req, entry);
+        if (payload) return sendApiOk(res, payload);
+      }
+    }
+    const resolvedTrack = await resolveTrackByAnyRef(ref);
+    if (resolvedTrack) {
+      const { hydratedTrack, trackId, mediaAssetId, record, links, shareText } = await buildTrackShareBundle(
+        req,
+        resolvedTrack.track,
+        resolvedTrack.shareRecord,
+      );
+      const basePayload = await buildPublicTrackPayload(hydratedTrack);
+      return sendApiOk(res, {
+        success: true,
+        kind: 'track',
+        code: record.code,
+        shareCode: record.code,
+        ...(trackId ? { trackId } : {}),
+        ...(mediaAssetId ? { mediaAssetId } : {}),
+        links,
+        shareText,
+        ...basePayload,
+        track: {
+          ...basePayload.track,
+          ...(trackId ? { trackId } : {}),
+          ...(mediaAssetId ? { mediaAssetId } : {}),
+          slug: basePayload.slug,
+          streamUrl: links.streamUrl,
+          coverUrl: hydratedTrack?.hasCover ? links.coverUrl : null,
+        },
+      });
+    }
+    const resolvedPl = await resolveAndMintPlaylistBundle(req, ref);
+    if (resolvedPl) {
+      return sendApiOk(res, resolvedPl);
+    }
+    return sendApiError(res, 404, 'not_found', 'Share link not found');
+  });
+}
+
+// Keep unused express import referenced if strict
+void express;

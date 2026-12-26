@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-06-03T00:00:31.511Z",
+  "generatedAt": "2026-12-26T01:22:18.267Z",
   "publicSpec": "/api/docs/openapi.yaml",
-  "count": 216,
+  "count": 153,
   "routes": [
     {
       "method": "GET",
@@ -28,189 +28,9 @@
       "tag": "Admin"
     },
     {
-      "method": "GET",
-      "path": "/api/admin/analytics",
-      "file": "server.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/artists",
-      "file": "registerAdminArtistRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "PATCH",
-      "path": "/api/admin/artists/:username",
-      "file": "registerAdminArtistRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/artists/:username/revoke",
-      "file": "registerAdminArtistRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/artists/:username/verify",
-      "file": "registerAdminArtistRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/artists/find",
-      "file": "registerAdminArtistRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/artists/verify",
-      "file": "registerAdminArtistRoutes.ts",
-      "tag": "Admin"
-    },
-    {
       "method": "POST",
       "path": "/api/admin/broadcast-capacity",
       "file": "server.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog-artists/delete",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog-artists/rename",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog/batch-category",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog/batch-genres",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog/batch-metadata",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/catalog/browse",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/catalog/categories",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/admin/catalog/category",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "PATCH",
-      "path": "/api/admin/catalog/category",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog/category",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog/cover",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog/folder",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/admin/catalog/genre",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "PATCH",
-      "path": "/api/admin/catalog/genre",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog/genre",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/catalog/genres",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog/publish",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/catalog/summary",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/catalog/track",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "PATCH",
-      "path": "/api/admin/catalog/track",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/catalog/tracks",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/catalog/upload",
-      "file": "registerCatalogAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/catalog/version",
-      "file": "registerCatalogAdminRoutes.ts",
       "tag": "Admin"
     },
     {
@@ -241,36 +61,6 @@
       "method": "GET",
       "path": "/api/admin/health-timeline",
       "file": "server.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/home-explore/catalog-artists",
-      "file": "registerHomeExploreAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/home-explore/curation",
-      "file": "registerHomeExploreAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/admin/home-explore/curation",
-      "file": "registerHomeExploreAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/home-explore/pickables",
-      "file": "registerHomeExploreAdminRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/home-explore/search-artists",
-      "file": "registerHomeExploreAdminRoutes.ts",
       "tag": "Admin"
     },
     {
@@ -322,15 +112,9 @@
       "tag": "Admin"
     },
     {
-      "method": "GET",
-      "path": "/api/admin/lyrics/export",
-      "file": "registerAdminLyricsRoutes.ts",
-      "tag": "Admin"
-    },
-    {
       "method": "POST",
-      "path": "/api/admin/lyrics/import",
-      "file": "registerAdminLyricsRoutes.ts",
+      "path": "/api/admin/lyrics/generate-static",
+      "file": "server.ts",
       "tag": "Admin"
     },
     {
@@ -342,66 +126,6 @@
     {
       "method": "POST",
       "path": "/api/admin/music-reindex",
-      "file": "server.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/namayeh",
-      "file": "registerAdminNamayehRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/admin/namayeh/:id",
-      "file": "registerAdminNamayehRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "PATCH",
-      "path": "/api/admin/namayeh/:id",
-      "file": "registerAdminNamayehRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/namayeh/reports",
-      "file": "registerAdminNamayehRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/namayeh/stats",
-      "file": "registerAdminNamayehRoutes.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/notifications",
-      "file": "server.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/notifications",
-      "file": "server.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/admin/notifications/:id",
-      "file": "server.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/admin/notifications/:id",
-      "file": "server.ts",
-      "tag": "Admin"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/notifications/:id/resend",
       "file": "server.ts",
       "tag": "Admin"
     },
@@ -436,6 +160,54 @@
       "tag": "Admin"
     },
     {
+      "method": "POST",
+      "path": "/api/admin/security/2fa/disable",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/security/2fa/enable",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/security/2fa/setup",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/security/change-credentials",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/security/profile",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/security/sessions",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/admin/security/sessions/:sid",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/security/sessions/revoke-others",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
       "method": "GET",
       "path": "/api/admin/suggestions-config",
       "file": "server.ts",
@@ -446,6 +218,18 @@
       "path": "/api/admin/suggestions-config",
       "file": "server.ts",
       "tag": "Admin"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/admin/suggestions-config/playlist-cover",
+      "file": "server.ts",
+      "tag": "Playlists"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/suggestions-config/playlist-cover",
+      "file": "server.ts",
+      "tag": "Playlists"
     },
     {
       "method": "DELETE",
@@ -460,6 +244,24 @@
       "tag": "Playlists"
     },
     {
+      "method": "PATCH",
+      "path": "/api/admin/suggestions-config/playlist-reorder",
+      "file": "server.ts",
+      "tag": "Playlists"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/admin/suggestions-config/playlist-sort",
+      "file": "server.ts",
+      "tag": "Playlists"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/admin/suggestions-config/playlist-track",
+      "file": "server.ts",
+      "tag": "Playlists"
+    },
+    {
       "method": "POST",
       "path": "/api/admin/suggestions-config/refresh",
       "file": "server.ts",
@@ -468,6 +270,24 @@
     {
       "method": "GET",
       "path": "/api/admin/system-stats",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/track-identity",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/track-identity/confirm-health",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/track-identity/rollback",
       "file": "server.ts",
       "tag": "Admin"
     },
@@ -533,6 +353,12 @@
     },
     {
       "method": "POST",
+      "path": "/api/admin/users/:username/revoke-sessions",
+      "file": "server.ts",
+      "tag": "Admin"
+    },
+    {
+      "method": "POST",
       "path": "/api/admin/users/:username/update",
       "file": "server.ts",
       "tag": "Admin"
@@ -563,84 +389,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/artist/banner/:username",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "PATCH",
-      "path": "/api/artist/profile",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "POST",
-      "path": "/api/artist/profile/banner",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "POST",
-      "path": "/api/artist/uploads/track",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "GET",
-      "path": "/api/artists/:username",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/artists/:username/follow",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "GET",
-      "path": "/api/artists/:username/follow",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "POST",
-      "path": "/api/artists/:username/follow",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "GET",
-      "path": "/api/artists/:username/namayehs",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "GET",
-      "path": "/api/artists/:username/tracks",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "GET",
-      "path": "/api/artists/lookup",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "GET",
-      "path": "/api/artists/resolve",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "GET",
-      "path": "/api/artists/search",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Artists"
-    },
-    {
-      "method": "GET",
       "path": "/api/auth/check-referral",
       "file": "server.ts",
       "tag": "Auth"
@@ -660,6 +408,12 @@
     {
       "method": "GET",
       "path": "/api/auth/me",
+      "file": "server.ts",
+      "tag": "Auth"
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/refresh",
       "file": "server.ts",
       "tag": "Auth"
     },
@@ -706,6 +460,12 @@
       "tag": "Catalog"
     },
     {
+      "method": "POST",
+      "path": "/api/browse/artist/:artist/follow",
+      "file": "server.ts",
+      "tag": "Catalog"
+    },
+    {
       "method": "GET",
       "path": "/api/browse/catalog-artists",
       "file": "server.ts",
@@ -748,30 +508,6 @@
       "tag": "Catalog"
     },
     {
-      "method": "POST",
-      "path": "/api/copy",
-      "file": "server.ts",
-      "tag": "Core"
-    },
-    {
-      "method": "GET",
-      "path": "/api/cover",
-      "file": "server.ts",
-      "tag": "Playback"
-    },
-    {
-      "method": "POST",
-      "path": "/api/create_folder",
-      "file": "server.ts",
-      "tag": "Core"
-    },
-    {
-      "method": "POST",
-      "path": "/api/delete",
-      "file": "server.ts",
-      "tag": "Core"
-    },
-    {
       "method": "GET",
       "path": "/api/docs",
       "file": "server.ts",
@@ -796,44 +532,14 @@
       "tag": "Admin"
     },
     {
-      "method": "GET",
-      "path": "/api/download",
-      "file": "server.ts",
-      "tag": "Core"
-    },
-    {
       "method": "POST",
       "path": "/api/feedback",
       "file": "server.ts",
       "tag": "Core"
     },
     {
-      "method": "POST",
-      "path": "/api/file-manager/lock",
-      "file": "server.ts",
-      "tag": "Core"
-    },
-    {
-      "method": "GET",
-      "path": "/api/file-manager/status",
-      "file": "server.ts",
-      "tag": "Core"
-    },
-    {
-      "method": "POST",
-      "path": "/api/file-manager/unlock",
-      "file": "server.ts",
-      "tag": "Core"
-    },
-    {
       "method": "GET",
       "path": "/api/health",
-      "file": "server.ts",
-      "tag": "Core"
-    },
-    {
-      "method": "GET",
-      "path": "/api/list",
       "file": "server.ts",
       "tag": "Core"
     },
@@ -850,14 +556,14 @@
       "tag": "Core"
     },
     {
-      "method": "POST",
-      "path": "/api/lyrics/sync",
+      "method": "GET",
+      "path": "/api/lyrics/by-path",
       "file": "server.ts",
       "tag": "Core"
     },
     {
       "method": "POST",
-      "path": "/api/move",
+      "path": "/api/lyrics/sync",
       "file": "server.ts",
       "tag": "Core"
     },
@@ -880,96 +586,10 @@
       "tag": "Playback"
     },
     {
-      "method": "GET",
-      "path": "/api/namayeh/feed",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Namayeh"
-    },
-    {
-      "method": "GET",
-      "path": "/api/namayeh/items/:id",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Namayeh"
-    },
-    {
       "method": "POST",
-      "path": "/api/namayeh/items/:id/like",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Namayeh"
-    },
-    {
-      "method": "POST",
-      "path": "/api/namayeh/items/:id/report",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Namayeh"
-    },
-    {
-      "method": "POST",
-      "path": "/api/namayeh/items/:id/save",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Namayeh"
-    },
-    {
-      "method": "POST",
-      "path": "/api/namayeh/items/:id/view",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Namayeh"
-    },
-    {
-      "method": "GET",
-      "path": "/api/namayeh/media/:id",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Namayeh"
-    },
-    {
-      "method": "GET",
-      "path": "/api/namayeh/thumbnail/:id",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Namayeh",
-      "summary": "Get thumbnail image for a Namayeh video",
-      "parameters": [
-        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
-      ],
-      "responses": {
-        "200": { "description": "image/webp thumbnail", "content": { "image/webp": {} } },
-        "404": { "description": "Thumbnail not available" }
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/api/namayeh/upload",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Namayeh"
-    },
-    {
-      "method": "GET",
-      "path": "/api/notifications",
+      "path": "/api/music/play/batch",
       "file": "server.ts",
-      "tag": "Core"
-    },
-    {
-      "method": "GET",
-      "path": "/api/playlist/cover/:username/:playlistId",
-      "file": "server.ts",
-      "tag": "Playlists"
-    },
-    {
-      "method": "GET",
-      "path": "/api/playlist/cover/curated/:curatorId",
-      "file": "server.ts",
-      "tag": "Playlists"
-    },
-    {
-      "method": "GET",
-      "path": "/api/playlists/play-count",
-      "file": "registerPlaylistPlayRoutes.ts",
-      "tag": "Playlists"
-    },
-    {
-      "method": "POST",
-      "path": "/api/playlists/play-count",
-      "file": "registerPlaylistPlayRoutes.ts",
-      "tag": "Playlists"
+      "tag": "Playback"
     },
     {
       "method": "GET",
@@ -1002,12 +622,6 @@
       "tag": "Core"
     },
     {
-      "method": "POST",
-      "path": "/api/rename",
-      "file": "server.ts",
-      "tag": "Core"
-    },
-    {
       "method": "GET",
       "path": "/api/search",
       "file": "server.ts",
@@ -1015,21 +629,51 @@
     },
     {
       "method": "POST",
+      "path": "/api/share",
+      "file": "registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
+      "method": "GET",
+      "path": "/api/share/:ref",
+      "file": "registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
+      "method": "GET",
+      "path": "/api/share/cover/:ref",
+      "file": "registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
+      "method": "POST",
       "path": "/api/share/playlist",
-      "file": "server.ts",
-      "tag": "Playlists"
+      "file": "registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
+      "method": "GET",
+      "path": "/api/share/playlist/:ref",
+      "file": "registerShareRoutes.ts",
+      "tag": "Share"
     },
     {
       "method": "GET",
       "path": "/api/share/resolve",
-      "file": "server.ts",
-      "tag": "Core"
+      "file": "registerShareRoutes.ts",
+      "tag": "Share"
     },
     {
       "method": "GET",
-      "path": "/api/sidebar",
-      "file": "server.ts",
-      "tag": "Core"
+      "path": "/api/share/stream/:ref",
+      "file": "registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
+      "method": "GET",
+      "path": "/api/share/track/:ref",
+      "file": "registerShareRoutes.ts",
+      "tag": "Share"
     },
     {
       "method": "GET",
@@ -1041,18 +685,6 @@
       "method": "GET",
       "path": "/api/storage/info",
       "file": "server.ts",
-      "tag": "Core"
-    },
-    {
-      "method": "GET",
-      "path": "/api/stream",
-      "file": "server.ts",
-      "tag": "Playback"
-    },
-    {
-      "method": "GET",
-      "path": "/api/studio/track-options",
-      "file": "registerNamayehRoutes.ts",
       "tag": "Core"
     },
     {
@@ -1099,7 +731,7 @@
     },
     {
       "method": "GET",
-      "path": "/api/thumbnail",
+      "path": "/api/track/by-slug/:slug",
       "file": "server.ts",
       "tag": "Core"
     },
@@ -1110,20 +742,8 @@
       "tag": "Core"
     },
     {
-      "method": "GET",
-      "path": "/api/tracks/play-counts",
-      "file": "registerPlaylistPlayRoutes.ts",
-      "tag": "Core"
-    },
-    {
       "method": "POST",
       "path": "/api/tracks/purge-missing",
-      "file": "server.ts",
-      "tag": "Core"
-    },
-    {
-      "method": "POST",
-      "path": "/api/upload",
       "file": "server.ts",
       "tag": "Core"
     },
@@ -1141,13 +761,25 @@
     },
     {
       "method": "GET",
-      "path": "/api/user/banner/:username",
+      "path": "/api/user/banner/:userId",
       "file": "server.ts",
       "tag": "Users"
     },
     {
       "method": "GET",
       "path": "/api/user/favorites",
+      "file": "server.ts",
+      "tag": "Users"
+    },
+    {
+      "method": "GET",
+      "path": "/api/user/favorites/albums",
+      "file": "server.ts",
+      "tag": "Users"
+    },
+    {
+      "method": "POST",
+      "path": "/api/user/favorites/albums/toggle",
       "file": "server.ts",
       "tag": "Users"
     },
@@ -1165,12 +797,6 @@
     },
     {
       "method": "GET",
-      "path": "/api/user/following",
-      "file": "registerNamayehRoutes.ts",
-      "tag": "Users"
-    },
-    {
-      "method": "GET",
       "path": "/api/user/library-playlist",
       "file": "server.ts",
       "tag": "Users"
@@ -1183,25 +809,7 @@
     },
     {
       "method": "GET",
-      "path": "/api/user/photo/:username/:file",
-      "file": "server.ts",
-      "tag": "Users"
-    },
-    {
-      "method": "DELETE",
-      "path": "/api/user/playback-session",
-      "file": "server.ts",
-      "tag": "Users"
-    },
-    {
-      "method": "GET",
-      "path": "/api/user/playback-session",
-      "file": "server.ts",
-      "tag": "Users"
-    },
-    {
-      "method": "PUT",
-      "path": "/api/user/playback-session",
+      "path": "/api/user/photo/:userId/:file",
       "file": "server.ts",
       "tag": "Users"
     },
@@ -1278,26 +886,32 @@
       "tag": "Users"
     },
     {
-      "method": "GET",
-      "path": "/api/users/:username",
+      "method": "PATCH",
+      "path": "/api/user/username",
       "file": "server.ts",
       "tag": "Users"
     },
     {
       "method": "GET",
-      "path": "/api/users/:username/following",
-      "file": "registerNamayehRoutes.ts",
+      "path": "/api/user/username/check",
+      "file": "server.ts",
       "tag": "Users"
     },
     {
       "method": "GET",
-      "path": "/api/users/:username/playlists",
+      "path": "/api/users/:userId",
+      "file": "server.ts",
+      "tag": "Users"
+    },
+    {
+      "method": "GET",
+      "path": "/api/users/:userId/playlists",
       "file": "server.ts",
       "tag": "Playlists"
     },
     {
       "method": "GET",
-      "path": "/api/users/:username/playlists/:playlistId",
+      "path": "/api/users/:userId/playlists/:playlistId",
       "file": "server.ts",
       "tag": "Playlists"
     },

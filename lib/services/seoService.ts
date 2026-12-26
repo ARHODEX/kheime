@@ -4,6 +4,7 @@ import {
   buildTrackSeoSlug,
   matchTrackBySlugOrRef,
   safeSeoHandle,
+  trackPublicRef,
   tryDecodeBase64UrlToUtf8,
   type SeoTrackLike,
 } from '../../src/shared/seoSlug';
@@ -18,6 +19,12 @@ import { resolveArtistUsername, splitArtistCredits } from './artistIndex';
 import { resolveUserRowByIdentifier, safePublicUsername } from './usernameService';
 import { resolvePlaylistShortLink } from './playlistShortLinks';
 import { getIntegrationsConfig } from './platformIntegrations';
+import {
+  getAndroidPackageName,
+  isShareCodeFormat,
+  loadUniversalShareMap,
+  type UniversalShareRecord,
+} from './universalShare';
 
 export interface SeoSettingsDoc {
   version: 1;
@@ -234,6 +241,12 @@ export interface SsrSeoMeta {
   googleSiteVerification?: string;
   bingSiteVerification?: string;
   yandexSiteVerification?: string;
+  appLinks?: {
+    androidUrl?: string;
+    androidPackage?: string;
+    androidAppName?: string;
+    webUrl?: string;
+  };
   jsonLd: Record<string, unknown>[];
 }
 
@@ -276,8 +289,65 @@ export async function resolveSsrSeoMeta(
     };
   }
 
-  // 1. Track / Share Track / Music route
+  // 0. Universal Share Short Link (/s/:ref)
+  let sharedCodeRecord: UniversalShareRecord | null = null;
+  let sharedMatchedTrack: (SeoTrackLike & Record<string, unknown>) | null = null;
+  if (pathname.startsWith('/s/')) {
+    const rawRef = pathname.slice('/s/'.length).split('/').filter(Boolean)[0] || '';
+    const tracks = deps.getMusicIndex() || [];
+    if (isShareCodeFormat(rawRef)) {
+      const shareMap = await loadUniversalShareMap(deps.store).catch(() => ({} as Record<string, UniversalShareRecord>));
+      sharedCodeRecord = shareMap[rawRef.toUpperCase()] || null;
+      if (sharedCodeRecord?.kind === 'track') {
+        const candidate = sharedCodeRecord.trackId || sharedCodeRecord.trackPath || sharedCodeRecord.slug || '';
+        sharedMatchedTrack = matchTrackBySlugOrRef(tracks, candidate);
+      }
+    }
+    if (!sharedCodeRecord && rawRef) {
+      sharedMatchedTrack = matchTrackBySlugOrRef(tracks, rawRef);
+    }
+
+    if (sharedCodeRecord && sharedCodeRecord.kind !== 'track') {
+      const titleLabel = String(sharedCodeRecord.title || siteName).trim();
+      const subtitleLabel = String(sharedCodeRecord.subtitle || '').trim();
+      const fullTitle = subtitleLabel ? `${titleLabel} — ${subtitleLabel} | ${siteName}` : `${titleLabel} | ${siteName}`;
+      const countPart =
+        typeof sharedCodeRecord.trackCount === 'number' && sharedCodeRecord.trackCount > 0
+          ? ` (${sharedCodeRecord.trackCount} نوا)`
+          : '';
+      const desc = `مشاهده و پخش آنلاین «${titleLabel}»${countPart} در ${siteName}`;
+      const rawCover = String(sharedCodeRecord.coverUrl || '').trim();
+      const ogCover = rawCover
+        ? rawCover.startsWith('http://') || rawCover.startsWith('https://')
+          ? rawCover
+          : `${origin}${rawCover.startsWith('/') ? '' : '/'}${rawCover}`
+        : defaultOg;
+      return {
+        title: fullTitle,
+        description: desc,
+        keywords: `${titleLabel}, ${settings.defaultKeywords}`,
+        canonicalUrl: `${origin}${pathname}`,
+        robots: 'noindex, follow',
+        ogType: sharedCodeRecord.kind === 'playlist' || sharedCodeRecord.kind === 'album' ? 'music.playlist' : 'website',
+        ogImage: ogCover,
+        siteName,
+        googleSiteVerification: settings.googleSiteVerification || undefined,
+        bingSiteVerification: settings.bingSiteVerification || undefined,
+        yandexSiteVerification: settings.yandexSiteVerification || undefined,
+        appLinks: {
+          androidUrl: `khime://share/${encodeURIComponent(sharedCodeRecord.code)}`,
+          androidPackage: getAndroidPackageName(),
+          androidAppName: siteName,
+          webUrl: `${origin}${pathname}`,
+        },
+        jsonLd: [],
+      };
+    }
+  }
+
+  // 1. Track / Share Track / Music route (including /s/<trackRef>)
   if (
+    sharedMatchedTrack ||
     pathname.startsWith('/track/') ||
     pathname.startsWith('/music/') ||
     pathname.startsWith('/share/track/')
@@ -286,13 +356,16 @@ export async function resolveSsrSeoMeta(
       ? pathname.slice('/track/'.length)
       : pathname.startsWith('/music/')
         ? pathname.slice('/music/'.length)
-        : pathname.slice('/share/track/'.length);
+        : pathname.startsWith('/share/track/')
+          ? pathname.slice('/share/track/'.length)
+          : pathname.slice('/s/'.length);
     const ref = rawSeg.split('/').filter(Boolean)[0] || '';
     const tracks = deps.getMusicIndex() || [];
-    const matched = matchTrackBySlugOrRef(tracks, ref);
+    const matched = sharedMatchedTrack || matchTrackBySlugOrRef(tracks, ref);
 
     if (matched) {
       const slug = buildTrackSeoSlug(matched);
+      const safeRef = trackPublicRef(matched);
       const trackName = String(matched.title || matched.name || 'نوا').replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
       const rawArtistNames = [
         ...(Array.isArray(matched.artists)
@@ -304,7 +377,7 @@ export async function resolveSsrSeoMeta(
       const artistName = uniqueArtistNames.length ? uniqueArtistNames.join('، ') : String(matched.artist || 'مداح').trim();
       const canonicalUrl = `${origin}/track/${encodeURIComponent(slug)}`;
       const coverUrl = matched.hasCover
-        ? `${origin}/api/cover?file=${encodeURIComponent(String(matched.path))}`
+        ? `${origin}/api/share/cover/${encodeURIComponent(safeRef)}`
         : defaultOg;
 
       const lyricsDoc = await deps.loadLyricsDoc().catch(() => ({ entries: {} as Record<string, { text?: string }> }));
@@ -395,6 +468,14 @@ export async function resolveSsrSeoMeta(
         siteName,
         googleSiteVerification: settings.googleSiteVerification || undefined,
         bingSiteVerification: settings.bingSiteVerification || undefined,
+        appLinks: {
+          androidUrl: sharedCodeRecord
+            ? `khime://share/${encodeURIComponent(sharedCodeRecord.code)}`
+            : `khime://track/${encodeURIComponent(safeRef)}`,
+          androidPackage: getAndroidPackageName(),
+          androidAppName: siteName,
+          webUrl: `${origin}${pathname}`,
+        },
         jsonLd: [musicSchema, breadcrumbSchema],
       };
     }
@@ -720,7 +801,7 @@ export function injectSeoIntoHtml(html: string, meta: SsrSeoMeta): string {
       /<meta\b[^>]*\bname\s*=\s*["'](?:description|keywords|robots|google-site-verification|msvalidate\.01|yandex-verification|twitter:[^"']+)["'][^>]*>\s*/gi,
       '',
     )
-    .replace(/<meta\b[^>]*\bproperty\s*=\s*["']og:[^"']+["'][^>]*>\s*/gi, '')
+    .replace(/<meta\b[^>]*\bproperty\s*=\s*["'](?:og|al):[^"']+["'][^>]*>\s*/gi, '')
     .replace(/<link\b[^>]*\brel\s*=\s*["']canonical["'][^>]*>\s*/gi, '')
     .replace(/<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>\s*/gi, '');
 
@@ -741,6 +822,19 @@ export function injectSeoIntoHtml(html: string, meta: SsrSeoMeta): string {
     `<meta name="twitter:description" content="${escapeAttr(meta.description)}" />`,
     `<meta name="twitter:image" content="${escapeAttr(meta.ogImage)}" />`,
   ];
+
+  if (meta.appLinks?.androidUrl) {
+    tags.push(`<meta property="al:android:url" content="${escapeAttr(meta.appLinks.androidUrl)}" />`);
+  }
+  if (meta.appLinks?.androidPackage) {
+    tags.push(`<meta property="al:android:package" content="${escapeAttr(meta.appLinks.androidPackage)}" />`);
+  }
+  if (meta.appLinks?.androidAppName) {
+    tags.push(`<meta property="al:android:app_name" content="${escapeAttr(meta.appLinks.androidAppName)}" />`);
+  }
+  if (meta.appLinks?.webUrl) {
+    tags.push(`<meta property="al:web:url" content="${escapeAttr(meta.appLinks.webUrl)}" />`);
+  }
 
   if (meta.googleSiteVerification) {
     tags.push(

@@ -178,7 +178,8 @@ import {
 } from '@/src/shared/newReleasesPlaylist';
 import { playlistLibrarySubtitle } from '../../lib/playlistLabels';
 import { isKhimeHomePath } from '../../lib/khimeRoutes';
-import { buildTrackSeoSlug, buildLyricsSeoSlug, safeSeoHandle } from '../../shared/seoSlug';
+import { buildTrackSeoSlug, buildLyricsSeoSlug, safeSeoHandle, trackPublicRef } from '../../shared/seoSlug';
+import { createUniversalShareLink, triggerNativeOrClipboardShare } from '../../lib/shareClient';
 import { parseAuthErrorResponse, validateAuthForm } from '../../lib/authApi';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { toast, Toaster } from 'sonner';
@@ -1652,6 +1653,98 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       return;
     }
     // -------------------------------------------------------------------------
+    // Universal Short Share Link (/s/:ref)
+    // -------------------------------------------------------------------------
+    if (path.startsWith('/s/')) {
+      const rawRef = decodeURIComponent(path.slice('/s/'.length).split('/')[0] || '').trim();
+      if (rawRef) {
+        fetch(`/api/share/${encodeURIComponent(rawRef)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!data) {
+              toast.error('لینک اشتراک‌گذاری یافت نشد');
+              navigate('/', { replace: true });
+              return;
+            }
+            if (data.kind === 'track' && data.track) {
+              const canonicalSlug = String(data.slug || buildTrackSeoSlug(data.track) || rawRef);
+              const canonicalPath = `/track/${encodeURIComponent(canonicalSlug)}`;
+              setSharedTrack({
+                track: data.track,
+                slug: canonicalSlug,
+                artistUsername: data.artistUsername || null,
+                artistStageName: data.artistStageName || null,
+                artistsMeta: Array.isArray(data.artistsMeta) ? data.artistsMeta : undefined,
+                lyricsSnippet: data.lyricsSnippet || null,
+                lyricsText: data.lyricsText || null,
+                hasLyrics: Boolean(data.hasLyrics),
+                relatedTracks: Array.isArray(data.relatedTracks) ? data.relatedTracks : undefined,
+              });
+              setView('track');
+              navigate(`${canonicalPath}${location.search}`, {
+                replace: true,
+                state: { autoPlayTrack: data.track },
+              });
+              return;
+            }
+            if (data.kind === 'playlist' || data.kind === 'album') {
+              const owner = String(
+                data.owner || (data.kind === 'album' || data.scope === 'album' ? 'public-album' : 'public'),
+              );
+              const rawPid = String(data.playlistId || data.name || '');
+              const normalizedPid =
+                owner === 'public'
+                  ? rawPid.replace(/^Playlists\//, '')
+                  : owner === 'public-album'
+                    ? rawPid.replace(/^Albums\//, '')
+                    : rawPid;
+              const resolvedTracks = Array.isArray(data.tracks)
+                ? data.tracks
+                : Array.isArray(data.playlist?.tracks)
+                  ? data.playlist.tracks
+                  : [];
+              const plObj = {
+                ...(data.playlist && typeof data.playlist === 'object' ? data.playlist : {}),
+                id: normalizedPid || data.code,
+                name: String(data.name || data.playlist?.name || normalizedPid || 'پلی‌لیست'),
+                owner,
+                cover: data.coverUrl || data.playlist?.cover || undefined,
+                ...(data.curatorId || data.playlist?.curatorId
+                  ? { curatorId: data.curatorId || data.playlist?.curatorId }
+                  : {}),
+                ...(owner === 'public' ? { path: `Playlists/${normalizedPid}` } : {}),
+                ...(owner === 'public-album' ? { path: `Albums/${normalizedPid}` } : {}),
+                tracks: resolvedTracks,
+                sharedCode: data.code || rawRef,
+              } as Playlist & { sharedCode?: string };
+              setCurrentPlaylist(plObj);
+              setTracks(resolvedTracks as Track[]);
+              setView('playlist');
+              const wantAuto = new URLSearchParams(location.search).get('autoplay') === '1';
+              if (wantAuto && resolvedTracks.length > 0) {
+                void playTrackRef.current(resolvedTracks[0] as Track, resolvedTracks.slice(1) as Track[]);
+              }
+              return;
+            }
+            if (data.kind === 'artist' && data.username) {
+              navigate(`/artist/${encodeURIComponent(String(data.username))}`, { replace: true });
+              return;
+            }
+            if (data.kind === 'namayeh' && data.namayehId) {
+              navigate(`/namayeh?v=${encodeURIComponent(String(data.namayehId))}`, { replace: true });
+              return;
+            }
+            navigate('/', { replace: true });
+          })
+          .catch(() => {
+            toast.error('خطا در بارگذاری لینک اشتراک');
+            navigate('/', { replace: true });
+          });
+      }
+      return;
+    }
+
+    // -------------------------------------------------------------------------
     // Track & Share deep-links (/track/<slug>, /music/<slug>, /share/track/<ref>)
     // -------------------------------------------------------------------------
     if (path.startsWith('/track/') || path.startsWith('/music/') || path.startsWith('/share/track/')) {
@@ -1730,6 +1823,14 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           toast.error('خطا در بارگذاری لیست پخش اشتراک‌گذاری شده');
           navigate('/', { replace: true });
         });
+      }
+      return;
+    }
+
+    if (path.startsWith('/album/')) {
+      const albumName = decodeURIComponent(path.slice('/album/'.length).split('/')[0] || '').trim();
+      if (albumName) {
+        navigate(`/playlist/public-album/${encodeURIComponent(albumName)}`, { replace: true });
       }
       return;
     }
@@ -2192,7 +2293,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     const hasEmbedded = Array.isArray(pl.tracks) && pl.tracks.length > 0;
     const ownerIsMe = Boolean(me) && pl.owner === me;
     const synthEmbedded = Boolean(pl.owner && synthOwners.has(String(pl.owner)));
-    const canUseEmbeddedTracks = hasEmbedded && (ownerIsMe || synthEmbedded);
+    const fromShareLink = Boolean((pl as { sharedCode?: string }).sharedCode);
+    const canUseEmbeddedTracks = hasEmbedded && (ownerIsMe || synthEmbedded || fromShareLink);
 
     const warmTracks = (list: Track[]) => {
       preloadPlaylistTracks(list.slice(0, 3).map((t) => t.path));
@@ -3313,57 +3415,40 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   // Wipes every local cache (localStorage, sessionStorage, indexedDB, service
   // worker caches), logs the user out on the server, and reloads the app.
   // -------------------------------------------------------------------------
-  // Share helpers — build deep-link URLs and trigger the native share sheet
-  // when available, fall back to clipboard. Used for both tracks and
-  // playlists. The matching reader routes live in App.tsx.
+  // Share helpers — mints secure cross-platform links (/s/<code>, no raw .mp3)
+  // via POST /api/share and triggers native share sheet or clipboard copy.
   // -------------------------------------------------------------------------
-  const trackPathToShareRef = (path: string): string => {
-    const bytes = new TextEncoder().encode(path);
-    let binary = '';
-    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
-    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  };
-
   const buildShareUrl = (kind: 'track' | 'playlist', payload: Track | Playlist) => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     if (kind === 'track') {
       const t = payload as Track;
-      const slug = buildTrackSeoSlug(t);
-      if (slug) return `${origin}/track/${encodeURIComponent(slug)}`;
-      const path = String(t.path || '').trim();
-      if (!path) throw new Error('empty_track_path');
-      const ref = trackPathToShareRef(path);
-      return `${origin}/share/track/${ref}`;
+      const safeRef = trackPublicRef(t);
+      if (t.trackId) return `${origin}/s/${encodeURIComponent(t.trackId)}`;
+      return `${origin}/track/${encodeURIComponent(safeRef)}`;
     }
     const p = payload as Playlist;
     const scope = (p as any).owner === 'public-album' ? 'album' : 'public';
     const name = encodeURIComponent(p.name || (p as any).id || '');
     return `${origin}/share/playlist/${scope}/${name}`;
   };
-
-  const sharePayload = async (title: string, url: string) => {
-    if (typeof navigator !== 'undefined' && navigator.share) {
-      try {
-        await navigator.share({ title, url });
-        return;
-      } catch (e) {
-        if ((e as Error)?.name === 'AbortError') return;
-      }
-    }
-    try {
-      await navigator.clipboard.writeText(url);
-      toast.success('لینک در کلیپ‌بورد کپی شد');
-    } catch {
-      toast.message('کپی خودکار انجام نشد — لینک از نوار آدرس قابل کپی است');
-    }
-  };
+  void buildShareUrl;
 
   const shareTrack = (track: Track) => {
     void (async () => {
       try {
-        const url = buildShareUrl('track', track);
-        const label = track.title || track.name || 'track';
-        await sharePayload(`${label} · ${BRAND_NAME}`, url);
+        const result = await createUniversalShareLink({
+          kind: 'track',
+          trackId: track.trackId,
+          path: track.path,
+          slug: track.slug || buildTrackSeoSlug(track),
+          title: track.title || track.name,
+          artist: track.artist,
+        });
+        await triggerNativeOrClipboardShare(
+          result,
+          () => toast.success('لینک امن اشتراک‌گذاری در کلیپ‌بورد کپی شد'),
+          () => toast.message(`لینک اشتراک‌گذاری: ${result.shareUrl}`),
+        );
       } catch {
         toast.error('خطا در ساخت لینک اشتراک');
       }
@@ -3397,24 +3482,21 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       // Prefer the stable curatorId for curated dailies (their id carries a per-day date);
       // fall back to id/name for user & public playlists.
       const stableId = String((playlist as any).curatorId || playlist.id || playlist.name || '');
-      let url = `${window.location.origin}/playlist/${encodeURIComponent(owner)}/${encodeURIComponent(stableId)}`;
-      try {
-        const r = await fetch('/api/playlist/short-link', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ owner, id: stableId }),
-        });
-        if (r.ok) {
-          const d = await r.json();
-          if (d?.shortId) url = `${window.location.origin}/playlist/${d.shortId}`;
-        }
-      } catch {
-        /* minting failed — fall back to the canonical (long) URL below */
-      }
-      await navigator.clipboard.writeText(url);
-      toast.success('لینک لیست پخش در کلیپ‌بورد کپی شد!');
-    } catch (err) {
+      const systemOwners = new Set(['public', 'montify', 'khime-system', 'khime-daily', 'montify-daily', 'khime']);
+      const scope = owner === 'public-album' ? 'album' : systemOwners.has(owner) ? 'public' : 'user';
+      const result = await createUniversalShareLink({
+        kind: 'playlist',
+        owner,
+        id: stableId,
+        name: playlist.name || stableId,
+        scope,
+      });
+      await triggerNativeOrClipboardShare(
+        result,
+        () => toast.success('لینک لیست پخش در کلیپ‌بورد کپی شد!'),
+        () => toast.message(`لینک لیست پخش: ${result.shareUrl}`),
+      );
+    } catch {
       toast.error('خطا در کپی لینک');
     }
   };
@@ -4629,7 +4711,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (autoPlayHandledRef.current === key) return;
     autoPlayHandledRef.current = key;
     navigate(location.pathname + location.search, { replace: true, state: null });
-    if (!location.pathname.startsWith('/playlist/') && !location.pathname.startsWith('/track/')) {
+    if (!location.pathname.startsWith('/playlist/') && !location.pathname.startsWith('/track/') && !location.pathname.startsWith('/s/')) {
       setView('home');
     }
     void playTrackRef.current(track, []);
