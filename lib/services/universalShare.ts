@@ -1,5 +1,8 @@
 import crypto from 'crypto';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { DEFAULT_ANDROID_PACKAGE, getCachedDeepLinksConfig } from './appDeepLinks';
+
+export { DEFAULT_ANDROID_PACKAGE };
 
 export type UniversalShareKind = 'track' | 'playlist' | 'album' | 'artist' | 'namayeh';
 
@@ -54,20 +57,13 @@ const SHARE_DOC_ID = 'universal_share_links';
 const SHARE_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_SHARE_RECORDS = 25_000;
 
-export const DEFAULT_ANDROID_PACKAGE = 'app.khime.android';
-
 export function getAndroidPackageName(): string {
-  const envPkg = String(process.env.ANDROID_APP_PACKAGE || '').trim();
-  return envPkg && /^[a-zA-Z0-9_.]+$/.test(envPkg) ? envPkg : DEFAULT_ANDROID_PACKAGE;
+  const pkg = getCachedDeepLinksConfig().androidPackageName;
+  return pkg || DEFAULT_ANDROID_PACKAGE;
 }
 
 export function getAndroidSha256Fingerprints(): string[] {
-  const raw = String(process.env.ANDROID_SHA256_CERT_FINGERPRINTS || '').trim();
-  if (!raw) return [];
-  return raw
-    .split(/[\s,;]+/)
-    .map((s) => s.trim().toUpperCase())
-    .filter((s) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(s));
+  return getCachedDeepLinksConfig().androidSha256Fingerprints || [];
 }
 
 export function generateUniversalShareCode(length = 8): string {
@@ -158,7 +154,8 @@ export function buildUniversalShareLinks(params: {
   record: UniversalShareRecord;
   autoplay?: boolean;
 }): UniversalShareLinksBundle {
-  const origin = params.origin.replace(/\/+$/, '');
+  const configuredOrigin = getCachedDeepLinksConfig().canonicalShareOrigin;
+  const origin = (configuredOrigin || params.origin).replace(/\/+$/, '');
   const rec = params.record;
   const querySuffix = params.autoplay ? '?autoplay=1' : '';
   const shareUrl = `${origin}/s/${encodeURIComponent(rec.code)}${querySuffix}`;

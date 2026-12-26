@@ -120,6 +120,12 @@ import { createManagerAuthenticate, createManagerSessionMiddleware } from './lib
 import { assertProductionSessionSecret, sessionCookieOptions } from './lib/utils/sessionHardening';
 import { registerDonateLinkRoutes } from './lib/routes/registerDonateLinkRoutes';
 import { registerAppVersionRoutes } from './lib/routes/registerAppVersionRoutes';
+import { registerAppDeepLinksRoutes } from './lib/routes/registerAppDeepLinksRoutes';
+import {
+    getCachedAasaJson,
+    getCachedAssetLinksJson,
+    initAppDeepLinksCache,
+} from './lib/services/appDeepLinks';
 import { buildNewReleasesPlaylistPayload } from './src/shared/newReleasesPlaylist';
 import { loadSuggestionsConfig, resolveDailyPlaylistTracks } from './lib/services/suggestionsHelper';
 import {
@@ -510,6 +516,25 @@ async function startServer() {
     }));
     app.disable('x-powered-by');
 
+    // Ultra-fast RAM-backed Android Digital Asset Links & iOS Universal Links (.well-known).
+    // Mounted BEFORE rate limiters, timeouts, session middleware, API scope gates, and Vite/dist
+    // so mobile OS verifiers (Google Asset Links / Apple AASA CDN) always get HTTP 200 JSON in <1ms.
+    app.get('/.well-known/assetlinks.json', (_req, res) => {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.send(getCachedAssetLinksJson());
+    });
+
+    app.get('/.well-known/apple-app-site-association', (_req, res) => {
+        res.status(200);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=60, must-revalidate');
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.send(getCachedAasaJson());
+    });
+
     // Rate limiters — default keyGenerator reads x-forwarded-for via trust proxy
     const otpSendLimiter = rateLimit({
         windowMs: 60_000,
@@ -624,6 +649,7 @@ async function startServer() {
     // Awaited so workers registered during route setup see a ready connection. Never throws.
     await initQueueInfra();
     await initTelpatStore();
+    await initAppDeepLinksCache(store, root);
 
     // Auto-migration: Assign userIds to all existing users and update Namayeh artistIds
     console.log('[Migration] Checking for missing user IDs...');
@@ -970,6 +996,9 @@ async function startServer() {
                 '/api/public/trust',
                 '/api/file-manager/',
                 '/api/admin/music-reindex',
+                '/api/admin/app-version',
+                '/api/admin/app-deep-links',
+                '/api/app/',
                 '/api/admin/request-metrics',
                 '/api/admin/lyrics-settings',
                 '/api/admin/lyrics-count',
@@ -6085,6 +6114,13 @@ async function startServer() {
     registerDonateLinkRoutes(app, { store, adminAuthenticate });
 
     registerAppVersionRoutes(app, { store, adminAuthenticate });
+
+    registerAppDeepLinksRoutes(app, {
+        store,
+        adminAuthenticate,
+        rootDir: root,
+        logActivity,
+    });
 
     registerAdminAnalyticsRoutes(app, {
         store,

@@ -1,4 +1,4 @@
-﻿export function apiScopeAllows(scope: string, requestPath: string): boolean {
+export function apiScopeAllows(scope: string, requestPath: string): boolean {
   if (scope === 'all') return true;
   if (requestPath.startsWith('/api/docs')) return true;
   if (requestPath.startsWith('/api/system/loading')) return true;
@@ -45,6 +45,9 @@
       '/api/public/trust',
       '/api/file-manager/',
       '/api/admin/music-reindex',
+      '/api/admin/app-version',
+      '/api/admin/app-deep-links',
+      '/api/app/',
       '/api/admin/lyrics-settings',
       '/api/admin/lyrics-count',
       '/api/admin/lyrics/import',

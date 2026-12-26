@@ -356,9 +356,16 @@ suspend fun handleIncomingShareRef(api: KhimeShareApi, ref: String, autoplay: Bo
 
 ---
 
-## ۵. تنظیم لینک در `AndroidManifest.xml` (اختیاری برای باز شدن خودکار در اپ)
+## ۵. تنظیم لینک در اپلیکیشن و فایل‌های `.well-known` (Android & iOS)
 
-برای اینکه با کلیک روی لینک `https://web.khime.app/s/...` یا `khime://share/...` سیستم‌عامل اندروید لینک را به اپلیکیشن تحویل دهد:
+برای اینکه با کلیک روی لینک `https://web.khime.app/s/...` سیستم‌عامل لینک را مستقیم داخل اپ خیمه باز کند:
+
+1. **اندروید (`GET /.well-known/assetlinks.json`)** — کد `200 OK`، بدون ریدایرکت، `Content-Type: application/json`:
+   - `package_name`: `com.khime.app`
+   - `sha256_cert_fingerprints`: از **پنل ادمین ← تنظیمات سیستم ← لینک‌های مستقیم اپلیکیشن** قابل تنظیم و به‌روزرسانی لحظه‌ای است.
+2. **iOS (`GET /.well-known/apple-app-site-association`)** — بدون پسوند `.json`، کد `200 OK`:
+   - `appIDs`: `["7YM2XL68J7.com.khime.app"]`
+   - `components`: `/s/*`, `/track/*`, `/playlist/*`, `/album/*`, `/artist/*`
 
 ```xml
 <intent-filter android:autoVerify="true">

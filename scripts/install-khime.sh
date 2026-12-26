@@ -563,6 +563,42 @@ server {
         include /etc/nginx/snippets/khime-proxy-params.conf;
     }
 
+    # Android Digital Asset Links & iOS Universal Links (AASA, no .json suffix)
+    # Static-first from disk with instant RAM-backed backend fallback; never redirects, never 504s
+    location = /.well-known/assetlinks.json {
+        allow all;
+        default_type application/json;
+        charset utf-8;
+        root ${APP_DIR}/public;
+        add_header Cache-Control "public, max-age=60, must-revalidate" always;
+        add_header Access-Control-Allow-Origin "*" always;
+        include /etc/nginx/snippets/khime-security-headers.conf;
+        try_files \$uri @khime_well_known;
+    }
+
+    location = /.well-known/apple-app-site-association {
+        allow all;
+        default_type application/json;
+        charset utf-8;
+        root ${APP_DIR}/public;
+        add_header Cache-Control "public, max-age=60, must-revalidate" always;
+        add_header Access-Control-Allow-Origin "*" always;
+        include /etc/nginx/snippets/khime-security-headers.conf;
+        try_files \$uri @khime_well_known;
+    }
+
+    location @khime_well_known {
+        proxy_pass http://khime_backend;
+        include /etc/nginx/snippets/khime-proxy-params.conf;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout 10s;
+        proxy_send_timeout 10s;
+        proxy_buffering off;
+        add_header Cache-Control "public, max-age=60, must-revalidate" always;
+        add_header Access-Control-Allow-Origin "*" always;
+        include /etc/nginx/snippets/khime-security-headers.conf;
+    }
+
     # Block all dotfiles (.env, .git, .htaccess, .ssh, etc.)
     location ~ /\.(?!well-known(/|$)) {
         deny all;

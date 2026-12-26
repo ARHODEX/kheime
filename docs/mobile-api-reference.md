@@ -73,7 +73,8 @@ npm run openapi
 - ساخت لینک اشتراک‌گذاری: `POST /api/share`
 - بازیابی لینک یا `trackId`: `GET /api/share/:ref` و `GET /api/share/track/:ref`
 - پخش و کاور امن بر اساس `trackId` / `shareCode`: `GET /api/share/stream/:ref` و `GET /api/share/cover/:ref`
-- تایید App Links: `GET /.well-known/assetlinks.json`
+- تایید Android App Links: `GET /.well-known/assetlinks.json` (`com.khime.app`)
+- تایید iOS Universal Links: `GET /.well-known/apple-app-site-association` (`7YM2XL68J7.com.khime.app`)
 
 مستندات کامل پیاده‌سازی اندروید (Kotlin / Retrofit / App Links / ExoPlayer): **[ANDROID_SHARE_INTEGRATION.md](ANDROID_SHARE_INTEGRATION.md)**
 

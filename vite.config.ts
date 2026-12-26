@@ -54,6 +54,7 @@ export default defineConfig(({ mode }) => {
             'push-sw.js',
           ],
           globIgnores: [
+            '**/.well-known/**',
             '**/google*.html',
             '**/lyrics/**',
             '**/playlist-default.png',
@@ -85,8 +86,14 @@ export default defineConfig(({ mode }) => {
             /^\/lyrics\//i,
             /^\/ads\.txt$/i,
             /^\/google[a-f0-9]+\.html$/i,
+            /^\/\.well-known\//i,
           ],
           runtimeCaching: [
+            {
+              // App Links / Universal Links must always bypass SW cache.
+              urlPattern: ({ url }: { url: URL }) => url.pathname.startsWith('/.well-known/'),
+              handler: 'NetworkOnly',
+            },
             {
               // Realtime socket transport must always bypass SW cache.
               urlPattern: ({ url }: { url: URL }) => url.pathname.startsWith('/socket.io/'),

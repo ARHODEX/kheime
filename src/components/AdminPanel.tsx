@@ -73,6 +73,7 @@ import { AdminTelpatPanel } from './admin/AdminTelpatPanel';
 import { AdminNotificationsPanel } from './admin/AdminNotificationsPanel';
 import { AdminTelegramBotPanel } from './admin/AdminTelegramBotPanel';
 import { AdminIntegrationsPanel } from './admin/AdminIntegrationsPanel';
+import { AdminDeepLinksSection } from './admin/AdminDeepLinksSection';
 import AdminPlaylistsWorkspace, { type DailyPlaylistEditorRow } from './admin/AdminPlaylistsWorkspace';
 import {
   ALL_VALID_ADMIN_TABS,
@@ -2484,6 +2485,14 @@ export default function AdminPanel() {
                     >
                       {appVersionSaving ? 'در حال ذخیره…' : 'ذخیره تنظیمات نسخه'}
                     </AdminButton>
+                    <AdminButton
+                      variant="ghost"
+                      size="sm"
+                      className="w-full"
+                      onClick={() => setActiveTab('settings')}
+                    >
+                      تنظیم لینک مستقیم (.well-known) و SHA-256
+                    </AdminButton>
                   </div>
                 </AdminSection>
               </div>
@@ -2915,8 +2924,10 @@ export default function AdminPanel() {
             <div className="max-w-4xl mx-auto space-y-5">
               <AdminPageHeader
                 title="تنظیمات سیستم"
-                description="مدیریت رمز فایل‌منیجر، پیش‌ثبت‌نام سریع کاربران و نکات امنیتی پیشخوان."
+                description="مدیریت لینک‌های مستقیم اپلیکیشن (.well-known)، رمز فایل‌منیجر و پیش‌ثبت‌نام سریع."
               />
+
+              <AdminDeepLinksSection adminFetch={adminFetch} />
 
               <AdminSection
                 title="رمز فایل‌منیجر"

@@ -309,9 +309,9 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         id: 'settings',
         label: 'تنظیمات سیستم',
         shortLabel: 'تنظیمات',
-        description: 'رمز فایل‌منیجر، پیش‌ثبت‌نام سریع و راهنمای امنیتی',
+        description: 'لینک مستقیم اپلیکیشن (.well-known)، رمز فایل‌منیجر و پیش‌ثبت‌نام سریع',
         icon: Settings,
-        keywords: 'settings config fm password تنظیمات',
+        keywords: 'settings config fm password deep links assetlinks apple-app-site-association sha256 android ios تنظیمات لینک مستقیم اثر انگشت',
       },
       {
         id: 'home-explore',

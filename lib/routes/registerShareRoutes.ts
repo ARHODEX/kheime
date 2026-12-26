@@ -17,8 +17,6 @@ import {
   findShareByTargetKey,
   formatUniversalShareText,
   generateUniversalShareCode,
-  getAndroidPackageName,
-  getAndroidSha256Fingerprints,
   isShareCodeFormat,
   loadUniversalShareMap,
   normalizeSharePlatform,
@@ -302,59 +300,8 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     return { hydratedTrack, trackId, mediaAssetId, slug, record, links, shareText, origin };
   };
 
-  // =========================================================================
-  // 1. Android App Links & iOS Universal Links Verification (.well-known)
-  // =========================================================================
-  app.get('/.well-known/assetlinks.json', (_req, res) => {
-    const packageName = getAndroidPackageName();
-    const fingerprints = getAndroidSha256Fingerprints();
-    const statement = fingerprints.length
-      ? [
-          {
-            relation: ['delegate_permission/common.handle_all_urls'],
-            target: {
-              namespace: 'android_app',
-              package_name: packageName,
-              sha256_cert_fingerprints: fingerprints,
-            },
-          },
-        ]
-      : [
-          {
-            relation: ['delegate_permission/common.handle_all_urls'],
-            target: {
-              namespace: 'android_app',
-              package_name: packageName,
-              sha256_cert_fingerprints: [
-                // Set ANDROID_SHA256_CERT_FINGERPRINTS in server .env with your release/debug keystore SHA-256
-              ],
-            },
-          },
-        ];
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=300');
-    res.json(statement);
-  });
-
-  app.get('/.well-known/apple-app-site-association', (_req, res) => {
-    const iosBundle = String(process.env.IOS_APP_BUNDLE_ID || '').trim();
-    const details = iosBundle
-      ? [
-          {
-            appID: iosBundle,
-            paths: ['/s/*', '/track/*', '/share/*', '/playlist/*', '/artist/*', '/album/*'],
-          },
-        ]
-      : [];
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=300');
-    res.json({
-      applinks: {
-        apps: [],
-        details,
-      },
-    });
-  });
+  // (.well-known/assetlinks.json & .well-known/apple-app-site-association
+  //  are mounted at the very top of server.ts before middleware for <1ms 200 OK delivery)
 
   // =========================================================================
   // 2. POST /api/share — Universal Cross-Platform Share Link Generator
