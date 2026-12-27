@@ -855,7 +855,8 @@ export class BackupPlatformService {
     }
 
     // Collect ALL app_documents (namayeh_catalog, platform_integrations, telegram_bot_config, lyrics,
-    // catalog_genre_registry, music_metadata_overrides, track_play_stats, home_explore_curation, etc.)
+    // catalog_genre_registry, music_metadata_overrides, track_play_stats, home_explore_curation,
+    // gemini_ai_config, bilingual_i18n_config, bilingual_ai_audit, suggestions_config, etc.)
     const appDocuments: Record<string, unknown> = {};
     const skipFlatDocs = new Set([
       'config.json',

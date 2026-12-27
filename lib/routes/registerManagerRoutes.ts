@@ -22,6 +22,7 @@ import {
   resolveUserRowByIdentifier,
   safePublicUsername,
 } from '../services/usernameService';
+import { applyImageCdnCacheHeaders } from '../utils/cdnImageCache';
 import { trackBelongsToArtist } from '../services/artistAnalytics';
 import { syncArtistsForSingleTrack } from '../services/artistAutoSync';
 import { sendApiError } from '../utils/http';
@@ -408,8 +409,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     if (!slug || !file) return res.status(400).end();
     const filePath = path.join(storageDir, 'ArtistBanners', slug, file);
     if (!fs.existsSync(filePath)) return res.status(404).end();
-    // Mutable (re-uploaded to the same path) — revalidate so a new photo shows at once.
-    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    applyImageCdnCacheHeaders(req, res, 'mutable');
     res.type('image/webp');
     res.sendFile(filePath);
   });

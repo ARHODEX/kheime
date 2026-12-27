@@ -8,6 +8,7 @@ export type NamayehItem = {
   artistUsername: string; // Deprecated, will be removed later
   artistDisplayName: string;
   title: string;
+  titleEn?: string;
   description: string;
   videoRelPath: string;
   linkedTrackPath: string;

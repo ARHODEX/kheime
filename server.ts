@@ -107,7 +107,9 @@ import { registerTelpatRoutes } from './lib/routes/registerTelpatRoutes';
 import { registerMahfelApiRoutes } from './lib/routes/registerMahfelApiRoutes';
 import { registerAdminIntegrationsRoutes } from './lib/routes/registerAdminIntegrationsRoutes';
 import { registerAdminAiRoutes } from './lib/routes/registerAdminAiRoutes';
+import { registerAdminBilingualRoutes } from './lib/routes/registerAdminBilingualRoutes';
 import { bindGeminiSettingsStore } from './lib/services/geminiSettings';
+import { applyImageCdnCacheHeaders, isCdnCacheableImagePath } from './lib/utils/cdnImageCache';
 import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoutes';
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { registerPlaylistPlayRoutes } from './lib/routes/registerPlaylistPlayRoutes';
@@ -3861,6 +3863,8 @@ async function startServer() {
                 return res.json({
                     text: '',
                     kind: 'plain',
+                    isSynced: false,
+                    cached: false,
                     source: null,
                     syncedLines: null,
                     rawLrc: null,
@@ -3869,13 +3873,14 @@ async function startServer() {
                     updatedAt: null,
                 });
             }
-            console.log('[lyrics] GET hit', { canon, textLen: (entry.text || '').length, updatedBy: entry.updatedBy });
             const kind =
                 entry.kind ||
                 (Array.isArray(entry.syncedLines) && entry.syncedLines.length > 0 ? 'synced' : 'plain');
             res.json({
                 ...entry,
                 kind,
+                isSynced: kind === 'synced',
+                cached: true,
                 source: entry.source ?? null,
                 rawLrc: entry.rawLrc ?? null,
                 lrclibId: entry.lrclibId ?? null,
@@ -4156,6 +4161,44 @@ async function startServer() {
             }
             return res.status(status).json(body);
         };
+
+        const forceRefresh = req.body?.forceRefresh === true;
+
+        // Permanent DB cache check: once synced lyrics (or any saved lyrics) are fetched and stored
+        // in MongoDB, serve them from cache for all users instead of re-fetching upstream.
+        // Admins can bypass this explicitly with { forceRefresh: true }.
+        if (!forceRefresh) {
+            try {
+                const existingDoc = await loadLyricsDoc();
+                const { entry: existing } = findLyricsStorageKey(existingDoc, rawPath);
+                const existingHasSynced =
+                    Boolean(existing && (existing.kind === 'synced' || (Array.isArray(existing.syncedLines) && existing.syncedLines.length > 0)));
+                const existingHasPlain = Boolean(existing && String(existing.text || '').trim().length > 0);
+                if (existing && (existingHasSynced || existingHasPlain)) {
+                    emitPhase(
+                        existingHasSynced
+                            ? 'متن همگام‌شده از کش دیتابیس بارگذاری شد.'
+                            : 'متن ذخیره‌شده از کش دیتابیس بارگذاری شد.',
+                    );
+                    return finish({
+                        ok: true,
+                        cached: true,
+                        kind: existingHasSynced ? 'synced' : 'plain',
+                        source: existing.source ?? null,
+                        text: existing.text || '',
+                        syncedLines: existingHasSynced ? existing.syncedLines || null : null,
+                        rawLrc: existing.rawLrc ?? null,
+                        lrclibId: existing.lrclibId ?? null,
+                        remaining: remainingIfNoSave(),
+                        message: existingHasSynced
+                            ? 'متن همگام‌شده از کش دیتابیس خوانده شد (بدون درخواست مجدد به LRCLIB).'
+                            : 'متن از کش دیتابیس خوانده شد.',
+                    });
+                }
+            } catch {
+                /* fall through to upstream fetch if cache lookup fails */
+            }
+        }
 
         try {
             const settings = await loadLyricsSettingsDoc();
@@ -6330,6 +6373,18 @@ async function startServer() {
         },
     });
 
+    registerAdminBilingualRoutes(app, {
+        store,
+        adminAuthenticate,
+        ownerAuthenticate,
+        getMusicIndex: () => musicIndex,
+        loadMusicIndexCache,
+        saveMusicIndexCache,
+        logActivity: (req, action, details) => {
+            void logActivity(req, action, details);
+        },
+    });
+
     registerHomeExploreAdminRoutes(app, {
         store,
         adminAuthenticate,
@@ -8345,6 +8400,7 @@ async function startServer() {
         if (!row) return res.status(404).end();
         const full = path.join(userBannerDir, `${path.basename(row.username)}.webp`);
         if (!full.startsWith(userBannerDir) || !fs.existsSync(full)) return res.status(404).end();
+        applyImageCdnCacheHeaders(req, res, 'mutable');
         res.type('image/webp');
         res.sendFile(full);
     });
@@ -8405,7 +8461,7 @@ async function startServer() {
         const ph = await store.readProfilePhoto(row.username, file);
         if (ph?.path) {
             if (file.endsWith('.webp')) {
-                res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+                res.setHeader('Cache-Control', 'public, max-age=604800, s-maxage=2592000, immutable');
             }
             res.type('image/webp');
             res.sendFile(path.resolve(ph.path));
@@ -8413,7 +8469,7 @@ async function startServer() {
         }
         if (ph?.buffer) {
             if (file.endsWith('.webp')) {
-                res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+                res.setHeader('Cache-Control', 'public, max-age=604800, s-maxage=2592000, immutable');
             }
             res.type('image/webp').send(ph.buffer);
             return;
@@ -9355,7 +9411,11 @@ async function startServer() {
                     return;
                 }
                 if (filePath.includes('/assets/') || filePath.includes('\\assets\\')) {
-                    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+                    res.setHeader('Cache-Control', 'public, max-age=604800, s-maxage=2592000, immutable');
+                    return;
+                }
+                if (isCdnCacheableImagePath(filePath)) {
+                    res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=2592000');
                 }
             },
         }));

@@ -19,6 +19,7 @@ import { collectAudioPathsUnder } from '../services/trackReferences';
 import { purgeDeletedTracksFromSystem } from '../services/trackCatalogCleanup';
 import { UPLOADED_MUSICS_PLAYLIST_ID, isUploadedMusicsPlaylist } from '../../src/shared/uploadedPlaylist';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { applyImageCdnCacheHeaders } from '../utils/cdnImageCache';
 
 export interface FileManagerDeps {
     store: MontiboxDataStore;
@@ -491,13 +492,8 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         }
 
         const ext = path.extname(fullPath).toLowerCase();
-        if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) {
-            // Covers are MUTABLE — a re-uploaded playlist/curated cover (e.g.
-            // CuratedCovers/X.jpg) is written to the same path/URL. A 1-year immutable cache
-            // made the CDN (ArvanCloud) serve the old image for a year. Revalidate instead:
-            // sendFile sets ETag/Last-Modified, so the CDN/browser get a cheap 304 when
-            // unchanged and the new cover within ~60s of a re-upload.
-            res.set('Cache-Control', 'public, max-age=60, must-revalidate');
+        if (['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.svg'].includes(ext)) {
+            applyImageCdnCacheHeaders(req, res, 'mutable');
             return res.sendFile(fullPath);
         }
 
@@ -511,7 +507,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         ];
         for (const sp of sidecarPaths) {
             if (fs.existsSync(sp)) {
-                res.set('Cache-Control', 'public, max-age=0, must-revalidate');
+                applyImageCdnCacheHeaders(req, res, 'mutable');
                 return res.sendFile(sp);
             }
         }
@@ -525,7 +521,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                 } else {
                     res.set('Content-Type', 'image/jpeg');
                 }
-                res.set('Cache-Control', 'public, max-age=60, must-revalidate');
+                applyImageCdnCacheHeaders(req, res, 'mutable');
                 return res.send(Buffer.from(picture.data));
             } else {
                 // Look for folder-level cover images
@@ -534,10 +530,11 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                 for (const cf of coverFiles) {
                     const cp = path.join(dir, cf);
                     if (fs.existsSync(cp)) {
-                        res.set('Cache-Control', 'public, max-age=60, must-revalidate');
+                        applyImageCdnCacheHeaders(req, res, 'mutable');
                         return res.sendFile(cp);
                     }
                 }
+                res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600');
                 res.status(404).send('No cover found');
             }
         } catch (e) {
@@ -626,6 +623,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                 const base64Data = playlist.cover.split(',')[1];
                 const buffer = Buffer.from(base64Data, 'base64');
                 res.set('Content-Type', 'image/jpeg');
+                applyImageCdnCacheHeaders(req, res, 'mutable');
                 return res.send(buffer);
             }
 
@@ -681,7 +679,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
             }).composite(composite).jpeg().toBuffer();
 
             res.set('Content-Type', 'image/jpeg');
-            res.set('Cache-Control', 'public, max-age=3600');
+            applyImageCdnCacheHeaders(req, res, 'mutable');
             res.send(finalBuffer);
         } catch (e) {
             console.error('Error generating grid cover:', e);
@@ -731,6 +729,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         const thumbPath = path.join(thumbnailsDir, thumbName);
 
         if (fs.existsSync(thumbPath)) {
+            applyImageCdnCacheHeaders(req, res, 'derived_thumbnail');
             return res.sendFile(thumbPath);
         }
 
@@ -740,6 +739,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                     .resize(200, 200, { fit: 'cover' })
                     .webp()
                     .toFile(thumbPath);
+                applyImageCdnCacheHeaders(req, res, 'derived_thumbnail');
                 return res.sendFile(thumbPath);
             } else if (isMusic) {
                 const metadata = await parseFile(fullPath);
@@ -749,6 +749,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                         .resize(200, 200, { fit: 'cover' })
                         .webp()
                         .toFile(thumbPath);
+                    applyImageCdnCacheHeaders(req, res, 'derived_thumbnail');
                     return res.sendFile(thumbPath);
                 }
                 sendThumbnailFallback(res, 'audio', 'Audio');
@@ -766,11 +767,13 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                          .on('end', resolve)
                          .on('error', reject);
                  });
+                 applyImageCdnCacheHeaders(req, res, 'derived_thumbnail');
                  return res.sendFile(thumbPath);
             } else if (isPdf) {
                 try {
                    const thumb = await pdfThumbnail(fullPath);
                    await sharp(thumb).resize(200, 200, { fit: 'cover' }).webp().toFile(thumbPath);
+                   applyImageCdnCacheHeaders(req, res, 'derived_thumbnail');
                    return res.sendFile(thumbPath);
                 } catch (e) {
                    console.error('PDF thumbnail generation failed:', e);

@@ -107,9 +107,10 @@ function clampSlotCount(n: unknown): number {
   return Math.min(6, Math.max(0, Math.floor(v)));
 }
 
-export function promoSlideImageUrl(slide: HomePromoSlide): string | null {
+export function promoSlideImageUrl(slide: HomePromoSlide, version?: number): string | null {
   if (!slide.imagePath) return null;
-  return `/api/cover?file=${encodeURIComponent(slide.imagePath)}`;
+  const v = typeof version === 'number' && version > 0 ? `&v=${Math.floor(version)}` : '';
+  return `/api/cover?file=${encodeURIComponent(slide.imagePath)}${v}`;
 }
 
 export function buildPublicPromoPayload(doc: HomePromoSlidesDoc, nowMs = Date.now()) {
@@ -120,7 +121,7 @@ export function buildPublicPromoPayload(doc: HomePromoSlidesDoc, nowMs = Date.no
     .map((s) => ({
       id: s.id,
       title: s.title,
-      imageUrl: promoSlideImageUrl(s)!,
+      imageUrl: promoSlideImageUrl(s, doc.updatedAt)!,
       redirectUrl: String(s.redirectUrl || '').trim(),
       startAt: normalizeOptionalTimestamp(s.startAt),
       endAt: normalizeOptionalTimestamp(s.endAt),

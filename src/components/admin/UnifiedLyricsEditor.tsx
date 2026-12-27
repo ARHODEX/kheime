@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CloudDownload, Check, Loader2, Save, Search, Trash2 } from 'lucide-react';
+import { CloudDownload, Check, Database, Loader2, RefreshCw, Save, Search, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   fetchLyricsForPath,
+  forceRefreshLyricsForPath,
   saveLyricsForPath,
   searchLrclibCandidates,
   type LrclibCandidate,
@@ -49,6 +50,7 @@ export function UnifiedLyricsEditor({ track, onSaved, hideFooter = false, onRead
   const [searchTitle, setSearchTitle] = useState(track.titleEn || track.title || track.name || '');
   const [searchArtist, setSearchArtist] = useState(track.artist || '');
   const [searching, setSearching] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [candidates, setCandidates] = useState<LrclibCandidate[]>([]);
   const [searchDone, setSearchDone] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -107,6 +109,39 @@ export function UnifiedLyricsEditor({ track, onSaved, hideFooter = false, onRead
       toast.error(err instanceof Error ? err.message : 'خطا در ارتباط با LRCLIB');
     } finally {
       setSearching(false);
+    }
+  };
+
+  const handleForceRefresh = async () => {
+    setRefreshing(true);
+    try {
+      const res = await forceRefreshLyricsForPath({
+        path: track.path,
+        titleEn: searchTitle.trim() || track.titleEn || undefined,
+        title: track.title || track.name || undefined,
+        artist: searchArtist.trim() || track.artist || undefined,
+        albumEn: track.albumEn || undefined,
+        album: track.album || undefined,
+        duration: track.duration,
+      });
+      if (!res.ok) {
+        toast.message(res.message || 'متن جدیدی در LRCLIB یا lyrics.ovh پیدا نشد.');
+        return;
+      }
+      setText(res.rawLrc || res.text || '');
+      setKind(res.kind || 'plain');
+      setSource(res.source ?? 'lrclib');
+      setLrclibId(res.lrclibId ?? null);
+      toast.success(
+        res.kind === 'synced'
+          ? 'لیریکس همگام‌شده (Synced) از سرور دریافت و در کش دیتابیس به‌روزرسانی شد'
+          : 'متن نوا به‌روزرسانی و در کش دیتابیس ذخیره شد',
+      );
+      if (onSaved) await onSaved();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'به‌روزرسانی دستی لیریکس ناموفق بود');
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -287,6 +322,25 @@ export function UnifiedLyricsEditor({ track, onSaved, hideFooter = false, onRead
               ? `همگام‌شده (LRC · ${detectedSyncedCount.toLocaleString('fa-IR')} خط)`
               : 'متن ساده'}
           </span>
+          {text.trim() && (isSyncedPreview || kind === 'synced') ? (
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-500/10 border border-teal-500/25 text-[10px] font-bold text-teal-300"
+              title="این متن همگام‌شده یک‌بار ذخیره شده و برای همه کاربران از کش دیتابیس خوانده می‌شود."
+            >
+              <Database size={10} />
+              ذخیره‌شده در کش دیتابیس
+            </span>
+          ) : null}
+          <button
+            type="button"
+            disabled={refreshing || saving}
+            onClick={() => void handleForceRefresh()}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-bold text-slate-200 disabled:opacity-50"
+            title="دریافت مجدد از LRCLIB و جایگزینی در کش دیتابیس"
+          >
+            <RefreshCw size={10} className={refreshing ? 'animate-spin' : ''} />
+            به‌روزرسانی دستی
+          </button>
         </div>
 
         {text.trim() ? (

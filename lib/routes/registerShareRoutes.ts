@@ -8,6 +8,7 @@ import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { sendApiError, sendApiOk } from '../utils/http';
 import { containInsideStorage } from '../utils/storagePath';
 import { isAllowedPublicFile } from '../utils/publicMedia';
+import { applyImageCdnCacheHeaders } from '../utils/cdnImageCache';
 import { isMediaAssetId, isTrackId } from '../identity/trackIdentity';
 import { buildTrackSeoSlug, matchTrackBySlugOrRef, safeSeoHandle } from '../../src/shared/seoSlug';
 import { resolveSiteOrigin, loadSeoSettings } from '../services/seoService';
@@ -688,8 +689,8 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       }
 
       const ext = path.extname(fullPath).toLowerCase();
-      if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) {
-        res.set('Cache-Control', 'public, max-age=60, must-revalidate');
+      if (['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.svg'].includes(ext)) {
+        applyImageCdnCacheHeaders(req, res, 'mutable');
         return res.sendFile(fullPath);
       }
 
@@ -698,7 +699,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       for (const sidecarExt of ['.cover.webp', '.cover.jpg', '.cover.png']) {
         const sp = path.join(sidecarDir, `${sidecarBase}${sidecarExt}`);
         if (fs.existsSync(sp)) {
-          res.set('Cache-Control', 'public, max-age=60, must-revalidate');
+          applyImageCdnCacheHeaders(req, res, 'mutable');
           return res.sendFile(sp);
         }
       }

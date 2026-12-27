@@ -7,6 +7,7 @@ import { parseFile } from 'music-metadata';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { paginateArray, parseListQuery } from '../utils/apiPagination';
 import { containInsideStorage } from '../utils/storagePath';
+import { applyImageCdnCacheHeaders } from '../utils/cdnImageCache';
 import {
   loadArtistIndex,
   rebuildArtistIndex,
@@ -435,7 +436,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
     const thumbPath = path.join(thumbDir, `${id}.webp`);
     if (fs.existsSync(thumbPath)) {
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      applyImageCdnCacheHeaders(req, res, 'derived_thumbnail');
       res.type('image/webp');
       return res.sendFile(thumbPath);
     }
@@ -446,7 +447,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     try {
       await extractNamayehThumbnail(videoFull, thumbPath);
       if (!fs.existsSync(thumbPath)) return res.status(404).end();
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      applyImageCdnCacheHeaders(req, res, 'derived_thumbnail');
       res.type('image/webp');
       res.sendFile(thumbPath);
     } catch {
@@ -1252,10 +1253,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       }
     }
     if (!full) return res.status(404).end();
-    // The banner is mutable (re-uploaded to the same path). Revalidate instead of
-    // caching for an hour — sendFile sets Last-Modified/ETag, so the browser gets a
-    // cheap 304 when unchanged and the fresh image immediately after a re-upload.
-    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    applyImageCdnCacheHeaders(req, res, 'mutable');
     res.type('image/webp');
     res.sendFile(full);
   };

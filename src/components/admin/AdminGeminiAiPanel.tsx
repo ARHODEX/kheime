@@ -7,6 +7,7 @@ import {
   Database,
   Eraser,
   Gauge,
+  Languages,
   Loader2,
   Play,
   RefreshCw,
@@ -27,6 +28,7 @@ import {
   YAxis,
 } from 'recharts';
 import { toast } from 'sonner';
+import { AdminBilingualAiPanel } from './AdminBilingualAiPanel';
 
 type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
@@ -148,6 +150,7 @@ function formatDateFa(ts: number | null): string {
 }
 
 export function AdminGeminiAiPanel({ adminFetch, isOwner }: Props) {
+  const [subTab, setSubTab] = useState<'settings' | 'bilingual'>('settings');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -326,7 +329,7 @@ export function AdminGeminiAiPanel({ adminFetch, isOwner }: Props) {
           >
             <RefreshCw size={14} /> بازخوانی
           </button>
-          {isOwner ? (
+          {subTab === 'settings' && isOwner ? (
             <button
               type="button"
               disabled={saving}
@@ -340,6 +343,32 @@ export function AdminGeminiAiPanel({ adminFetch, isOwner }: Props) {
         </div>
       </div>
 
+      {/* Sub-navigation */}
+      <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
+        <button
+          type="button"
+          onClick={() => setSubTab('settings')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+            subTab === 'settings' ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]' : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          <Gauge size={14} /> تنظیمات مدل و مصرف API
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubTab('bilingual')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
+            subTab === 'bilingual' ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]' : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          <Languages size={14} /> اسکن و دوزبانه‌سازی (فارسی / انگلیسی)
+        </button>
+      </div>
+
+      {subTab === 'bilingual' ? (
+        <AdminBilingualAiPanel adminFetch={adminFetch} isOwner={isOwner} />
+      ) : (
+      <>
       {/* Read-only server key status */}
       <div className="rounded-2xl border border-white/10 bg-[var(--kh-bg-elevated)] p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -887,6 +916,8 @@ export function AdminGeminiAiPanel({ adminFetch, isOwner }: Props) {
           </p>
         ) : null}
       </section>
+      </>
+      )}
     </div>
   );
 }

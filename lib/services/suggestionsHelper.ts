@@ -164,6 +164,7 @@ export const resolveTrackByCatalogPath = (rawPath: string, getMusicIndex: () => 
 export type CustomDailyPlaylistConfig = {
   id: string;
   name: string;
+  nameEn?: string;
   genres: string[];
   trackCount?: number;
   trackMin?: number;

@@ -150,3 +150,72 @@ export async function searchLrclibCandidates(opts: {
   }
   return Array.isArray(data.candidates) ? data.candidates : [];
 }
+
+/**
+ * Manually forces a fresh upstream fetch (LRCLIB / lyrics.ovh) for an admin-selected track,
+ * bypassing the permanent MongoDB lyrics cache and overwriting the cached entry when found.
+ */
+export async function forceRefreshLyricsForPath(opts: {
+  path: string;
+  titleEn?: string;
+  title?: string;
+  artist?: string;
+  albumEn?: string;
+  album?: string;
+  duration?: number | null;
+}): Promise<{
+  ok: boolean;
+  cached?: boolean;
+  kind?: LyricsKind;
+  source?: LyricsSource;
+  text?: string;
+  syncedLines?: { time: number; text: string }[] | null;
+  rawLrc?: string | null;
+  lrclibId?: number | null;
+  message?: string;
+  error?: string;
+}> {
+  const res = await fetch('/api/lyrics/sync', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      path: catalogPathFromLyricsClientInput(opts.path),
+      titleEn: opts.titleEn || undefined,
+      title: opts.title || undefined,
+      artist: opts.artist || undefined,
+      albumEn: opts.albumEn || undefined,
+      album: opts.album || undefined,
+      duration: opts.duration || undefined,
+      forceRefresh: true,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    cached?: boolean;
+    kind?: LyricsKind;
+    source?: LyricsSource;
+    text?: string;
+    syncedLines?: { time: number; text: string }[] | null;
+    rawLrc?: string | null;
+    lrclibId?: number | null;
+    message?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.message || data.error || 'lyrics_refresh_failed');
+  }
+  return {
+    ok: Boolean(data.ok),
+    cached: Boolean(data.cached),
+    kind: data.kind,
+    source: data.source ?? null,
+    text: data.text,
+    syncedLines: data.syncedLines ?? null,
+    rawLrc: data.rawLrc ?? null,
+    lrclibId: data.lrclibId ?? null,
+    message: data.message,
+    error: data.error,
+  };
+}
+

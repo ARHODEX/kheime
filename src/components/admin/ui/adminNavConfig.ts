@@ -340,9 +340,9 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         id: 'ai-settings',
         label: 'هوش مصنوعی (Gemini)',
         shortLabel: 'هوش مصنوعی',
-        description: 'مدیریت مدل، سطح تفکر، مهلت انتظار، کش و پایش زنده مصرف API ترجمه هوشمند',
+        description: 'مدیریت مدل، کش، پایش مصرف API و اسکن دوزبانه‌سازی (تشخیص انگلیسی فیک، پلی‌لیست‌ها و نام‌ها)',
         icon: Sparkles,
-        keywords: 'gemini ai model usage timeout cache quota هوش مصنوعی جمنای مدل مصرف api ترجمه',
+        keywords: 'gemini ai model usage timeout cache quota bilingual english persian translate هوش مصنوعی جمنای مدل مصرف api ترجمه دوزبانه انگلیسی فیک',
       },
       {
         id: 'integrations',
