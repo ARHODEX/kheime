@@ -14,6 +14,7 @@ export type TrackMetadataOverride = {
   trackNo?: number | null;
   trackTotal?: number | null;
   trackLabel?: string | null;
+  discNo?: number | null;
   format?: string;
   codec?: string;
   bitrate?: number | null;
@@ -99,6 +100,7 @@ export function applyOverrideToTrack(
   if (override.trackNo !== undefined) next.trackNo = override.trackNo;
   if (override.trackTotal !== undefined) next.trackTotal = override.trackTotal;
   if (override.trackLabel !== undefined) next.trackLabel = override.trackLabel;
+  if (override.discNo !== undefined) next.discNo = override.discNo;
   if (override.format !== undefined) next.format = override.format;
   if (override.codec !== undefined) next.codec = override.codec;
   if (override.bitrate !== undefined) next.bitrate = override.bitrate;

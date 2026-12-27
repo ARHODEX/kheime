@@ -128,6 +128,143 @@ export function containsLatinScript(text: string): boolean {
   return /[A-Za-z]/.test(String(text || ''));
 }
 
+export interface ParsedTrackPosition {
+  trackNo: number | null;
+  trackTotal: number | null;
+  trackLabel: string | null;
+  discNo: number | null;
+}
+
+/**
+ * Normalizes track/disc position from numeric metadata fields or label strings
+ * such as "14/17", "Track: 14/17", "ترک ۱۴/۱۷", or "14".
+ */
+export function parseTrackPosition(input?: {
+  trackNo?: number | string | null;
+  trackTotal?: number | string | null;
+  trackLabel?: string | null;
+  discNo?: number | string | null;
+} | null): ParsedTrackPosition {
+  if (!input) return { trackNo: null, trackTotal: null, trackLabel: null, discNo: null };
+
+  const toPosInt = (val: unknown): number | null => {
+    if (val == null || val === '') return null;
+    const n = Number(toAsciiDigits(String(val)).trim());
+    return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
+  };
+
+  let trackNo = toPosInt(input.trackNo);
+  let trackTotal = toPosInt(input.trackTotal);
+  const discNo = toPosInt(input.discNo);
+
+  const rawLabel = toAsciiDigits(String(input.trackLabel ?? '')).trim();
+  if (rawLabel) {
+    const pairMatch = rawLabel.match(/(\d{1,4})\s*(?:\/|of|\\)\s*(\d{1,4})/i);
+    if (pairMatch) {
+      if (trackNo == null) trackNo = toPosInt(pairMatch[1]);
+      if (trackTotal == null) trackTotal = toPosInt(pairMatch[2]);
+    } else if (trackNo == null) {
+      const singleMatch = rawLabel.match(/(\d{1,4})/);
+      if (singleMatch) trackNo = toPosInt(singleMatch[1]);
+    }
+  }
+
+  const trackLabel =
+    trackNo != null && trackTotal != null
+      ? `${trackNo}/${trackTotal}`
+      : trackNo != null
+        ? String(trackNo)
+        : rawLabel || null;
+
+  return { trackNo, trackTotal, trackLabel, discNo };
+}
+
+export interface TrackOrderable {
+  trackNo?: number | string | null;
+  trackTotal?: number | string | null;
+  trackLabel?: string | null;
+  discNo?: number | string | null;
+  title?: string | null;
+  name?: string | null;
+  originalName?: string | null;
+  path?: string | null;
+}
+
+/**
+ * Compares two tracks by disc number, then numeric track number (numbered before unnumbered),
+ * falling back to natural Persian/numeric title/filename comparison.
+ */
+export function compareByTrackOrder(a: TrackOrderable, b: TrackOrderable): number {
+  const posA = parseTrackPosition(a);
+  const posB = parseTrackPosition(b);
+  const hasNumA = posA.trackNo != null && posA.trackNo > 0;
+  const hasNumB = posB.trackNo != null && posB.trackNo > 0;
+  if (hasNumA !== hasNumB) return hasNumA ? -1 : 1;
+  if (hasNumA && hasNumB) {
+    const da = posA.discNo != null && posA.discNo > 0 ? posA.discNo : 1;
+    const db = posB.discNo != null && posB.discNo > 0 ? posB.discNo : 1;
+    if (da !== db) return da - db;
+    if (posA.trackNo! !== posB.trackNo!) return posA.trackNo! - posB.trackNo!;
+  }
+  const labelA = String(a.title || a.name || a.originalName || a.path || '');
+  const labelB = String(b.title || b.name || b.originalName || b.path || '');
+  return labelA.localeCompare(labelB, 'fa', { numeric: true, sensitivity: 'base' });
+}
+
+function normalizeAlbumKey(raw: unknown): string {
+  const norm = normalizePersianText(String(raw ?? '')).toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!norm || norm === 'unknown album' || norm === 'نامشخص') return '';
+  return norm;
+}
+
+/**
+ * Returns true when two tracks belong to the same artist (ignoring honorifics/script spacing)
+ * and share a non-empty Persian or English album name.
+ */
+export function sameArtistAlbumGroup(
+  a: { artist?: unknown; album?: unknown; albumEn?: unknown },
+  b: { artist?: unknown; album?: unknown; albumEn?: unknown },
+): boolean {
+  const artistA = normalizeArtistBaseKey(String(a.artist ?? ''));
+  const artistB = normalizeArtistBaseKey(String(b.artist ?? ''));
+  if (!artistA || !artistB || artistA !== artistB || isIgnoredArtistName(String(a.artist ?? '')) || isIgnoredArtistName(String(b.artist ?? ''))) {
+    return false;
+  }
+  const keysA = [normalizeAlbumKey(a.album), normalizeAlbumKey(a.albumEn)].filter(Boolean);
+  const keysB = new Set([normalizeAlbumKey(b.album), normalizeAlbumKey(b.albumEn)].filter(Boolean));
+  if (keysA.length === 0 || keysB.size === 0) return false;
+  return keysA.some((k) => keysB.has(k));
+}
+
+/**
+ * Sorts only the elements matching `predicate` in-place within their existing array slots,
+ * leaving all unrelated elements at their exact original indices.
+ */
+export function sortGroupSlotsInPlace<T>(
+  items: T[],
+  predicate: (item: T) => boolean,
+  compareFn: (a: T, b: T) => number,
+): boolean {
+  const indices: number[] = [];
+  const matched: T[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (predicate(items[i])) {
+      indices.push(i);
+      matched.push(items[i]);
+    }
+  }
+  if (matched.length < 2) return false;
+  const sorted = [...matched].sort(compareFn);
+  let changed = false;
+  for (let j = 0; j < indices.length; j += 1) {
+    if (items[indices[j]] !== sorted[j]) {
+      items[indices[j]] = sorted[j];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 export function formatBytesCompact(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
@@ -554,10 +691,18 @@ export async function extractRichAudioMetadata(
       : null;
   const channelsLabel = channels === 1 ? 'Mono' : channels === 2 ? 'Stereo' : channels ? `${channels} ch` : '';
 
-  const trackNo = parsed?.common?.track?.no ?? null;
-  const trackTotal = parsed?.common?.track?.of ?? null;
-  const trackLabel = trackNo && trackTotal ? `${trackNo}/${trackTotal}` : trackNo ? String(trackNo) : null;
-  const discNo = parsed?.common?.disk?.no ?? null;
+  const rawTrackTag = getNativeTagString(parsed?.native, ['TRCK', 'TRACKNUMBER', 'TRKN']);
+  const rawDiscTag = getNativeTagString(parsed?.native, ['TPOS', 'DISCNUMBER', 'DISK']);
+  const parsedPos = parseTrackPosition({
+    trackNo: parsed?.common?.track?.no ?? null,
+    trackTotal: parsed?.common?.track?.of ?? null,
+    trackLabel: rawTrackTag,
+    discNo: parsed?.common?.disk?.no ?? (rawDiscTag ? rawDiscTag.split('/')[0] : null),
+  });
+  const trackNo = parsedPos.trackNo;
+  const trackTotal = parsedPos.trackTotal;
+  const trackLabel = parsedPos.trackLabel;
+  const discNo = parsedPos.discNo;
 
   const { created_date: id3IsoDate, year: id3Year } = extractId3ReleaseDate(parsed);
   const dates = resolveUnifiedTrackDates({
@@ -1155,18 +1300,20 @@ export function getSmartTitleTranslationCacheSize(): number {
 }
 
 const SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION = [
-  'You are an expert bilingual Persian (Farsi) and English translator & editor for Khime, a Persian audio archive featuring Shia/Islamic nohe, madahi, religious recitals, poetry, and general music.',
-  'Given an English or Latin-script audio track title (possibly from a filename), produce the single most accurate, natural, and concise suggested Persian (Farsi) title.',
+  'You are an expert Persian (Farsi), Arabic, Turkish, and Azerbaijani (Azeri) linguist, Finglish/transliteration restorer, and bilingual translator for Khime, a Persian audio archive featuring Shia/Islamic nohe, madahi, religious recitals, poetry, and general music.',
+  'Given a Latin-script audio track title (from a filename and/or metadata), produce the single most accurate, natural, and concise final title in Persian script (خط فارسی).',
   '',
   'CRITICAL RULES:',
-  '1. Distinguish carefully between:',
-  '   - PURE ENGLISH titles (e.g., "The Night of Tears" -> "شب اشک‌ها", "Journey to Karbala" -> "سفر به کربلا", "Silent Prayer" -> "نیایش خاموش", "Rainy Evening" -> "عصر بارانی"): translate accurately and naturally into fluent, idiomatic Persian (never clumsy literal word-for-word translation).',
-  '   - FINGLISH / ROMANIZED PERSIAN OR ARABIC titles (e.g., "Shab-e-Ashura" -> "شب عاشورا", "Ya Hossein" -> "یا حسین", "Biya Ke Mirim Karbala" -> "بیا که می‌ریم کربلا", "Delam Gerefteh" -> "دلم گرفته", "Alamdar" -> "علمدار", "Zeynab Zeynab" -> "زینب زینب", "Salam Bar Hossein" -> "سلام بر حسین"): accurately restore the exact original Persian/Arabic script — DO NOT translate Finglish words as English!',
-  '   - MIXED English + proper religious/Persian names (e.g., "Lament of Zainab" -> "سوگ زینب", "Dawn of Mahdi" -> "طلوع مهدی", "Tears for Abbas" -> "اشک‌های عباس"): keep proper names in standard Persian orthography (کربلا، حسین، زینب، عباس، مهدی، فاطمه، علی، عاشورا، اربعین، محرم، رمضان).',
+  '1. **DEFAULT ASSUMPTION — MOST inputs are FINGLISH / romanized PERSIAN, ARABIC, TURKISH, or AZERBAIJANI (Azeri) written in Latin letters, NOT English!** Always check in this order before ever treating the text as English:',
+  '   - PERSIAN / ARABIC Finglish (e.g., "Shab-e-Ashura" -> "شب عاشورا", "Ya Hossein" -> "یا حسین", "Biya Ke Mirim Karbala" -> "بیا که می‌ریم کربلا", "Delam Gerefteh" -> "دلم گرفته", "Alamdar" -> "علمدار", "Zeynab Zeynab" -> "زینب زینب", "Salam Bar Hossein" -> "سلام بر حسین", "Ey Sarban" -> "ای ساربان", "Roze" -> "روضه", "Agha" -> "آقا"): accurately restore the exact original Persian/Arabic script — NEVER translate Finglish words as English!',
+  '   - TURKISH / AZERBAIJANI (Azeri) written in Latin letters (very common in Shia nohe/madahi, e.g., "Ya Huseyn" -> "یا حسین", "Ey Vay" -> "ای وای", "Gurban Olam" -> "قربان اولام", "Canim Feda" -> "جانیم فدا", "Kerbelaya" -> "کربلایا", "Qardaş" / "Qardash" -> "قارداش", "Ağlaram" / "Aglaram" -> "آغلارام", "Salam Olsun" -> "سلام اولسون", "Zeyneb" -> "زینب", "Ebelfezl" -> "ابوالفضل", "Şam" / "Sham" -> "شام", "Gözyaşı" -> "گؤزیاشی", "Sensiz" -> "سنسیز"): accurately transliterate/restore into natural **Persian script (خط فارسی)** preserving the original Turkish/Azeri words and pronunciation in Persian letters (convert Turkish/Azeri Latin diacritics like ş→ش, ç→چ, ğ→غ/گ, ı→ی, ö/ü→و/ؤ, ə→ا/ه, x→خ, q→ق, c→ج appropriately). Do NOT output Turkish/Azeri Latin letters.',
+  '   - Handle common romanization variations flexibly: vowels omitted or swapped (e/i/a/ə, o/u/oo), ezafe written as "-e-", "-e", or space, double letters dropped/added (Abas/Abbas, Hosein/Hossein/Huseyn), "kh/sh/ch/zh/gh/q/x", colloquial Persian/Azeri contractions ("mirim" -> "می‌ریم", "nemidunam" -> "نمی‌دونم", "mikham" -> "می‌خوام").',
+  '   - PURE ENGLISH titles (ONLY when the words are unmistakably genuine English and make no sense as Persian, Arabic, Turkish, or Azerbaijani, e.g., "The Night of Tears" -> "شب اشک‌ها", "Journey to Karbala" -> "سفر به کربلا", "Silent Prayer" -> "نیایش خاموش", "Rainy Evening" -> "عصر بارانی"): translate accurately and naturally into fluent, idiomatic Persian (never clumsy literal word-for-word translation).',
+  '   - MIXED English + proper religious/regional names (e.g., "Lament of Zainab" -> "سوگ زینب", "Dawn of Mahdi" -> "طلوع مهدی", "Tears for Abbas" -> "اشک‌های عباس"): translate the English part to Persian and keep proper names in standard Persian orthography (کربلا، حسین، زینب، عباس، ابوالفضل، مهدی، فاطمه، علی، عاشورا، اربعین، محرم، رمضان).',
   '2. Ignore stray filename artifacts if any appear (leading track numbers like "01", words like "Track", "Final", "Master", "Audio", "Remix" only when clearly technical noise; keep meaningful musical subtitles like "دمو" or "بخش دوم" if clearly part of the title).',
-  '3. Use proper Persian characters (ی and ک, never Arabic ي/ك) and proper half-space / ZWNJ (نیم‌فاصله) such as می‌روم، شب‌های، اشک‌های، بی‌قرار.',
-  '4. Do NOT leave English words unless absolutely unavoidable (e.g. a proper non-translatable acronym).',
-  '5. Output ONLY the single final Persian title text — no quotes, no «», no markdown, no labels like "ترجمه:" or "عنوان:", no explanations, no line breaks.',
+  '3. The final output MUST ALWAYS be written in Persian script using proper Persian characters (ی and ک, never Arabic ي/ك) and proper half-space / ZWNJ (نیم‌فاصله) such as می‌روم، شب‌های، اشک‌های، بی‌قرار.',
+  '4. Do NOT leave Latin/English letters unless absolutely unavoidable (e.g. a proper non-translatable acronym).',
+  '5. Output ONLY the single final Persian-script title text — no quotes, no «», no markdown, no labels like "ترجمه:" or "عنوان:", no explanations, no line breaks.',
 ].join('\n');
 
 function resolveGeminiTranslationTimeoutMs(): number {
@@ -1356,6 +1503,53 @@ export async function smartTranslateEnglishTitleToPersian(
   }
 }
 
+export interface SmartTranslationEligibilityResult {
+  eligible: boolean;
+  candidateEn?: string;
+  reason?: 'has_persian_filename' | 'has_persian_metadata_title' | 'has_persian_title' | 'no_latin_candidate';
+}
+
+/**
+ * Strict gate for Telegram bot smart Gemini title translation/Finglish restoration:
+ * returns eligible=true ONLY when BOTH the raw filename AND the raw metadata title
+ * (plus any fallback/extracted Persian title) contain zero Persian characters, and a
+ * non-empty Latin-script candidate exists.
+ */
+export function evaluateSmartTranslationEligibility(opts: {
+  filename?: string | null;
+  metadataTitle?: string | null;
+  fallbackTitle?: string | null;
+  extractedTitleFa?: string | null;
+  candidateEn?: string | null;
+}): SmartTranslationEligibilityResult {
+  const rawFilename = String(opts.filename || '').trim();
+  const rawMetaTitle = String(opts.metadataTitle || '').trim();
+  const rawFallbackTitle = String(opts.fallbackTitle || '').trim();
+  const extractedFa = String(opts.extractedTitleFa || '').trim();
+
+  if (extractedFa && containsPersianScript(extractedFa)) {
+    return { eligible: false, reason: 'has_persian_title' };
+  }
+  if (rawFilename && containsPersianScript(rawFilename)) {
+    return { eligible: false, reason: 'has_persian_filename' };
+  }
+  if (
+    (rawMetaTitle && containsPersianScript(rawMetaTitle)) ||
+    (rawFallbackTitle && containsPersianScript(rawFallbackTitle))
+  ) {
+    return { eligible: false, reason: 'has_persian_metadata_title' };
+  }
+  if (extractedFa) {
+    return { eligible: false, reason: 'has_persian_title' };
+  }
+
+  const cand = String(opts.candidateEn || '').replace(/\s+/g, ' ').trim();
+  if (!cand || containsPersianScript(cand) || !containsLatinScript(cand)) {
+    return { eligible: false, reason: 'no_latin_candidate' };
+  }
+  return { eligible: true, candidateEn: cand };
+}
+
 /**
  * Convenience wrapper returning the translated Persian title or null.
  */
@@ -1418,7 +1612,8 @@ export function extractBilingualTitles(opts: {
     doArtistNamesMatchCrossScript(cleanedFilenameEn, rawArtist).match;
   const filenameTitleEn =
     cleanedFilenameEn && !filenameMatchesArtistOnly ? cleanedFilenameEn : undefined;
-  const isFilenameEnglishOnly = Boolean(filenameTitleEn && !cleanedFilenameFa);
+  const hasPersianInFilename = containsPersianScript(originalName);
+  const isFilenameEnglishOnly = Boolean(filenameTitleEn && !cleanedFilenameFa && !hasPersianInFilename);
 
   // Always preserve Latin/English ID3 title metadata for LRCLIB lyrics lookup
   const titleEn =

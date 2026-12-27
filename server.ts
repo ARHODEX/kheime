@@ -24,9 +24,13 @@ import MongoStore from 'connect-mongo';
 import axios from 'axios';
 import { MontiboxDataStore } from './lib/persistence/montiboxDataStore';
 import {
+    compareByTrackOrder,
     extractBilingualTitles,
     extractRichAudioMetadata,
+    parseTrackPosition,
     resolveUnifiedTrackDates,
+    sameArtistAlbumGroup,
+    sortGroupSlotsInPlace,
 } from './lib/services/smartAudioMetadata';
 import {
     hydrateCatalogIdentities,
@@ -2324,14 +2328,8 @@ async function startServer() {
     app.get('/api/browse/album/:album', (req, res) => {
         const { album } = req.params;
         const tracks = musicIndex.filter(track => track.album === album);
-        // Sort album tracks by track number
-        tracks.sort((a, b) => {
-            const trackA = a.trackNo || 999;
-            const trackB = b.trackNo || 999;
-            if (trackA !== trackB) return trackA - trackB;
-            // secondary sort by disc number
-            return (a.discNo || 0) - (b.discNo || 0);
-        });
+        // Sort album tracks by disc number, then numeric track number (handles "14/17" labels too)
+        tracks.sort(compareByTrackOrder);
         res.json({ album, tracks });
     });
 
@@ -6232,6 +6230,17 @@ async function startServer() {
                 musicIndex[existingIdx] = track;
             } else {
                 musicIndex.unshift(track);
+            }
+            // Keep tracks belonging to the same artist & album ordered by disc/Track number
+            const hasAlbum = Boolean(String((track as any)?.album || '').trim() || String((track as any)?.albumEn || '').trim());
+            if (hasAlbum) {
+                const matchesGroup = (t: any) => Boolean(t && sameArtistAlbumGroup(t, track as any));
+                const groupHasTrackNum = musicIndex.some(
+                    (t: any) => matchesGroup(t) && parseTrackPosition(t).trackNo != null,
+                );
+                if (groupHasTrackNum) {
+                    sortGroupSlotsInPlace(musicIndex, matchesGroup, compareByTrackOrder);
+                }
             }
             rebuildMusicIndexPathMap();
             try {

@@ -39,11 +39,16 @@ import {
   type ScannedSiteAudioItem,
 } from './externalSiteScanner';
 import {
+  compareByTrackOrder,
   containsPersianScript,
+  evaluateSmartTranslationEligibility,
   extractRichAudioMetadata,
   extractBilingualTitles,
+  parseTrackPosition,
   resolveCanonicalArtistCrossScript,
+  sameArtistAlbumGroup,
   smartTranslateEnglishTitleToPersian,
+  sortGroupSlotsInPlace,
   splitBilingualAlbum,
   type RichAudioMetadata,
 } from './smartAudioMetadata';
@@ -301,7 +306,10 @@ export type PendingUploadSession = {
     bitrate?: number | null;
     sampleRate?: number | null;
     channels?: number | null;
+    trackNo?: number | null;
+    trackTotal?: number | null;
     trackLabel?: string | null;
+    discNo?: number | null;
     duration?: number | null;
     lyricsHint?: string | null;
     needsPersianTitle?: boolean;
@@ -344,6 +352,8 @@ export type BatchUploadItem = {
   titleSuggestedFromTranslation?: boolean;
   titleSuggestedOriginalEn?: string;
   artist: string;
+  album?: string;
+  albumEn?: string;
   hasCover: boolean;
   customCoverTempPath?: string;
   customCoverExt?: string;
@@ -356,7 +366,10 @@ export type BatchUploadItem = {
   bitrate?: number | null;
   sampleRate?: number | null;
   channels?: number | null;
+  trackNo?: number | null;
+  trackTotal?: number | null;
   trackLabel?: string | null;
+  discNo?: number | null;
   duration?: number | null;
   lyricsHint?: string | null;
   missingFields: Array<'title' | 'artist' | 'cover'>;
@@ -3500,6 +3513,8 @@ export class TelegramBotService {
         titleSuggestedFromTranslation: existingSingle.extracted.titleSuggestedFromTranslation,
         titleSuggestedOriginalEn: existingSingle.extracted.titleSuggestedOriginalEn,
         artist: existingSingle.extracted.artist,
+        album: existingSingle.extracted.albumCleared ? '' : existingSingle.extracted.album,
+        albumEn: existingSingle.extracted.albumCleared ? undefined : existingSingle.extracted.albumEn,
         hasCover: existingSingle.extracted.hasCover,
         customCoverTempPath: existingSingle.customCoverTempPath,
         customCoverExt: existingSingle.customCoverExt,
@@ -3512,7 +3527,10 @@ export class TelegramBotService {
         bitrate: existingSingle.extracted.bitrate,
         sampleRate: existingSingle.extracted.sampleRate,
         channels: existingSingle.extracted.channels,
+        trackNo: existingSingle.extracted.trackNo,
+        trackTotal: existingSingle.extracted.trackTotal,
         trackLabel: existingSingle.extracted.trackLabel,
+        discNo: existingSingle.extracted.discNo,
         duration: existingSingle.extracted.duration,
         lyricsHint: existingSingle.extracted.lyricsHint,
       });
@@ -3700,22 +3718,31 @@ export class TelegramBotService {
       | 'invalid_output'
       | undefined;
 
-    // If the filename title is completely English/Latin (no Persian title extracted yet),
-    // intelligently translate/transliterate it into a suggested Persian title for confirmation.
-    const translationCandidateEn =
-      !opts.initialTitle && !detectedTitleFa
-        ? (bilingual.isFilenameEnglishOnly ? bilingual.filenameTitleEn : undefined) || detectedTitleEn
-        : undefined;
+    // Strictly check filename AND metadata title first: only call Gemini when BOTH
+    // contain zero Persian characters (most Latin titles in this archive are Finglish).
+    const translationEligibility = opts.initialTitle
+      ? { eligible: false as const, candidateEn: undefined }
+      : evaluateSmartTranslationEligibility({
+          filename: opts.originalName,
+          metadataTitle: richMeta?.id3Title || richMeta?.title,
+          fallbackTitle: opts.fallbackTitle,
+          extractedTitleFa: detectedTitleFa,
+          candidateEn:
+            (bilingual.isFilenameEnglishOnly ? bilingual.filenameTitleEn : undefined) || detectedTitleEn,
+        });
+    const translationCandidateEn = translationEligibility.eligible
+      ? translationEligibility.candidateEn
+      : undefined;
 
     let activeStatusMsgId = opts.statusMsgId;
-    if (translationCandidateEn && !containsPersianScript(translationCandidateEn)) {
+    if (translationCandidateEn) {
       if (activeStatusMsgId) {
         try {
           activeStatusMsgId = await this.editOrSendMessage(opts.token, opts.chatId, activeStatusMsgId, {
             text: this.tr(
               opts.lang,
-              `✨ عنوان فایل انگلیسی است (\`${this.mdEscape(translationCandidateEn)}\`).\n⏳ در حال ترجمه هوشمند عنوان به فارسی...`,
-              `✨ Filename title is in English (\`${this.mdEscape(translationCandidateEn)}\`).\n⏳ Translating title to Persian...`,
+              `✨ نام فایل و عنوان متادیتا فارسی نیستند (\`${this.mdEscape(translationCandidateEn)}\`).\n⏳ در حال تبدیل هوشمند فینگیلیش/انگلیسی به فارسی...`,
+              `✨ Neither filename nor metadata title contains Persian (\`${this.mdEscape(translationCandidateEn)}\`).\n⏳ Converting Finglish/English title to Persian...`,
             ),
             parse_mode: 'Markdown',
           });
@@ -3822,7 +3849,10 @@ export class TelegramBotService {
         bitrate: richMeta?.bitrate || null,
         sampleRate: richMeta?.sampleRate || null,
         channels: richMeta?.channels || null,
+        trackNo: richMeta?.trackNo ?? null,
+        trackTotal: richMeta?.trackTotal ?? null,
         trackLabel: richMeta?.trackLabel || null,
+        discNo: richMeta?.discNo ?? null,
         duration: richMeta?.duration || null,
         lyricsHint: richMeta?.lyricsHint || null,
         needsPersianTitle,
@@ -4642,9 +4672,39 @@ export class TelegramBotService {
     await this.finishCurrentWizardStep(token, session, sessionKey);
   }
 
+  private sortBatchItemsByTrackOrder(items: BatchUploadItem[]): void {
+    if (items.length < 2) return;
+    // Assign canonical group index using sameArtistAlbumGroup so comparator is strictly transitive
+    // even across honorifics ("حاج مهدی رسولی" vs "مهدی رسولی") or bilingual album names.
+    const groupRep: number[] = [];
+    const itemGroup = new Map<BatchUploadItem, number>();
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      let matchedGroup = -1;
+      for (let g = 0; g < groupRep.length; g += 1) {
+        if (sameArtistAlbumGroup(it, items[groupRep[g]])) {
+          matchedGroup = g;
+          break;
+        }
+      }
+      if (matchedGroup < 0) {
+        matchedGroup = groupRep.length;
+        groupRep.push(i);
+      }
+      itemGroup.set(it, matchedGroup);
+    }
+    items.sort((a, b) => {
+      const ga = itemGroup.get(a) ?? 0;
+      const gb = itemGroup.get(b) ?? 0;
+      if (ga !== gb) return ga - gb;
+      return compareByTrackOrder(a, b);
+    });
+  }
+
   private async attachTrackToSuggestionsPlaylists(
     relativePath: string,
     targetEntries: PlaylistOption[],
+    uploadedTrack?: Record<string, unknown>,
   ): Promise<void> {
     if (targetEntries.length === 0) return;
     try {
@@ -4653,6 +4713,21 @@ export class TelegramBotService {
         ? rawCfg.customDailyPlaylists.map((p) => ({ ...(p as Record<string, unknown>) }))
         : [];
       let changed = false;
+
+      // Build track lookup including the freshly published track so album sorting sees latest metadata
+      const trackByPath = new Map<string, Record<string, unknown>>();
+      for (const t of this.deps.getMusicIndex()) {
+        const p = String(t.path || '').trim();
+        if (p) trackByPath.set(p, t);
+      }
+      if (uploadedTrack) {
+        trackByPath.set(relativePath, uploadedTrack);
+      }
+      const refTrack = uploadedTrack || trackByPath.get(relativePath);
+      const refHasAlbumAndTrack = Boolean(
+        refTrack &&
+          (String(refTrack.album || '').trim() || String(refTrack.albumEn || '').trim()),
+      );
 
       for (const entry of targetEntries) {
         const matchId = entry.curatedId || entry.id;
@@ -4663,10 +4738,31 @@ export class TelegramBotService {
             ? [...(list[targetIdx].paths as string[])]
             : [];
           if (!curPaths.includes(relativePath)) {
-            curPaths.unshift(relativePath);
-            list[targetIdx].paths = curPaths;
+            if (refHasAlbumAndTrack) {
+              curPaths.push(relativePath);
+            } else {
+              curPaths.unshift(relativePath);
+            }
             changed = true;
           }
+          if (refTrack && refHasAlbumAndTrack) {
+            const matchesRef = (p: string) => {
+              const t = trackByPath.get(p);
+              return t ? sameArtistAlbumGroup(t, refTrack) : false;
+            };
+            const groupHasTrackNum = curPaths.some((p) => {
+              if (!matchesRef(p)) return false;
+              const t = trackByPath.get(p);
+              return parseTrackPosition(t).trackNo != null;
+            });
+            if (groupHasTrackNum) {
+              const reordered = sortGroupSlotsInPlace(curPaths, matchesRef, (pa, pb) =>
+                compareByTrackOrder(trackByPath.get(pa) || { path: pa }, trackByPath.get(pb) || { path: pb }),
+              );
+              if (reordered) changed = true;
+            }
+          }
+          list[targetIdx].paths = curPaths;
         } else if (entry.kind === 'curated') {
           list.push({
             id: matchId,
@@ -4716,7 +4812,10 @@ export class TelegramBotService {
     bitrate?: number | null;
     sampleRate?: number | null;
     channels?: number | null;
+    trackNo?: number | null;
+    trackTotal?: number | null;
     trackLabel?: string | null;
+    discNo?: number | null;
     lyricsHint?: string | null;
   }): Promise<{
     ok: boolean;
@@ -4803,6 +4902,12 @@ export class TelegramBotService {
 
       const resolvedAlbum = opts.albumCleared ? '' : String(opts.album || '').trim();
       const resolvedAlbumEn = opts.albumCleared ? '' : String(opts.albumEn || '').trim();
+      const parsedPos = parseTrackPosition({
+        trackNo: opts.trackNo ?? (track.trackNo as number | null | undefined),
+        trackTotal: opts.trackTotal ?? (track.trackTotal as number | null | undefined),
+        trackLabel: opts.trackLabel ?? (track.trackLabel as string | null | undefined),
+        discNo: opts.discNo ?? (track.discNo as number | null | undefined),
+      });
       const metaPatch: TrackMetadataOverride = {
         title: opts.title,
         ...(opts.titleEn ? { titleEn: opts.titleEn } : {}),
@@ -4822,7 +4927,10 @@ export class TelegramBotService {
         ...(opts.bitrate ? { bitrate: opts.bitrate } : {}),
         ...(opts.sampleRate ? { sampleRate: opts.sampleRate } : {}),
         ...(opts.channels ? { channels: opts.channels } : {}),
-        ...(opts.trackLabel ? { trackLabel: opts.trackLabel } : {}),
+        ...(parsedPos.trackNo != null ? { trackNo: parsedPos.trackNo } : {}),
+        ...(parsedPos.trackTotal != null ? { trackTotal: parsedPos.trackTotal } : {}),
+        ...(parsedPos.trackLabel ? { trackLabel: parsedPos.trackLabel } : {}),
+        ...(parsedPos.discNo != null ? { discNo: parsedPos.discNo } : {}),
         ...(opts.format ? { format: opts.format } : {}),
         ...(savedCustomCover ? { hasCover: true, coverBust: Date.now() } : {}),
       };
@@ -4869,8 +4977,8 @@ export class TelegramBotService {
         await this.deps.onTrackIndexed(track, relativePath, destPath);
       }
 
-      // Attach relativePath to ALL selected playlists in suggestions_config!
-      await this.attachTrackToSuggestionsPlaylists(relativePath, matchedEntries);
+      // Attach relativePath to ALL selected playlists in suggestions_config, keeping artist+album sorted by Track!
+      await this.attachTrackToSuggestionsPlaylists(relativePath, matchedEntries, track);
       await bumpCatalogVersion(this.deps.store);
 
       const playlistLog = resolvedPlaylists.length
@@ -4931,7 +5039,10 @@ export class TelegramBotService {
       bitrate: session.extracted.bitrate,
       sampleRate: session.extracted.sampleRate,
       channels: session.extracted.channels,
+      trackNo: session.extracted.trackNo,
+      trackTotal: session.extracted.trackTotal,
       trackLabel: session.extracted.trackLabel,
+      discNo: session.extracted.discNo,
       lyricsHint: session.extracted.lyricsHint,
     });
 
@@ -5175,6 +5286,8 @@ export class TelegramBotService {
     titleSuggestedFromTranslation?: boolean;
     titleSuggestedOriginalEn?: string;
     artist: string;
+    album?: string;
+    albumEn?: string;
     hasCover: boolean;
     customCoverTempPath?: string;
     customCoverExt?: string;
@@ -5187,10 +5300,19 @@ export class TelegramBotService {
     bitrate?: number | null;
     sampleRate?: number | null;
     channels?: number | null;
+    trackNo?: number | null;
+    trackTotal?: number | null;
     trackLabel?: string | null;
+    discNo?: number | null;
     duration?: number | null;
     lyricsHint?: string | null;
   }): BatchUploadItem {
+    const parsedPos = parseTrackPosition({
+      trackNo: opts.trackNo,
+      trackTotal: opts.trackTotal,
+      trackLabel: opts.trackLabel,
+      discNo: opts.discNo,
+    });
     const item: BatchUploadItem = {
       id: opts.id,
       tempFilePath: opts.tempFilePath,
@@ -5201,6 +5323,8 @@ export class TelegramBotService {
       titleSuggestedFromTranslation: opts.titleSuggestedFromTranslation,
       titleSuggestedOriginalEn: opts.titleSuggestedOriginalEn,
       artist: isBlankOrUnknown(opts.artist, 'artist') ? '' : opts.artist,
+      album: opts.album,
+      albumEn: opts.albumEn,
       hasCover: opts.hasCover,
       customCoverTempPath: opts.customCoverTempPath,
       customCoverExt: opts.customCoverExt,
@@ -5213,7 +5337,10 @@ export class TelegramBotService {
       bitrate: opts.bitrate,
       sampleRate: opts.sampleRate,
       channels: opts.channels,
-      trackLabel: opts.trackLabel,
+      trackNo: parsedPos.trackNo,
+      trackTotal: parsedPos.trackTotal,
+      trackLabel: parsedPos.trackLabel,
+      discNo: parsedPos.discNo,
       duration: opts.duration,
       lyricsHint: opts.lyricsHint,
       missingFields: [],
@@ -5285,22 +5412,30 @@ export class TelegramBotService {
     let titleSuggestedFromTranslation = false;
     let titleSuggestedOriginalEn: string | undefined;
 
-    if (!bilingual.titleFa) {
-      const candidateEn = (bilingual.isFilenameEnglishOnly ? bilingual.filenameTitleEn : undefined) || titleEn;
-      if (candidateEn && !containsPersianScript(candidateEn)) {
-        const trRes = await smartTranslateEnglishTitleToPersian(candidateEn, {
-          artistContext: artist,
-          filenameHint: input.originalName,
-        });
-        if (trRes.ok) {
-          title = trRes.titleFa;
-          titleSuggestedFromTranslation = true;
-          titleSuggestedOriginalEn = candidateEn;
-        }
+    // Strictly check filename AND metadata title first: only call Gemini when BOTH
+    // contain zero Persian characters (most Latin titles in this archive are Finglish).
+    const translationEligibility = evaluateSmartTranslationEligibility({
+      filename: input.originalName,
+      metadataTitle: richMeta?.id3Title || richMeta?.title,
+      fallbackTitle: input.fallbackTitle,
+      extractedTitleFa: bilingual.titleFa,
+      candidateEn: (bilingual.isFilenameEnglishOnly ? bilingual.filenameTitleEn : undefined) || titleEn,
+    });
+    if (translationEligibility.eligible && translationEligibility.candidateEn) {
+      const candidateEn = translationEligibility.candidateEn;
+      const trRes = await smartTranslateEnglishTitleToPersian(candidateEn, {
+        artistContext: artist,
+        filenameHint: input.originalName,
+      });
+      if (trRes.ok) {
+        title = trRes.titleFa;
+        titleSuggestedFromTranslation = true;
+        titleSuggestedOriginalEn = candidateEn;
       }
     }
     const hasCover = Boolean(richMeta?.hasCover);
 
+    const splitAlbum = splitBilingualAlbum(richMeta?.album);
     const item = this.buildBatchItemFromTempFile({
       id: itemId,
       tempFilePath,
@@ -5311,6 +5446,8 @@ export class TelegramBotService {
       titleSuggestedFromTranslation,
       titleSuggestedOriginalEn,
       artist,
+      album: splitAlbum.album || undefined,
+      albumEn: splitAlbum.albumEn || undefined,
       hasCover,
       coverSource: hasCover ? 'embedded' : 'none',
       captionRaw: input.caption,
@@ -5321,11 +5458,15 @@ export class TelegramBotService {
       bitrate: richMeta?.bitrate || null,
       sampleRate: richMeta?.sampleRate || null,
       channels: richMeta?.channels || null,
+      trackNo: richMeta?.trackNo ?? null,
+      trackTotal: richMeta?.trackTotal ?? null,
       trackLabel: richMeta?.trackLabel || null,
+      discNo: richMeta?.discNo ?? null,
       duration: richMeta?.duration || null,
       lyricsHint: richMeta?.lyricsHint || null,
     });
     batch.items.push(item);
+    this.sortBatchItemsByTrackOrder(batch.items);
     batch.mode = 'dashboard';
     this.batchSessions.set(sessionKey, batch);
     await this.renderBatchDashboard(token, batch, sessionKey);
@@ -5338,6 +5479,7 @@ export class TelegramBotService {
     editMessageId?: number,
   ): Promise<void> {
     const lang = batch.lang;
+    this.sortBatchItemsByTrackOrder(batch.items);
     for (const item of batch.items) {
       this.refreshBatchItemStatus(item);
     }
@@ -5376,6 +5518,10 @@ export class TelegramBotService {
     } else {
       batch.items.slice(0, 15).forEach((item, idx) => {
         const icon = item.status === 'ready' ? '✅' : item.status === 'duplicate' ? '⛔' : '⚠️';
+        const trackBadge = item.trackLabel ? `\`[${this.mdEscape(item.trackLabel)}]\` ` : '';
+        const albumTag = item.album || item.albumEn
+          ? ` _(${this.mdEscape(item.album || item.albumEn || '')})_`
+          : '';
         const missingLabel =
           item.status === 'incomplete'
             ? ` _(${item.missingFields.map((f) => (f === 'cover' ? 'کاور' : f === 'title' ? 'عنوان' : 'مداح')).join('، ')})_`
@@ -5386,7 +5532,7 @@ export class TelegramBotService {
           ? this.tr(lang, ' ✨_(عنوان پیشنهادی هوشمند)_', ' ✨_(smart suggested)_')
           : '';
         lines.push(
-          `${idx + 1}. ${icon} *${this.mdEscape(item.title || item.originalName)}* — ${this.mdEscape(item.artist || this.tr(lang, 'نامشخص', 'Unknown'))}${suggestedTag}${missingLabel}`,
+          `${idx + 1}. ${icon} ${trackBadge}*${this.mdEscape(item.title || item.originalName)}* — ${this.mdEscape(item.artist || this.tr(lang, 'نامشخص', 'Unknown'))}${albumTag}${suggestedTag}${missingLabel}`,
         );
       });
       if (batch.items.length > 15) {
@@ -5546,6 +5692,8 @@ export class TelegramBotService {
       item.title = session.extracted.title;
       item.titleEn = session.extracted.titleEn;
       item.artist = session.extracted.artist;
+      item.album = session.extracted.albumCleared ? '' : session.extracted.album;
+      item.albumEn = session.extracted.albumCleared ? undefined : session.extracted.albumEn;
       item.hasCover = session.extracted.hasCover;
       item.customCoverTempPath = session.customCoverTempPath;
       item.customCoverExt = session.customCoverExt;
@@ -5557,7 +5705,10 @@ export class TelegramBotService {
       item.bitrate = session.extracted.bitrate;
       item.sampleRate = session.extracted.sampleRate;
       item.channels = session.extracted.channels;
+      item.trackNo = session.extracted.trackNo;
+      item.trackTotal = session.extracted.trackTotal;
       item.trackLabel = session.extracted.trackLabel;
+      item.discNo = session.extracted.discNo;
       item.duration = session.extracted.duration;
       item.lyricsHint = session.extracted.lyricsHint;
       this.refreshBatchItemStatus(item);
@@ -5567,6 +5718,7 @@ export class TelegramBotService {
         item.missingFields = [];
       }
     }
+    this.sortBatchItemsByTrackOrder(batch.items);
     this.batchSessions.set(batchKey, batch);
     batch.activeMessageId = undefined;
     await this.renderBatchDashboard(token, batch, batchKey);
@@ -5588,6 +5740,8 @@ export class TelegramBotService {
     let failed = 0;
     const publishedTitles: string[] = [];
 
+    // Always publish in artist/album/Track order
+    this.sortBatchItemsByTrackOrder(batch.items);
     for (const item of batch.items) {
       this.refreshBatchItemStatus(item);
       if (item.status === 'duplicate') {
@@ -5609,6 +5763,8 @@ export class TelegramBotService {
         title: item.title,
         titleEn: item.titleEn,
         artist: item.artist || 'Unknown Artist',
+        album: item.album,
+        albumEn: item.albumEn,
         selectedPlaylists: batch.selectedPlaylists,
         genres: batch.selectedGenres,
         customCoverTempPath: item.customCoverTempPath,
@@ -5622,13 +5778,17 @@ export class TelegramBotService {
         bitrate: item.bitrate,
         sampleRate: item.sampleRate,
         channels: item.channels,
+        trackNo: item.trackNo,
+        trackTotal: item.trackTotal,
         trackLabel: item.trackLabel,
+        discNo: item.discNo,
         lyricsHint: item.lyricsHint,
       });
 
       if (res.ok) {
         published += 1;
-        publishedTitles.push(`• ${this.mdEscape(item.title)} — ${this.mdEscape(item.artist || 'Unknown Artist')}`);
+        const trackBadge = item.trackLabel ? `[${this.mdEscape(item.trackLabel)}] ` : '';
+        publishedTitles.push(`• ${trackBadge}${this.mdEscape(item.title)} — ${this.mdEscape(item.artist || 'Unknown Artist')}`);
       } else if (res.blockedDuplicate) {
         skippedDuplicates += 1;
         this.cleanupBatchItemTempFiles(item);
@@ -6141,6 +6301,7 @@ export class TelegramBotService {
           /* skip single failed item so rest still queue */
         }
       }
+      this.sortBatchItemsByTrackOrder(batch.items);
       this.batchSessions.set(sessionKey, batch);
       await this.renderBatchDashboard(token, batch, sessionKey, waitId);
       return;
