@@ -102,6 +102,8 @@ import { registerSocketHandlers } from './lib/realtime/socketHandlers';
 import { registerTelpatRoutes } from './lib/routes/registerTelpatRoutes';
 import { registerMahfelApiRoutes } from './lib/routes/registerMahfelApiRoutes';
 import { registerAdminIntegrationsRoutes } from './lib/routes/registerAdminIntegrationsRoutes';
+import { registerAdminAiRoutes } from './lib/routes/registerAdminAiRoutes';
+import { bindGeminiSettingsStore } from './lib/services/geminiSettings';
 import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoutes';
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { registerPlaylistPlayRoutes } from './lib/routes/registerPlaylistPlayRoutes';
@@ -6301,6 +6303,16 @@ async function startServer() {
     });
 
     registerAdminIntegrationsRoutes(app, {
+        store,
+        adminAuthenticate,
+        ownerAuthenticate,
+        logActivity: (req, action, details) => {
+            void logActivity(req, action, details);
+        },
+    });
+
+    bindGeminiSettingsStore(store);
+    registerAdminAiRoutes(app, {
         store,
         adminAuthenticate,
         ownerAuthenticate,

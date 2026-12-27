@@ -10,6 +10,12 @@ import {
   normalizePersianText,
   stripPersianHonorificsDisplay,
 } from './artistIndex';
+import {
+  getEffectiveGeminiConfig,
+  normalizeThinkingLevelForModel,
+  recordGeminiTranslationUsage,
+  type GeminiAiConfig,
+} from './geminiSettings';
 
 export interface UnifiedTrackDates {
   created_date: string | null;
@@ -68,10 +74,10 @@ export interface ExtractedBilingualTitles {
 }
 
 export type SmartTitleTranslationResult =
-  | { ok: true; titleFa: string; source: 'gemini' | 'cache' }
+  | { ok: true; titleFa: string; source: 'gemini' | 'cache'; model?: string; durationMs?: number }
   | {
       ok: false;
-      reason: 'missing_key' | 'empty_or_persian' | 'api_error' | 'invalid_output';
+      reason: 'missing_key' | 'disabled' | 'empty_or_persian' | 'timeout' | 'api_error' | 'invalid_output';
       error?: string;
     };
 
@@ -1131,9 +1137,22 @@ function stripArtistSliceFromTokens(
   return { remaining: work, detectedPersianArtist };
 }
 
-const TRANSLATION_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const TRANSLATION_CACHE_MAX_ENTRIES = 250;
 const smartTitleTranslationCache = new Map<string, { titleFa: string; expiresAt: number }>();
+
+export function clearSmartTitleTranslationCache(): number {
+  const count = smartTitleTranslationCache.size;
+  smartTitleTranslationCache.clear();
+  return count;
+}
+
+export function getSmartTitleTranslationCacheSize(): number {
+  const now = Date.now();
+  for (const [k, v] of smartTitleTranslationCache.entries()) {
+    if (v.expiresAt <= now) smartTitleTranslationCache.delete(k);
+  }
+  return smartTitleTranslationCache.size;
+}
 
 const SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION = [
   'You are an expert bilingual Persian (Farsi) and English translator & editor for Khime, a Persian audio archive featuring Shia/Islamic nohe, madahi, religious recitals, poetry, and general music.',
@@ -1150,21 +1169,32 @@ const SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION = [
   '5. Output ONLY the single final Persian title text — no quotes, no «», no markdown, no labels like "ترجمه:" or "عنوان:", no explanations, no line breaks.',
 ].join('\n');
 
-let cachedGeminiClient: { apiKey: string; client: GoogleGenAI } | null = null;
+function resolveGeminiTranslationTimeoutMs(): number {
+  const raw = Number(process.env.GEMINI_TRANSLATE_TIMEOUT_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return 60_000;
+  return Math.max(15_000, Math.min(120_000, Math.round(raw)));
+}
 
-function getGeminiTranslationClient(apiKey: string): GoogleGenAI {
-  if (cachedGeminiClient && cachedGeminiClient.apiKey === apiKey) {
+let cachedGeminiClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
+
+function getGeminiTranslationClient(apiKey: string, timeoutMs: number): GoogleGenAI {
+  if (
+    cachedGeminiClient &&
+    cachedGeminiClient.apiKey === apiKey &&
+    cachedGeminiClient.timeoutMs === timeoutMs
+  ) {
     return cachedGeminiClient.client;
   }
   const client = new GoogleGenAI({
     apiKey,
     httpOptions: {
+      timeout: timeoutMs,
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
-  cachedGeminiClient = { apiKey, client };
+  cachedGeminiClient = { apiKey, timeoutMs, client };
   return client;
 }
 
@@ -1185,17 +1215,33 @@ function sanitizeTranslatedPersianTitle(raw: string): string {
 
 /**
  * Smart server-side English/Finglish -> Persian track title translator powered by
- * the @google/genai Interactions API (model: gemini-helium).
- * Returns structured error reasons without fabricating fallback translations.
+ * the @google/genai Interactions API with live admin-managed model, thinking level,
+ * timeout, cache, and usage telemetry.
  */
 export async function smartTranslateEnglishTitleToPersian(
   titleEn: string,
-  opts?: { artistContext?: string; filenameHint?: string },
+  opts?: {
+    artistContext?: string;
+    filenameHint?: string;
+    bypassCache?: boolean;
+    isTest?: boolean;
+    overrideConfig?: GeminiAiConfig;
+  },
 ): Promise<SmartTitleTranslationResult> {
   const cleanEn = String(titleEn || '').replace(/\s+/g, ' ').trim();
   if (!cleanEn || containsPersianScript(cleanEn) || !containsLatinScript(cleanEn)) {
     return { ok: false, reason: 'empty_or_persian' };
   }
+
+  const config = opts?.overrideConfig || (await getEffectiveGeminiConfig());
+  if (!config.enabled && !opts?.isTest) {
+    return { ok: false, reason: 'disabled' };
+  }
+
+  const model = config.model || 'gemini-helium';
+  const thinkingLevel = normalizeThinkingLevelForModel(model, config.thinkingLevel || 'low');
+  const timeoutMs = Math.max(15_000, Math.min(120_000, Math.round(config.timeoutMs || resolveGeminiTranslationTimeoutMs())));
+  const cacheTtlMs = Math.max(1, Math.min(72, config.cacheTtlHours || 6)) * 60 * 60 * 1000;
 
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
@@ -1204,10 +1250,22 @@ export async function smartTranslateEnglishTitleToPersian(
 
   const artistContext = String(opts?.artistContext || '').trim();
   const safeArtistContext = artistContext && !isIgnoredArtistName(artistContext) ? artistContext : '';
-  const cacheKey = `${safeArtistContext.toLowerCase()}::${cleanEn.toLowerCase()}`;
-  const cached = smartTitleTranslationCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return { ok: true, titleFa: cached.titleFa, source: 'cache' };
+  const cacheKey = `${model}::${thinkingLevel}::${safeArtistContext.toLowerCase()}::${cleanEn.toLowerCase()}`;
+
+  if (config.cacheEnabled && !opts?.bypassCache) {
+    const cached = smartTitleTranslationCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      recordGeminiTranslationUsage({
+        model,
+        thinkingLevel,
+        sourceTitle: cleanEn,
+        resultTitle: cached.titleFa,
+        status: 'cache',
+        durationMs: 0,
+        isTest: opts?.isTest,
+      });
+      return { ok: true, titleFa: cached.titleFa, source: 'cache', model, durationMs: 0 };
+    }
   }
 
   const inputParts = [
@@ -1216,48 +1274,85 @@ export async function smartTranslateEnglishTitleToPersian(
     opts?.filenameHint && opts.filenameHint !== cleanEn ? `Raw filename context: ${opts.filenameHint}` : '',
   ].filter(Boolean);
 
+  const started = Date.now();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
   try {
-    const ai = getGeminiTranslationClient(apiKey);
-    const timeoutMs = 12_000;
+    const ai = getGeminiTranslationClient(apiKey, timeoutMs);
     const interactionPromise = ai.interactions.create({
-      model: 'gemini-helium',
+      model,
       input: inputParts.join('\n'),
       system_instruction: SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION,
       generation_config: {
-        thinking_level: 'low',
+        thinking_level: thinkingLevel,
       },
       store: false,
     });
 
     const timeoutPromise = new Promise<never>((_, reject) => {
-      const t = setTimeout(() => reject(new Error('Translation timeout')), timeoutMs);
-      if (typeof (t as NodeJS.Timeout).unref === 'function') {
-        (t as NodeJS.Timeout).unref();
+      timer = setTimeout(() => reject(new Error(`Translation timeout after ${timeoutMs}ms`)), timeoutMs + 2_000);
+      if (typeof (timer as NodeJS.Timeout).unref === 'function') {
+        (timer as NodeJS.Timeout).unref();
       }
     });
 
     const interaction = await Promise.race([interactionPromise, timeoutPromise]);
+    const durationMs = Date.now() - started;
     const rawOutput = String((interaction as { output_text?: string | null })?.output_text || '');
     const cleaned = sanitizeTranslatedPersianTitle(rawOutput);
 
     if (!cleaned || !containsPersianScript(cleaned) || cleaned.length > 160) {
+      recordGeminiTranslationUsage({
+        model,
+        thinkingLevel,
+        sourceTitle: cleanEn,
+        status: 'error',
+        durationMs,
+        isTest: opts?.isTest,
+        error: 'پاسخ معتبری به زبان فارسی از مدل دریافت نشد.',
+      });
       return { ok: false, reason: 'invalid_output' };
     }
 
-    if (smartTitleTranslationCache.size >= TRANSLATION_CACHE_MAX_ENTRIES) {
-      const oldestKey = smartTitleTranslationCache.keys().next().value;
-      if (oldestKey) smartTitleTranslationCache.delete(oldestKey);
+    if (config.cacheEnabled && !opts?.bypassCache) {
+      if (smartTitleTranslationCache.size >= TRANSLATION_CACHE_MAX_ENTRIES) {
+        const oldestKey = smartTitleTranslationCache.keys().next().value;
+        if (oldestKey) smartTitleTranslationCache.delete(oldestKey);
+      }
+      smartTitleTranslationCache.set(cacheKey, {
+        titleFa: cleaned,
+        expiresAt: Date.now() + cacheTtlMs,
+      });
     }
-    smartTitleTranslationCache.set(cacheKey, {
-      titleFa: cleaned,
-      expiresAt: Date.now() + TRANSLATION_CACHE_TTL_MS,
+
+    recordGeminiTranslationUsage({
+      model,
+      thinkingLevel,
+      sourceTitle: cleanEn,
+      resultTitle: cleaned,
+      status: 'ok',
+      durationMs,
+      isTest: opts?.isTest,
     });
 
-    return { ok: true, titleFa: cleaned, source: 'gemini' };
+    return { ok: true, titleFa: cleaned, source: 'gemini', model, durationMs };
   } catch (err) {
+    const durationMs = Date.now() - started;
     const message = err instanceof Error ? err.message : String(err);
+    const isTimeout = /timeout|timed out|abort/i.test(message);
     console.warn('[smartAudioMetadata] Gemini smart title translation failed:', message);
-    return { ok: false, reason: 'api_error', error: message };
+    recordGeminiTranslationUsage({
+      model,
+      thinkingLevel,
+      sourceTitle: cleanEn,
+      status: isTimeout ? 'timeout' : 'error',
+      durationMs,
+      isTest: opts?.isTest,
+      error: message,
+    });
+    return { ok: false, reason: isTimeout ? 'timeout' : 'api_error', error: message };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

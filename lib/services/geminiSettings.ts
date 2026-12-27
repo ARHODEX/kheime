@@ -1,0 +1,586 @@
+import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+
+export const GEMINI_AI_DOC_ID = 'gemini_ai_config';
+
+export type GeminiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
+export interface GeminiModelCatalogItem {
+  id: string;
+  label: string;
+  description: string;
+  badge: string;
+  supportedThinkingLevels: GeminiThinkingLevel[];
+  defaultThinkingLevel: GeminiThinkingLevel;
+}
+
+export const GEMINI_MODEL_CATALOG: GeminiModelCatalogItem[] = [
+  {
+    id: 'gemini-helium',
+    label: 'Gemini Helium',
+    description: 'بهترین تعادل بین دقت ترجمه فارسی/فینگلیش و سازگاری با کلید رایگان (پیشنهادی).',
+    badge: 'پیشنهادی',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash Lite',
+    description: 'سریع‌ترین پاسخ‌دهی و مصرف سبک‌تر؛ مناسب برای آپلودهای پی‌درپی و تعداد بالا.',
+    badge: 'سریع',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
+    defaultThinkingLevel: 'minimal',
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen',
+    description: 'دقت زبانی و درک بافت بالاتر برای عنوان‌های ادبی، شعر و نام‌های ترکیبی.',
+    badge: 'دقت بالا',
+    supportedThinkingLevels: ['low', 'medium', 'high'],
+    defaultThinkingLevel: 'low',
+  },
+];
+
+const DEPRECATED_MODELS = new Set([
+  'gemini-1.5-flash',
+  'gemini-1.5-pro',
+  'gemini-pro',
+  'gemini-2.0-flash',
+  'gemini-2.0-pro',
+  'gemini-2.0-flash-thinking',
+  'lyria-realtime-exp',
+]);
+
+const VALID_THINKING_LEVELS: GeminiThinkingLevel[] = ['minimal', 'low', 'medium', 'high'];
+
+export interface GeminiAiConfig {
+  enabled: boolean;
+  model: string;
+  thinkingLevel: GeminiThinkingLevel;
+  timeoutMs: number;
+  cacheEnabled: boolean;
+  cacheTtlHours: number;
+}
+
+export interface GeminiModelUsageBucket {
+  requests: number;
+  succeeded: number;
+  failed: number;
+  timeouts: number;
+  totalDurationMs: number;
+}
+
+export interface GeminiDailyUsageBucket {
+  date: string; // YYYY-MM-DD
+  requests: number;
+  succeeded: number;
+  failed: number;
+  cacheHits: number;
+}
+
+export interface GeminiUsageLogEntry {
+  id: string;
+  at: number;
+  model: string;
+  thinkingLevel: string;
+  sourceTitle: string;
+  resultTitle?: string;
+  status: 'ok' | 'cache' | 'error' | 'timeout';
+  durationMs: number;
+  isTest?: boolean;
+  error?: string;
+}
+
+export interface GeminiUsageStats {
+  totalRequests: number;
+  succeeded: number;
+  failed: number;
+  timeouts: number;
+  cacheHits: number;
+  totalDurationMs: number;
+  avgDurationMs: number;
+  lastRequestAt: number | null;
+  lastSuccessAt: number | null;
+  lastErrorAt: number | null;
+  lastErrorMessage: string | null;
+  lastModelUsed: string | null;
+  byModel: Record<string, GeminiModelUsageBucket>;
+  daily: GeminiDailyUsageBucket[];
+  recentLogs: GeminiUsageLogEntry[];
+}
+
+interface StoredGeminiDoc {
+  version: 1;
+  updatedAt: number;
+  updatedBy: string;
+  config: Partial<GeminiAiConfig>;
+  usage: Partial<GeminiUsageStats>;
+}
+
+export interface GeminiPublicSettingsPayload {
+  version: 1;
+  updatedAt: number;
+  updatedBy: string;
+  keyConfigured: boolean;
+  config: GeminiAiConfig;
+  models: GeminiModelCatalogItem[];
+  usage: GeminiUsageStats;
+}
+
+const MAX_RECENT_LOGS = 40;
+const MAX_DAILY_BUCKETS = 14;
+const SAVE_DEBOUNCE_MS = 2_000;
+
+function readEnvDefaultModel(): string {
+  const raw = String(process.env.GEMINI_TRANSLATE_MODEL || '').trim();
+  if (raw && !DEPRECATED_MODELS.has(raw.toLowerCase()) && /^[a-z0-9][a-z0-9._-]{2,80}$/i.test(raw)) {
+    return raw;
+  }
+  return 'gemini-helium';
+}
+
+function readEnvDefaultTimeoutMs(): number {
+  const raw = Number(process.env.GEMINI_TRANSLATE_TIMEOUT_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return 60_000;
+  return Math.max(15_000, Math.min(120_000, Math.round(raw)));
+}
+
+export function getDefaultGeminiConfig(): GeminiAiConfig {
+  return {
+    enabled: true,
+    model: readEnvDefaultModel(),
+    thinkingLevel: 'low',
+    timeoutMs: readEnvDefaultTimeoutMs(),
+    cacheEnabled: true,
+    cacheTtlHours: 6,
+  };
+}
+
+function createEmptyUsage(): GeminiUsageStats {
+  return {
+    totalRequests: 0,
+    succeeded: 0,
+    failed: 0,
+    timeouts: 0,
+    cacheHits: 0,
+    totalDurationMs: 0,
+    avgDurationMs: 0,
+    lastRequestAt: null,
+    lastSuccessAt: null,
+    lastErrorAt: null,
+    lastErrorMessage: null,
+    lastModelUsed: null,
+    byModel: {},
+    daily: [],
+    recentLogs: [],
+  };
+}
+
+export function validateGeminiModelId(raw: unknown): string {
+  const model = String(raw ?? '').trim();
+  if (!model) {
+    throw new Error('نام مدل نمی‌تواند خالی باشد.');
+  }
+  if (!/^[a-z0-9][a-z0-9._-]{2,80}$/i.test(model)) {
+    throw new Error('شناسه مدل نامعتبر است. فقط حروف انگلیسی، اعداد، خط تیره و نقطه مجاز است.');
+  }
+  if (DEPRECATED_MODELS.has(model.toLowerCase())) {
+    throw new Error(`مدل «${model}» منسوخ شده و پشتیبانی نمی‌شود. لطفاً از مدل‌های جدید مثل gemini-helium استفاده کنید.`);
+  }
+  return model;
+}
+
+export function normalizeThinkingLevelForModel(
+  model: string,
+  level: GeminiThinkingLevel,
+): GeminiThinkingLevel {
+  const safeLevel: GeminiThinkingLevel = VALID_THINKING_LEVELS.includes(level) ? level : 'low';
+  const lowModel = model.toLowerCase();
+  const disallowsMinimal =
+    lowModel === 'gemini-4-hydrogen' ||
+    lowModel === 'gemini-4-neon' ||
+    lowModel === 'gemini-4-argon' ||
+    lowModel === 'gemini-4-carbon';
+  if (disallowsMinimal && safeLevel === 'minimal') {
+    return 'low';
+  }
+  return safeLevel;
+}
+
+function normalizeConfig(partial?: Partial<GeminiAiConfig>): GeminiAiConfig {
+  const defaults = getDefaultGeminiConfig();
+  let model = defaults.model;
+  if (partial?.model) {
+    try {
+      model = validateGeminiModelId(partial.model);
+    } catch {
+      model = defaults.model;
+    }
+  }
+  const thinkingRaw = String(partial?.thinkingLevel || defaults.thinkingLevel) as GeminiThinkingLevel;
+  const thinkingLevel = normalizeThinkingLevelForModel(model, thinkingRaw);
+  const timeoutRaw = Number(partial?.timeoutMs);
+  const timeoutMs = Number.isFinite(timeoutRaw) && timeoutRaw > 0
+    ? Math.max(15_000, Math.min(120_000, Math.round(timeoutRaw)))
+    : defaults.timeoutMs;
+  const ttlRaw = Number(partial?.cacheTtlHours);
+  const cacheTtlHours = Number.isFinite(ttlRaw) && ttlRaw > 0
+    ? Math.max(1, Math.min(72, Math.round(ttlRaw)))
+    : defaults.cacheTtlHours;
+
+  return {
+    enabled: partial?.enabled !== undefined ? Boolean(partial.enabled) : defaults.enabled,
+    model,
+    thinkingLevel,
+    timeoutMs,
+    cacheEnabled: partial?.cacheEnabled !== undefined ? Boolean(partial.cacheEnabled) : defaults.cacheEnabled,
+    cacheTtlHours,
+  };
+}
+
+function normalizeUsage(raw?: Partial<GeminiUsageStats>): GeminiUsageStats {
+  const empty = createEmptyUsage();
+  if (!raw || typeof raw !== 'object') return empty;
+  const totalRequests = Math.max(0, Number(raw.totalRequests) || 0);
+  const succeeded = Math.max(0, Number(raw.succeeded) || 0);
+  const failed = Math.max(0, Number(raw.failed) || 0);
+  const timeouts = Math.max(0, Number(raw.timeouts) || 0);
+  const cacheHits = Math.max(0, Number(raw.cacheHits) || 0);
+  const totalDurationMs = Math.max(0, Number(raw.totalDurationMs) || 0);
+  const apiCalls = succeeded + failed;
+
+  const byModel: Record<string, GeminiModelUsageBucket> = {};
+  if (raw.byModel && typeof raw.byModel === 'object') {
+    for (const [k, v] of Object.entries(raw.byModel)) {
+      if (!v || typeof v !== 'object') continue;
+      byModel[String(k).slice(0, 80)] = {
+        requests: Math.max(0, Number(v.requests) || 0),
+        succeeded: Math.max(0, Number(v.succeeded) || 0),
+        failed: Math.max(0, Number(v.failed) || 0),
+        timeouts: Math.max(0, Number(v.timeouts) || 0),
+        totalDurationMs: Math.max(0, Number(v.totalDurationMs) || 0),
+      };
+    }
+  }
+
+  const daily: GeminiDailyUsageBucket[] = Array.isArray(raw.daily)
+    ? raw.daily
+        .filter((d) => d && typeof d.date === 'string')
+        .slice(-MAX_DAILY_BUCKETS)
+        .map((d) => ({
+          date: String(d.date).slice(0, 10),
+          requests: Math.max(0, Number(d.requests) || 0),
+          succeeded: Math.max(0, Number(d.succeeded) || 0),
+          failed: Math.max(0, Number(d.failed) || 0),
+          cacheHits: Math.max(0, Number(d.cacheHits) || 0),
+        }))
+    : [];
+
+  const recentLogs: GeminiUsageLogEntry[] = Array.isArray(raw.recentLogs)
+    ? raw.recentLogs
+        .filter((l) => l && typeof l === 'object' && typeof l.sourceTitle === 'string')
+        .slice(0, MAX_RECENT_LOGS)
+        .map((l) => ({
+          id: String(l.id || `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+          at: Number(l.at) || Date.now(),
+          model: String(l.model || 'gemini-helium').slice(0, 80),
+          thinkingLevel: String(l.thinkingLevel || 'low').slice(0, 20),
+          sourceTitle: String(l.sourceTitle || '').slice(0, 140),
+          resultTitle: l.resultTitle ? String(l.resultTitle).slice(0, 140) : undefined,
+          status:
+            l.status === 'ok' || l.status === 'cache' || l.status === 'timeout' ? l.status : 'error',
+          durationMs: Math.max(0, Math.round(Number(l.durationMs) || 0)),
+          isTest: Boolean(l.isTest),
+          error: l.error ? String(l.error).slice(0, 240) : undefined,
+        }))
+    : [];
+
+  return {
+    totalRequests,
+    succeeded,
+    failed,
+    timeouts,
+    cacheHits,
+    totalDurationMs,
+    avgDurationMs: apiCalls > 0 ? Math.round(totalDurationMs / apiCalls) : 0,
+    lastRequestAt: raw.lastRequestAt ? Number(raw.lastRequestAt) : null,
+    lastSuccessAt: raw.lastSuccessAt ? Number(raw.lastSuccessAt) : null,
+    lastErrorAt: raw.lastErrorAt ? Number(raw.lastErrorAt) : null,
+    lastErrorMessage: raw.lastErrorMessage ? String(raw.lastErrorMessage).slice(0, 240) : null,
+    lastModelUsed: raw.lastModelUsed ? String(raw.lastModelUsed).slice(0, 80) : null,
+    byModel,
+    daily,
+    recentLogs,
+  };
+}
+
+let boundStore: MontiboxDataStore | null = null;
+let loadedOnce = false;
+let loadPromise: Promise<void> | null = null;
+let currentState: {
+  updatedAt: number;
+  updatedBy: string;
+  config: GeminiAiConfig;
+  usage: GeminiUsageStats;
+} = {
+  updatedAt: 0,
+  updatedBy: '',
+  config: getDefaultGeminiConfig(),
+  usage: createEmptyUsage(),
+};
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+function todayDateKey(ts: number): string {
+  try {
+    // Use Iran local calendar date (YYYY-MM-DD) for clear admin reporting
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Tehran',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toISOString().slice(0, 10);
+  }
+}
+
+async function ensureLoaded(store?: MontiboxDataStore | null): Promise<void> {
+  const target = store || boundStore;
+  if (!target || loadedOnce) return;
+  if (loadPromise) {
+    await loadPromise;
+    return;
+  }
+  loadPromise = (async () => {
+    try {
+      const raw = await target.loadAppDocument<Partial<StoredGeminiDoc> | null>(GEMINI_AI_DOC_ID);
+      if (raw && typeof raw === 'object') {
+        currentState = {
+          updatedAt: Number(raw.updatedAt || 0),
+          updatedBy: String(raw.updatedBy || ''),
+          config: normalizeConfig(raw.config),
+          usage: normalizeUsage(raw.usage),
+        };
+      }
+      loadedOnce = true;
+    } catch {
+      loadedOnce = true;
+    } finally {
+      loadPromise = null;
+    }
+  })();
+  await loadPromise;
+}
+
+function toStoredDoc(): StoredGeminiDoc {
+  return {
+    version: 1,
+    updatedAt: currentState.updatedAt,
+    updatedBy: currentState.updatedBy,
+    config: currentState.config,
+    usage: currentState.usage,
+  };
+}
+
+function schedulePersist(): void {
+  if (!boundStore) return;
+  if (persistTimer) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    if (!boundStore) return;
+    void boundStore.saveAppDocument(GEMINI_AI_DOC_ID, toStoredDoc()).catch((err) => {
+      console.warn('[geminiSettings] failed to persist usage stats:', err instanceof Error ? err.message : err);
+    });
+  }, SAVE_DEBOUNCE_MS);
+  if (typeof (persistTimer as NodeJS.Timeout).unref === 'function') {
+    (persistTimer as NodeJS.Timeout).unref();
+  }
+}
+
+export function bindGeminiSettingsStore(store: MontiboxDataStore): void {
+  boundStore = store;
+  loadedOnce = false;
+  void ensureLoaded(store);
+}
+
+export async function getEffectiveGeminiConfig(): Promise<GeminiAiConfig> {
+  await ensureLoaded();
+  return { ...currentState.config };
+}
+
+export function recordGeminiTranslationUsage(entry: {
+  model: string;
+  thinkingLevel: string;
+  sourceTitle: string;
+  resultTitle?: string;
+  status: 'ok' | 'cache' | 'error' | 'timeout';
+  durationMs: number;
+  isTest?: boolean;
+  error?: string;
+}): void {
+  const now = Date.now();
+  const usage = currentState.usage;
+  const safeDuration = Math.max(0, Math.round(entry.durationMs || 0));
+  const safeModel = String(entry.model || currentState.config.model).slice(0, 80);
+
+  usage.totalRequests += 1;
+  usage.lastRequestAt = now;
+  usage.lastModelUsed = safeModel;
+
+  if (entry.status === 'cache') {
+    usage.cacheHits += 1;
+  } else if (entry.status === 'ok') {
+    usage.succeeded += 1;
+    usage.lastSuccessAt = now;
+    usage.totalDurationMs += safeDuration;
+  } else {
+    usage.failed += 1;
+    if (entry.status === 'timeout') usage.timeouts += 1;
+    usage.lastErrorAt = now;
+    usage.lastErrorMessage = entry.error ? String(entry.error).slice(0, 240) : entry.status;
+    usage.totalDurationMs += safeDuration;
+  }
+
+  const apiCalls = usage.succeeded + usage.failed;
+  usage.avgDurationMs = apiCalls > 0 ? Math.round(usage.totalDurationMs / apiCalls) : 0;
+
+  if (entry.status !== 'cache') {
+    if (!usage.byModel[safeModel]) {
+      usage.byModel[safeModel] = {
+        requests: 0,
+        succeeded: 0,
+        failed: 0,
+        timeouts: 0,
+        totalDurationMs: 0,
+      };
+    }
+    const bucket = usage.byModel[safeModel];
+    bucket.requests += 1;
+    if (entry.status === 'ok') bucket.succeeded += 1;
+    else {
+      bucket.failed += 1;
+      if (entry.status === 'timeout') bucket.timeouts += 1;
+    }
+    bucket.totalDurationMs += safeDuration;
+  }
+
+  const dateKey = todayDateKey(now);
+  let dayBucket = usage.daily.find((d) => d.date === dateKey);
+  if (!dayBucket) {
+    dayBucket = { date: dateKey, requests: 0, succeeded: 0, failed: 0, cacheHits: 0 };
+    usage.daily.push(dayBucket);
+    if (usage.daily.length > MAX_DAILY_BUCKETS) {
+      usage.daily = usage.daily.slice(-MAX_DAILY_BUCKETS);
+    }
+  }
+  dayBucket.requests += 1;
+  if (entry.status === 'cache') dayBucket.cacheHits += 1;
+  else if (entry.status === 'ok') dayBucket.succeeded += 1;
+  else dayBucket.failed += 1;
+
+  usage.recentLogs.unshift({
+    id: `${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    at: now,
+    model: safeModel,
+    thinkingLevel: String(entry.thinkingLevel || 'low').slice(0, 20),
+    sourceTitle: String(entry.sourceTitle || '').slice(0, 140),
+    resultTitle: entry.resultTitle ? String(entry.resultTitle).slice(0, 140) : undefined,
+    status: entry.status,
+    durationMs: safeDuration,
+    isTest: Boolean(entry.isTest),
+    error: entry.error ? String(entry.error).slice(0, 240) : undefined,
+  });
+  if (usage.recentLogs.length > MAX_RECENT_LOGS) {
+    usage.recentLogs = usage.recentLogs.slice(0, MAX_RECENT_LOGS);
+  }
+
+  schedulePersist();
+}
+
+export async function getGeminiPublicPayload(
+  store: MontiboxDataStore,
+): Promise<GeminiPublicSettingsPayload> {
+  boundStore = store;
+  await ensureLoaded(store);
+  return {
+    version: 1,
+    updatedAt: currentState.updatedAt,
+    updatedBy: currentState.updatedBy,
+    keyConfigured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
+    config: { ...currentState.config },
+    models: GEMINI_MODEL_CATALOG,
+    usage: {
+      ...currentState.usage,
+      byModel: { ...currentState.usage.byModel },
+      daily: [...currentState.usage.daily],
+      recentLogs: [...currentState.usage.recentLogs],
+    },
+  };
+}
+
+export async function updateGeminiSettings(
+  store: MontiboxDataStore,
+  patch: Partial<GeminiAiConfig>,
+  actor: string,
+): Promise<GeminiPublicSettingsPayload> {
+  boundStore = store;
+  await ensureLoaded(store);
+
+  const nextModel =
+    patch.model !== undefined ? validateGeminiModelId(patch.model) : currentState.config.model;
+
+  const rawThinking =
+    patch.thinkingLevel !== undefined ? patch.thinkingLevel : currentState.config.thinkingLevel;
+  if (!VALID_THINKING_LEVELS.includes(rawThinking)) {
+    throw new Error('سطح تفکر (Thinking Level) نامعتبر است.');
+  }
+  const nextThinkingLevel = normalizeThinkingLevelForModel(nextModel, rawThinking);
+
+  const nextTimeoutMs =
+    patch.timeoutMs !== undefined
+      ? Math.max(15_000, Math.min(120_000, Math.round(Number(patch.timeoutMs) || 60_000)))
+      : currentState.config.timeoutMs;
+
+  const nextCacheTtlHours =
+    patch.cacheTtlHours !== undefined
+      ? Math.max(1, Math.min(72, Math.round(Number(patch.cacheTtlHours) || 6)))
+      : currentState.config.cacheTtlHours;
+
+  currentState = {
+    updatedAt: Date.now(),
+    updatedBy: String(actor || 'owner').slice(0, 64),
+    config: {
+      enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : currentState.config.enabled,
+      model: nextModel,
+      thinkingLevel: nextThinkingLevel,
+      timeoutMs: nextTimeoutMs,
+      cacheEnabled:
+        patch.cacheEnabled !== undefined ? Boolean(patch.cacheEnabled) : currentState.config.cacheEnabled,
+      cacheTtlHours: nextCacheTtlHours,
+    },
+    usage: currentState.usage,
+  };
+
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  await store.saveAppDocument(GEMINI_AI_DOC_ID, toStoredDoc());
+  return getGeminiPublicPayload(store);
+}
+
+export async function resetGeminiUsageStats(
+  store: MontiboxDataStore,
+  actor: string,
+): Promise<GeminiPublicSettingsPayload> {
+  boundStore = store;
+  await ensureLoaded(store);
+  currentState.usage = createEmptyUsage();
+  currentState.updatedAt = Date.now();
+  currentState.updatedBy = String(actor || 'owner').slice(0, 64);
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  await store.saveAppDocument(GEMINI_AI_DOC_ID, toStoredDoc());
+  return getGeminiPublicPayload(store);
+}

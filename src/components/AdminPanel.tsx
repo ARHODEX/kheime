@@ -72,6 +72,7 @@ import { AdminSeoPanel } from './admin/AdminSeoPanel';
 import { AdminTelpatPanel } from './admin/AdminTelpatPanel';
 import { AdminNotificationsPanel } from './admin/AdminNotificationsPanel';
 import { AdminTelegramBotPanel } from './admin/AdminTelegramBotPanel';
+import { AdminGeminiAiPanel } from './admin/AdminGeminiAiPanel';
 import { AdminIntegrationsPanel } from './admin/AdminIntegrationsPanel';
 import { AdminDeepLinksSection } from './admin/AdminDeepLinksSection';
 import { AdminSiteLinksSection } from './admin/AdminSiteLinksSection';
@@ -731,6 +732,7 @@ export default function AdminPanel() {
     | 'requests'
     | 'incidents'
     | 'activity'
+    | 'ai-settings'
     | 'integrations'
     | 'monitoring'
     | 'backup'
@@ -3115,6 +3117,8 @@ export default function AdminPanel() {
             <AdminDonateLinkPanel adminFetch={adminFetch} />
           ) : activeTab === 'music-catalog' ? (
             <AdminMusicCatalog />
+          ) : activeTab === 'ai-settings' ? (
+            <AdminGeminiAiPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
           ) : activeTab === 'integrations' ? (
             <AdminIntegrationsPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
           ) : activeTab === 'seo' ? (

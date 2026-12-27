@@ -27,6 +27,7 @@ import {
   Cpu,
   LayoutDashboard,
   Bot,
+  Sparkles,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -57,6 +58,7 @@ export type AdminTabId =
   | 'seo'
   | 'telpat'
   | 'telegram-bot'
+  | 'ai-settings'
   | 'integrations'
   | 'admins';
 
@@ -333,6 +335,14 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         description: 'متاتگ‌ها، ایندکس‌سازی و ساختار جستجوی گوگل',
         icon: Globe,
         keywords: 'seo google sitemap robots متا سئو',
+      },
+      {
+        id: 'ai-settings',
+        label: 'هوش مصنوعی (Gemini)',
+        shortLabel: 'هوش مصنوعی',
+        description: 'مدیریت مدل، سطح تفکر، مهلت انتظار، کش و پایش زنده مصرف API ترجمه هوشمند',
+        icon: Sparkles,
+        keywords: 'gemini ai model usage timeout cache quota هوش مصنوعی جمنای مدل مصرف api ترجمه',
       },
       {
         id: 'integrations',

@@ -284,7 +284,7 @@ export type PendingUploadSession = {
     titleSuggested?: string;
     titleSuggestedFromTranslation?: boolean;
     titleSuggestedOriginalEn?: string;
-    titleTranslationUnavailableReason?: 'missing_key' | 'api_error' | 'invalid_output';
+    titleTranslationUnavailableReason?: 'missing_key' | 'disabled' | 'timeout' | 'api_error' | 'invalid_output';
     titleEn?: string;
     artist: string;
     album: string;
@@ -3692,7 +3692,13 @@ export class TelegramBotService {
     let needsPersianTitle = Boolean(bilingual.needsPersianTitle && !opts.initialTitle);
     let titleSuggestedFromTranslation = false;
     let titleSuggestedOriginalEn: string | undefined;
-    let titleTranslationUnavailableReason: 'missing_key' | 'api_error' | 'invalid_output' | undefined;
+    let titleTranslationUnavailableReason:
+      | 'missing_key'
+      | 'disabled'
+      | 'timeout'
+      | 'api_error'
+      | 'invalid_output'
+      | undefined;
 
     // If the filename title is completely English/Latin (no Persian title extracted yet),
     // intelligently translate/transliterate it into a suggested Persian title for confirmation.
@@ -3701,7 +3707,22 @@ export class TelegramBotService {
         ? (bilingual.isFilenameEnglishOnly ? bilingual.filenameTitleEn : undefined) || detectedTitleEn
         : undefined;
 
+    let activeStatusMsgId = opts.statusMsgId;
     if (translationCandidateEn && !containsPersianScript(translationCandidateEn)) {
+      if (activeStatusMsgId) {
+        try {
+          activeStatusMsgId = await this.editOrSendMessage(opts.token, opts.chatId, activeStatusMsgId, {
+            text: this.tr(
+              opts.lang,
+              `✨ عنوان فایل انگلیسی است (\`${this.mdEscape(translationCandidateEn)}\`).\n⏳ در حال ترجمه هوشمند عنوان به فارسی...`,
+              `✨ Filename title is in English (\`${this.mdEscape(translationCandidateEn)}\`).\n⏳ Translating title to Persian...`,
+            ),
+            parse_mode: 'Markdown',
+          });
+        } catch {
+          /* status message update is best effort */
+        }
+      }
       const trRes = await smartTranslateEnglishTitleToPersian(translationCandidateEn, {
         artistContext: id3Artist,
         filenameHint: opts.originalName,
@@ -3819,7 +3840,7 @@ export class TelegramBotService {
       missingSteps,
       stepIndex: 0,
       editingField: null,
-      activeMessageId: opts.statusMsgId,
+      activeMessageId: activeStatusMsgId,
       batchReturnSessionKey: opts.batchReturnSessionKey,
       batchItemId: opts.batchItemId,
       createdAt: Date.now(),
@@ -4313,15 +4334,23 @@ export class TelegramBotService {
     const unavailableNoteFa =
       unavailableReason === 'missing_key'
         ? `⚠️ ترجمه هوشمند فعال نیست (کلید \`GEMINI_API_KEY\` روی سرور تنظیم نشده است).\n`
-        : unavailableReason
-          ? `⚠️ ترجمه هوشمند موقتاً در دسترس نبود.\n`
-          : '';
+        : unavailableReason === 'disabled'
+          ? `ℹ️ ترجمه هوشمند در پنل مدیریت غیرفعال است.\n`
+          : unavailableReason === 'timeout'
+            ? `⚠️ مهلت انتظار ترجمه هوشمند به پایان رسید.\n`
+            : unavailableReason
+              ? `⚠️ ترجمه هوشمند موقتاً در دسترس نبود.\n`
+              : '';
     const unavailableNoteEn =
       unavailableReason === 'missing_key'
         ? `⚠️ Smart translation is unavailable (\`GEMINI_API_KEY\` is not configured on the server).\n`
-        : unavailableReason
-          ? `⚠️ Smart translation was temporarily unavailable.\n`
-          : '';
+        : unavailableReason === 'disabled'
+          ? `ℹ️ Smart translation is disabled in the admin panel.\n`
+          : unavailableReason === 'timeout'
+            ? `⚠️ Smart translation timed out.\n`
+            : unavailableReason
+              ? `⚠️ Smart translation was temporarily unavailable.\n`
+              : '';
     const promptText =
       step === 'title'
         ? isNeedsPersian
