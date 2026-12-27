@@ -21,7 +21,14 @@ import {
   DEFAULT_LYRICS_SETTINGS,
   fetchLyricsUrlDirect,
 } from '../services/lyricsFetcher';
-import { normalizeLrclibResponse, type LrclibSearchHit } from '../utils/lyricsSync';
+import {
+  normalizeLrclibResponse,
+  parseLrcSyncedBody,
+  pickBestLrclibHit,
+  plainTextFromSynced,
+  type LrclibSearchHit,
+} from '../utils/lyricsSync';
+import { catalogPathFromLyricsClientInput } from '../../src/shared/lyricsPath';
 
 const gzip = promisify(zlib.gzip);
 
@@ -36,6 +43,7 @@ export type AdminLyricsRouteDeps = {
   loadLyricsDoc: () => Promise<{ entries: Record<string, LyricsBulkEntry> }>;
   saveLyricsDoc: (doc: { entries: Record<string, LyricsBulkEntry> }) => Promise<void>;
   invalidateLyricsDocCache: () => void;
+  onLyricsMetaChanged?: (path: string, hasLyrics: boolean, lyricsKind: 'synced' | 'plain' | null) => void;
   adminUsername: (req: Request) => string;
   uploadsDir: string;
 };
@@ -60,6 +68,7 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
     loadLyricsDoc,
     saveLyricsDoc,
     invalidateLyricsDocCache,
+    onLyricsMetaChanged,
     adminUsername,
   } = deps;
 
@@ -394,6 +403,636 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
     } catch (err) {
       console.error('[admin/lyrics/search-lrclib]', err);
       return res.status(500).json({ error: 'lrclib_search_failed', message: 'خطا در جستجو از LRCLIB.' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Bulk LRCLIB Auto-Scan & Lyrics Management System
+  // ---------------------------------------------------------------------------
+  type ScanMode = 'missing_only' | 'missing_and_plain' | 'all';
+  type ScanResultStatus = 'synced' | 'plain' | 'not_found' | 'no_english_title' | 'skipped' | 'error';
+  type ScanResultItem = {
+    path: string;
+    title: string;
+    titleEn: string;
+    artist: string;
+    status: ScanResultStatus;
+    matchedTitle?: string;
+    matchedArtist?: string;
+    message?: string;
+    timestamp: number;
+  };
+  type BulkScanJob = {
+    status: 'idle' | 'running' | 'paused' | 'completed' | 'stopped';
+    mode: ScanMode;
+    allowPlainFallback: boolean;
+    startedAt: number | null;
+    finishedAt: number | null;
+    total: number;
+    processed: number;
+    foundSynced: number;
+    foundPlain: number;
+    notFound: number;
+    noEnglishTitle: number;
+    skipped: number;
+    errors: number;
+    currentTrack: { path: string; title: string; titleEn: string; artist: string } | null;
+    results: ScanResultItem[];
+    adminUser: string;
+  };
+
+  const scanJob: BulkScanJob = {
+    status: 'idle',
+    mode: 'missing_only',
+    allowPlainFallback: true,
+    startedAt: null,
+    finishedAt: null,
+    total: 0,
+    processed: 0,
+    foundSynced: 0,
+    foundPlain: 0,
+    notFound: 0,
+    noEnglishTitle: 0,
+    skipped: 0,
+    errors: 0,
+    currentTrack: null,
+    results: [],
+    adminUser: 'admin',
+  };
+
+  const PERSIAN_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+  const LATIN_WORD_RE = /[a-zA-Z]{2,}/;
+
+  function resolveEnglishTitleForLrclib(t: Record<string, unknown>): string {
+    const explicit = String(t.titleEn || '').trim();
+    if (explicit && LATIN_WORD_RE.test(explicit)) return explicit;
+    const rawTitle = String(t.title || '').trim();
+    if (rawTitle && LATIN_WORD_RE.test(rawTitle) && !PERSIAN_RE.test(rawTitle)) return rawTitle;
+    return '';
+  }
+
+  function resolveLyricsKind(entry: unknown): 'synced' | 'plain' | null {
+    if (!entry || typeof entry !== 'object') return null;
+    const e = entry as { text?: unknown; kind?: unknown; syncedLines?: unknown };
+    const text = String(e.text || '').trim();
+    const hasSynced = Array.isArray(e.syncedLines) && e.syncedLines.length > 0;
+    if (!text && !hasSynced) return null;
+    return e.kind === 'synced' || hasSynced ? 'synced' : 'plain';
+  }
+
+  function computeCatalogLyricsStats(
+    tracks: Array<Record<string, unknown>>,
+    entries: Record<string, unknown>,
+  ) {
+    let syncedCount = 0;
+    let plainCount = 0;
+    let missingCount = 0;
+    let withTitleEnCount = 0;
+    for (const t of tracks) {
+      const p = String(t.path || '');
+      if (!p) continue;
+      const key = catalogPathFromLyricsClientInput(p);
+      const entry = entries[key] ?? entries[p];
+      const kind = resolveLyricsKind(entry);
+      if (kind === 'synced') syncedCount += 1;
+      else if (kind === 'plain') plainCount += 1;
+      else missingCount += 1;
+      if (resolveEnglishTitleForLrclib(t)) withTitleEnCount += 1;
+    }
+    return {
+      totalTracks: tracks.length,
+      syncedCount,
+      plainCount,
+      missingCount,
+      withTitleEnCount,
+    };
+  }
+
+  function sleepMs(ms: number) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  type StoredLyricsScanEntry = {
+    text: string;
+    kind: 'synced' | 'plain';
+    source: 'lrclib' | 'lyrics.ovh' | 'manual' | 'import';
+    syncedLines?: { time: number; text: string }[];
+    rawLrc?: string | null;
+    lrclibId?: number | null;
+    updatedBy: string;
+    updatedAt: number;
+  };
+
+  async function autoFetchBestLyricsForTrack(
+    track: Record<string, unknown>,
+    allowPlainFallback: boolean,
+  ): Promise<{
+    status: ScanResultStatus;
+    entry?: StoredLyricsScanEntry;
+    matchedTitle?: string;
+    matchedArtist?: string;
+    message?: string;
+  }> {
+    const titleEn = resolveEnglishTitleForLrclib(track);
+    if (!titleEn) {
+      return { status: 'no_english_title', message: 'عنوان انگلیسی در متادیتا ثبت نشده است.' };
+    }
+
+    const artist = String(track.artist || '').trim().slice(0, 180);
+    const album = String(track.albumEn || track.album || '').trim().slice(0, 180);
+    const durationRaw = Number(track.duration);
+    const durationSec = Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : undefined;
+
+    const settings = DEFAULT_LYRICS_SETTINGS();
+    const baseUrl = settings.lyricsProviderBaseUrl;
+    const urlsToTry: string[] = [];
+    if (artist) {
+      urlsToTry.push(buildLrclibGetUrl(baseUrl, titleEn, artist, { albumName: album, durationSec }));
+      urlsToTry.push(buildLrclibSearchUrl(baseUrl, titleEn, artist, album));
+    }
+    urlsToTry.push(buildLrclibQuerySearchUrl(baseUrl, titleEn));
+
+    const collected: LrclibSearchHit[] = [];
+    let hadNetworkError = false;
+
+    for (const url of urlsToTry) {
+      try {
+        const result = await fetchLyricsUrlDirect({
+          url,
+          maxTimeSec: 12,
+          responseFormat: 'lrclib',
+          extraAllowedOrigin: baseUrl,
+        });
+        if (result.status !== 'success' || !result.parsedJson) {
+          if (result.status === 'error') hadNetworkError = true;
+          continue;
+        }
+        const hits = normalizeLrclibResponse(result.parsedJson);
+        for (const h of hits) {
+          if (h && !h.instrumental) collected.push(h);
+        }
+        // Stop early if exact /api/get already delivered synced lyrics
+        if (
+          urlsToTry.indexOf(url) === 0 &&
+          hits.some((h) => !h.instrumental && String(h.syncedLyrics ?? '').trim())
+        ) {
+          break;
+        }
+      } catch {
+        hadNetworkError = true;
+      }
+    }
+
+    const filteredCandidates = allowPlainFallback
+      ? collected
+      : collected.filter((h) => Boolean(String(h.syncedLyrics ?? '').trim()));
+
+    const best = pickBestLrclibHit(filteredCandidates, {
+      title: titleEn,
+      artist,
+      durationSec,
+    });
+
+    if (!best) {
+      if (hadNetworkError && collected.length === 0) {
+        return { status: 'error', message: 'خطای موقت در ارتباط با LRCLIB.' };
+      }
+      return {
+        status: 'not_found',
+        message: allowPlainFallback
+          ? 'نتیجه‌ای در LRCLIB پیدا نشد.'
+          : 'نسخه زمان‌دار در LRCLIB پیدا نشد.',
+      };
+    }
+
+    const rawSynced = String(best.syncedLyrics ?? '').trim();
+    const rawPlain = String(best.plainLyrics ?? '').trim();
+    const parsedSynced = rawSynced ? parseLrcSyncedBody(rawSynced) : [];
+
+    if (parsedSynced.length >= 2) {
+      return {
+        status: 'synced',
+        matchedTitle: String(best.trackName || best.name || '').trim(),
+        matchedArtist: String(best.artistName || '').trim(),
+        entry: {
+          text: plainTextFromSynced(parsedSynced),
+          kind: 'synced',
+          source: 'lrclib',
+          syncedLines: parsedSynced,
+          rawLrc: rawSynced,
+          lrclibId: typeof best.id === 'number' ? best.id : null,
+          updatedBy: scanJob.adminUser || 'admin',
+          updatedAt: Date.now(),
+        },
+        message: 'متن زمان‌دار (E) ذخیره شد.',
+      };
+    }
+
+    if (allowPlainFallback && rawPlain) {
+      return {
+        status: 'plain',
+        matchedTitle: String(best.trackName || best.name || '').trim(),
+        matchedArtist: String(best.artistName || '').trim(),
+        entry: {
+          text: rawPlain,
+          kind: 'plain',
+          source: 'lrclib',
+          syncedLines: undefined,
+          rawLrc: null,
+          lrclibId: typeof best.id === 'number' ? best.id : null,
+          updatedBy: scanJob.adminUser || 'admin',
+          updatedAt: Date.now(),
+        },
+        message: 'متن ساده (T) ذخیره شد.',
+      };
+    }
+
+    return { status: 'not_found', message: 'نتیجه معتبری برای ذخیره یافت نشد.' };
+  }
+
+  let activeScanToken = 0;
+
+  const isScanStopped = () => scanJob.status === 'stopped';
+  const isScanPaused = () => scanJob.status === 'paused';
+
+  async function runBulkScanLoop(
+    token: number,
+    queue: Array<Record<string, unknown>>,
+    allowPlainFallback: boolean,
+    adminUser: string,
+  ) {
+    const doc = await loadLyricsDoc();
+    if (!doc.entries || typeof doc.entries !== 'object') {
+      (doc as { entries: Record<string, LyricsBulkEntry> }).entries = {};
+    }
+    let unsavedChanges = 0;
+
+    const flushDoc = async () => {
+      if (unsavedChanges === 0) return;
+      await saveLyricsDoc(doc);
+      invalidateLyricsDocCache();
+      unsavedChanges = 0;
+    };
+
+    try {
+      for (const track of queue) {
+        if (token !== activeScanToken || isScanStopped()) break;
+
+        while (isScanPaused() && token === activeScanToken) {
+          await sleepMs(350);
+        }
+        if (token !== activeScanToken || isScanStopped()) break;
+
+        const rawPath = String(track.path || '');
+        const key = catalogPathFromLyricsClientInput(rawPath);
+        const title = String(track.title || track.name || rawPath);
+        const titleEn = resolveEnglishTitleForLrclib(track);
+        const artist = String(track.artist || '').trim();
+
+        scanJob.currentTrack = { path: rawPath, title, titleEn, artist };
+
+        const existingEntry = (doc.entries as Record<string, unknown>)[key] ?? (doc.entries as Record<string, unknown>)[rawPath];
+        const existingKind = resolveLyricsKind(existingEntry);
+
+        let result;
+        if (scanJob.mode === 'missing_only' && existingKind) {
+          result = { status: 'skipped' as ScanResultStatus, message: 'دارای متن قبلی' };
+        } else if (scanJob.mode === 'missing_and_plain' && existingKind === 'synced') {
+          result = { status: 'skipped' as ScanResultStatus, message: 'قبلاً زمان‌دار (E) دارد' };
+        } else {
+          result = await autoFetchBestLyricsForTrack(track, allowPlainFallback);
+        }
+
+        if (token !== activeScanToken || isScanStopped()) break;
+
+        if ((result.status === 'synced' || result.status === 'plain') && result.entry) {
+          // If upgrading plain -> synced, never downgrade existing plain to another plain unnecessarily
+          const shouldWrite =
+            scanJob.mode !== 'missing_and_plain' ||
+            existingKind !== 'plain' ||
+            result.status === 'synced';
+          if (shouldWrite) {
+            result.entry.updatedBy = adminUser;
+            (doc.entries as Record<string, unknown>)[key] = result.entry;
+            onLyricsMetaChanged?.(rawPath, true, result.entry.kind);
+            unsavedChanges += 1;
+            if (result.status === 'synced') scanJob.foundSynced += 1;
+            else scanJob.foundPlain += 1;
+            if (unsavedChanges >= 5) {
+              await flushDoc();
+            }
+          } else {
+            result = { status: 'skipped', message: 'نسخه زمان‌دار جدیدتری یافت نشد' };
+            scanJob.skipped += 1;
+          }
+        } else if (result.status === 'no_english_title') {
+          scanJob.noEnglishTitle += 1;
+        } else if (result.status === 'not_found') {
+          scanJob.notFound += 1;
+        } else if (result.status === 'skipped') {
+          scanJob.skipped += 1;
+        } else {
+          scanJob.errors += 1;
+        }
+
+        scanJob.processed += 1;
+        scanJob.results.unshift({
+          path: rawPath,
+          title,
+          titleEn,
+          artist,
+          status: result.status,
+          matchedTitle: result.matchedTitle,
+          matchedArtist: result.matchedArtist,
+          message: result.message,
+          timestamp: Date.now(),
+        });
+        if (scanJob.results.length > 500) {
+          scanJob.results.length = 500;
+        }
+
+        if (result.status !== 'skipped' && result.status !== 'no_english_title') {
+          await sleepMs(320);
+        }
+      }
+
+      await flushDoc();
+      if (token === activeScanToken && scanJob.status !== 'stopped') {
+        scanJob.status = 'completed';
+      }
+    } catch (err) {
+      console.error('[admin/lyrics/bulk-scan]', err);
+      await flushDoc().catch(() => undefined);
+      if (token === activeScanToken) {
+        scanJob.status = 'stopped';
+      }
+    } finally {
+      if (token === activeScanToken) {
+        scanJob.currentTrack = null;
+        scanJob.finishedAt = Date.now();
+      }
+    }
+  }
+
+  app.get('/api/admin/lyrics/scan-status', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const resultStatus = String(req.query.resultStatus || 'all');
+    const tracks = getMusicIndex() as Array<Record<string, unknown>>;
+    const doc = await loadLyricsDoc().catch(() => ({ entries: {} }));
+    const stats = computeCatalogLyricsStats(tracks, (doc?.entries ?? {}) as Record<string, unknown>);
+    const filteredResults =
+      resultStatus === 'all'
+        ? scanJob.results
+        : scanJob.results.filter((r) => r.status === resultStatus);
+
+    res.json({
+      job: {
+        status: scanJob.status,
+        mode: scanJob.mode,
+        allowPlainFallback: scanJob.allowPlainFallback,
+        startedAt: scanJob.startedAt,
+        finishedAt: scanJob.finishedAt,
+        total: scanJob.total,
+        processed: scanJob.processed,
+        foundSynced: scanJob.foundSynced,
+        foundPlain: scanJob.foundPlain,
+        notFound: scanJob.notFound,
+        noEnglishTitle: scanJob.noEnglishTitle,
+        skipped: scanJob.skipped,
+        errors: scanJob.errors,
+        currentTrack: scanJob.currentTrack,
+        results: filteredResults.slice(0, 200),
+      },
+      stats,
+    });
+  });
+
+  app.post('/api/admin/lyrics/scan-start', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (scanJob.status === 'running' || scanJob.status === 'paused') {
+      return res.status(409).json({
+        error: 'scan_already_running',
+        message: 'یک اسکن خودکار در حال اجراست. ابتدا آن را متوقف کنید.',
+      });
+    }
+
+    const rawMode = String(req.body?.mode || 'missing_only');
+    const mode: ScanMode =
+      rawMode === 'missing_and_plain' || rawMode === 'all' ? rawMode : 'missing_only';
+    const allowPlainFallback = req.body?.allowPlainFallback !== false;
+    const requestedPaths = Array.isArray(req.body?.paths)
+      ? new Set(req.body.paths.map((p: unknown) => catalogPathFromLyricsClientInput(String(p || ''))))
+      : null;
+
+    const allTracks = getMusicIndex() as Array<Record<string, unknown>>;
+    const doc = await loadLyricsDoc().catch(() => ({ entries: {} }));
+    const entries = (doc?.entries ?? {}) as Record<string, unknown>;
+
+    const queue = allTracks.filter((t) => {
+      const p = String(t.path || '');
+      if (!p) return false;
+      const key = catalogPathFromLyricsClientInput(p);
+      if (requestedPaths && !requestedPaths.has(key)) return false;
+      const kind = resolveLyricsKind(entries[key] ?? entries[p]);
+      if (mode === 'missing_only') return !kind;
+      if (mode === 'missing_and_plain') return kind !== 'synced';
+      return true;
+    });
+
+    if (!queue.length) {
+      return res.json({
+        success: true,
+        started: false,
+        total: 0,
+        message: 'هیچ نوایی مطابق با حالت انتخاب‌شده برای اسکن باقی نمانده است.',
+      });
+    }
+
+    activeScanToken += 1;
+    const token = activeScanToken;
+    const user = adminUsername(req);
+
+    scanJob.status = 'running';
+    scanJob.mode = mode;
+    scanJob.allowPlainFallback = allowPlainFallback;
+    scanJob.startedAt = Date.now();
+    scanJob.finishedAt = null;
+    scanJob.total = queue.length;
+    scanJob.processed = 0;
+    scanJob.foundSynced = 0;
+    scanJob.foundPlain = 0;
+    scanJob.notFound = 0;
+    scanJob.noEnglishTitle = 0;
+    scanJob.skipped = 0;
+    scanJob.errors = 0;
+    scanJob.currentTrack = null;
+    scanJob.results = [];
+    scanJob.adminUser = user;
+
+    void runBulkScanLoop(token, queue, allowPlainFallback, user);
+
+    res.json({
+      success: true,
+      started: true,
+      total: queue.length,
+      mode,
+      allowPlainFallback,
+    });
+  });
+
+  app.post('/api/admin/lyrics/scan-pause', adminAuthenticate, (_req, res) => {
+    if (scanJob.status === 'running') scanJob.status = 'paused';
+    res.json({ success: true, status: scanJob.status });
+  });
+
+  app.post('/api/admin/lyrics/scan-resume', adminAuthenticate, (_req, res) => {
+    if (scanJob.status === 'paused') scanJob.status = 'running';
+    res.json({ success: true, status: scanJob.status });
+  });
+
+  app.post('/api/admin/lyrics/scan-stop', adminAuthenticate, (_req, res) => {
+    if (scanJob.status === 'running' || scanJob.status === 'paused') {
+      scanJob.status = 'stopped';
+      activeScanToken += 1;
+      scanJob.currentTrack = null;
+      scanJob.finishedAt = Date.now();
+    }
+    res.json({ success: true, status: scanJob.status });
+  });
+
+  app.get('/api/admin/lyrics/overview', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const filter = String(req.query.filter || 'all');
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(100, Math.max(10, Number(req.query.pageSize) || 25));
+
+    const allTracks = getMusicIndex() as Array<Record<string, unknown>>;
+    const doc = await loadLyricsDoc().catch(() => ({ entries: {} }));
+    const entries = (doc?.entries ?? {}) as Record<string, unknown>;
+    const stats = computeCatalogLyricsStats(allTracks, entries);
+
+    let items = allTracks
+      .map((t) => {
+        const rawPath = String(t.path || '');
+        if (!rawPath) return null;
+        const key = catalogPathFromLyricsClientInput(rawPath);
+        const entry = (entries[key] ?? entries[rawPath]) as
+          | { source?: string; updatedAt?: number; updatedBy?: string }
+          | undefined;
+        const lyricsKind = resolveLyricsKind(entry);
+        const title = String(t.title || t.name || rawPath);
+        const titleEn = resolveEnglishTitleForLrclib(t);
+        const artist = String(t.artist || '');
+        const album = String(t.album || '');
+        const albumEn = String(t.albumEn || '');
+        return {
+          path: rawPath,
+          title,
+          titleEn: titleEn || String(t.titleEn || ''),
+          hasEnglishTitle: Boolean(titleEn),
+          artist,
+          album,
+          albumEn,
+          duration: Number(t.duration) || 0,
+          hasCover: Boolean(t.hasCover),
+          hasLyrics: Boolean(lyricsKind),
+          lyricsKind,
+          source: entry?.source || null,
+          updatedAt: typeof entry?.updatedAt === 'number' ? entry.updatedAt : null,
+          updatedBy: typeof entry?.updatedBy === 'string' ? entry.updatedBy : null,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+    if (filter === 'synced') items = items.filter((x) => x.lyricsKind === 'synced');
+    else if (filter === 'plain') items = items.filter((x) => x.lyricsKind === 'plain');
+    else if (filter === 'missing') items = items.filter((x) => !x.lyricsKind);
+    else if (filter === 'with_en') items = items.filter((x) => x.hasEnglishTitle && !x.lyricsKind);
+
+    if (q) {
+      items = items.filter((x) =>
+        `${x.title} ${x.titleEn} ${x.artist} ${x.album} ${x.albumEn} ${x.path}`.toLowerCase().includes(q),
+      );
+    }
+
+    const total = items.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * pageSize;
+
+    res.json({
+      items: items.slice(start, start + pageSize),
+      total,
+      page: safePage,
+      pageSize,
+      totalPages,
+      stats,
+    });
+  });
+
+  app.post('/api/admin/lyrics/auto-fetch-one', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const rawPath = String(req.body?.path || '').trim();
+      if (!rawPath) {
+        return res.status(400).json({ error: 'path_required', message: 'مسیر نوا ارسال نشده است.' });
+      }
+      const allowPlainFallback = req.body?.allowPlainFallback !== false;
+      const key = catalogPathFromLyricsClientInput(rawPath);
+      const track = (getMusicIndex() as Array<Record<string, unknown>>).find(
+        (t) => catalogPathFromLyricsClientInput(String(t.path || '')) === key,
+      );
+      if (!track) {
+        return res.status(404).json({ error: 'track_not_found', message: 'نوا در کاتالوگ پیدا نشد.' });
+      }
+
+      const result = await autoFetchBestLyricsForTrack(track, allowPlainFallback);
+      if ((result.status === 'synced' || result.status === 'plain') && result.entry) {
+        const doc = await loadLyricsDoc();
+        result.entry.updatedBy = adminUsername(req);
+        (doc.entries as Record<string, unknown>)[key] = result.entry;
+        await saveLyricsDoc(doc);
+        invalidateLyricsDocCache();
+        onLyricsMetaChanged?.(rawPath, true, result.entry.kind);
+        return res.json({
+          success: true,
+          status: result.status,
+          lyricsKind: result.entry.kind,
+          matchedTitle: result.matchedTitle,
+          matchedArtist: result.matchedArtist,
+          message: result.message,
+        });
+      }
+
+      return res.json({
+        success: false,
+        status: result.status,
+        message: result.message || 'متن مناسب یافت نشد.',
+      });
+    } catch (err) {
+      console.error('[admin/lyrics/auto-fetch-one]', err);
+      return res.status(500).json({ error: 'auto_fetch_failed', message: 'خطا در دریافت خودکار لیریکس.' });
+    }
+  });
+
+  app.delete('/api/admin/lyrics/entry', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const rawPath = String(req.body?.path || req.query?.path || '').trim();
+      if (!rawPath) return res.status(400).json({ error: 'path_required' });
+      const key = catalogPathFromLyricsClientInput(rawPath);
+      const doc = await loadLyricsDoc();
+      const entries = (doc.entries ?? {}) as Record<string, unknown>;
+      delete entries[key];
+      delete entries[rawPath];
+      await saveLyricsDoc(doc);
+      invalidateLyricsDocCache();
+      onLyricsMetaChanged?.(rawPath, false, null);
+      return res.json({ success: true });
+    } catch (err) {
+      console.error('[admin/lyrics/entry delete]', err);
+      return res.status(500).json({ error: 'delete_failed' });
     }
   });
 }

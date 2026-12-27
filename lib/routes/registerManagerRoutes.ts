@@ -523,9 +523,16 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     } catch { /* ignore */ }
     const tracks = slice.map((t) => {
       const p = String(t.path || '').replace(/\\/g, '/');
-      const entry = lyricsEntries[p];
-      const hasLyrics = !!(entry && typeof (entry as Record<string, unknown>).text === 'string' && ((entry as Record<string, unknown>).text as string).trim().length > 0);
-      return { ...t, hasLyrics };
+      const entry = lyricsEntries[p] as { text?: unknown; kind?: unknown; syncedLines?: unknown } | undefined;
+      const hasText = !!(entry && typeof entry.text === 'string' && entry.text.trim().length > 0);
+      const hasSynced = !!(entry && Array.isArray(entry.syncedLines) && entry.syncedLines.length > 0);
+      const hasLyrics = hasText || hasSynced;
+      const lyricsKind: 'synced' | 'plain' | null = hasLyrics
+        ? entry?.kind === 'synced' || hasSynced
+          ? 'synced'
+          : 'plain'
+        : null;
+      return { ...t, hasLyrics, lyricsKind };
     });
 
     res.json({ tracks, total, page, pageSize, totalPages: Math.ceil(total / pageSize) });

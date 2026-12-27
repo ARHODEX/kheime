@@ -25,10 +25,14 @@ import {
   type CoverColorPalette,
 } from '../../../../lib/extractCoverColor';
 import { APP_LOGO_URL, BRAND_NAME } from '../../../../lib/brand';
+import { fetchLyricsForPath, lyricsDisplayText, type LyricsPayload } from '../../../../lib/lyricsApi';
+import { SyncedLyricsView } from '../lyrics/SyncedLyricsView';
+import { LyricsBadge } from '../tracks/LyricsBadge';
 
 export interface FullscreenPlayerOverlayProps {
   track: Track;
   artists: string[];
+  audioRef?: React.RefObject<HTMLAudioElement | null> | null;
   contextLabel?: string;
   isPlaying: boolean;
   isBuffering: boolean;
@@ -54,6 +58,7 @@ export interface FullscreenPlayerOverlayProps {
   onNext: () => void;
   onCycleRepeat: () => void;
   onOpenLyrics: () => void;
+  onSeekLine?: (sec: number) => void;
   onToggleQueue: () => void;
   onToggleMute: () => void;
   onVolumeChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -61,14 +66,15 @@ export interface FullscreenPlayerOverlayProps {
 }
 
 /**
- * Spotify-style desktop Fullscreen Player view:
+ * Spotify / Apple Music-style desktop Fullscreen Player view:
  * - Adaptive color backdrop sampled from the current track's cover art
- * - Centered large cover art + track title + artist links
+ * - Optional side-by-side responsive live synced lyrics stage with auto-scroll & click-to-seek
  * - Preserves the full bottom track control bar inside fullscreen
  */
 export const FullscreenPlayerOverlay: React.FC<FullscreenPlayerOverlayProps> = ({
   track,
   artists,
+  audioRef,
   contextLabel,
   isPlaying,
   isBuffering,
@@ -94,12 +100,16 @@ export const FullscreenPlayerOverlay: React.FC<FullscreenPlayerOverlayProps> = (
   onNext,
   onCycleRepeat,
   onOpenLyrics,
+  onSeekLine,
   onToggleQueue,
   onToggleMute,
   onVolumeChange,
   onCoverError,
 }) => {
   const [palette, setPalette] = useState<CoverColorPalette>(DEFAULT_COVER_PALETTE);
+  const [showLyricsStage, setShowLyricsStage] = useState(true);
+  const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
   const coverUrl = `/api/cover?file=${encodeURIComponent(track.path)}`;
 
   useEffect(() => {
@@ -113,6 +123,20 @@ export const FullscreenPlayerOverlay: React.FC<FullscreenPlayerOverlayProps> = (
   }, [coverUrl]);
 
   useEffect(() => {
+    if (!showLyricsButton) return;
+    const ac = new AbortController();
+    setLyricsLoading(true);
+    fetchLyricsForPath(track.path, ac.signal)
+      .then((data) => {
+        if (!ac.signal.aborted) setLyrics(data);
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setLyricsLoading(false);
+      });
+    return () => ac.abort();
+  }, [track.path, showLyricsButton]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onExit();
     };
@@ -123,6 +147,11 @@ export const FullscreenPlayerOverlay: React.FC<FullscreenPlayerOverlayProps> = (
   const genres = Array.isArray(track.genres)
     ? track.genres.map((g) => String(g || '').trim()).filter(Boolean)
     : [];
+
+  const lyricsText = lyrics ? lyricsDisplayText(lyrics) : '';
+  const hasSynced = Boolean(lyrics?.kind === 'synced' && lyrics.syncedLines?.length);
+  const hasLyrics = hasSynced || Boolean(lyricsText.trim());
+  const stageActive = showLyricsButton && showLyricsStage && (lyricsLoading || hasLyrics);
 
   return (
     <div
@@ -140,12 +169,12 @@ export const FullscreenPlayerOverlay: React.FC<FullscreenPlayerOverlayProps> = (
       />
       <div
         className="pointer-events-none absolute inset-0 transition-all duration-700"
-        style={{ background: palette.bottomGradient, opacity: 0.72 }}
+        style={{ background: palette.bottomGradient, opacity: 0.76 }}
         aria-hidden
       />
 
       {/* Top Chrome */}
-      <header className="relative z-10 flex items-center justify-between gap-4 px-6 sm:px-10 pt-5 pb-3">
+      <header className="relative z-10 flex items-center justify-between gap-4 px-5 sm:px-10 pt-5 pb-3">
         <div className="flex items-center gap-3 min-w-0">
           <img
             src={APP_LOGO_URL}
@@ -160,70 +189,122 @@ export const FullscreenPlayerOverlay: React.FC<FullscreenPlayerOverlayProps> = (
           ) : null}
         </div>
 
-        <button
-          type="button"
-          onClick={onExit}
-          aria-label="خروج از حالت تمام‌صفحه"
-          title="خروج از حالت تمام‌صفحه"
-          className="inline-flex items-center gap-2 rounded-full bg-black/40 hover:bg-white/15 border border-white/15 px-3.5 py-2 text-xs font-bold text-white backdrop-blur-md transition cursor-pointer"
-        >
-          <Minimize2 size={15} />
-          <span>خروج از تمام‌صفحه</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {showLyricsButton && hasLyrics ? (
+            <button
+              type="button"
+              onClick={() => setShowLyricsStage((v) => !v)}
+              className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-xs font-bold backdrop-blur-md transition cursor-pointer whitespace-nowrap ${
+                showLyricsStage
+                  ? 'bg-teal-500/20 border-teal-400/45 text-teal-100'
+                  : 'bg-black/40 hover:bg-white/15 border-white/15 text-white'
+              }`}
+            >
+              <FileText size={14} />
+              <span>متن نوا</span>
+              <LyricsBadge kind={hasSynced ? 'synced' : 'plain'} />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onExit}
+            aria-label="خروج از حالت تمام‌صفحه"
+            title="خروج از حالت تمام‌صفحه"
+            className="inline-flex items-center gap-2 rounded-full bg-black/40 hover:bg-white/15 border border-white/15 px-3.5 py-2 text-xs font-bold text-white backdrop-blur-md transition cursor-pointer whitespace-nowrap"
+          >
+            <Minimize2 size={15} />
+            <span className="hidden sm:inline">خروج از تمام‌صفحه</span>
+          </button>
+        </div>
       </header>
 
-      {/* Center Stage: Enlarged Cover Art */}
-      <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center px-6 py-4 text-center">
-        <div className="w-[min(42vh,340px)] h-[min(42vh,340px)] sm:w-[min(46vh,390px)] sm:h-[min(46vh,390px)] rounded-2xl overflow-hidden bg-[#181e1e] shadow-[0_30px_90px_rgba(0,0,0,0.75)] ring-1 ring-white/15 relative flex items-center justify-center">
-          <Music size={64} className="text-slate-600" />
-          <img
-            key={track.path}
-            src={coverUrl}
-            alt={track.title || track.name}
-            referrerPolicy="no-referrer"
-            onError={onCoverError}
-            className="w-full h-full object-cover absolute inset-0"
-          />
+      {/* Center Stage: Cover Art + Optional Live Synced Lyrics Split */}
+      <div
+        className={`relative z-10 flex-1 min-h-0 px-5 sm:px-10 py-3 ${
+          stageActive
+            ? 'grid grid-cols-1 lg:grid-cols-[minmax(300px,420px)_1fr] items-center gap-6 lg:gap-12 max-w-[1440px] w-full mx-auto'
+            : 'flex flex-col items-center justify-center text-center'
+        }`}
+      >
+        <div
+          className={`flex flex-col items-center justify-center text-center ${
+            stageActive ? 'hidden lg:flex' : ''
+          }`}
+        >
+          <div
+            className={`rounded-2xl overflow-hidden bg-[#181e1e] shadow-[0_30px_90px_rgba(0,0,0,0.75)] ring-1 ring-white/15 relative flex items-center justify-center transition-all duration-500 ${
+              stageActive
+                ? 'w-[min(40vh,340px)] h-[min(40vh,340px)]'
+                : 'w-[min(42vh,340px)] h-[min(42vh,340px)] sm:w-[min(46vh,390px)] sm:h-[min(46vh,390px)]'
+            }`}
+          >
+            <Music size={64} className="text-slate-600" />
+            <img
+              key={track.path}
+              src={coverUrl}
+              alt={track.title || track.name}
+              referrerPolicy="no-referrer"
+              onError={onCoverError}
+              className="w-full h-full object-cover absolute inset-0"
+            />
+          </div>
+
+          <div className="mt-6 max-w-md px-2">
+            <div className="flex items-center justify-center gap-2">
+              <h2 className="text-2xl sm:text-3xl font-black text-white leading-tight drop-shadow">
+                {track.title || track.name}
+              </h2>
+              {hasLyrics ? <LyricsBadge kind={hasSynced ? 'synced' : 'plain'} size="md" /> : null}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-x-1.5 text-sm sm:text-base font-bold text-slate-200/90">
+              {artists.length > 0 ? (
+                artists.map((artist, idx) => (
+                  <React.Fragment key={`${artist}-${idx}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onExit();
+                        onArtistClick(artist);
+                      }}
+                      className="hover:text-teal-300 hover:underline cursor-pointer"
+                    >
+                      {artist}
+                    </button>
+                    {idx < artists.length - 1 ? <span className="text-white/40">·</span> : null}
+                  </React.Fragment>
+                ))
+              ) : (
+                <span className="text-slate-400">هنرمند نامشخص</span>
+              )}
+            </div>
+            {genres.length > 0 ? (
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5 text-xs text-white/70">
+                <span>{genres.join(' · ')}</span>
+              </div>
+            ) : null}
+          </div>
         </div>
 
-        <div className="mt-6 max-w-2xl px-4">
-          <h2 className="text-2xl sm:text-3xl font-black text-white leading-tight drop-shadow">
-            {track.title || track.name}
-          </h2>
-          <div className="mt-2 flex flex-wrap items-center justify-center gap-x-1.5 text-sm sm:text-base font-bold text-slate-200/90">
-            {artists.length > 0 ? (
-              artists.map((artist, idx) => (
-                <React.Fragment key={`${artist}-${idx}`}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onExit();
-                      onArtistClick(artist);
-                    }}
-                    className="hover:text-teal-300 hover:underline cursor-pointer"
-                  >
-                    {artist}
-                  </button>
-                  {idx < artists.length - 1 ? <span className="text-white/40">·</span> : null}
-                </React.Fragment>
-              ))
-            ) : (
-              <span className="text-slate-400">هنرمند نامشخص</span>
-            )}
+        {stageActive ? (
+          <div className="h-full min-h-0 flex flex-col">
+            {lyricsLoading ? (
+              <div className="flex-1 flex flex-col items-center justify-center gap-3 text-white/60">
+                <Loader2 size={26} className="animate-spin text-teal-400" />
+                <span className="text-xs font-bold">در حال بارگذاری متن نوا…</span>
+              </div>
+            ) : lyrics ? (
+              <SyncedLyricsView
+                audioRef={audioRef}
+                kind={lyrics.kind}
+                text={lyricsText}
+                syncedLines={lyrics.syncedLines ?? []}
+                matchPlaying={true}
+                variant="stage"
+                onSeekLine={onSeekLine}
+              />
+            ) : null}
           </div>
-          {genres.length > 0 ? (
-            <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
-              {genres.map((g) => (
-                <span
-                  key={g}
-                  className="rounded-md bg-black/35 border border-white/15 px-2.5 py-0.5 text-[11px] font-bold text-slate-200"
-                >
-                  {g}
-                </span>
-              ))}
-            </div>
-          ) : null}
-        </div>
+        ) : null}
       </div>
 
       {/* Bottom Track Control Bar Preserved Inside Fullscreen */}

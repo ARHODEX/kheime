@@ -4659,27 +4659,42 @@ async function startServer() {
             lyricsDoc.entries?.[String(matched.path)] ||
             (matched.id ? lyricsDoc.entries?.[String(matched.id)] : undefined);
         const lyricsText = String(lyricsEntry?.text || '').trim();
+        const syncedLines = Array.isArray(lyricsEntry?.syncedLines) && lyricsEntry.syncedLines.length > 0
+            ? lyricsEntry.syncedLines
+            : null;
+        const lyricsKind: 'synced' | 'plain' | null =
+            syncedLines || (lyricsText && lyricsEntry?.kind === 'synced')
+                ? 'synced'
+                : lyricsText
+                    ? 'plain'
+                    : null;
         const relatedTracks = pickRelatedPublicTracks(matched, 12);
 
         const latestRaw = buildNewReleasesPlaylistPayload(musicIndex);
         const latestTracks = (latestRaw.tracks || [])
             .filter((t: any) => t && t.path !== matched.path)
             .slice(0, 10)
-            .map((t: any) => ({
-                name: t.name,
-                path: t.path,
-                ...(isTrackId(t.trackId) ? { trackId: t.trackId } : {}),
-                ...(isMediaAssetId(t.mediaAssetId) ? { mediaAssetId: t.mediaAssetId } : {}),
-                title: t.title,
-                artist: t.artist,
-                artists: t.artists,
-                album: t.album,
-                duration: t.duration,
-                hasCover: Boolean(t.hasCover),
-                coverBust: t.coverBust,
-                genres: t.genres,
-                slug: buildTrackSeoSlug(t),
-            }));
+            .map((t: any) => {
+                const lm = lyricsMetaByPath.get(catalogPathFromLyricsClientInput(String(t.path || '')));
+                return {
+                    name: t.name,
+                    path: t.path,
+                    ...(isTrackId(t.trackId) ? { trackId: t.trackId } : {}),
+                    ...(isMediaAssetId(t.mediaAssetId) ? { mediaAssetId: t.mediaAssetId } : {}),
+                    title: t.title,
+                    artist: t.artist,
+                    artists: t.artists,
+                    album: t.album,
+                    albumEn: t.albumEn,
+                    duration: t.duration,
+                    hasCover: Boolean(t.hasCover),
+                    hasLyrics: Boolean(lm?.hasLyrics ?? t.hasLyrics),
+                    lyricsKind: lm?.lyricsKind ?? t.lyricsKind ?? null,
+                    coverBust: t.coverBust,
+                    genres: t.genres,
+                    slug: buildTrackSeoSlug(t),
+                };
+            });
 
         const genreCounts = new Map<string, number>();
         for (const t of musicIndex) {
@@ -4745,7 +4760,9 @@ async function startServer() {
             artistsMeta: artistMeta.artistsMeta,
             lyricsSnippet: lyricsText ? buildLyricsSnippet(lyricsText, 180) : null,
             lyricsText: lyricsText || null,
-            hasLyrics: Boolean(lyricsText),
+            lyricsKind,
+            syncedLines,
+            hasLyrics: Boolean(lyricsKind),
             relatedTracks,
             latestTracks,
             genres,
@@ -6253,6 +6270,7 @@ async function startServer() {
             invalidateLyricsDocCache();
         },
         invalidateLyricsDocCache,
+        onLyricsMetaChanged: updateSingleLyricsMeta,
         adminUsername: (req) => req.session.user?.username || 'admin',
         uploadsDir,
     });

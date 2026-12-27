@@ -30,6 +30,7 @@ export type ManagerTrack = {
   size?: number;
   plays?: number;
   hasLyrics?: boolean;
+  lyricsKind?: 'synced' | 'plain' | null;
 };
 
 export type ManagerNamayehItem = {

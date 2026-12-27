@@ -1,23 +1,34 @@
 /**
- * Drives synced-lyrics active line + auto-scroll with minimal React churn.
+ * Drives synced-lyrics active line, progress, and smooth auto-scroll across all player views.
+ * Uses getBoundingClientRect() relative to the scroll container so nesting/positioning never breaks offsets.
  */
 
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { findSyncedLyricLineIndex } from '../lib/lyricsTiming';
 
-/** Slight lag so the highlight trails the audio smoothly (not jumpy). */
-const DISPLAY_LAG_SEC = 0.2;
-const MIN_LINE_HOLD_MS = 280;
-const MIN_SCROLL_INTERVAL_MS = 400;
+/** Slight anticipation offset so the highlight locks naturally to the vocal onset. */
+const DISPLAY_LAG_SEC = 0.12;
+const MIN_LINE_HOLD_MS = 180;
+const SCROLL_ANCHOR_RATIO = 0.38;
 
 type Args = {
-  audioRef: React.RefObject<HTMLAudioElement | null>;
+  audioRef?: React.RefObject<HTMLAudioElement | null> | null;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   programmaticRef: React.MutableRefObject<boolean>;
   lines: { time: number }[];
   matchPlaying: boolean;
   autoFollow: boolean;
+  anchorRatio?: number;
 };
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
 
 export function useLyricsPlaybackHighlight({
   audioRef,
@@ -26,84 +37,133 @@ export function useLyricsPlaybackHighlight({
   lines,
   matchPlaying,
   autoFollow,
+  anchorRatio = SCROLL_ANCHOR_RATIO,
 }: Args): number {
   const [activeLine, setActiveLine] = useState(0);
   const rafId = useRef(0);
-  const pendingIdx = useRef(0);
-  const lastScrollAt = useRef(0);
   const heldUntilRef = useRef(0);
+  const prevLineRef = useRef(0);
+  const clearProgrammaticTimerRef = useRef<number | null>(null);
 
   const lineSig = useMemo(() => {
     if (!lines.length) return '';
     return `${lines.length}:${lines[0].time}:${lines[lines.length - 1]!.time}`;
-  }, [lines.length, lines[0]?.time, lines[lines.length - 1]?.time]);
+  }, [lines]);
 
   useEffect(() => {
     setActiveLine(0);
-    pendingIdx.current = 0;
+    prevLineRef.current = 0;
     heldUntilRef.current = 0;
   }, [lineSig]);
 
   useEffect(() => {
-    if (!matchPlaying || !lines.length) return;
+    if (!matchPlaying || !lines.length || !audioRef) return;
     const a = audioRef.current;
     if (!a) return;
 
-    const flush = () => {
-      rafId.current = 0;
-      const idx = pendingIdx.current;
-      const now = performance.now();
-      setActiveLine((prev) => {
-        if (idx === prev) return prev;
-        const forwardOne = idx === prev + 1;
-        if (forwardOne && now < heldUntilRef.current) return prev;
-        if (Math.abs(idx - prev) > 1) heldUntilRef.current = 0;
-        heldUntilRef.current = now + MIN_LINE_HOLD_MS;
-        return idx;
-      });
-    };
-
-    const onTime = () => {
+    const updateFromAudio = (force = false) => {
       const t = Math.max(0, (a.currentTime || 0) - DISPLAY_LAG_SEC);
-      pendingIdx.current = findSyncedLyricLineIndex(lines, t);
-      if (rafId.current) return;
-      rafId.current = requestAnimationFrame(flush);
+      const idx = findSyncedLyricLineIndex(lines, t);
+      const now = performance.now();
+      const prev = prevLineRef.current;
+      if (idx === prev) return;
+      if (!force) {
+        const forwardOne = idx === prev + 1;
+        if (forwardOne && now < heldUntilRef.current) return;
+        if (Math.abs(idx - prev) > 1) heldUntilRef.current = 0;
+      }
+      heldUntilRef.current = now + MIN_LINE_HOLD_MS;
+      prevLineRef.current = idx;
+      setActiveLine(idx);
     };
 
+    const tick = () => {
+      updateFromAudio(false);
+      if (!a.paused && !a.ended) {
+        rafId.current = requestAnimationFrame(tick);
+      } else {
+        rafId.current = 0;
+      }
+    };
+
+    const startTicker = () => {
+      if (rafId.current) cancelAnimationFrame(rafId.current);
+      updateFromAudio(false);
+      if (!a.paused && !a.ended) {
+        rafId.current = requestAnimationFrame(tick);
+      }
+    };
+
+    const stopTicker = () => {
+      if (rafId.current) {
+        cancelAnimationFrame(rafId.current);
+        rafId.current = 0;
+      }
+    };
+
+    const onTime = () => updateFromAudio(false);
     const onSeeked = () => {
       heldUntilRef.current = 0;
-      onTime();
-      flush();
+      updateFromAudio(true);
     };
 
-    onTime();
+    startTicker();
     a.addEventListener('timeupdate', onTime);
     a.addEventListener('seeked', onSeeked);
+    a.addEventListener('play', startTicker);
+    a.addEventListener('playing', startTicker);
+    a.addEventListener('pause', stopTicker);
+    a.addEventListener('ended', stopTicker);
+
     return () => {
+      stopTicker();
       a.removeEventListener('timeupdate', onTime);
       a.removeEventListener('seeked', onSeeked);
-      if (rafId.current) cancelAnimationFrame(rafId.current);
-      rafId.current = 0;
+      a.removeEventListener('play', startTicker);
+      a.removeEventListener('playing', startTicker);
+      a.removeEventListener('pause', stopTicker);
+      a.removeEventListener('ended', stopTicker);
     };
   }, [audioRef, lines, matchPlaying]);
 
+  const scrollToLine = useCallback(
+    (index: number, instant = false) => {
+      const root = scrollRef.current;
+      if (!root) return;
+      const el = root.querySelector(`[data-lyric-index="${index}"]`) as HTMLElement | null;
+      if (!el) return;
+      const rootRect = root.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      const elTopInScroll = elRect.top - rootRect.top + root.scrollTop;
+      const targetTop = elTopInScroll - root.clientHeight * anchorRatio + elRect.height * 0.5;
+      const nextTop = Math.max(0, targetTop);
+
+      programmaticRef.current = true;
+      if (clearProgrammaticTimerRef.current !== null) {
+        window.clearTimeout(clearProgrammaticTimerRef.current);
+      }
+      const useInstant = instant || prefersReducedMotion();
+      root.scrollTo({ top: nextTop, behavior: useInstant ? 'auto' : 'smooth' });
+      clearProgrammaticTimerRef.current = window.setTimeout(() => {
+        programmaticRef.current = false;
+        clearProgrammaticTimerRef.current = null;
+      }, useInstant ? 80 : 620);
+    },
+    [scrollRef, programmaticRef, anchorRatio],
+  );
+
   useLayoutEffect(() => {
     if (!autoFollow || !matchPlaying || !lines.length) return;
-    const now = performance.now();
-    if (now - lastScrollAt.current < MIN_SCROLL_INTERVAL_MS) return;
-    const root = scrollRef.current;
-    if (!root) return;
-    const el = root.querySelector(`#lyrics-line-${activeLine}`) as HTMLElement | null;
-    if (!el) return;
-    programmaticRef.current = true;
-    lastScrollAt.current = now;
-    const targetTop = el.offsetTop - root.clientHeight * 0.32;
-    root.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-    const t = window.setTimeout(() => {
-      programmaticRef.current = false;
-    }, 520);
-    return () => window.clearTimeout(t);
-  }, [activeLine, autoFollow, matchPlaying, lines.length, scrollRef, programmaticRef]);
+    scrollToLine(activeLine, false);
+  }, [activeLine, autoFollow, matchPlaying, lines.length, scrollToLine]);
+
+  useEffect(() => {
+    return () => {
+      if (clearProgrammaticTimerRef.current !== null) {
+        window.clearTimeout(clearProgrammaticTimerRef.current);
+      }
+    };
+  }, []);
 
   return activeLine;
 }

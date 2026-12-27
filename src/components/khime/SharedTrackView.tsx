@@ -28,6 +28,8 @@ import { PlayerSeekBar } from './components/player/PlayerSeekBar';
 import { UnifiedTrackRow } from './components/tracks/UnifiedTrackRow';
 import { CoverMosaic } from '../../features/khime/components/tracks/CoverMosaic';
 import { trackAnalyticsEvent } from '../../lib/analyticsClient';
+import { SyncedLyricsView } from './components/lyrics/SyncedLyricsView';
+import { LyricsBadge } from './components/tracks/LyricsBadge';
 
 export type ResolvedArtistCredit = {
   name: string;
@@ -61,6 +63,8 @@ export type SharedTrackData = {
   artistsMeta?: ResolvedArtistCredit[];
   lyricsSnippet?: string | null;
   lyricsText?: string | null;
+  lyricsKind?: 'synced' | 'plain' | null;
+  syncedLines?: { time: number; text: string }[] | null;
   hasLyrics?: boolean;
   relatedTracks?: Array<Track & { slug?: string }>;
   latestTracks?: Array<Track & { slug?: string }>;
@@ -71,6 +75,7 @@ export type SharedTrackData = {
 type Props = {
   data: SharedTrackData;
   currentTrack: Track | null;
+  audioRef?: React.RefObject<HTMLAudioElement | null> | null;
   isPlaying: boolean;
   isBuffering?: boolean;
   isLiked: boolean;
@@ -98,6 +103,7 @@ type Props = {
 export function SharedTrackView({
   data,
   currentTrack,
+  audioRef,
   isPlaying,
   isBuffering = false,
   isLiked,
@@ -126,7 +132,9 @@ export function SharedTrackView({
   const [lyricsExpanded, setLyricsExpanded] = useState(false);
 
   const realLyricsText = String(data.lyricsText || '').trim();
-  const hasRealLyrics = realLyricsText.length > 0;
+  const syncedLines = Array.isArray(data.syncedLines) ? data.syncedLines : [];
+  const isSyncedLyrics = (data.lyricsKind === 'synced' || syncedLines.length > 0) && syncedLines.length > 0;
+  const hasRealLyrics = isSyncedLyrics || realLyricsText.length > 0;
 
   useEffect(() => {
     setCoverBroken(false);
@@ -448,13 +456,14 @@ export function SharedTrackView({
           </div>
         </section>
 
-        {/* Strict Conditional Lyrics Viewer — ONLY rendered when track actually has non-empty lyrics */}
+        {/* Strict Conditional Lyrics Viewer — Synced live with playback when timestamped */}
         {hasRealLyrics ? (
           <section className="rounded-3xl border border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)]/90 p-5 sm:p-7 space-y-4">
             <div className="flex items-center justify-between gap-3 border-b border-white/8 pb-3">
               <h2 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
                 <FileText size={18} className="text-teal-400" />
-                متن نوا
+                <span>متن نوا</span>
+                <LyricsBadge kind={isSyncedLyrics ? 'synced' : 'plain'} />
               </h2>
               <a
                 href={`/lyrics/${encodeURIComponent(lyricsSlug)}`}
@@ -463,28 +472,45 @@ export function SharedTrackView({
                 نسخه قابل چاپ و ایندکس
               </a>
             </div>
-            <div className="text-sm sm:text-base text-gray-200 leading-8 whitespace-pre-wrap break-words font-normal">
-              {displayedLyrics}
-            </div>
-            {isLongLyrics ? (
-              <button
-                type="button"
-                onClick={() => setLyricsExpanded((v) => !v)}
-                className="inline-flex items-center gap-1.5 text-xs font-black text-teal-300 hover:text-teal-200 pt-1 min-h-[40px] cursor-pointer"
-              >
-                {lyricsExpanded ? (
-                  <>
-                    <ChevronUp size={15} />
-                    <span>نمایش کمتر</span>
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown size={15} />
-                    <span>مشاهده کامل متن ({lyricsLines.length.toLocaleString('fa-IR')} خط)</span>
-                  </>
-                )}
-              </button>
-            ) : null}
+            {isSyncedLyrics ? (
+              <SyncedLyricsView
+                audioRef={audioRef}
+                kind="synced"
+                text={realLyricsText}
+                syncedLines={syncedLines}
+                matchPlaying={isCurrentActive}
+                variant="inline"
+                onSeekLine={(sec) => {
+                  if (!isCurrentActive) onPlayTrack(track, fullHeroQueue);
+                  onSeek(sec);
+                }}
+              />
+            ) : (
+              <>
+                <div className="text-sm sm:text-base text-gray-200 leading-8 whitespace-pre-wrap break-words font-normal">
+                  {displayedLyrics}
+                </div>
+                {isLongLyrics ? (
+                  <button
+                    type="button"
+                    onClick={() => setLyricsExpanded((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-black text-teal-300 hover:text-teal-200 pt-1 min-h-[40px] cursor-pointer"
+                  >
+                    {lyricsExpanded ? (
+                      <>
+                        <ChevronUp size={15} />
+                        <span>نمایش کمتر</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown size={15} />
+                        <span>مشاهده کامل متن ({lyricsLines.length.toLocaleString('fa-IR')} خط)</span>
+                      </>
+                    )}
+                  </button>
+                ) : null}
+              </>
+            )}
           </section>
         ) : null}
 

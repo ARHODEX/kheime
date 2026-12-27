@@ -2,6 +2,8 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMe
 import { AuthScreen } from '../AuthScreen';
 import { PlaylistTrackListSkeleton } from './components/PlaylistTrackListSkeleton';
 import { LyricsMainPanel } from './components/lyrics/LyricsMainPanel';
+import { SyncedLyricsView } from './components/lyrics/SyncedLyricsView';
+import { LyricsBadge } from './components/tracks/LyricsBadge';
 import { UnifiedGenreCard } from './components/discovery/UnifiedGenreCard';
 import { UnifiedPlaylistCard } from './components/discovery/UnifiedPlaylistCard';
 import { HomeCarouselRow } from './components/home/HomeCarouselRow';
@@ -496,6 +498,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   } = usePwaInstallPrompt();
   const [donateLink, setDonateLink] = useState<{ url: string; label: string } | null>(null);
   const [mobileLyrics, setMobileLyrics] = useState<string | null>(null);
+  const [mobileLyricsPayload, setMobileLyricsPayload] = useState<LyricsPayload | null>(null);
   const [mobileLyricsStatus, setMobileLyricsStatus] = useState<'idle' | 'loading' | 'ready' | 'empty' | 'error'>('idle');
   const mobileLyricsAbortRef = useRef<AbortController | null>(null);
   /** peek = default preview, expanded = full text (page scrolls), closed = header only */
@@ -997,10 +1000,12 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (!currentTrack) {
       mobileLyricsAbortRef.current?.abort();
       setMobileLyrics(null);
+      setMobileLyricsPayload(null);
       setMobileLyricsStatus('idle');
       return;
     }
     setMobileLyrics(null);
+    setMobileLyricsPayload(null);
     setMobileLyricsStatus('idle');
   }, [currentTrack?.path]);
 
@@ -1012,22 +1017,26 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     mobileLyricsAbortRef.current = ac;
     setMobileLyricsStatus('loading');
     setMobileLyrics(null);
+    setMobileLyricsPayload(null);
 
     fetchLyricsForPath(currentTrack.path, ac.signal)
       .then((data) => {
         if (ac.signal.aborted) return;
         const text = lyricsDisplayText(data);
-        if (text) {
+        if (text || (data.kind === 'synced' && data.syncedLines?.length)) {
           setMobileLyrics(text);
+          setMobileLyricsPayload(data);
           setMobileLyricsStatus('ready');
         } else {
           setMobileLyrics(null);
+          setMobileLyricsPayload(null);
           setMobileLyricsStatus('empty');
         }
       })
       .catch((err) => {
         if (ac.signal.aborted) return;
         setMobileLyrics(null);
+        setMobileLyricsPayload(null);
         setMobileLyricsStatus(err instanceof DOMException && err.name === 'AbortError' ? 'idle' : 'error');
       });
 
@@ -1782,6 +1791,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 artistsMeta: Array.isArray(data.artistsMeta) ? data.artistsMeta : undefined,
                 lyricsSnippet: data.lyricsSnippet || null,
                 lyricsText: data.lyricsText || null,
+                lyricsKind: data.lyricsKind === 'synced' || data.lyricsKind === 'plain' ? data.lyricsKind : null,
+                syncedLines: Array.isArray(data.syncedLines) ? data.syncedLines : null,
                 hasLyrics: Boolean(data.hasLyrics),
                 relatedTracks: Array.isArray(data.relatedTracks) ? data.relatedTracks : undefined,
               });
@@ -1875,6 +1886,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 artistsMeta: Array.isArray(data.artistsMeta) ? data.artistsMeta : undefined,
                 lyricsSnippet: data.lyricsSnippet || null,
                 lyricsText: data.lyricsText || null,
+                lyricsKind: data.lyricsKind === 'synced' || data.lyricsKind === 'plain' ? data.lyricsKind : null,
+                syncedLines: Array.isArray(data.syncedLines) ? data.syncedLines : null,
                 hasLyrics: Boolean(data.hasLyrics),
                 relatedTracks: Array.isArray(data.relatedTracks) ? data.relatedTracks : undefined,
               });
@@ -6870,7 +6883,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   lyricsText={lyricsText}
                   lyricsSyncedLines={lyricsSyncedLines}
                   lyricsLoading={lyricsLoading}
-                  isIndexing={isIndexingLyrics}
+                  isIndexing={lyricsSyncing || isIndexingLyrics}
                   lyricsAutoFollow={lyricsAutoFollow}
                   setLyricsAutoFollow={setLyricsAutoFollow}
                   user={user}
@@ -6879,22 +6892,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     goToArtistIfKnown(artist);
                     setLyricsView(null);
                   }}
-                  onIndexLyrics={async () => {
+                  onIndexLyrics={() => {
                     if (!user?.isAdmin) return;
-                    setIsIndexingLyrics(true);
-                    try {
-                      const res = await fetch('/api/admin/lyrics/generate-static', {
-                        method: 'POST',
-                        credentials: 'include',
-                        headers: { 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' },
-                      });
-                      if (!res.ok) throw new Error('Failed to index lyrics');
-                      toast.success('Lyrics indexing completed successfully');
-                    } catch (e: any) {
-                      toast.error(e.message || 'Indexing failed');
-                    } finally {
-                      setIsIndexingLyrics(false);
-                    }
+                    void syncLyricsForTrack(lyricsView);
                   }}
                   onEdit={() => {
                     void openLyricsEditor(lyricsView);
@@ -8082,6 +8082,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             <SharedTrackView
               data={sharedTrack}
               currentTrack={currentTrack}
+              audioRef={audioRef}
               isPlaying={isPlaying}
               isBuffering={isBuffering}
               isLiked={favorites.some((f) => f.path === sharedTrack.track.path)}
@@ -8718,6 +8719,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         <NowPlayingPanel
           track={currentTrack}
           artists={trackArtistsList(currentTrack)}
+          audioRef={audioRef}
           isFavorite={favorites.some((f) => f.path === currentTrack.path)}
           isSavedToAnyPlaylist={
             privateLibraryPlaylists.some((p) => p.tracks?.some((t) => t.path === currentTrack.path)) ||
@@ -8738,6 +8740,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             setIsNowPlayingOpen(false);
             setIsFullscreenPlayerOpen(true);
           }}
+          onSeekLine={seekToTime}
           onCoverError={applyCoverImageFallback}
         />
       ) : null}
@@ -8766,6 +8769,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         <FullscreenPlayerOverlay
           track={currentTrack}
           artists={trackArtistsList(currentTrack)}
+          audioRef={audioRef}
           contextLabel={currentPlaylist?.name || 'خیمه'}
           isPlaying={isPlaying}
           isBuffering={isBuffering}
@@ -8808,6 +8812,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             setRepeatMode(repeatMode === 'none' ? 'all' : repeatMode === 'all' ? 'one' : 'none')
           }
           onOpenLyrics={() => openLyricsView(currentTrack)}
+          onSeekLine={seekToTime}
           onToggleQueue={() => setIsRightSidebarVisible(true)}
           onToggleMute={toggleMute}
           onVolumeChange={handleVolumeChange}
@@ -9182,37 +9187,62 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
                  <div
                    ref={mobileLyricsSectionRef}
-                   className="w-full bg-[#0a0a0a]/90 border-t border-l border-r border-white/10 rounded-t-[12px] mb-0 shrink-0"
+                   className="w-full bg-[#0a0a0a]/90 border border-white/10 rounded-2xl mb-0 shrink-0 overflow-hidden"
                  >
-                   <div className="px-4 py-3 flex items-center justify-center gap-2 border-b border-white/5">
-                     <span className="text-sm font-black text-teal-400 text-center">متن شعر</span>
-                     {mobileLyricsStatus === 'empty' ? (
-                       <span className="text-[10px] text-gray-500 font-bold">موجود نیست</span>
-                     ) : mobileLyricsStatus === 'error' ? (
-                       <span className="text-[10px] text-red-400/80 font-bold">لود نشد</span>
-                     ) : null}
+                   <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-white/[0.07]">
+                     <div className="flex items-center gap-2">
+                       <span className="text-sm font-black text-white">متن نوا</span>
+                       {mobileLyricsStatus === 'ready' && mobileLyricsPayload ? (
+                         <LyricsBadge
+                           kind={
+                             mobileLyricsPayload.kind === 'synced' && mobileLyricsPayload.syncedLines?.length
+                               ? 'synced'
+                               : 'plain'
+                           }
+                         />
+                       ) : null}
+                     </div>
+                     <div className="flex items-center gap-2">
+                       {mobileLyricsStatus === 'ready' && mobileLyricsPayload?.kind === 'synced' ? (
+                         <span className="text-[11px] text-teal-300 font-semibold">همگام‌شده</span>
+                       ) : mobileLyricsStatus === 'empty' ? (
+                         <span className="text-[11px] text-gray-500 font-semibold">موجود نیست</span>
+                       ) : mobileLyricsStatus === 'error' ? (
+                         <span className="text-[11px] text-red-400/80 font-semibold">بارگذاری نشد</span>
+                       ) : null}
+                       {currentTrack && mobileLyricsStatus === 'ready' ? (
+                         <button
+                           type="button"
+                           onClick={() => openLyricsView(currentTrack)}
+                           className="text-[11px] font-bold text-teal-300 hover:text-teal-200 cursor-pointer"
+                         >
+                           تمام‌صفحه
+                         </button>
+                       ) : null}
+                     </div>
                    </div>
-                   <div className="p-4 pb-8 text-center min-h-[4.5rem]">
+                   <div className="min-h-[5.5rem]">
                      {mobileLyricsStatus === 'loading' ? (
-                       <div className="flex flex-col items-center justify-center gap-3 py-5">
-                         <div className="relative w-9 h-9">
-                           <div className="absolute inset-0 rounded-full border-2 border-teal-500/20" />
-                           <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-teal-400 animate-spin" />
-                         </div>
-                         <p className="text-xs font-bold text-teal-300/90 animate-pulse">در حال بارگذاری متن شعر…</p>
+                       <div className="flex flex-col items-center justify-center gap-3 py-8">
+                         <Loader2 size={22} className="animate-spin text-teal-400" />
+                         <p className="text-xs font-bold text-teal-300/90">در حال بارگذاری متن نوا…</p>
                        </div>
-                     ) : mobileLyricsStatus === 'ready' && mobileLyrics ? (
-                       <div className="text-sm sm:text-base text-gray-200 leading-[1.85] font-medium select-none" dir="rtl" style={{ textAlign: 'center' }}>
-                         {mobileLyrics.split('\n').map((line, i) => (
-                           <p key={i} style={{ textAlign: 'center' }}>{line || ' '}</p>
-                         ))}
-                       </div>
+                     ) : mobileLyricsStatus === 'ready' && (mobileLyrics || mobileLyricsPayload?.syncedLines?.length) ? (
+                       <SyncedLyricsView
+                         audioRef={audioRef}
+                         kind={mobileLyricsPayload?.kind ?? 'plain'}
+                         text={mobileLyrics ?? ''}
+                         syncedLines={mobileLyricsPayload?.syncedLines ?? []}
+                         matchPlaying={true}
+                         variant="compact"
+                         onSeekLine={seekToTime}
+                       />
                      ) : mobileLyricsStatus === 'error' ? (
-                       <p className="text-sm text-gray-500 py-4">متن شعر لود نشد</p>
+                       <p className="text-sm text-gray-500 py-6 text-center">متن شعر بارگذاری نشد</p>
                      ) : mobileLyricsStatus === 'empty' ? (
-                       <p className="text-sm text-gray-500 py-4">متن شعر برای این نوا موجود نیست</p>
+                       <p className="text-sm text-gray-500 py-6 text-center">متن شعر برای این نوا موجود نیست</p>
                      ) : (
-                       <p className="text-sm text-gray-600 py-4">با پخش نوا، متن شعر اینجا نمایش داده می‌شود</p>
+                       <p className="text-sm text-gray-500 py-6 text-center">با پخش نوا، متن شعر اینجا نمایش داده می‌شود</p>
                      )}
                    </div>
                  </div>
