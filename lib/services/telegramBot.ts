@@ -4,7 +4,7 @@ import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { parseFile } from 'music-metadata';
-import si from 'systeminformation';
+import { collectServerTelemetrySnapshot } from './serverTelemetryService';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import type { BackupKind, BackupPlatformService } from './backupPlatform';
 import {
@@ -354,6 +354,7 @@ export type BatchUploadItem = {
   artist: string;
   album?: string;
   albumEn?: string;
+  albumCleared?: boolean;
   hasCover: boolean;
   customCoverTempPath?: string;
   customCoverExt?: string;
@@ -391,7 +392,11 @@ export type BatchUploadSession = {
   genreOptions: string[];
   genrePage: number;
   selectedGenres: string[];
-  mode: 'dashboard' | 'playlists' | 'genres';
+  mode: 'dashboard' | 'playlists' | 'genres' | 'album_confirm' | 'tracks' | 'batch_text_edit';
+  trackListPage?: number;
+  albumDecisionState?: 'pending' | 'kept' | 'cleared' | 'custom';
+  batchTextField?: 'album' | 'artist' | null;
+  lastNotice?: string;
   activeMessageId?: number;
   manualMode?: boolean;
   createdAt: number;
@@ -2156,54 +2161,24 @@ export class TelegramBotService {
   }
 
   public async getServerMetricsSnapshot(): Promise<ServerMetricsSnapshot> {
-    const [load, mem, fsList, netList] = await Promise.all([
-      si.currentLoad().catch(() => ({ currentLoad: 0 })),
-      si.mem().catch(() => ({ total: os.totalmem(), active: os.totalmem() - os.freemem(), used: 0 })),
-      si.fsSize().catch(() => []),
-      si.networkStats().catch(() => []),
-    ]);
-    const targetFs =
-      fsList.find((f) => this.deps.storageDir.startsWith(f.mount)) ||
-      fsList[0] || { size: 0, used: 0, use: 0 };
-    const ramTotal = Number(mem.total) || os.totalmem();
-    const ramUsed = Number((mem as { active?: number }).active || mem.used || 0);
-    const ramPercent = ramTotal > 0 ? Math.min(100, Math.round((ramUsed / ramTotal) * 1000) / 10) : 0;
-    const diskTotal = Number(targetFs.size || 0);
-    const diskUsed = Number(targetFs.used || 0);
-    const diskPercent =
-      Number(targetFs.use) || (diskTotal > 0 ? Math.round((diskUsed / diskTotal) * 1000) / 10 : 0);
-    let rxSec = 0;
-    let txSec = 0;
-    if (Array.isArray(netList)) {
-      for (const n of netList) {
-        if (n.iface && /^lo\d*$/i.test(n.iface)) continue;
-        rxSec += Math.max(0, Number(n.rx_sec) || 0);
-        txSec += Math.max(0, Number(n.tx_sec) || 0);
-      }
-    }
-    const rawLoad = os.loadavg();
-    const loadAvg: [number, number, number] = [
-      Math.round((rawLoad[0] || 0) * 100) / 100,
-      Math.round((rawLoad[1] || 0) * 100) / 100,
-      Math.round((rawLoad[2] || 0) * 100) / 100,
-    ];
+    const snap = await collectServerTelemetrySnapshot();
     return {
-      collectedAt: Date.now(),
-      hostname: os.hostname(),
-      platform: `${os.platform()} ${os.release()}`,
-      uptimeSeconds: Math.floor(os.uptime()),
-      cpuPercent: Math.min(100, Math.round((Number(load.currentLoad) || 0) * 10) / 10),
-      loadAvg,
-      ramTotalBytes: ramTotal,
-      ramUsedBytes: ramUsed,
-      ramPercent,
-      diskTotalBytes: diskTotal,
-      diskUsedBytes: diskUsed,
-      diskPercent,
-      networkRxBytesPerSec: Math.round(rxSec),
-      networkTxBytesPerSec: Math.round(txSec),
-      processRssBytes: process.memoryUsage().rss,
-      nodeVersion: process.version,
+      collectedAt: snap.collectedAt,
+      hostname: snap.hostname,
+      platform: snap.platform,
+      uptimeSeconds: snap.uptimeSeconds,
+      cpuPercent: snap.cpu.currentLoad,
+      loadAvg: snap.cpu.loadAvg,
+      ramTotalBytes: snap.mem.total,
+      ramUsedBytes: snap.mem.active,
+      ramPercent: snap.mem.usedPercent,
+      diskTotalBytes: snap.disk.primary.totalBytes,
+      diskUsedBytes: snap.disk.primary.usedBytes,
+      diskPercent: snap.disk.primary.usedPercent,
+      networkRxBytesPerSec: snap.netTotals.rxBytesPerSec,
+      networkTxBytesPerSec: snap.netTotals.txBytesPerSec,
+      processRssBytes: snap.mem.processRss,
+      nodeVersion: snap.nodeVersion,
       services: {
         botPolling: this.polling,
         backupScheduler: Boolean(this.schedulerTimer && this.config.backupEnabled),
@@ -2899,6 +2874,12 @@ export class TelegramBotService {
     const pending = this.uploadSessions.get(sessionKey);
     if (pending && text) {
       await this.advanceUploadStep(token, pending, sessionKey, text);
+      return;
+    }
+
+    const activeBatch = this.batchSessions.get(sessionKey);
+    if (activeBatch && activeBatch.mode === 'batch_text_edit' && activeBatch.batchTextField && text) {
+      await this.handleBatchTextReply(token, activeBatch, sessionKey, text);
     }
   }
 
@@ -3032,6 +3013,32 @@ export class TelegramBotService {
           chatId,
           this.tr(lang, '🚫 آپلود نوا لغو گردید.', '🚫 Track upload cancelled.'),
         );
+      }
+      return;
+    }
+
+    if (data === 'up:batch:remove') {
+      const prev = this.uploadSessions.get(sessionKey);
+      const targetMsgId = msgId || prev?.previewMessageId || prev?.activeMessageId;
+      const returnBatchKey = prev?.batchReturnSessionKey;
+      const removeId = prev?.batchItemId;
+      this.uploadSessions.delete(sessionKey);
+      await this.deleteMessageSafe(token, chatId, targetMsgId);
+      if (returnBatchKey && removeId && this.batchSessions.has(returnBatchKey)) {
+        const batch = this.batchSessions.get(returnBatchKey)!;
+        const idx = batch.items.findIndex((i) => i.id === removeId);
+        if (idx >= 0) {
+          const [removed] = batch.items.splice(idx, 1);
+          if (removed) this.cleanupBatchItemTempFiles(removed);
+        }
+        batch.activeMessageId = undefined;
+        batch.lastNotice = this.tr(lang, '🗑 ترک از صف گروهی حذف شد.', '🗑 Track removed from batch queue.');
+        this.batchSessions.set(returnBatchKey, batch);
+        if (batch.items.length > 0) {
+          await this.renderBatchTrackList(token, batch, returnBatchKey);
+        } else {
+          await this.renderBatchDashboard(token, batch, returnBatchKey);
+        }
       }
       return;
     }
@@ -3515,6 +3522,7 @@ export class TelegramBotService {
         artist: existingSingle.extracted.artist,
         album: existingSingle.extracted.albumCleared ? '' : existingSingle.extracted.album,
         albumEn: existingSingle.extracted.albumCleared ? undefined : existingSingle.extracted.albumEn,
+        albumCleared: Boolean(existingSingle.extracted.albumCleared),
         hasCover: existingSingle.extracted.hasCover,
         customCoverTempPath: existingSingle.customCoverTempPath,
         customCoverExt: existingSingle.customCoverExt,
@@ -3674,7 +3682,11 @@ export class TelegramBotService {
     initialTitle?: string;
     initialTitleEn?: string;
     initialArtist?: string;
+    initialAlbum?: string;
+    initialAlbumEn?: string;
+    initialAlbumCleared?: boolean;
     initialGenres?: string[];
+    openInPreview?: boolean;
   }): Promise<void> {
     let richMeta: RichAudioMetadata | null = null;
     try {
@@ -3782,37 +3794,51 @@ export class TelegramBotService {
     const playlistOptions = playlistEntries.map((p) => p.name);
     const genreOptions = this.listKnownGenres();
 
-    const splitAlbum = splitBilingualAlbum(richMeta?.album);
+    const hasInitialAlbumOverride =
+      opts.initialAlbum !== undefined ||
+      opts.initialAlbumEn !== undefined ||
+      Boolean(opts.initialAlbumCleared);
+    const splitAlbum = hasInitialAlbumOverride
+      ? {
+          album: opts.initialAlbumCleared ? '' : String(opts.initialAlbum || '').trim(),
+          albumEn: opts.initialAlbumCleared
+            ? undefined
+            : (String(opts.initialAlbumEn || '').trim() || undefined),
+        }
+      : splitBilingualAlbum(richMeta?.album);
     const detectedAlbumFa = splitAlbum.album || '';
     const detectedAlbumEn = splitAlbum.albumEn || undefined;
     const hasDetectedAlbum = Boolean(detectedAlbumFa || detectedAlbumEn);
+    const initialAlbumCleared = Boolean(opts.initialAlbumCleared);
 
     const initialGenres = Array.isArray(opts.initialGenres) && opts.initialGenres.length > 0
       ? opts.initialGenres.filter(Boolean)
       : (richMeta?.genres && richMeta.genres.length > 0 ? richMeta.genres : []);
 
     const missingSteps: UploadStepKey[] = [];
-    if (isBlankOrUnknown(detectedTitleFa, 'title', opts.originalName) || needsPersianTitle) {
-      missingSteps.push('title');
-    } else if (!opts.initialTitle) {
-      // Confirm filename-extracted or smart-translated Persian title with copyable block before continuing
-      missingSteps.push('titleConfirm');
-    }
-    if (isBlankOrUnknown(id3Artist, 'artist', opts.originalName)) {
-      missingSteps.push('artist');
-    }
-    if (hasDetectedAlbum) {
-      // Never auto-delete album — always ask the user to keep, edit, or delete
-      missingSteps.push('album');
-    }
-    if (!hasCover) missingSteps.push('cover');
-    if (!opts.skipPlaylistAndGenres) {
-      missingSteps.push('playlist');
-      if (initialGenres.length > 0) {
-        // Ask explicitly before deleting detected genres
-        missingSteps.push('genreConfirm');
-      } else {
-        missingSteps.push('genres');
+    if (!opts.openInPreview) {
+      if (isBlankOrUnknown(detectedTitleFa, 'title', opts.originalName) || needsPersianTitle) {
+        missingSteps.push('title');
+      } else if (!opts.initialTitle) {
+        // Confirm filename-extracted or smart-translated Persian title with copyable block before continuing
+        missingSteps.push('titleConfirm');
+      }
+      if (isBlankOrUnknown(id3Artist, 'artist', opts.originalName)) {
+        missingSteps.push('artist');
+      }
+      if (hasDetectedAlbum && !hasInitialAlbumOverride) {
+        // Never auto-delete album — always ask the user to keep, edit, or delete
+        missingSteps.push('album');
+      }
+      if (!hasCover) missingSteps.push('cover');
+      if (!opts.skipPlaylistAndGenres) {
+        missingSteps.push('playlist');
+        if (initialGenres.length > 0) {
+          // Ask explicitly before deleting detected genres
+          missingSteps.push('genreConfirm');
+        } else {
+          missingSteps.push('genres');
+        }
       }
     }
 
@@ -3837,7 +3863,7 @@ export class TelegramBotService {
         artist: isBlankOrUnknown(id3Artist, 'artist') ? 'Unknown Artist' : id3Artist,
         album: detectedAlbumFa,
         albumEn: detectedAlbumEn,
-        albumCleared: false,
+        albumCleared: initialAlbumCleared,
         genres: initialGenres,
         genresCleared: false,
         playlist: '',
@@ -3877,7 +3903,11 @@ export class TelegramBotService {
     };
 
     this.uploadSessions.set(opts.sessionKey, session);
-    await this.promptCurrentUploadStep(opts.token, session, opts.sessionKey);
+    if (opts.openInPreview) {
+      await this.sendUploadPreviewConfirmation(opts.token, session, opts.sessionKey);
+    } else {
+      await this.promptCurrentUploadStep(opts.token, session, opts.sessionKey);
+    }
   }
 
   private detectDuplicateTracks(
@@ -4084,6 +4114,9 @@ export class TelegramBotService {
     } else {
       keyboard.push([
         { text: this.tr(lang, '💿 ویرایش / حذف آلبوم', '💿 Edit / Clear Album'), callback_data: 'up:edit:album' },
+        { text: this.tr(lang, '🗑 حذف این ترک از صف', '🗑 Remove from Batch'), callback_data: 'up:batch:remove' },
+      ]);
+      keyboard.push([
         { text: this.tr(lang, '↩ بازگشت به صف گروهی', '↩ Back to Batch'), callback_data: 'up:cancel' },
       ]);
     }
@@ -5231,6 +5264,9 @@ export class TelegramBotService {
       genrePage: 0,
       selectedGenres: [],
       mode: 'dashboard',
+      trackListPage: 0,
+      albumDecisionState: undefined,
+      batchTextField: null,
       manualMode,
       createdAt: Date.now(),
     };
@@ -5276,6 +5312,28 @@ export class TelegramBotService {
     return item;
   }
 
+  private getBatchAlbumSummary(items: BatchUploadItem[]): {
+    uniqueAlbums: string[];
+    tracksWithAlbumCount: number;
+  } {
+    const seen = new Set<string>();
+    const uniqueAlbums: string[] = [];
+    let tracksWithAlbumCount = 0;
+    for (const item of items) {
+      if (item.albumCleared) continue;
+      const parts = [String(item.album || '').trim(), String(item.albumEn || '').trim()].filter(Boolean);
+      if (parts.length === 0) continue;
+      tracksWithAlbumCount += 1;
+      const label = parts.join(' | ');
+      const key = label.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        uniqueAlbums.push(label);
+      }
+    }
+    return { uniqueAlbums, tracksWithAlbumCount };
+  }
+
   private buildBatchItemFromTempFile(opts: {
     id: string;
     tempFilePath: string;
@@ -5288,6 +5346,7 @@ export class TelegramBotService {
     artist: string;
     album?: string;
     albumEn?: string;
+    albumCleared?: boolean;
     hasCover: boolean;
     customCoverTempPath?: string;
     customCoverExt?: string;
@@ -5323,8 +5382,9 @@ export class TelegramBotService {
       titleSuggestedFromTranslation: opts.titleSuggestedFromTranslation,
       titleSuggestedOriginalEn: opts.titleSuggestedOriginalEn,
       artist: isBlankOrUnknown(opts.artist, 'artist') ? '' : opts.artist,
-      album: opts.album,
-      albumEn: opts.albumEn,
+      album: opts.albumCleared ? '' : opts.album,
+      albumEn: opts.albumCleared ? undefined : opts.albumEn,
+      albumCleared: Boolean(opts.albumCleared),
       hasCover: opts.hasCover,
       customCoverTempPath: opts.customCoverTempPath,
       customCoverExt: opts.customCoverExt,
@@ -5466,8 +5526,12 @@ export class TelegramBotService {
       lyricsHint: richMeta?.lyricsHint || null,
     });
     batch.items.push(item);
+    if ((item.album || item.albumEn) && !batch.albumDecisionState) {
+      batch.albumDecisionState = 'pending';
+    }
     this.sortBatchItemsByTrackOrder(batch.items);
     batch.mode = 'dashboard';
+    batch.batchTextField = null;
     this.batchSessions.set(sessionKey, batch);
     await this.renderBatchDashboard(token, batch, sessionKey);
   }
@@ -5486,6 +5550,7 @@ export class TelegramBotService {
     const readyCount = batch.items.filter((i) => i.status === 'ready').length;
     const incompleteCount = batch.items.filter((i) => i.status === 'incomplete').length;
     const dupCount = batch.items.filter((i) => i.status === 'duplicate').length;
+    const albumSummary = this.getBatchAlbumSummary(batch.items);
 
     const plText = batch.selectedPlaylists.length
       ? this.mdEscape(batch.selectedPlaylists.join(lang === 'en' ? ', ' : '، '))
@@ -5493,6 +5558,12 @@ export class TelegramBotService {
     const gnText = batch.selectedGenres.length
       ? this.mdEscape(batch.selectedGenres.join(lang === 'en' ? ', ' : '، '))
       : this.tr(lang, 'هیچ‌کدام (بدون سبک)', 'None');
+    const albumSummaryText = albumSummary.uniqueAlbums.length
+      ? this.mdEscape(albumSummary.uniqueAlbums.slice(0, 3).join(lang === 'en' ? ' , ' : ' ، ')) +
+        (albumSummary.uniqueAlbums.length > 3 ? ` (+${albumSummary.uniqueAlbums.length - 3})` : '')
+      : batch.albumDecisionState === 'cleared'
+        ? this.tr(lang, 'حذف‌شده برای همه', 'Cleared for all')
+        : this.tr(lang, 'ندارد', 'None');
 
     const lines = [
       this.tr(lang, `📦 *داشبورد آپلود گروهی* (${batch.items.length} فایل)`, `📦 *Batch Upload Dashboard* (${batch.items.length} files)`),
@@ -5501,26 +5572,47 @@ export class TelegramBotService {
       this.tr(lang, `🏷 سبک‌های مشترک: *${gnText}*`, `🏷 Shared genres: *${gnText}*`),
       this.tr(
         lang,
+        `💿 آلبوم‌های صف (${albumSummary.tracksWithAlbumCount} ترک): *${albumSummaryText}*`,
+        `💿 Queue Albums (${albumSummary.tracksWithAlbumCount} tracks): *${albumSummaryText}*`,
+      ),
+      ...(albumSummary.tracksWithAlbumCount > 0 && (!batch.albumDecisionState || batch.albumDecisionState === 'pending')
+        ? [
+            this.tr(
+              lang,
+              '⚠️ _این صف دارای آلبوم است؛ می‌توانید مشخص کنید آلبوم‌ها نگه داشته یا حذف/تغییر یابند._',
+              '⚠️ _Albums detected in this batch — confirm whether to keep, edit, or clear them._',
+            ),
+          ]
+        : batch.albumDecisionState === 'kept' && albumSummary.tracksWithAlbumCount > 0
+          ? [this.tr(lang, '✅ _آلبوم‌ها با تأیید شما نگه داشته می‌شوند (حذف نمی‌شوند)._', '✅ _Albums kept as confirmed._')]
+          : []),
+      this.tr(
+        lang,
         `📊 وضعیت: ✅ آماده: *${readyCount}* | ⚠️ ناقص: *${incompleteCount}* | ⛔ تکراری: *${dupCount}*`,
         `📊 Status: ✅ Ready: *${readyCount}* | ⚠️ Incomplete: *${incompleteCount}* | ⛔ Duplicate: *${dupCount}*`,
       ),
+      ...(batch.lastNotice ? ['', `_${this.mdEscape(batch.lastNotice)}_`] : []),
       '',
     ];
+    batch.lastNotice = undefined;
 
     if (batch.items.length === 0) {
       lines.push(
         this.tr(
           lang,
-          'فایل‌های صوتی را یکی‌یکی یا یکجا فوروارد کنید؛ همه به این صف اضافه می‌شوند.\nپس از اتمام ارسال، می‌توانید پلی‌لیست و سبک مشترک را برای کل صف انتخاب و همه را یکجا منتشر کنید.',
-          'Forward one or more audio files now; they will queue here.\nWhen done, pick shared playlists & genres and publish all ready tracks at once.',
+          'فایل‌های صوتی را یکی‌یکی یا یکجا فوروارد کنید؛ همه به این صف اضافه می‌شوند.\nپس از اتمام ارسال، می‌توانید پلی‌لیست، سبک و آلبوم را تنظیم کرده و هر ترک را تکی ویرایش و منتشر کنید.',
+          'Forward one or more audio files now; they will queue here.\nWhen done, configure playlists, genres, albums, edit any individual track, and publish.',
         ),
       );
     } else {
       batch.items.slice(0, 15).forEach((item, idx) => {
         const icon = item.status === 'ready' ? '✅' : item.status === 'duplicate' ? '⛔' : '⚠️';
         const trackBadge = item.trackLabel ? `\`[${this.mdEscape(item.trackLabel)}]\` ` : '';
-        const albumTag = item.album || item.albumEn
-          ? ` _(${this.mdEscape(item.album || item.albumEn || '')})_`
+        const albumParts = item.albumCleared
+          ? []
+          : [item.album, item.albumEn].filter((v): v is string => Boolean(String(v || '').trim()));
+        const albumTag = albumParts.length > 0
+          ? ` _(${this.mdEscape(albumParts.join(' | '))})_`
           : '';
         const missingLabel =
           item.status === 'incomplete'
@@ -5552,13 +5644,38 @@ export class TelegramBotService {
         },
       ],
     ];
-    if (incompleteCount > 0) {
+    if (batch.items.length > 0) {
       keyboard.push([
         {
-          text: this.tr(lang, `✏️ تکمیل موارد ناقص (${incompleteCount})`, `✏️ Fix Incomplete (${incompleteCount})`),
-          callback_data: 'bt:fix',
+          text: this.tr(
+            lang,
+            albumSummary.tracksWithAlbumCount > 0 && (!batch.albumDecisionState || batch.albumDecisionState === 'pending')
+              ? `💿 آلبوم‌های صف (${albumSummary.tracksWithAlbumCount}) ⚠️`
+              : `💿 آلبوم صف (${albumSummary.tracksWithAlbumCount})`,
+            albumSummary.tracksWithAlbumCount > 0 && (!batch.albumDecisionState || batch.albumDecisionState === 'pending')
+              ? `💿 Queue Albums (${albumSummary.tracksWithAlbumCount}) ⚠️`
+              : `💿 Queue Albums (${albumSummary.tracksWithAlbumCount})`,
+          ),
+          callback_data: 'bt:album',
+        },
+        {
+          text: this.tr(lang, '🎙 تغییر گروهی مداح', '🎙 Set Artist for All'),
+          callback_data: 'bt:artistall',
         },
       ]);
+      const editRow: Array<{ text: string; callback_data: string }> = [
+        {
+          text: this.tr(lang, `📝 ویرایش تکی ترک‌ها (${batch.items.length})`, `📝 Edit Each Track (${batch.items.length})`),
+          callback_data: 'bt:tracks',
+        },
+      ];
+      if (incompleteCount > 0) {
+        editRow.push({
+          text: this.tr(lang, `✏️ تکمیل ناقص‌ها (${incompleteCount})`, `✏️ Fix Incomplete (${incompleteCount})`),
+          callback_data: 'bt:fix',
+        });
+      }
+      keyboard.push(editRow);
     }
     if (readyCount > 0) {
       keyboard.push([
@@ -5579,7 +5696,278 @@ export class TelegramBotService {
     });
     batch.activeMessageId = msgId;
     batch.mode = 'dashboard';
+    batch.batchTextField = null;
     this.batchSessions.set(sessionKey, batch);
+  }
+
+  private async renderBatchAlbumConfirm(
+    token: string,
+    batch: BatchUploadSession,
+    sessionKey: string,
+    editMessageId?: number,
+    options?: { fromPublishGate?: boolean },
+  ): Promise<void> {
+    const lang = batch.lang;
+    const { uniqueAlbums, tracksWithAlbumCount } = this.getBatchAlbumSummary(batch.items);
+    const albumsLine = uniqueAlbums.length
+      ? uniqueAlbums.map((a) => `• \`${this.mdEscape(a)}\``).join('\n')
+      : this.tr(lang, '• در حال حاضر آلبومی روی ترک‌ها ثبت نشده است.', '• No album metadata is currently set.');
+
+    const text = [
+      this.tr(lang, '💿 *مدیریت و تأیید آلبوم‌های صف گروهی*', '💿 *Batch Album Check & Management*'),
+      '',
+      albumsLine,
+      '',
+      tracksWithAlbumCount > 0
+        ? this.tr(
+            lang,
+            `❓ *این آپلودهای گروهی آلبوم دارند* (${tracksWithAlbumCount} از ${batch.items.length} ترک).\nآیا می‌خواهید آلبوم‌ها حذف شوند یا نگه داشته شوند؟`,
+            `❓ *These batch tracks contain album metadata* (${tracksWithAlbumCount} of ${batch.items.length}).\nDo you want to delete the albums or keep them?`,
+          )
+        : this.tr(
+            lang,
+            'می‌توانید برای تمام ترک‌های صف یک نام آلبوم (دوزبانه `فارسی | English`) تنظیم کنید یا ترک‌ها را تکی ویرایش نمایید:',
+            'You can set a shared album (`Persian | English`) for all tracks or edit each track individually:',
+          ),
+      ...(options?.fromPublishGate
+        ? [
+            '',
+            this.tr(
+              lang,
+              '_(پیش از انتشار نهایی، وضعیت آلبوم را مشخص کنید — سپس می‌توانید ترک‌ها را تکی ویرایش یا فوراً منتشر کنید.)_',
+              '_(Confirm album handling before publishing; you can then edit individual tracks or publish immediately.)_',
+            ),
+          ]
+        : []),
+    ].join('\n');
+
+    const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+    if (tracksWithAlbumCount > 0) {
+      rows.push([
+        {
+          text: this.tr(lang, '✅ نه، حذف نشود (نگه‌داشتن آلبوم‌ها)', '✅ No, Keep Albums'),
+          callback_data: 'bt:alb:keep',
+        },
+      ]);
+    }
+    rows.push([
+      {
+        text: this.tr(lang, '✏️ تغییر آلبوم کل صف (فارسی | EN)', '✏️ Set Album for All'),
+        callback_data: 'bt:alb:setall',
+      },
+      ...(tracksWithAlbumCount > 0
+        ? [
+            {
+              text: this.tr(lang, '🗑 بله، همه آلبوم‌ها حذف شود', '🗑 Yes, Clear All Albums'),
+              callback_data: 'bt:alb:clearall',
+            },
+          ]
+        : []),
+    ]);
+    rows.push([
+      {
+        text: this.tr(lang, `📝 ویرایش تکی ترک‌ها (${batch.items.length})`, `📝 Edit Each Track (${batch.items.length})`),
+        callback_data: 'bt:tracks',
+      },
+      {
+        text: this.tr(lang, '↩ بازگشت به صف گروهی', '↩ Back to Dashboard'),
+        callback_data: 'bt:dash',
+      },
+    ]);
+
+    const msgId = await this.editOrSendMessage(token, batch.chatId, editMessageId ?? batch.activeMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: { inline_keyboard: rows },
+    });
+    batch.activeMessageId = msgId;
+    batch.mode = 'album_confirm';
+    batch.batchTextField = null;
+    this.batchSessions.set(sessionKey, batch);
+  }
+
+  private async renderBatchTrackList(
+    token: string,
+    batch: BatchUploadSession,
+    sessionKey: string,
+    editMessageId?: number,
+  ): Promise<void> {
+    const lang = batch.lang;
+    this.sortBatchItemsByTrackOrder(batch.items);
+    for (const item of batch.items) {
+      this.refreshBatchItemStatus(item);
+    }
+    const pageSize = 6;
+    const totalPages = Math.max(1, Math.ceil(batch.items.length / pageSize));
+    const page = Math.min(Math.max(0, batch.trackListPage || 0), totalPages - 1);
+    batch.trackListPage = page;
+    const start = page * pageSize;
+    const slice = batch.items.slice(start, start + pageSize);
+
+    const lines = [
+      this.tr(
+        lang,
+        `📝 *ویرایش تکی ترک‌های صف* (${batch.items.length} ترک)` +
+          (totalPages > 1 ? ` — صفحه ${page + 1} از ${totalPages}` : ''),
+        `📝 *Edit Individual Batch Tracks* (${batch.items.length} tracks)` +
+          (totalPages > 1 ? ` — Page ${page + 1} of ${totalPages}` : ''),
+      ),
+      this.tr(
+        lang,
+        'روی هر ترک بزنید تا بتوانید نام، مداح، آلبوم یا کاور آن را تغییر دهید (یا حذفش کنید) و سپس به صف برگردید:',
+        'Tap any track to edit its title, artist, album, cover, or remove it from the batch:',
+      ),
+      '',
+    ];
+
+    const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+    if (slice.length === 0) {
+      lines.push(this.tr(lang, 'صف در حال حاضر خالی است.', 'The batch queue is currently empty.'));
+    } else {
+      slice.forEach((item, off) => {
+        const idx = start + off;
+        const icon = item.status === 'ready' ? '✅' : item.status === 'duplicate' ? '⛔' : '⚠️';
+        const trackBadge = item.trackLabel ? `[${item.trackLabel}] ` : '';
+        const albumParts = item.albumCleared
+          ? []
+          : [item.album, item.albumEn].filter((v): v is string => Boolean(String(v || '').trim()));
+        const albumDisplay = albumParts.length ? ` | 💿 ${albumParts.join(' / ')}` : '';
+        const coverDisplay = item.hasCover ? '🖼' : '⚠️بی‌کاور';
+        lines.push(
+          `${idx + 1}. ${icon} *${this.mdEscape(item.title || item.originalName)}* — ${this.mdEscape(item.artist || this.tr(lang, 'نامشخص', 'Unknown'))}` +
+            (albumDisplay ? ` _(${this.mdEscape(albumParts.join(' | '))})_` : '') +
+            ` [${coverDisplay}]`,
+        );
+        const btnTitle = `${idx + 1}. ${trackBadge}${item.title || item.originalName}`.slice(0, 42);
+        rows.push([
+          {
+            text: `✏️ ${btnTitle}`,
+            callback_data: `bt:track:${item.id}`,
+          },
+        ]);
+      });
+    }
+
+    if (totalPages > 1) {
+      const nav: Array<{ text: string; callback_data: string }> = [];
+      if (page > 0) nav.push({ text: this.tr(lang, '◀ قبلی', '◀ Prev'), callback_data: `bt:tpage:${page - 1}` });
+      if (page < totalPages - 1) nav.push({ text: this.tr(lang, 'بعدی ▶', 'Next ▶'), callback_data: `bt:tpage:${page + 1}` });
+      if (nav.length) rows.push(nav);
+    }
+
+    rows.push([
+      { text: this.tr(lang, '💿 مدیریت آلبوم صف', '💿 Batch Albums'), callback_data: 'bt:album' },
+      { text: this.tr(lang, '↩ بازگشت به صف گروهی', '↩ Back to Batch'), callback_data: 'bt:dash' },
+    ]);
+
+    const msgId = await this.editOrSendMessage(token, batch.chatId, editMessageId ?? batch.activeMessageId, {
+      text: lines.join('\n'),
+      parse_mode: 'Markdown',
+      reply_markup: { inline_keyboard: rows },
+    });
+    batch.activeMessageId = msgId;
+    batch.mode = 'tracks';
+    batch.batchTextField = null;
+    this.batchSessions.set(sessionKey, batch);
+  }
+
+  private async renderBatchTextEditPrompt(
+    token: string,
+    batch: BatchUploadSession,
+    sessionKey: string,
+    field: 'album' | 'artist',
+    editMessageId?: number,
+  ): Promise<void> {
+    const lang = batch.lang;
+    const { uniqueAlbums } = this.getBatchAlbumSummary(batch.items);
+    const currentArtists = [...new Set(batch.items.map((i) => String(i.artist || '').trim()).filter(Boolean))];
+    const text =
+      field === 'album'
+        ? this.tr(
+            lang,
+            `💿 *تغییر آلبوم برای کل صف (${batch.items.length} ترک)*\n` +
+              `آلبوم فعلی: ${uniqueAlbums.length ? `\`${this.mdEscape(uniqueAlbums.join(' ، '))}\`` : 'ندارد'}\n\n` +
+              `نام آلبوم جدید را به شکل \`نام فارسی | English Name\` (یا تک‌نام) ارسال کنید تا روی تمام ترک‌های صف اعمال شود:`,
+            `💿 *Set Album for Entire Batch (${batch.items.length} tracks)*\n` +
+              `Current: ${uniqueAlbums.length ? `\`${this.mdEscape(uniqueAlbums.join(', '))}\`` : 'None'}\n\n` +
+              `Send \`Persian Name | English Name\` (or a single name) to apply to all tracks in this batch:`,
+          )
+        : this.tr(
+            lang,
+            `🎙 *تغییر نام مداح / هنرمند برای کل صف (${batch.items.length} ترک)*\n` +
+              `مقدار فعلی: ${currentArtists.length ? `\`${this.mdEscape(currentArtists.join(' ، '))}\`` : 'نامشخص'}\n\n` +
+              `نام مداح جدید را تایپ و ارسال کنید تا روی تمام ترک‌های صف اعمال شود:`,
+            `🎙 *Set Artist for Entire Batch (${batch.items.length} tracks)*\n` +
+              `Current: ${currentArtists.length ? `\`${this.mdEscape(currentArtists.join(', '))}\`` : 'Unknown'}\n\n` +
+              `Type and send the artist name to apply to all tracks in this batch:`,
+          );
+
+    const msgId = await this.editOrSendMessage(token, batch.chatId, editMessageId ?? batch.activeMessageId, {
+      text,
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: this.tr(lang, '↩ انصراف و بازگشت به صف', '↩ Back to Batch'), callback_data: 'bt:dash' }],
+        ],
+      },
+    });
+    batch.activeMessageId = msgId;
+    batch.mode = 'batch_text_edit';
+    batch.batchTextField = field;
+    this.batchSessions.set(sessionKey, batch);
+  }
+
+  private async handleBatchTextReply(
+    token: string,
+    batch: BatchUploadSession,
+    sessionKey: string,
+    rawText: string,
+  ): Promise<void> {
+    const clean = rawText.trim();
+    const field = batch.batchTextField;
+    batch.mode = 'dashboard';
+    batch.batchTextField = null;
+    if (!clean || !field) {
+      await this.renderBatchDashboard(token, batch, sessionKey);
+      return;
+    }
+
+    if (field === 'album') {
+      const parsed = splitBilingualAlbum(clean);
+      for (const item of batch.items) {
+        item.album = parsed.album || '';
+        item.albumEn = parsed.albumEn;
+        item.albumCleared = false;
+        this.refreshBatchItemStatus(item);
+      }
+      batch.albumDecisionState = 'custom';
+      const displayAlbum = [parsed.album, parsed.albumEn].filter(Boolean).join(' | ') || clean;
+      batch.lastNotice = this.tr(
+        batch.lang,
+        `💿 آلبوم کل صف روی «${displayAlbum}» تنظیم شد.`,
+        `💿 Batch album updated to "${displayAlbum}".`,
+      );
+    } else if (field === 'artist') {
+      const musicIndex = this.deps.getMusicIndex();
+      const knownArtists = [
+        ...new Set(musicIndex.map((t) => String(t.artist || '').trim()).filter((a): a is string => Boolean(a))),
+      ];
+      const canonical = resolveCanonicalArtistCrossScript(clean, knownArtists);
+      const finalArtist = canonical?.candidate?.display || clean;
+      for (const item of batch.items) {
+        item.artist = finalArtist;
+        this.refreshBatchItemStatus(item);
+      }
+      batch.lastNotice = this.tr(
+        batch.lang,
+        `🎙 نام مداح کل صف روی «${finalArtist}» تنظیم شد.`,
+        `🎙 Batch artist updated to "${finalArtist}".`,
+      );
+    }
+
+    this.sortBatchItemsByTrackOrder(batch.items);
+    this.batchSessions.set(sessionKey, batch);
+    await this.renderBatchDashboard(token, batch, sessionKey);
   }
 
   private async renderBatchPlaylistPicker(
@@ -5628,6 +6016,7 @@ export class TelegramBotService {
     });
     batch.activeMessageId = msgId;
     batch.mode = 'playlists';
+    batch.batchTextField = null;
     this.batchSessions.set(sessionKey, batch);
   }
 
@@ -5677,6 +6066,7 @@ export class TelegramBotService {
     });
     batch.activeMessageId = msgId;
     batch.mode = 'genres';
+    batch.batchTextField = null;
     this.batchSessions.set(sessionKey, batch);
   }
 
@@ -5692,6 +6082,7 @@ export class TelegramBotService {
       item.title = session.extracted.title;
       item.titleEn = session.extracted.titleEn;
       item.artist = session.extracted.artist;
+      item.albumCleared = Boolean(session.extracted.albumCleared);
       item.album = session.extracted.albumCleared ? '' : session.extracted.album;
       item.albumEn = session.extracted.albumCleared ? undefined : session.extracted.albumEn;
       item.hasCover = session.extracted.hasCover;
@@ -5717,6 +6108,11 @@ export class TelegramBotService {
         item.status = 'ready';
         item.missingFields = [];
       }
+      batch.lastNotice = this.tr(
+        batch.lang,
+        `✅ تغییرات «${item.title}» ذخیره شد و به صف بازگشتید.`,
+        `✅ Saved changes for "${item.title}" back to batch.`,
+      );
     }
     this.sortBatchItemsByTrackOrder(batch.items);
     this.batchSessions.set(batchKey, batch);
@@ -5763,8 +6159,9 @@ export class TelegramBotService {
         title: item.title,
         titleEn: item.titleEn,
         artist: item.artist || 'Unknown Artist',
-        album: item.album,
-        albumEn: item.albumEn,
+        album: item.albumCleared ? '' : item.album,
+        albumEn: item.albumCleared ? undefined : item.albumEn,
+        albumCleared: item.albumCleared,
         selectedPlaylists: batch.selectedPlaylists,
         genres: batch.selectedGenres,
         customCoverTempPath: item.customCoverTempPath,
@@ -5852,6 +6249,42 @@ export class TelegramBotService {
     );
   }
 
+  private async openBatchItemInEditor(
+    token: string,
+    batch: BatchUploadSession,
+    item: BatchUploadItem,
+    sessionKey: string,
+    options: { msgId?: number; openInPreview: boolean },
+  ): Promise<void> {
+    await this.startUploadWizardFromTempFile({
+      token,
+      chatId: batch.chatId,
+      userId: batch.userId,
+      sessionKey,
+      actorLabel: batch.actorLabel,
+      lang: batch.lang,
+      sessionId: item.id,
+      tempFilePath: item.tempFilePath,
+      originalName: item.originalName,
+      ext: item.ext,
+      initialTitle: item.title,
+      initialTitleEn: item.titleEn,
+      initialArtist: item.artist,
+      initialAlbum: item.album,
+      initialAlbumEn: item.albumEn,
+      initialAlbumCleared: item.albumCleared,
+      customCoverTempPath: item.customCoverTempPath,
+      customCoverExt: item.customCoverExt,
+      coverSource: item.coverSource,
+      caption: item.captionRaw,
+      statusMsgId: options.msgId ?? batch.activeMessageId,
+      batchReturnSessionKey: sessionKey,
+      batchItemId: item.id,
+      skipPlaylistAndGenres: true,
+      openInPreview: options.openInPreview,
+    });
+  }
+
   private async handleBatchCallback(
     token: string,
     data: string,
@@ -5875,6 +6308,69 @@ export class TelegramBotService {
     }
     if (data === 'bt:dash') {
       await this.renderBatchDashboard(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data === 'bt:album') {
+      await this.renderBatchAlbumConfirm(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data === 'bt:alb:keep') {
+      batch.albumDecisionState = 'kept';
+      batch.lastNotice = this.tr(
+        lang,
+        '✅ آلبوم‌ها نگه داشته شدند (حذف نمی‌شوند). می‌توانید ترک‌ها را تکی ویرایش یا صف را منتشر کنید.',
+        '✅ Albums kept (will not be deleted). You can now edit individual tracks or publish.',
+      );
+      this.batchSessions.set(sessionKey, batch);
+      await this.renderBatchDashboard(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data === 'bt:alb:clearall') {
+      for (const item of batch.items) {
+        item.album = '';
+        item.albumEn = undefined;
+        item.albumCleared = true;
+        this.refreshBatchItemStatus(item);
+      }
+      batch.albumDecisionState = 'cleared';
+      batch.lastNotice = this.tr(
+        lang,
+        '🗑 آلبوم از تمام ترک‌های صف حذف شد.',
+        '🗑 Album metadata cleared for all queued tracks.',
+      );
+      this.batchSessions.set(sessionKey, batch);
+      await this.renderBatchDashboard(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data === 'bt:alb:setall') {
+      await this.renderBatchTextEditPrompt(token, batch, sessionKey, 'album', msgId);
+      return;
+    }
+    if (data === 'bt:artistall') {
+      await this.renderBatchTextEditPrompt(token, batch, sessionKey, 'artist', msgId);
+      return;
+    }
+    if (data === 'bt:tracks') {
+      batch.trackListPage = 0;
+      await this.renderBatchTrackList(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data.startsWith('bt:tpage:')) {
+      batch.trackListPage = Math.max(0, Math.floor(Number(data.slice('bt:tpage:'.length)) || 0));
+      await this.renderBatchTrackList(token, batch, sessionKey, msgId);
+      return;
+    }
+    if (data.startsWith('bt:track:')) {
+      const targetId = data.slice('bt:track:'.length);
+      const target = batch.items.find((i) => i.id === targetId);
+      if (!target) {
+        await this.renderBatchTrackList(token, batch, sessionKey, msgId);
+        return;
+      }
+      await this.openBatchItemInEditor(token, batch, target, sessionKey, {
+        msgId,
+        openInPreview: true,
+      });
       return;
     }
     if (data === 'bt:pl') {
@@ -5933,32 +6429,18 @@ export class TelegramBotService {
         await this.renderBatchDashboard(token, batch, sessionKey, msgId);
         return;
       }
-      await this.startUploadWizardFromTempFile({
-        token,
-        chatId: batch.chatId,
-        userId: batch.userId,
-        sessionKey,
-        actorLabel: batch.actorLabel,
-        lang: batch.lang,
-        sessionId: incomplete.id,
-        tempFilePath: incomplete.tempFilePath,
-        originalName: incomplete.originalName,
-        ext: incomplete.ext,
-        initialTitle: incomplete.title,
-        initialTitleEn: incomplete.titleEn,
-        initialArtist: incomplete.artist,
-        customCoverTempPath: incomplete.customCoverTempPath,
-        customCoverExt: incomplete.customCoverExt,
-        coverSource: incomplete.coverSource,
-        caption: incomplete.captionRaw,
-        statusMsgId: msgId ?? batch.activeMessageId,
-        batchReturnSessionKey: sessionKey,
-        batchItemId: incomplete.id,
-        skipPlaylistAndGenres: true,
+      await this.openBatchItemInEditor(token, batch, incomplete, sessionKey, {
+        msgId,
+        openInPreview: false,
       });
       return;
     }
     if (data === 'bt:confirm') {
+      const { tracksWithAlbumCount } = this.getBatchAlbumSummary(batch.items);
+      if (tracksWithAlbumCount > 0 && (!batch.albumDecisionState || batch.albumDecisionState === 'pending')) {
+        await this.renderBatchAlbumConfirm(token, batch, sessionKey, msgId, { fromPublishGate: true });
+        return;
+      }
       await this.publishBatchSession(token, batch, sessionKey, msgId);
       return;
     }

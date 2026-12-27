@@ -6,6 +6,11 @@ import { bumpPlatformMetric } from '../services/platformAnalytics';
 import { normalizeDurationIncrement } from '../services/listeningIntelligence';
 import { createSocketRateLimiter } from './socketConfig';
 import {
+  collectServerTelemetrySnapshot,
+  onActiveStreamsChanged,
+  triggerDiskBreakdownScan,
+} from '../services/serverTelemetryService';
+import {
   saveJamSession,
   getJamSession,
   deleteJamSession,
@@ -194,6 +199,41 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
   const JOIN_FAIL_WINDOW_MS = 60_000;
   const JOIN_FAIL_MAX = Math.max(3, Number(process.env.TELPAT_JOIN_FAIL_MAX || 10));
   let createLock: Promise<void> = Promise.resolve();
+
+  let monitoringTimer: NodeJS.Timeout | null = null;
+  let monitoringPushInFlight = false;
+  const emitMonitoringSnapshotToRoom = async () => {
+    const roomSize = io.sockets.adapter.rooms.get('admin:monitoring')?.size || 0;
+    if (roomSize === 0) {
+      if (monitoringTimer) {
+        clearInterval(monitoringTimer);
+        monitoringTimer = null;
+      }
+      return;
+    }
+    if (monitoringPushInFlight) return;
+    monitoringPushInFlight = true;
+    try {
+      const snapshot = await collectServerTelemetrySnapshot();
+      io.to('admin:monitoring').emit('admin:monitoring:snapshot', snapshot);
+    } catch {
+      /* ignore telemetry tick error */
+    } finally {
+      monitoringPushInFlight = false;
+    }
+  };
+  const ensureMonitoringLoop = () => {
+    if (monitoringTimer) return;
+    monitoringTimer = setInterval(() => {
+      void emitMonitoringSnapshotToRoom();
+    }, 1000);
+    if (typeof monitoringTimer.unref === 'function') monitoringTimer.unref();
+  };
+  const unsubStreamTelemetry = onActiveStreamsChanged(() => {
+    if ((io.sockets.adapter.rooms.get('admin:monitoring')?.size || 0) > 0) {
+      void emitMonitoringSnapshotToRoom();
+    }
+  });
 
   const getPolicy = (): TelpatPolicyConfig => getTelpatPolicy(store.appConfig as Record<string, any>);
   let createdTodayKey = new Date().toISOString().slice(0, 10);
@@ -1974,10 +2014,54 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
       ack?.({ success: true, alreadyClosed: !session });
     });
 
+    socket.on('admin:monitoring:subscribe', async (_payload, ack?: (response: any) => void) => {
+      if (!isVerifiedSocketAdmin(socket)) {
+        ack?.({ ok: false, error: 'Forbidden' });
+        return;
+      }
+      socket.join('admin:monitoring');
+      ensureMonitoringLoop();
+      try {
+        const snapshot = await collectServerTelemetrySnapshot();
+        ack?.({ ok: true, snapshot });
+      } catch {
+        ack?.({ ok: false, error: 'Telemetry unavailable' });
+      }
+    });
+
+    socket.on('admin:monitoring:unsubscribe', () => {
+      socket.leave('admin:monitoring');
+      const roomSize = io.sockets.adapter.rooms.get('admin:monitoring')?.size || 0;
+      if (roomSize === 0 && monitoringTimer) {
+        clearInterval(monitoringTimer);
+        monitoringTimer = null;
+      }
+    });
+
+    socket.on('admin:monitoring:rescan_disk', async (_payload, ack?: (response: any) => void) => {
+      if (!isVerifiedSocketAdmin(socket)) {
+        ack?.({ ok: false, error: 'Forbidden' });
+        return;
+      }
+      try {
+        await triggerDiskBreakdownScan(true);
+        const snapshot = await collectServerTelemetrySnapshot();
+        io.to('admin:monitoring').emit('admin:monitoring:snapshot', snapshot);
+        ack?.({ ok: true, snapshot });
+      } catch {
+        ack?.({ ok: false, error: 'Disk rescan failed' });
+      }
+    });
+
     socket.on('disconnect', async () => {
       failedJoinAttempts.delete(socket.id);
       await removeOnlineUser(socket.id);
       await scheduleJamMemberDisconnect(socket.id);
+      const roomSize = io.sockets.adapter.rooms.get('admin:monitoring')?.size || 0;
+      if (roomSize === 0 && monitoringTimer) {
+        clearInterval(monitoringTimer);
+        monitoringTimer = null;
+      }
     });
 
     socket.on('listen:duration', (data: { songId?: string; duration?: number }) => {
@@ -1995,6 +2079,11 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
     for (const timer of jamClosingTimers.values()) clearTimeout(timer);
     jamClosingTimers.clear();
     failedJoinAttempts.clear();
+    if (monitoringTimer) {
+      clearInterval(monitoringTimer);
+      monitoringTimer = null;
+    }
+    unsubStreamTelemetry();
   };
 
   return {

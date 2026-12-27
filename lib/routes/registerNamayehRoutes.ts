@@ -8,6 +8,7 @@ import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { paginateArray, parseListQuery } from '../utils/apiPagination';
 import { containInsideStorage } from '../utils/storagePath';
 import { applyImageCdnCacheHeaders } from '../utils/cdnImageCache';
+import { trackActiveMediaStream } from '../services/serverTelemetryService';
 import {
   loadArtistIndex,
   rebuildArtistIndex,
@@ -395,13 +396,33 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
       res.setHeader('Content-Length', end - start + 1);
       const stream = fs.createReadStream(full, { start, end, highWaterMark: 64 * 1024 });
-      stream.on('error', onStreamError);
+      const tracker = trackActiveMediaStream({ kind: 'video', filePath: full, storageDir, rangeRequested: true });
+      stream.on('data', (chunk) => tracker.addBytes(chunk.length));
+      stream.once('close', tracker.close);
+      stream.on('error', () => {
+        tracker.close();
+        onStreamError();
+      });
+      res.once('close', () => {
+        tracker.close();
+        stream.destroy();
+      });
       stream.pipe(res);
       return;
     }
     res.setHeader('Content-Length', fileSize);
     const stream = fs.createReadStream(full, { highWaterMark: 64 * 1024 });
-    stream.on('error', onStreamError);
+    const tracker = trackActiveMediaStream({ kind: 'video', filePath: full, storageDir, rangeRequested: false });
+    stream.on('data', (chunk) => tracker.addBytes(chunk.length));
+    stream.once('close', tracker.close);
+    stream.on('error', () => {
+      tracker.close();
+      onStreamError();
+    });
+    res.once('close', () => {
+      tracker.close();
+      stream.destroy();
+    });
     stream.pipe(res);
   });
 

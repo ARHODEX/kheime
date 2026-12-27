@@ -95,7 +95,15 @@ import { buildTrackSeoSlug, matchTrackBySlugOrRef, safeSeoHandle } from './src/s
 import { registerUnifiedMeiliSearchRoutes } from './lib/routes/registerUnifiedMeiliSearchRoutes';
 import { registerAdminUserReportsRoutes } from './lib/routes/registerAdminUserReportsRoutes';
 import { registerAdminBackupRoutes, startMongoBackupScheduler } from './lib/routes/registerAdminBackupRoutes';
-import { BackupPlatformService } from './lib/services/backupPlatform';
+import { BackupPlatformService, getPlatformBackupDir } from './lib/services/backupPlatform';
+import { getMongoBackupDir } from './lib/services/mongoBackup';
+import {
+    collectServerTelemetrySnapshot,
+    initServerTelemetry,
+    onActiveStreamsChanged,
+    trackActiveMediaStream,
+    triggerDiskBreakdownScan,
+} from './lib/services/serverTelemetryService';
 import { registerBackupPlatformRoutes } from './lib/routes/registerBackupPlatformRoutes';
 import { TelegramBotService } from './lib/services/telegramBot';
 import { registerAdminTelegramBotRoutes } from './lib/routes/registerAdminTelegramBotRoutes';
@@ -3709,7 +3717,16 @@ async function startServer() {
             'Content-Disposition',
             `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`,
         );
+        const dlTracker = trackActiveMediaStream({
+            kind: 'download',
+            filePath: normalized,
+            storageDir,
+            rangeRequested: false,
+        });
+        res.once('close', dlTracker.close);
+        res.once('finish', dlTracker.close);
         res.download(normalized, downloadName, (err: any) => {
+            dlTracker.close();
             if (err && !res.headersSent) {
                 res.status(500).json({ error: 'Failed to download file' });
             }
@@ -5945,89 +5962,105 @@ async function startServer() {
         }
     });
 
-    app.get('/api/admin/system-stats', (req, res) => {
+    app.get('/api/admin/system-stats', async (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
-        
-        const totalMem = os.totalmem();
-        const freeMem = os.freemem();
-        const usedMem = totalMem - freeMem;
-        
-        const cpus = os.cpus();
-        const cpuModel = cpus[0].model;
-        
-        let totalIdle = 0, totalTick = 0;
-        cpus.forEach(cpu => {
-            for (let type in cpu.times) {
-                totalTick += cpu.times[type as keyof typeof cpu.times];
-            }
-            totalIdle += cpu.times.idle;
-        });
-        const cpuUsage = 100 - ~~(100 * totalIdle / totalTick);
-
-        res.json({
-            memory: {
-                total: totalMem,
-                free: freeMem,
-                used: usedMem,
-                usagePercent: (usedMem / totalMem) * 100
-            },
-            cpu: {
-                model: cpuModel,
-                cores: cpus.length,
-                usagePercent: cpuUsage
-            },
-            uptime: os.uptime(),
-            platform: os.platform(),
-            release: os.release()
-        });
+        res.setHeader('Cache-Control', 'private, no-store');
+        try {
+            const snap = await collectServerTelemetrySnapshot();
+            res.json({
+                memory: {
+                    total: snap.mem.total,
+                    free: snap.mem.free,
+                    available: snap.mem.available,
+                    used: snap.mem.processRss,
+                    activeUsed: snap.mem.used,
+                    usagePercent: snap.mem.usedPercent,
+                },
+                cpu: {
+                    model: snap.cpu.model,
+                    cores: snap.cpu.cores,
+                    usagePercent: snap.cpu.currentLoad,
+                },
+                uptime: snap.uptimeSeconds,
+                platform: os.platform(),
+                release: os.release(),
+            });
+        } catch (err) {
+            console.error('System stats error:', err);
+            res.status(500).json({ error: 'Failed to fetch system stats' });
+        }
     });
 
     app.get('/api/admin/monitoring', async (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+        res.setHeader('Cache-Control', 'private, no-store');
         try {
-            const cpu = await si.currentLoad();
-            const mem = await si.mem();
-            const network = await si.networkStats();
-            const fsSize = await si.fsSize();
-            const processes = await si.processes();
-            const ports = await si.networkConnections();
-
-            // Create a map of pid -> port
-            const pidToPorts = new Map<number, Set<number>>();
-            ports.forEach(p => {
-                if (p.pid != null && p.localPort != null) {
-                    const port = Number(p.localPort);
-                    if (!isNaN(port)) {
-                        if (!pidToPorts.has(p.pid)) {
-                            pidToPorts.set(p.pid, new Set());
-                        }
-                        pidToPorts.get(p.pid)!.add(port);
-                    }
-                }
-            });
-
-            // Map processes with RAM and Port
-            const processesWithPorts = (processes.list || []).map(p => ({
-                pid: p.pid,
-                name: p.name,
-                mem: p.mem,
-                port: pidToPorts.has(p.pid) ? Array.from(pidToPorts.get(p.pid)!).join(', ') : 'N/A'
-            }));
-
-            // Sort by RAM
-            const topMemProcesses = processesWithPorts.sort((a, b) => b.mem - a.mem).slice(0, 10);
-
-            res.json({
-                cpu,
-                mem,
-                network,
-                fsSize,
-                topMemProcesses
-            });
+            const snapshot = await collectServerTelemetrySnapshot();
+            res.json(snapshot);
         } catch (err) {
             console.error('Monitoring error:', err);
             res.status(500).json({ error: 'Failed to fetch monitoring stats' });
         }
+    });
+
+    app.post('/api/admin/monitoring/disk-rescan', adminAuthenticate, async (req, res) => {
+        res.setHeader('Cache-Control', 'private, no-store');
+        try {
+            await triggerDiskBreakdownScan(true);
+            const snapshot = await collectServerTelemetrySnapshot();
+            io.to('admin:monitoring').emit('admin:monitoring:snapshot', snapshot);
+            res.json(snapshot);
+        } catch (err) {
+            console.error('Disk rescan error:', err);
+            res.status(500).json({ error: 'Failed to rescan disk' });
+        }
+    });
+
+    app.get('/api/admin/monitoring/stream', adminAuthenticate, async (req, res) => {
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        if (typeof (res as any).flushHeaders === 'function') {
+            (res as any).flushHeaders();
+        }
+
+        let closed = false;
+        let inFlight = false;
+        const pushFrame = async () => {
+            if (closed || inFlight) return;
+            inFlight = true;
+            try {
+                const snap = await collectServerTelemetrySnapshot();
+                if (!closed) {
+                    res.write(`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`);
+                }
+            } catch {
+                /* ignore frame failure */
+            } finally {
+                inFlight = false;
+            }
+        };
+
+        await pushFrame();
+        const timer = setInterval(() => {
+            void pushFrame();
+        }, 1000);
+        const unsub = onActiveStreamsChanged(() => {
+            void pushFrame();
+        });
+
+        req.on('close', () => {
+            closed = true;
+            clearInterval(timer);
+            unsub();
+            try {
+                res.end();
+            } catch {
+                /* ignore */
+            }
+        });
     });
 
     app.get('/api/admin/online-users', (req, res) => {
@@ -6342,6 +6375,34 @@ async function startServer() {
         store,
         getMusicIndex: () => musicIndex,
         getLoadingProgress: () => ({ progress: loadingProgress, stage: loadingStage }),
+    });
+    initServerTelemetry({
+        store,
+        storageDir,
+        uploadsDir,
+        backupDir: getPlatformBackupDir(),
+        mongoBackupDir: getMongoBackupDir(),
+        getMusicIndex: () => musicIndex,
+        getMusicIndexStatus: () => ({
+            running: isIndexing,
+            totalFiles: musicIndexStatus.totalFiles,
+            processedFiles: musicIndexStatus.processedFiles,
+        }),
+        getSocketStats: () => ({
+            connections: io.engine?.clientsCount || 0,
+            telpatRooms: io.sockets?.adapter?.rooms ? Array.from(io.sockets.adapter.rooms.keys()).filter((k) => k.startsWith('jam:')).length : 0,
+        }),
+        getExtraWorkloads: () => {
+            const tgCfg = telegramBot.getPublicConfigPayload();
+            return [
+                {
+                    id: 'telegram_bot',
+                    label: 'ربات تلگرام و پایش کانال',
+                    status: tgCfg?.enabled ? 'active' : 'idle',
+                    detail: tgCfg?.enabled ? 'پولینگ فعال' : 'غیرفعال',
+                },
+            ];
+        },
     });
     registerTelpatRoutes(app, {
         store,

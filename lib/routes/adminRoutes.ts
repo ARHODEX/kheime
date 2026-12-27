@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import fs from 'fs';
 import bcrypt from 'bcryptjs';
-import si from 'systeminformation';
+import { collectServerTelemetrySnapshot } from '../services/serverTelemetryService';
 import type { Server } from 'socket.io';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { requireAdminSession, requireOwnerSession, sanitizePublicProfile, requireUserSession } from '../utils/auth';
@@ -753,75 +753,39 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
     }
   });
 
-  app.get('/api/admin/system-stats', adminAuthenticate, (req, res) => {
-    const totalMem = os.totalmem();
-    const freeMem = os.freemem();
-    const usedMem = totalMem - freeMem;
-    const cpus = os.cpus();
-    const cpuModel = cpus[0].model;
-    let totalIdle = 0, totalTick = 0;
-    cpus.forEach(cpu => {
-      for (let type in cpu.times) {
-        totalTick += cpu.times[type as keyof typeof cpu.times];
-      }
-      totalIdle += cpu.times.idle;
-    });
-    const cpuUsage = 100 - ~~(100 * totalIdle / totalTick);
-    res.json({
-      memory: {
-        total: totalMem,
-        free: freeMem,
-        used: usedMem,
-        usagePercent: (usedMem / totalMem) * 100
-      },
-      cpu: {
-        model: cpuModel,
-        cores: cpus.length,
-        usagePercent: cpuUsage
-      },
-      uptime: os.uptime(),
-      platform: os.platform(),
-      release: os.release()
-    });
+  app.get('/api/admin/system-stats', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const snap = await collectServerTelemetrySnapshot();
+      res.json({
+        memory: {
+          total: snap.mem.total,
+          free: snap.mem.free,
+          available: snap.mem.available,
+          used: snap.mem.processRss,
+          activeUsed: snap.mem.used,
+          usagePercent: snap.mem.usedPercent,
+        },
+        cpu: {
+          model: snap.cpu.model,
+          cores: snap.cpu.cores,
+          usagePercent: snap.cpu.currentLoad,
+        },
+        uptime: snap.uptimeSeconds,
+        platform: os.platform(),
+        release: os.release(),
+      });
+    } catch (err) {
+      console.error('System stats error:', err);
+      res.status(500).json({ error: 'Failed to fetch system stats' });
+    }
   });
 
   app.get('/api/admin/monitoring', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     try {
-      const cpu = await si.currentLoad();
-      const mem = await si.mem();
-      const network = await si.networkStats();
-      const fsSize = await si.fsSize();
-      const processes = await si.processes();
-      const ports = await si.networkConnections();
-
-      const pidToPorts = new Map<number, Set<number>>();
-      ports.forEach(p => {
-        if (p.pid != null && p.localPort != null) {
-          const port = Number(p.localPort);
-          if (!isNaN(port)) {
-            if (!pidToPorts.has(p.pid)) {
-              pidToPorts.set(p.pid, new Set());
-            }
-            pidToPorts.get(p.pid)!.add(port);
-          }
-        }
-      });
-
-      const processesWithPorts = (processes.list || []).map(p => ({
-        pid: p.pid,
-        name: p.name,
-        mem: p.mem,
-        port: pidToPorts.has(p.pid) ? Array.from(pidToPorts.get(p.pid)!).join(', ') : 'N/A'
-      }));
-
-      const topMemProcesses = processesWithPorts.sort((a, b) => b.mem - a.mem).slice(0, 10);
-      res.json({
-        cpu,
-        mem,
-        network,
-        fsSize,
-        topMemProcesses
-      });
+      const snapshot = await collectServerTelemetrySnapshot();
+      res.json(snapshot);
     } catch (err) {
       console.error('Monitoring error:', err);
       res.status(500).json({ error: 'Failed to fetch monitoring stats' });

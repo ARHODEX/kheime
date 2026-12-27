@@ -20,6 +20,7 @@ import { purgeDeletedTracksFromSystem } from '../services/trackCatalogCleanup';
 import { UPLOADED_MUSICS_PLAYLIST_ID, isUploadedMusicsPlaylist } from '../../src/shared/uploadedPlaylist';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { applyImageCdnCacheHeaders } from '../utils/cdnImageCache';
+import { trackActiveMediaStream, type ActiveMediaStreamKind } from '../services/serverTelemetryService';
 
 export interface FileManagerDeps {
     store: MontiboxDataStore;
@@ -403,6 +404,13 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         return 'application/octet-stream';
     };
 
+    const inferMediaKind = (filePath: string): ActiveMediaStreamKind => {
+        const ext = path.extname(filePath).toLowerCase();
+        if (['.mp4', '.webm', '.mov', '.mkv', '.m4v'].includes(ext)) return 'video';
+        if (['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.svg'].includes(ext)) return 'image';
+        return 'audio';
+    };
+
     const serveStorageFileStream = (req: express.Request, res: express.Response, fullPath: string) => {
         const stat = fs.statSync(fullPath);
         const fileSize = stat.size;
@@ -414,11 +422,23 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         // concurrency players abort half-read streams constantly; an unhandled stream 'error'
         // would otherwise crash the request and spam the logs.
         const pipeWithGuard = (stream: fs.ReadStream) => {
+            const tracker = trackActiveMediaStream({
+                kind: inferMediaKind(fullPath),
+                filePath: fullPath,
+                storageDir,
+                rangeRequested: Boolean(range),
+            });
+            stream.on('data', (chunk) => tracker.addBytes(chunk.length));
+            stream.once('close', tracker.close);
             stream.on('error', () => {
+                tracker.close();
                 if (!res.headersSent) res.status(500).end();
                 else res.destroy();
             });
-            res.on('close', () => stream.destroy());
+            res.once('close', () => {
+                tracker.close();
+                stream.destroy();
+            });
             stream.pipe(res);
         };
         if (range) {
