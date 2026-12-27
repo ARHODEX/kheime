@@ -7,6 +7,7 @@ export type TrackMetadataOverride = {
   artist?: string;
   artists?: string[];
   album?: string;
+  albumEn?: string;
   category?: string;
   genres?: string[];
   year?: number | null;
@@ -87,6 +88,11 @@ export function applyOverrideToTrack(
   // honored (not skipped), otherwise the file's embedded album reappears on every reindex
   // and deleted albums keep coming back.
   if (override.album != null) next.album = String(override.album).trim();
+  if (override.albumEn !== undefined) {
+    const aEn = String(override.albumEn ?? '').trim();
+    if (aEn) next.albumEn = aEn;
+    else delete next.albumEn;
+  }
   if (override.category != null && String(override.category).trim()) next.category = String(override.category).trim();
   if (Array.isArray(override.genres)) next.genres = override.genres;
   if (override.year !== undefined) next.year = override.year;

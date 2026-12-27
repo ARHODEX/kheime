@@ -5,7 +5,7 @@
 
 import { catalogPathFromLyricsClientInput } from '../shared/lyricsPath';
 
-export type LyricsSource = 'lrclib' | 'lyrics.ovh' | 'manual' | null;
+export type LyricsSource = 'lrclib' | 'lyrics.ovh' | 'manual' | 'import' | null;
 export type LyricsKind = 'plain' | 'synced';
 
 export interface LyricsPayload {
@@ -13,8 +13,22 @@ export interface LyricsPayload {
   kind: LyricsKind;
   source: LyricsSource;
   syncedLines: { time: number; text: string }[] | null;
+  rawLrc?: string | null;
+  lrclibId?: number | null;
   updatedBy: string | null;
   updatedAt: number | null;
+}
+
+export interface LrclibCandidate {
+  id: number | null;
+  trackName: string;
+  artistName: string;
+  albumName: string;
+  duration: number | null;
+  hasSynced: boolean;
+  hasPlain: boolean;
+  syncedLyrics: string | null;
+  plainLyrics: string | null;
 }
 
 const emptyPayload = (): LyricsPayload => ({
@@ -22,6 +36,8 @@ const emptyPayload = (): LyricsPayload => ({
   kind: 'plain',
   source: null,
   syncedLines: null,
+  rawLrc: null,
+  lrclibId: null,
   updatedBy: null,
   updatedAt: null,
 });
@@ -43,21 +59,23 @@ export function lyricsDisplayText(data: LyricsPayload): string {
 export function normalizeLyricsJson(data: unknown): LyricsPayload {
   if (!data || typeof data !== 'object') return emptyPayload();
   const o = data as Record<string, unknown>;
-  const kind = o.kind === 'synced' ? 'synced' : 'plain';
-  const src = o.source;
-  const source: LyricsSource =
-    src === 'lrclib' || src === 'lyrics.ovh' || src === 'manual' ? src : null;
   const sl = o.syncedLines;
   const syncedLines = Array.isArray(sl)
     ? (sl as { time: number; text: string }[]).filter(
         (x) => x && typeof x.time === 'number' && typeof x.text === 'string',
       )
     : null;
+  const kind: LyricsKind = o.kind === 'synced' || (syncedLines && syncedLines.length > 0) ? 'synced' : 'plain';
+  const src = o.source;
+  const source: LyricsSource =
+    src === 'lrclib' || src === 'lyrics.ovh' || src === 'manual' || src === 'import' ? src : null;
   return {
     text: String(o.text ?? ''),
     kind,
     source,
     syncedLines: syncedLines && syncedLines.length ? syncedLines : null,
+    rawLrc: typeof o.rawLrc === 'string' && o.rawLrc.trim() ? o.rawLrc : null,
+    lrclibId: typeof o.lrclibId === 'number' ? o.lrclibId : null,
     updatedBy: typeof o.updatedBy === 'string' ? o.updatedBy : null,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : null,
   };
@@ -82,4 +100,53 @@ export async function fetchLyricsForPath(path: string, signal?: AbortSignal): Pr
   } catch {
     return emptyPayload();
   }
+}
+
+/** Saves manual or LRC-synced lyrics (PUT /api/lyrics). Auto-detects synced LRC lines on server. */
+export async function saveLyricsForPath(opts: {
+  path: string;
+  text: string;
+  source?: LyricsSource;
+  rawLrc?: string | null;
+  lrclibId?: number | null;
+  signal?: AbortSignal;
+}): Promise<LyricsPayload> {
+  const res = await fetch('/api/lyrics', {
+    method: 'PUT',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      path: catalogPathFromLyricsClientInput(opts.path),
+      text: opts.text,
+      source: opts.source || 'manual',
+      ...(opts.rawLrc ? { rawLrc: opts.rawLrc } : {}),
+      ...(opts.lrclibId ? { lrclibId: opts.lrclibId } : {}),
+    }),
+    signal: opts.signal,
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({} as { error?: string }));
+    throw new Error(body.error || 'save_failed');
+  }
+  return normalizeLyricsJson(await res.json());
+}
+
+/** Searches LRCLIB (https://lrclib.net/docs) by English track title for admin candidate selection. */
+export async function searchLrclibCandidates(opts: {
+  titleEn: string;
+  artist?: string;
+  albumEn?: string;
+  duration?: number | null;
+}): Promise<LrclibCandidate[]> {
+  const res = await fetch('/api/admin/lyrics/search-lrclib', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(opts),
+  });
+  const data = await res.json().catch(() => ({} as { candidates?: LrclibCandidate[]; message?: string; error?: string }));
+  if (!res.ok) {
+    throw new Error(data.message || data.error || 'lrclib_search_failed');
+  }
+  return Array.isArray(data.candidates) ? data.candidates : [];
 }

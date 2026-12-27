@@ -9,6 +9,7 @@ import { formatTrackPlayCount, resolveTrackPlayCounts } from '../../../../lib/tr
 import { trackArtistUsername } from '../../utils/trackArtist';
 import { applyCoverImageFallback } from '../../../../lib/coverFallback';
 import { UnifiedTrackRow } from '../../../../components/khime/components/tracks/UnifiedTrackRow';
+import { LyricsBadge } from '../../../../components/khime/components/tracks/LyricsBadge';
 import { endKhimeDrag, startKhimeDrag } from '../../../../lib/dragTrack';
 
 function trackDurationLabel(track: Track): string {
@@ -296,7 +297,10 @@ export function TrackTable({
                 <div className="flex items-center gap-2.5 min-w-0">
                   {coverThumb(track, 'md', isCurrent, rowLoading)}
                   <div className="min-w-0 flex-1">
-                    <p className="font-bold text-sm truncate leading-tight">{track.title || track.name}</p>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <p className="font-bold text-sm truncate leading-tight">{track.title || track.name}</p>
+                      {track.hasLyrics ? <LyricsBadge kind={track.lyricsKind} /> : null}
+                    </div>
                     <span className="flex flex-wrap gap-x-1 items-center text-xs text-gray-400 group-hover:text-white truncate text-right max-w-full">
                       {trackAllArtists(track).length ? trackAllArtists(track).map((a, i, arr) => (
                         <React.Fragment key={`${a}-${i}`}>
@@ -308,7 +312,12 @@ export function TrackTable({
                   </div>
                 </div>
 
-                <p className="text-sm text-gray-400 group-hover:text-white truncate hidden lg:block">{track.album || '—'}</p>
+                <p
+                  className="text-sm text-gray-400 group-hover:text-white truncate hidden lg:block"
+                  title={[track.album, track.albumEn].filter(Boolean).join(' | ') || undefined}
+                >
+                  {track.album || track.albumEn || '—'}
+                </p>
 
                 <span className="text-sm text-gray-400 group-hover:text-white tabular-nums text-left">{trackDurationLabel(track)}</span>
 

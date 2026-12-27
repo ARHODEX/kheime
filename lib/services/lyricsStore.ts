@@ -5,6 +5,7 @@ export type LyricsEntry = {
   kind?: 'plain' | 'synced';
   source?: 'lrclib' | 'lyrics.ovh' | 'manual' | 'import' | null;
   syncedLines?: { time: number; text: string }[];
+  rawLrc?: string | null;
   lrclibId?: number | null;
   updatedBy: string;
   updatedAt: number;

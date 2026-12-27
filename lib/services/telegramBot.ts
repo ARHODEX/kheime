@@ -42,6 +42,7 @@ import {
   extractRichAudioMetadata,
   extractBilingualTitles,
   resolveCanonicalArtistCrossScript,
+  splitBilingualAlbum,
   type RichAudioMetadata,
 } from './smartAudioMetadata';
 import { loadLyricsDoc, saveLyricsDoc } from './lyricsStore';
@@ -255,7 +256,15 @@ export interface TelegramTransport {
   downloadFile(token: string, fileId: string, destPath: string): Promise<string>;
 }
 
-export type UploadStepKey = 'title' | 'artist' | 'cover' | 'genres' | 'playlist';
+export type UploadStepKey =
+  | 'title'
+  | 'titleConfirm'
+  | 'artist'
+  | 'album'
+  | 'cover'
+  | 'genreConfirm'
+  | 'genres'
+  | 'playlist';
 
 export type PendingUploadSession = {
   id: string;
@@ -270,10 +279,14 @@ export type PendingUploadSession = {
   captionRaw?: string;
   extracted: {
     title: string;
+    titleSuggested?: string;
     titleEn?: string;
     artist: string;
     album: string;
+    albumEn?: string;
+    albumCleared?: boolean;
     genres: string[];
+    genresCleared?: boolean;
     playlist: string;
     hasCover: boolean;
     created_date?: string | null;
@@ -3140,12 +3153,64 @@ export class TelegramBotService {
       return;
     }
 
+    if (data === 'up:title:ok') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      pending.extracted.needsPersianTitle = false;
+      await this.finishCurrentWizardStep(token, pending, sessionKey);
+      return;
+    }
+
+    if (data === 'up:album:keep') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      pending.extracted.albumCleared = false;
+      await this.finishCurrentWizardStep(token, pending, sessionKey);
+      return;
+    }
+
+    if (data === 'up:album:clear') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      pending.extracted.album = '';
+      pending.extracted.albumEn = undefined;
+      pending.extracted.albumCleared = true;
+      await this.finishCurrentWizardStep(token, pending, sessionKey);
+      return;
+    }
+
+    if (data === 'up:edit:album') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.awaitingConfirm = false;
+      pending.returnToPreview = true;
+      pending.editingField = 'album';
+      pending.activeMessageId = msgId || pending.previewMessageId || pending.activeMessageId;
+      this.uploadSessions.set(sessionKey, pending);
+      await this.promptTextEditField(token, pending, sessionKey, 'album');
+      return;
+    }
+
+    if (data === 'up:gn:keep') {
+      const pending = this.uploadSessions.get(sessionKey);
+      if (!pending) return;
+      pending.activeMessageId = msgId || pending.activeMessageId;
+      pending.extracted.genresCleared = false;
+      pending.selectedGenres = [...pending.extracted.genres];
+      await this.finishCurrentWizardStep(token, pending, sessionKey);
+      return;
+    }
+
     if (data === 'up:gnone') {
       const pending = this.uploadSessions.get(sessionKey);
       if (!pending) return;
       pending.activeMessageId = msgId || pending.activeMessageId;
       pending.selectedGenres = [];
       pending.extracted.genres = [];
+      pending.extracted.genresCleared = true;
       await this.finishCurrentWizardStep(token, pending, sessionKey);
       return;
     }
@@ -3620,22 +3685,39 @@ export class TelegramBotService {
     const playlistOptions = playlistEntries.map((p) => p.name);
     const genreOptions = this.listKnownGenres();
 
-    const missingSteps: UploadStepKey[] = [];
-    if (isBlankOrUnknown(detectedTitleFa, 'title', opts.originalName) || needsPersianTitle) {
-      missingSteps.push('title');
-    }
-    if (isBlankOrUnknown(id3Artist, 'artist', opts.originalName)) {
-      missingSteps.push('artist');
-    }
-    if (!hasCover) missingSteps.push('cover');
-    if (!opts.skipPlaylistAndGenres) {
-      missingSteps.push('playlist');
-      missingSteps.push('genres');
-    }
+    const splitAlbum = splitBilingualAlbum(richMeta?.album);
+    const detectedAlbumFa = splitAlbum.album || '';
+    const detectedAlbumEn = splitAlbum.albumEn || undefined;
+    const hasDetectedAlbum = Boolean(detectedAlbumFa || detectedAlbumEn);
 
     const initialGenres = Array.isArray(opts.initialGenres) && opts.initialGenres.length > 0
       ? opts.initialGenres.filter(Boolean)
       : (richMeta?.genres && richMeta.genres.length > 0 ? richMeta.genres : []);
+
+    const missingSteps: UploadStepKey[] = [];
+    if (isBlankOrUnknown(detectedTitleFa, 'title', opts.originalName) || needsPersianTitle) {
+      missingSteps.push('title');
+    } else if (!opts.initialTitle) {
+      // Confirm filename-extracted Persian title with copyable block before continuing
+      missingSteps.push('titleConfirm');
+    }
+    if (isBlankOrUnknown(id3Artist, 'artist', opts.originalName)) {
+      missingSteps.push('artist');
+    }
+    if (hasDetectedAlbum) {
+      // Never auto-delete album — always ask the user to keep, edit, or delete
+      missingSteps.push('album');
+    }
+    if (!hasCover) missingSteps.push('cover');
+    if (!opts.skipPlaylistAndGenres) {
+      missingSteps.push('playlist');
+      if (initialGenres.length > 0) {
+        // Ask explicitly before deleting detected genres
+        missingSteps.push('genreConfirm');
+      } else {
+        missingSteps.push('genres');
+      }
+    }
 
     const session: PendingUploadSession = {
       id: opts.sessionId,
@@ -3650,10 +3732,14 @@ export class TelegramBotService {
       captionRaw: String(opts.caption || '').trim() || undefined,
       extracted: {
         title: detectedTitleFa || (detectedTitleEn ? detectedTitleEn : path.basename(opts.originalName, opts.ext)),
+        titleSuggested: detectedTitleFa || undefined,
         titleEn: detectedTitleEn,
         artist: isBlankOrUnknown(id3Artist, 'artist') ? 'Unknown Artist' : id3Artist,
-        album: '',
+        album: detectedAlbumFa,
+        albumEn: detectedAlbumEn,
+        albumCleared: false,
         genres: initialGenres,
+        genresCleared: false,
         playlist: '',
         hasCover,
         created_date: richMeta?.created_date || null,
@@ -3775,7 +3861,18 @@ export class TelegramBotService {
       ...(session.extracted.lyricsHint
         ? [this.tr(lang, `📝 متن شعر: همراه با فایل شناسایی شد ✅`, `📝 Lyrics: Embedded in audio tag ✅`)]
         : []),
-      this.tr(lang, `💿 آلبوم: حذف‌شده (خالی)`, `💿 Album: Cleared (empty)`),
+      (() => {
+        const parts: string[] = [];
+        if (session.extracted.album) parts.push(this.mdEscape(session.extracted.album));
+        if (session.extracted.albumEn) parts.push(this.mdEscape(session.extracted.albumEn));
+        if (parts.length > 0) {
+          return this.tr(lang, `💿 آلبوم: *${parts.join(' | ')}*`, `💿 Album: *${parts.join(' | ')}*`);
+        }
+        if (session.extracted.albumCleared) {
+          return this.tr(lang, `💿 آلبوم: حذف‌شده (با تأیید شما)`, `💿 Album: Deleted (confirmed)`);
+        }
+        return this.tr(lang, `💿 آلبوم: ندارد`, `💿 Album: None`);
+      })(),
       ...(isBatchFix
         ? []
         : [
@@ -3863,11 +3960,17 @@ export class TelegramBotService {
     ]);
     if (!isBatchFix) {
       keyboard.push([
+        { text: this.tr(lang, '💿 ویرایش / حذف آلبوم', '💿 Edit / Clear Album'), callback_data: 'up:edit:album' },
         { text: this.tr(lang, '🏷 تغییر سبک‌ها', '🏷 Edit Genres'), callback_data: 'up:edit:gn' },
+      ]);
+      keyboard.push([
         { text: this.tr(lang, '❌ لغو آپلود', '❌ Cancel Upload'), callback_data: 'up:cancel' },
       ]);
     } else {
-      keyboard.push([{ text: this.tr(lang, '↩ بازگشت به صف گروهی', '↩ Back to Batch'), callback_data: 'up:cancel' }]);
+      keyboard.push([
+        { text: this.tr(lang, '💿 ویرایش / حذف آلبوم', '💿 Edit / Clear Album'), callback_data: 'up:edit:album' },
+        { text: this.tr(lang, '↩ بازگشت به صف گروهی', '↩ Back to Batch'), callback_data: 'up:cancel' },
+      ]);
     }
 
     const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId || session.previewMessageId, {
@@ -3886,37 +3989,49 @@ export class TelegramBotService {
     token: string,
     session: PendingUploadSession,
     sessionKey: string,
-    field: 'title' | 'artist',
+    field: 'title' | 'artist' | 'album',
   ): Promise<void> {
     const lang = session.lang;
+    const copyableTitle = session.extracted.titleSuggested || session.extracted.title;
+    const currentAlbumParts = [session.extracted.album, session.extracted.albumEn].filter(Boolean).join(' | ');
     const text =
       field === 'title'
         ? this.tr(
             lang,
-            `✏️ *ویرایش عنوان اثر*\nعنوان فعلی: *${this.mdEscape(session.extracted.title)}*` +
-              (session.extracted.titleEn ? `\n🌐 عنوان انگلیسی شناسایی‌شده (ID3): *${this.mdEscape(session.extracted.titleEn)}*` : '') +
+            `✏️ *ویرایش عنوان فارسی اثر*\nعنوان پیشنهادی (برای کپی و اصلاح لمس کنید):\n\`${this.mdEscape(copyableTitle)}\`` +
+              (session.extracted.titleEn ? `\n🌐 عنوان انگلیسی (متادیتای ID3 برای لیریکس): \`${this.mdEscape(session.extracted.titleEn)}\`` : '') +
               `\n\nعنوان فارسی جدید را تایپ و ارسال کنید:`,
-            `✏️ *Edit Track Title*\nCurrent: *${this.mdEscape(session.extracted.title)}*` +
-              (session.extracted.titleEn ? `\n🌐 English (ID3): *${this.mdEscape(session.extracted.titleEn)}*` : '') +
+            `✏️ *Edit Track Title*\nSuggested (tap to copy & edit):\n\`${this.mdEscape(copyableTitle)}\`` +
+              (session.extracted.titleEn ? `\n🌐 English (ID3): \`${this.mdEscape(session.extracted.titleEn)}\`` : '') +
               `\n\nType and send the new title:`,
           )
-        : this.tr(
-            lang,
-            `🎙 *ویرایش نام مداح / هنرمند*\nمقدار فعلی: *${this.mdEscape(session.extracted.artist)}*\n\nنام جدید را تایپ و ارسال کنید:`,
-            `🎙 *Edit Artist Name*\nCurrent: *${this.mdEscape(session.extracted.artist)}*\n\nType and send the new artist name:`,
-          );
+        : field === 'album'
+          ? this.tr(
+              lang,
+              `💿 *ویرایش آلبوم (دوزبانه)*\nمقدار فعلی: ${currentAlbumParts ? `\`${this.mdEscape(currentAlbumParts)}\`` : 'ندارد'}\n\nنام آلبوم را به شکل \`نام فارسی | English Name\` یا تک‌نام ارسال کنید.\nبرای حذف کامل آلبوم روی دکمه «حذف آلبوم» بزنید:`,
+              `💿 *Edit Album (Bilingual)*\nCurrent: ${currentAlbumParts ? `\`${this.mdEscape(currentAlbumParts)}\`` : 'None'}\n\nSend \`Persian Name | English Name\` or a single name, or tap "Delete Album":`,
+            )
+          : this.tr(
+              lang,
+              `🎙 *ویرایش نام مداح / هنرمند*\nمقدار فعلی: \`${this.mdEscape(session.extracted.artist)}\`\n\nنام جدید را تایپ و ارسال کنید:`,
+              `🎙 *Edit Artist Name*\nCurrent: \`${this.mdEscape(session.extracted.artist)}\`\n\nType and send the new artist name:`,
+            );
+
+    const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+    if (field === 'album' && (session.extracted.album || session.extracted.albumEn)) {
+      rows.push([
+        { text: this.tr(lang, '🗑 حذف آلبوم', '🗑 Delete Album'), callback_data: 'up:album:clear' },
+      ]);
+    }
+    rows.push([
+      { text: this.tr(lang, '↩ بازگشت', '↩ Back'), callback_data: 'up:skip' },
+      { text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' },
+    ]);
 
     const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId, {
       text,
       parse_mode: 'Markdown',
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: this.tr(lang, '↩ بازگشت', '↩ Back'), callback_data: 'up:skip' },
-            { text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' },
-          ],
-        ],
-      },
+      reply_markup: { inline_keyboard: rows },
     });
     session.activeMessageId = msgId;
     this.uploadSessions.set(sessionKey, session);
@@ -3964,6 +4079,100 @@ export class TelegramBotService {
     const step = session.missingSteps[session.stepIndex];
     if (!step) {
       await this.sendUploadPreviewConfirmation(token, session, sessionKey);
+      return;
+    }
+
+    if (step === 'titleConfirm') {
+      const lang = session.lang;
+      const suggested = session.extracted.titleSuggested || session.extracted.title;
+      const text = this.tr(
+        lang,
+        `🎵 *تأیید عنوان فارسی استخراج‌شده از نام فایل*\n\n` +
+          `عنوان پیشنهادی (برای کپی و اصلاح لمس کنید):\n\`${this.mdEscape(suggested)}\`\n` +
+          (session.extracted.titleEn
+            ? `\n🌐 عنوان انگلیسی متادیتا (برای یافتن لیریکس): \`${this.mdEscape(session.extracted.titleEn)}\`\n`
+            : '') +
+          `\nآیا این عنوان فارسی مورد تأیید است؟`,
+        `🎵 *Confirm Persian Title extracted from filename*\n\n` +
+          `Suggested (tap to copy & edit):\n\`${this.mdEscape(suggested)}\`\n` +
+          (session.extracted.titleEn
+            ? `\n🌐 English metadata title (used for lyrics): \`${this.mdEscape(session.extracted.titleEn)}\`\n`
+            : '') +
+          `\nConfirm this title?`,
+      );
+      const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId, {
+        text,
+        parse_mode: 'Markdown',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: this.tr(lang, '✅ تأیید عنوان', '✅ Confirm Title'), callback_data: 'up:title:ok' },
+              { text: this.tr(lang, '✏️ کپی و ویرایش', '✏️ Copy & Edit'), callback_data: 'up:edit:title' },
+            ],
+            [{ text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' }],
+          ],
+        },
+      });
+      session.activeMessageId = msgId;
+      this.uploadSessions.set(sessionKey, session);
+      return;
+    }
+
+    if (step === 'album') {
+      const lang = session.lang;
+      const albumDisplay = [session.extracted.album, session.extracted.albumEn].filter(Boolean).join(' | ');
+      const text = this.tr(
+        lang,
+        `💿 *آلبوم شناسایی‌شده در فایل*\n\nآلبوم: \`${this.mdEscape(albumDisplay)}\`\n\nآیا این آلبوم حذف شود یا نگه داشته شود؟ (بدون تأیید شما حذف نمی‌شود)`,
+        `💿 *Detected Album Metadata*\n\nAlbum: \`${this.mdEscape(albumDisplay)}\`\n\nKeep or delete this album? (Never auto-deleted)`,
+      );
+      const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId, {
+        text,
+        parse_mode: 'Markdown',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: this.tr(lang, '✅ نگه داشتن آلبوم', '✅ Keep Album'), callback_data: 'up:album:keep' },
+              { text: this.tr(lang, '🗑 حذف آلبوم', '🗑 Delete Album'), callback_data: 'up:album:clear' },
+            ],
+            [
+              { text: this.tr(lang, '✏️ ویرایش (فارسی | English)', '✏️ Edit Album'), callback_data: 'up:edit:album' },
+              { text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' },
+            ],
+          ],
+        },
+      });
+      session.activeMessageId = msgId;
+      this.uploadSessions.set(sessionKey, session);
+      return;
+    }
+
+    if (step === 'genreConfirm') {
+      const lang = session.lang;
+      const genresDisplay = session.extracted.genres.join(lang === 'en' ? ', ' : '، ');
+      const text = this.tr(
+        lang,
+        `🏷 *سبک‌های شناسایی‌شده در فایل*\n\nسبک‌ها: \`${this.mdEscape(genresDisplay)}\`\n\nآیا این سبک‌ها حذف شوند یا نگه داشته شوند؟`,
+        `🏷 *Detected Genres*\n\nGenres: \`${this.mdEscape(genresDisplay)}\`\n\nKeep or delete these genres?`,
+      );
+      const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId, {
+        text,
+        parse_mode: 'Markdown',
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: this.tr(lang, '✅ نگه داشتن سبک‌ها', '✅ Keep Genres'), callback_data: 'up:gn:keep' },
+              { text: this.tr(lang, '🗑 حذف سبک‌ها', '🗑 Delete Genres'), callback_data: 'up:gnone' },
+            ],
+            [
+              { text: this.tr(lang, '✏️ تغییر / انتخاب سبک‌ها', '✏️ Edit Genres'), callback_data: 'up:edit:gn' },
+              { text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' },
+            ],
+          ],
+        },
+      });
+      session.activeMessageId = msgId;
+      this.uploadSessions.set(sessionKey, session);
       return;
     }
 
@@ -4209,12 +4418,17 @@ export class TelegramBotService {
 
     if (value !== null && value.trim()) {
       const clean = value.trim();
-      if (step === 'title') {
+      if (step === 'title' || step === 'titleConfirm') {
         session.extracted.title = clean;
         session.extracted.needsPersianTitle = false;
       } else if (step === 'artist') {
         session.extracted.artist = clean;
-      } else if (step === 'genres') {
+      } else if (step === 'album') {
+        const parsedAlbum = splitBilingualAlbum(clean);
+        session.extracted.album = parsedAlbum.album || '';
+        session.extracted.albumEn = parsedAlbum.albumEn;
+        session.extracted.albumCleared = false;
+      } else if (step === 'genres' || step === 'genreConfirm') {
         const typed = clean
           .split(/[،,]/)
           .map((g) => g.trim())
@@ -4310,6 +4524,9 @@ export class TelegramBotService {
     title: string;
     titleEn?: string;
     artist: string;
+    album?: string;
+    albumEn?: string;
+    albumCleared?: boolean;
     selectedPlaylists: string[];
     genres: string[];
     customCoverTempPath?: string;
@@ -4408,12 +4625,19 @@ export class TelegramBotService {
       const primaryCategory = resolvedPlaylists[0] || '';
       const hasCover = Boolean(savedCustomCover || track.hasCover);
 
+      const resolvedAlbum = opts.albumCleared ? '' : String(opts.album || '').trim();
+      const resolvedAlbumEn = opts.albumCleared ? '' : String(opts.albumEn || '').trim();
       const metaPatch: TrackMetadataOverride = {
         title: opts.title,
         ...(opts.titleEn ? { titleEn: opts.titleEn } : {}),
         artist: opts.artist,
         artists: [opts.artist],
-        album: '',
+        ...(opts.albumCleared
+          ? { album: '', albumEn: '' }
+          : {
+              ...(resolvedAlbum ? { album: resolvedAlbum } : {}),
+              ...(resolvedAlbumEn ? { albumEn: resolvedAlbumEn } : {}),
+            }),
         category: primaryCategory,
         genres: opts.genres.length > 0 ? opts.genres : [],
         ...(opts.created_date ? { created_date: opts.created_date } : {}),
@@ -4429,7 +4653,13 @@ export class TelegramBotService {
 
       await setTrackOverride(this.deps.store, relativePath, metaPatch);
       track = applyOverrideToTrack(track, metaPatch);
-      track.album = '';
+      if (opts.albumCleared) {
+        track.album = '';
+        delete track.albumEn;
+      } else {
+        if (resolvedAlbum) track.album = resolvedAlbum;
+        if (resolvedAlbumEn) track.albumEn = resolvedAlbumEn;
+      }
       track.category = primaryCategory;
       if (savedCustomCover) {
         track.hasCover = true;
@@ -4509,6 +4739,9 @@ export class TelegramBotService {
       title: session.extracted.title,
       titleEn: session.extracted.titleEn,
       artist: session.extracted.artist,
+      album: session.extracted.album,
+      albumEn: session.extracted.albumEn,
+      albumCleared: session.extracted.albumCleared,
       selectedPlaylists,
       genres: session.extracted.genres,
       customCoverTempPath: session.customCoverTempPath,
@@ -6284,15 +6517,15 @@ export class TelegramBotService {
       lang,
       `🎵 *راهنمای آپلود هوشمند نوا*\n\n` +
         `۱. فایل صوتی را مستقیم بفرستید (یا چند فایل پشت سر هم برای *آپلود گروهی* / \`/batch\`).\n` +
-        `۲. اگر عنوان، مداح یا **کاور** ناقص باشد، ربات مرحله‌به‌مرحله آن را می‌پرسد (ارسال عکس برای کاور پشتیبانی می‌شود).\n` +
-        `۳. *آلبوم همیشه پاک می‌شود* و نام مداح با هنرمندان موجود سایت تطبیق داده می‌شود.\n` +
+        `۲. عنوان فارسی از **نام فایل** استخراج و برای تأیید/کپی‌کردن نمایش داده می‌شود و عنوان انگلیسی از متادیتا برای یافتن لیریکس نگه داشته می‌شود.\n` +
+        `۳. *آلبوم و سبک‌ها هرگز خودکار حذف نمی‌شوند* — ربات قبل از حذف، از شما تأیید می‌گیرد (آلبوم دوزبانه فارسی | English پشتیبانی می‌شود).\n` +
         `۴. پلی‌لیست‌ها از استودیو پنل ادمین (\`/admin/suggestion\`) خوانده می‌شوند و **چندانتخابی** هستند.\n` +
         `۵. اثر تکراری (هم‌نام و هم‌مداح) به‌طور کامل مسدود می‌شود.\n` +
         `۶. با \`/scan\` می‌توانید آثار جدید سایت \`sarallah-zn.com/media\` را اسکن و تکی یا گروهی وارد کنید.`,
       `🎵 *Smart Track Upload Guide*\n\n` +
         `1. Send any audio file (or multiple files together for *Batch Upload* / \`/batch\`).\n` +
-        `2. Missing title, artist, or **cover image** is prompted interactively (send a photo/image).\n` +
-        `3. *Album metadata is always cleared*, and artists are matched against existing profiles.\n` +
+        `2. Persian title is extracted from the **filename** with copyable confirmation; English ID3 title is kept for LRCLIB lyrics lookup.\n` +
+        `3. *Album and genres are never auto-deleted* — the bot always asks before removing them (bilingual Persian | English album supported).\n` +
         `4. Playlists sync directly from Admin Studio (\`/admin/suggestion\`) and support **multi-select**.\n` +
         `5. Strict duplicates (same artist + same title) are hard-blocked.\n` +
         `6. Use \`/scan\` to scan \`sarallah-zn.com/media\` and import new tracks individually or in batch.`,

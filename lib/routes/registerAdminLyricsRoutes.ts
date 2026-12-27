@@ -14,6 +14,14 @@ import {
   type LyricsBulkEntry,
 } from '../services/lyricsBulkImport';
 import { setTrackOverride } from '../services/musicMetadataOverrides';
+import {
+  buildLrclibGetUrl,
+  buildLrclibQuerySearchUrl,
+  buildLrclibSearchUrl,
+  DEFAULT_LYRICS_SETTINGS,
+  fetchLyricsUrlDirect,
+} from '../services/lyricsFetcher';
+import { normalizeLrclibResponse, type LrclibSearchHit } from '../utils/lyricsSync';
 
 const gzip = promisify(zlib.gzip);
 
@@ -299,6 +307,93 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
     } catch (err) {
       console.error('[admin/lyrics/export]', err);
       res.status(500).json({ error: 'export_failed' });
+    }
+  });
+
+  // Search LRCLIB (https://lrclib.net/docs) directly by English track title (with optional artist/album/duration)
+  app.post('/api/admin/lyrics/search-lrclib', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const titleEn = String(req.body?.titleEn || req.body?.title || '').trim().slice(0, 220);
+      const artist = String(req.body?.artist || '').trim().slice(0, 180);
+      const album = String(req.body?.albumEn || req.body?.album || '').trim().slice(0, 180);
+      const durationRaw = Number(req.body?.duration);
+      const durationSec = Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : undefined;
+      if (!titleEn) {
+        return res.status(400).json({ error: 'title_required', message: 'عنوان انگلیسی ترک برای جستجو در LRCLIB لازم است.' });
+      }
+
+      const settings = DEFAULT_LYRICS_SETTINGS();
+      const baseUrl = settings.lyricsProviderBaseUrl;
+      const urlsToTry: string[] = [];
+      if (artist) {
+        urlsToTry.push(buildLrclibGetUrl(baseUrl, titleEn, artist, { albumName: album, durationSec }));
+        urlsToTry.push(buildLrclibSearchUrl(baseUrl, titleEn, artist, album));
+      }
+      urlsToTry.push(buildLrclibQuerySearchUrl(baseUrl, titleEn));
+
+      const seenIds = new Set<string>();
+      const candidates: Array<{
+        id: number | null;
+        trackName: string;
+        artistName: string;
+        albumName: string;
+        duration: number | null;
+        hasSynced: boolean;
+        hasPlain: boolean;
+        syncedLyrics: string | null;
+        plainLyrics: string | null;
+      }> = [];
+
+      for (const url of urlsToTry) {
+        const result = await fetchLyricsUrlDirect({
+          url,
+          maxTimeSec: 12,
+          responseFormat: 'lrclib',
+          extraAllowedOrigin: baseUrl,
+        });
+        if (result.status !== 'success' || !result.parsedJson) continue;
+        const hits: LrclibSearchHit[] = normalizeLrclibResponse(result.parsedJson);
+        for (const h of hits) {
+          if (h.instrumental) continue;
+          const synced = String(h.syncedLyrics ?? '').trim() || null;
+          const plain = String(h.plainLyrics ?? '').trim() || null;
+          if (!synced && !plain) continue;
+          const key = `${h.id ?? ''}|${String(h.trackName || h.name || '').toLowerCase()}|${String(h.artistName || '').toLowerCase()}`;
+          if (seenIds.has(key)) continue;
+          seenIds.add(key);
+          candidates.push({
+            id: typeof h.id === 'number' ? h.id : null,
+            trackName: String(h.trackName || h.name || '').trim(),
+            artistName: String(h.artistName || '').trim(),
+            albumName: String(h.albumName || '').trim(),
+            duration: Number.isFinite(Number(h.duration)) && Number(h.duration) > 0 ? Math.round(Number(h.duration)) : null,
+            hasSynced: Boolean(synced),
+            hasPlain: Boolean(plain),
+            syncedLyrics: synced,
+            plainLyrics: plain,
+          });
+        }
+        // Stop early if we already found exact synced hits
+        if (candidates.some((c) => c.hasSynced) && urlsToTry.indexOf(url) === 0) break;
+      }
+
+      candidates.sort((a, b) => {
+        if (a.hasSynced !== b.hasSynced) return a.hasSynced ? -1 : 1;
+        if (durationSec && a.duration && b.duration) {
+          return Math.abs(a.duration - durationSec) - Math.abs(b.duration - durationSec);
+        }
+        return 0;
+      });
+
+      return res.json({
+        success: true,
+        query: { titleEn, artist, album, durationSec },
+        candidates: candidates.slice(0, 15),
+      });
+    } catch (err) {
+      console.error('[admin/lyrics/search-lrclib]', err);
+      return res.status(500).json({ error: 'lrclib_search_failed', message: 'خطا در جستجو از LRCLIB.' });
     }
   });
 }

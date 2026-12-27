@@ -1,6 +1,6 @@
 /**
- * Lyrics settings types and URL helpers. External fetch (LRCLIB / proxy) is disabled —
- * manual lyrics via GET/PUT /api/lyrics still work.
+ * Lyrics settings, URL builders, and safe native HTTPS fetcher for LRCLIB (https://lrclib.net/docs)
+ * and optional lyrics.ovh fallback. No shell execution or hardcoded proxies.
  */
 
 export type LyricsFetchStatus = 'success' | 'not_found' | 'timeout' | 'parse_error' | 'error';
@@ -18,7 +18,7 @@ export type LyricsSettingsDoc = {
   lyricsFetcherEnabled: boolean;
   /** LRCLIB lookup order, e.g. ['get', 'search'] — each step uses its own API path. */
   lyricsLrclibOrder: LrclibLookupMode[];
-  /** Ordered routes tried until one succeeds or all fail. */
+  /** Ordered routes (kept for backwards compatibility with stored settings). */
   lyricsRoutes: LyricsRoute[];
   lyricsConnectTimeout: number;
   lyricsMaxTime: number;
@@ -35,39 +35,72 @@ export type LyricsSettingsDoc = {
   lyricsSkipOnError?: boolean;
 };
 
-const curlTemplate = (extra: string, connect: number, max: number) =>
-  `curl -sS -L ${extra}--connect-timeout ${connect} --max-time ${max} '{{url}}'`.replace(
-    /\s+/g,
-    ' ',
-  );
+export const LRCLIB_USER_AGENT = 'KhimeApp/0.4.6 (https://khime.ir)';
 
-export const DEFAULT_LYRICS_ROUTES = (connect = 8, max = 15): LyricsRoute[] => [
+const ALLOWED_LYRICS_HOSTS = new Set([
+  'lrclib.net',
+  'www.lrclib.net',
+  'api.lyrics.ovh',
+]);
+
+export function validateSafeLyricsHttpsUrl(rawUrl: string, extraAllowedOrigin?: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return null;
+  // Block loopback, private IPv4/IPv6 ranges, and link-local hosts
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    host === '::1' ||
+    host.startsWith('[::1]') ||
+    host.startsWith('[fe80:') ||
+    host.startsWith('[fc') ||
+    host.startsWith('[fd') ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(host)
+  ) {
+    return null;
+  }
+  if (ALLOWED_LYRICS_HOSTS.has(host)) return parsed.toString();
+  if (extraAllowedOrigin) {
+    try {
+      const extra = new URL(extraAllowedOrigin);
+      if (extra.protocol === 'https:' && extra.hostname.toLowerCase() === host) {
+        return parsed.toString();
+      }
+    } catch {
+      /* ignore invalid extra origin */
+    }
+  }
+  return null;
+}
+
+export const DEFAULT_LYRICS_ROUTES = (_connect = 8, _max = 15): LyricsRoute[] => [
   {
     id: 'direct',
-    label: 'Direct',
+    label: 'Direct HTTPS (LRCLIB)',
     enabled: true,
-    template: curlTemplate('', connect, max),
-  },
-  {
-    id: 'socks',
-    label: 'SOCKS proxy',
-    enabled: true,
-    template: curlTemplate('-x socks5h://188.121.103.238:40808 ', connect, max),
-  },
-  {
-    id: 'proxychains',
-    label: 'Proxychains',
-    enabled: false,
-    template: `proxychains4 -q curl -sS -L --connect-timeout ${connect} --max-time ${max} '{{url}}'`,
+    template: 'direct-https',
   },
 ];
 
 export const DEFAULT_LYRICS_LRCLIB_ORDER: LrclibLookupMode[] = ['get', 'search'];
 
 export const DEFAULT_LYRICS_SETTINGS = (): LyricsSettingsDoc => ({
-  lyricsFetcherEnabled: false,
+  lyricsFetcherEnabled: true,
   lyricsLrclibOrder: [...DEFAULT_LYRICS_LRCLIB_ORDER],
-  lyricsRoutes: DEFAULT_LYRICS_ROUTES(8, 15).map((r) => ({ ...r, enabled: false })),
+  lyricsRoutes: DEFAULT_LYRICS_ROUTES(8, 15),
   lyricsConnectTimeout: 8,
   lyricsMaxTime: 15,
   lyricsProviderBaseUrl: 'https://lrclib.net/api/search',
@@ -107,24 +140,41 @@ export function buildLrclibSearchUrl(
   baseUrl: string,
   trackName: string,
   artistName: string,
+  albumName?: string,
 ): string {
   const root = lrclibApiRootFromProviderBase(baseUrl);
   const q = new URLSearchParams();
-  q.set('track_name', trackName);
-  q.set('artist_name', artistName);
+  if (trackName.trim()) q.set('track_name', trackName.trim());
+  if (artistName.trim()) q.set('artist_name', artistName.trim());
+  if (albumName && albumName.trim()) q.set('album_name', albumName.trim());
   return `${root}/search?${q.toString()}`;
 }
 
-/** Direct track lookup — often finds synced lyrics when search misses. */
+/** Keyword search fallback (`?q=...`) — ideal when artist is Persian or metadata differs. */
+export function buildLrclibQuerySearchUrl(baseUrl: string, query: string): string {
+  const root = lrclibApiRootFromProviderBase(baseUrl);
+  const q = new URLSearchParams();
+  q.set('q', query.trim());
+  return `${root}/search?${q.toString()}`;
+}
+
+/** Direct track lookup per https://lrclib.net/docs — accepts optional album_name and duration. */
 export function buildLrclibGetUrl(
   baseUrl: string,
   trackName: string,
   artistName: string,
+  opts?: { albumName?: string; durationSec?: number },
 ): string {
   const root = lrclibApiRootFromProviderBase(baseUrl);
   const q = new URLSearchParams();
-  q.set('track_name', trackName);
-  q.set('artist_name', artistName);
+  q.set('track_name', trackName.trim());
+  q.set('artist_name', artistName.trim());
+  if (opts?.albumName && opts.albumName.trim()) {
+    q.set('album_name', opts.albumName.trim());
+  }
+  if (opts?.durationSec && Number.isFinite(opts.durationSec) && opts.durationSec > 0) {
+    q.set('duration', String(Math.round(opts.durationSec)));
+  }
   return `${root}/get?${q.toString()}`;
 }
 
@@ -133,10 +183,11 @@ export function lrclibUrlForMode(
   providerBaseUrl: string,
   trackName: string,
   artistName: string,
+  opts?: { albumName?: string; durationSec?: number },
 ): string {
   return mode === 'get'
-    ? buildLrclibGetUrl(providerBaseUrl, trackName, artistName)
-    : buildLrclibSearchUrl(providerBaseUrl, trackName, artistName);
+    ? buildLrclibGetUrl(providerBaseUrl, trackName, artistName, opts)
+    : buildLrclibSearchUrl(providerBaseUrl, trackName, artistName, opts?.albumName);
 }
 
 export function normalizeLrclibOrder(raw: unknown): LrclibLookupMode[] {
@@ -426,33 +477,183 @@ export function phaseMessageAfterFailure(
   return `${failed.label} failed${hint}`;
 }
 
-/** External lyrics fetch removed — always disabled. */
+/**
+ * Perform a safe direct HTTPS request to LRCLIB or lyrics.ovh using native fetch().
+ * Enforces strict HTTPS allowlist / private-IP blocking and AbortController timeout.
+ */
+export async function fetchLyricsUrlDirect(opts: {
+  url: string;
+  maxTimeSec?: number;
+  responseFormat?: LyricsResponseFormat;
+  extraAllowedOrigin?: string;
+}): Promise<LyricsFetchExecResult> {
+  const started = Date.now();
+  const safeUrl = validateSafeLyricsHttpsUrl(opts.url, opts.extraAllowedOrigin);
+  if (!safeUrl) {
+    return {
+      status: 'error',
+      exitCode: null,
+      stdout: '',
+      stderr: 'Blocked unsafe or disallowed lyrics provider URL.',
+      stdoutPreview: '',
+      stderrPreview: 'Blocked unsafe or disallowed lyrics provider URL.',
+      durationMs: Date.now() - started,
+      resultCount: 0,
+      errorMessage: 'آدرس سرویس لیریکس نامعتبر یا غیرمجاز است.',
+      parsedJson: null,
+    };
+  }
+
+  const timeoutMs = Math.max(2000, Math.min(30000, Math.round((opts.maxTimeSec || 12) * 1000)));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const resp = await fetch(safeUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': LRCLIB_USER_AGENT,
+      },
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    const body = await resp.text();
+    const durationMs = Date.now() - started;
+
+    if (resp.status === 404) {
+      return {
+        status: 'not_found',
+        exitCode: 0,
+        stdout: body,
+        stderr: '',
+        stdoutPreview: previewText(body),
+        stderrPreview: '',
+        durationMs,
+        resultCount: 0,
+        errorMessage: null,
+        parsedJson: null,
+      };
+    }
+
+    if (!resp.ok) {
+      const errMsg = `HTTP ${resp.status}`;
+      return {
+        status: resp.status >= 500 ? 'error' : 'not_found',
+        exitCode: resp.status,
+        stdout: body,
+        stderr: errMsg,
+        stdoutPreview: previewText(body),
+        stderrPreview: errMsg,
+        durationMs,
+        resultCount: 0,
+        errorMessage: errMsg,
+        parsedJson: null,
+      };
+    }
+
+    const classified = classifyLyricsFetchOutput(0, body, '', opts.responseFormat || 'lrclib');
+    return {
+      status: classified.status,
+      exitCode: 0,
+      stdout: body,
+      stderr: '',
+      stdoutPreview: previewText(body),
+      stderrPreview: '',
+      durationMs,
+      resultCount: classified.resultCount,
+      errorMessage: classified.errorMessage,
+      parsedJson: classified.parsedJson,
+    };
+  } catch (err) {
+    const durationMs = Date.now() - started;
+    const isAbort =
+      (err instanceof Error && err.name === 'AbortError') ||
+      String((err as { code?: string })?.code || '') === 'ABORT_ERR';
+    const message = isAbort
+      ? 'Request timed out'
+      : err instanceof Error
+        ? err.message
+        : String(err);
+    return {
+      status: isAbort ? 'timeout' : 'error',
+      exitCode: null,
+      stdout: '',
+      stderr: message,
+      stdoutPreview: '',
+      stderrPreview: previewText(message, 500),
+      durationMs,
+      resultCount: 0,
+      errorMessage: message,
+      parsedJson: null,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Direct HTTPS lyrics fetch (LRCLIB / lyrics.ovh) with retry and phase callbacks. */
 export async function fetchLyricsWithRoutes(opts: {
   settings: LyricsSettingsDoc;
   vars: LyricsTemplateVars;
   onPhase?: (message: string) => void;
   responseFormat?: LyricsResponseFormat;
 }): Promise<LyricsRouteFetchOutcome> {
-  opts.onPhase?.('دریافت خودکار شعر غیرفعال است.');
-  const empty: LyricsFetchExecResult = {
-    status: 'error',
-    exitCode: null,
-    stdout: '',
-    stderr: '',
-    stdoutPreview: '',
-    stderrPreview: '',
-    durationMs: 0,
-    resultCount: 0,
-    errorMessage: 'External lyrics fetch is disabled.',
-    parsedJson: null,
-  };
+  const { settings, vars, onPhase, responseFormat = 'lrclib' } = opts;
+  const maxTimeSec = Math.max(5, Math.min(30, settings.lyricsMaxTime || 15));
+  const attemptsPerRoute = Math.max(1, Math.min(3, settings.lyricsAttemptsPerRoute || 1));
+  const extraAllowedOrigin =
+    responseFormat === 'ovh' ? settings.lyricsOvhBaseUrl : settings.lyricsProviderBaseUrl;
+  const attempts: LyricsRouteAttempt[] = [];
+  let lastResult: LyricsFetchExecResult | null = null;
+
+  for (let attempt = 1; attempt <= attemptsPerRoute; attempt++) {
+    onPhase?.(
+      attempt === 1
+        ? `در حال دریافت متن از ${responseFormat === 'ovh' ? 'lyrics.ovh' : 'LRCLIB'}…`
+        : `تلاش مجدد (${attempt}/${attemptsPerRoute})…`,
+    );
+    const result = await fetchLyricsUrlDirect({
+      url: vars.url,
+      maxTimeSec,
+      responseFormat,
+      extraAllowedOrigin,
+    });
+    lastResult = result;
+    attempts.push({
+      routeId: 'direct',
+      routeLabel: 'Direct HTTPS',
+      attempt,
+      renderedCommand: vars.url,
+      result,
+    });
+    if (result.status === 'success' || result.status === 'not_found') {
+      break;
+    }
+    if (!isRetryableFetchStatus(result.status)) {
+      break;
+    }
+  }
+
   return {
-    result: empty,
-    routeId: '',
-    routeLabel: 'disabled',
-    rendered: '',
-    commandTemplate: '',
-    attempts: [],
+    result:
+      lastResult || {
+        status: 'error',
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        stdoutPreview: '',
+        stderrPreview: '',
+        durationMs: 0,
+        resultCount: 0,
+        errorMessage: 'Lyrics fetch failed.',
+        parsedJson: null,
+      },
+    routeId: 'direct',
+    routeLabel: 'Direct HTTPS',
+    rendered: vars.url,
+    commandTemplate: 'direct-https',
+    attempts,
   };
 }
 
@@ -637,20 +838,13 @@ export type ExecuteLyricsFetchOpts = {
 };
 
 export async function executeLyricsFetchCommand(
-  _opts: ExecuteLyricsFetchOpts,
+  opts: ExecuteLyricsFetchOpts,
 ): Promise<LyricsFetchExecResult> {
-  return {
-    status: 'error',
-    exitCode: null,
-    stdout: '',
-    stderr: '',
-    stdoutPreview: '',
-    stderrPreview: '',
-    durationMs: 0,
-    resultCount: 0,
-    errorMessage: 'External lyrics fetch is disabled.',
-    parsedJson: null,
-  };
+  return fetchLyricsUrlDirect({
+    url: opts.url,
+    maxTimeSec: opts.maxTimeSec,
+    responseFormat: opts.responseFormat,
+  });
 }
 
 /** @deprecated use DEFAULT_LYRICS_ROUTES */

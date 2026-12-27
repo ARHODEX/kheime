@@ -8,6 +8,7 @@ import {
   extractBilingualTitles,
   extractRichAudioMetadata,
   resolveUnifiedTrackDates,
+  splitBilingualAlbum,
 } from '../services/smartAudioMetadata';
 
 const SIDECAR_COVER_EXTS = ['.cover.webp', '.cover.jpg', '.cover.jpeg', '.cover.png'];
@@ -143,21 +144,23 @@ export class MusicIndexer {
         : resolvedArtist !== 'Unknown Artist'
           ? [resolvedArtist]
           : ['Unknown Artist'];
-      const title = titles.titleFa || meta.id3Title || fileName;
-      return {
-        name: fileName,
-        path: relativePath,
-        size: stats.size,
-        modified: stats.mtimeMs,
-        created_date: meta.created_date,
-        createdDate: meta.createdDate,
-        createdAt: meta.createdAt,
-        artist: resolvedArtist,
-        artists: resolvedArtists,
-        ...(titles.detectedPersianArtist ? { detectedPersianArtist: titles.detectedPersianArtist } : {}),
-        album: meta.album || 'Unknown Album',
-        title,
-        ...(titles.titleEn ? { titleEn: titles.titleEn } : {}),
+        const splitAlbum = splitBilingualAlbum(meta.album);
+        const title = titles.titleFa || meta.id3Title || fileName;
+        return {
+          name: fileName,
+          path: relativePath,
+          size: stats.size,
+          modified: stats.mtimeMs,
+          created_date: meta.created_date,
+          createdDate: meta.createdDate,
+          createdAt: meta.createdAt,
+          artist: resolvedArtist,
+          artists: resolvedArtists,
+          ...(titles.detectedPersianArtist ? { detectedPersianArtist: titles.detectedPersianArtist } : {}),
+          album: splitAlbum.album || meta.album || 'Unknown Album',
+          ...(splitAlbum.albumEn ? { albumEn: splitAlbum.albumEn } : {}),
+          title,
+          ...(titles.titleEn ? { titleEn: titles.titleEn } : {}),
         duration: meta.durationSec,
         hasCover: meta.hasCover || sidecarExists,
         trackNo: meta.trackNo,

@@ -49,22 +49,34 @@ export default function AdminLyricsPanel() {
   };
 
   return (
-    <div className="max-w-6xl">
-      <div className="mb-6">
+    <div className="max-w-6xl space-y-5" dir="rtl">
+      <div className="p-4 rounded-2xl bg-[var(--kh-bg-elevated)] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <h3 className="text-sm font-black text-white flex items-center gap-2">
+            سیستم جامع متن نوا و Synced Lyrics (LRCLIB)
+            <span className="inline-flex items-center justify-center w-[18px] h-[18px] rounded-[4px] bg-teal-500/20 text-teal-300 border border-teal-400/45 text-[10px] font-black">
+              E
+            </span>
+          </h3>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            همه نواها هم به‌صورت دستی (پشتیبانی از فرمت زمان‌بندی‌شده LRC) و هم از طریق جستجوی خودکار در{' '}
+            <span dir="ltr" className="text-teal-300 font-bold">lrclib.net</span> بر اساس عنوان انگلیسی متادیتا در کاتالوگ و پلیر وب قابل همگام‌سازی هستند.
+          </p>
+        </div>
         <button
           onClick={handleSyncMeili}
           disabled={isSyncing}
-          className="flex items-center gap-2 bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] font-bold py-2 px-4 rounded-xl disabled:opacity-50 transition-colors"
+          className="shrink-0 flex items-center gap-2 bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] font-bold py-2 px-4 rounded-xl disabled:opacity-50 transition-colors text-xs"
         >
-          {isSyncing ? <Loader2 size={18} className="animate-spin" /> : null}
+          {isSyncing ? <Loader2 size={16} className="animate-spin" /> : null}
           {isSyncing ? 'در حال همگام‌سازی...' : 'همگام‌سازی لیریک‌ها با موتور جستجو'}
         </button>
-        {syncStatus && (
-          <div className={`mt-3 p-3 rounded-xl text-sm font-bold ${syncStatus.type === 'success' ? 'bg-[var(--kh-accent-soft)] text-teal-400' : 'bg-red-500/10 text-red-400'}`}>
-            {syncStatus.message}
-          </div>
-        )}
       </div>
+      {syncStatus && (
+        <div className={`p-3 rounded-xl text-sm font-bold ${syncStatus.type === 'success' ? 'bg-[var(--kh-accent-soft)] text-teal-400' : 'bg-red-500/10 text-red-400'}`}>
+          {syncStatus.message}
+        </div>
+      )}
       <AdminLyricsBulkPanel storedCount={storedLyricsCount} onDone={() => void load()} />
     </div>
   );

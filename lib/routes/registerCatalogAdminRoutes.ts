@@ -284,6 +284,7 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
           t.artist,
           ...(Array.isArray(t.artists) ? t.artists : []),
           t.album,
+          t.albumEn,
           t.path,
           t.category,
           ...(Array.isArray(t.genres) ? t.genres : []),
@@ -294,20 +295,37 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
         return hay.includes(q);
       });
     }
-    // Join play counts + hasLyrics flag
+    // Join play counts + hasLyrics + lyricsKind flag
     const [playStatsDoc, lyricsDoc] = await Promise.all([
       loadTrackPlayStats(store),
-      store.loadAppDocument<{ entries?: Record<string, { text?: string }> }>('lyrics').catch(() => null),
+      store.loadAppDocument('lyrics').catch(() => null),
     ]);
-    const lyricsPathsWithText = new Set<string>();
-    for (const [k, v] of Object.entries(lyricsDoc?.entries ?? {})) {
-      if (String((v as { text?: string } | null | undefined)?.text || '').trim()) lyricsPathsWithText.add(catalogPathFromLyricsClientInput(k));
+    const lyricsEntries = ((lyricsDoc as {
+      entries?: Record<string, { text?: string; kind?: string; syncedLines?: unknown[] }>;
+    } | null)?.entries ?? {}) as Record<
+      string,
+      { text?: string; kind?: string; syncedLines?: unknown[] }
+    >;
+    const lyricsMetaByPath = new Map<string, { hasLyrics: boolean; lyricsKind: 'synced' | 'plain' }>();
+    for (const [k, v] of Object.entries(lyricsEntries)) {
+      const text = String(v?.text || '').trim();
+      const hasSynced = Array.isArray(v?.syncedLines) && v.syncedLines.length > 0;
+      if (text || hasSynced) {
+        lyricsMetaByPath.set(catalogPathFromLyricsClientInput(k), {
+          hasLyrics: true,
+          lyricsKind: v?.kind === 'synced' || hasSynced ? 'synced' : 'plain',
+        });
+      }
     }
-    tracks = tracks.map((t) => ({
-      ...t,
-      playCount: playStatsDoc.tracks[trackStatsKey(String(t.path))]?.playCount ?? 0,
-      hasLyrics: lyricsPathsWithText.has(catalogPathFromLyricsClientInput(String(t.path))),
-    }));
+    tracks = tracks.map((t) => {
+      const lm = lyricsMetaByPath.get(catalogPathFromLyricsClientInput(String(t.path)));
+      return {
+        ...t,
+        playCount: playStatsDoc.tracks[trackStatsKey(String(t.path))]?.playCount ?? 0,
+        hasLyrics: Boolean(lm?.hasLyrics),
+        lyricsKind: lm?.lyricsKind ?? null,
+      };
+    });
 
     if (health === 'missing_cover') {
       tracks = tracks.filter((t) => !t.hasCover);
@@ -401,6 +419,9 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
       const val = String(patch.album ?? '').trim();
       filePatch.album = val;
       overridePatch.album = val;
+    }
+    if (patch.albumEn !== undefined) {
+      overridePatch.albumEn = String(patch.albumEn ?? '').trim();
     }
 
     if (Array.isArray(patch.genres)) overridePatch.genres = patch.genres;
@@ -1103,6 +1124,9 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     }
     if (req.body?.album !== undefined && String(req.body.album).trim()) {
       patch.album = String(req.body.album).trim();
+    }
+    if (req.body?.albumEn !== undefined && String(req.body.albumEn).trim()) {
+      patch.albumEn = String(req.body.albumEn).trim();
     }
     if (req.body?.created_date !== undefined) {
       const d = String(req.body.created_date || '').trim();

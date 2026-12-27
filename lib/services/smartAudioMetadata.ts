@@ -1218,15 +1218,21 @@ export function extractBilingualTitles(opts: {
   const cleanedFilenameFa = persianTokens.join(' ').replace(/\s+/g, ' ').trim();
   const cleanedFilenameEn = latinTokens.join(' ').replace(/\s+/g, ' ').trim();
 
-  // Case A: ID3 title already contains Persian
-  if (id3Title && containsPersianScript(id3Title)) {
-    const cleanId3Fa = id3Title.replace(/\s+/g, ' ').trim();
-    const titleEn =
-      cleanedFilenameEn && !doArtistNamesMatchCrossScript(cleanedFilenameEn, rawArtist).match
+  // Always preserve Latin/English ID3 title metadata for LRCLIB lyrics lookup
+  const titleEn =
+    id3Title && containsLatinScript(id3Title)
+      ? id3Title.replace(/\s+/g, ' ').trim()
+      : cleanedFilenameEn && !doArtistNamesMatchCrossScript(cleanedFilenameEn, rawArtist).match
         ? cleanedFilenameEn
         : undefined;
+
+  // Priority for Persian title:
+  // 1) Filename (user-requested source of truth for Persian title)
+  // 2) Persian ID3 title tag
+  // 3) Synopsis / caption title hint
+  if (cleanedFilenameFa) {
     return {
-      titleFa: cleanId3Fa,
+      titleFa: cleanedFilenameFa,
       titleEn,
       needsPersianTitle: false,
       detectedPersianArtist: detectedPersianArtist || hashtagArtist,
@@ -1234,17 +1240,10 @@ export function extractBilingualTitles(opts: {
     };
   }
 
-  // Case B: ID3 title is English/Latin (e.g. "Azaye Hazrate Zeinab")
-  const titleEn =
-    id3Title && containsLatinScript(id3Title)
-      ? id3Title
-      : cleanedFilenameEn && !doArtistNamesMatchCrossScript(cleanedFilenameEn, rawArtist).match
-        ? cleanedFilenameEn
-        : undefined;
-
-  if (cleanedFilenameFa) {
+  if (id3Title && containsPersianScript(id3Title)) {
+    const cleanId3Fa = id3Title.replace(/\s+/g, ' ').trim();
     return {
-      titleFa: cleanedFilenameFa,
+      titleFa: cleanId3Fa,
       titleEn,
       needsPersianTitle: false,
       detectedPersianArtist: detectedPersianArtist || hashtagArtist,
@@ -1269,6 +1268,36 @@ export function extractBilingualTitles(opts: {
     detectedPersianArtist: detectedPersianArtist || hashtagArtist,
     synopsisTitleHint,
   };
+}
+
+/**
+ * Split a bilingual album string (e.g. "نام فارسی | English Name" or single-script)
+ * into Persian (`album`) and English (`albumEn`) fields.
+ */
+export function splitBilingualAlbum(raw?: string | null): { album?: string; albumEn?: string } {
+  const cleaned = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return {};
+  if (/^unknown\s+album$/i.test(cleaned)) return {};
+
+  const parts = cleaned.split(/\s*[|\/]\s*|\s+-\s+/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length >= 2) {
+    const faPart = parts.find((p) => containsPersianScript(p));
+    const enPart = parts.find((p) => containsLatinScript(p) && !containsPersianScript(p));
+    if (faPart || enPart) {
+      return {
+        ...(faPart ? { album: faPart } : {}),
+        ...(enPart ? { albumEn: enPart } : {}),
+      };
+    }
+  }
+
+  if (containsPersianScript(cleaned)) {
+    return { album: cleaned };
+  }
+  if (containsLatinScript(cleaned)) {
+    return { albumEn: cleaned };
+  }
+  return { album: cleaned };
 }
 
 export function formatTelegramMetadataExtractedCard(opts: {

@@ -57,6 +57,7 @@ import {
 } from './lib/utils/lyricsSync';
 import type { SyncedLyricLine } from './lib/utils/lyricsSync';
 import {
+    buildLrclibQuerySearchUrl,
     buildLyricsOvhUrl,
     buildLyricsTemplateVars,
     lrclibUrlForMode,
@@ -1575,9 +1576,53 @@ async function startServer() {
         return track;
     };
 
+    const lyricsMetaByPath = new Map<string, { hasLyrics: boolean; lyricsKind: 'synced' | 'plain' }>();
+    let lyricsMetaLoadedAt = 0;
+    const syncLyricsMetaMap = (entries: Record<string, { text?: string; kind?: string; syncedLines?: unknown[] }>) => {
+        lyricsMetaByPath.clear();
+        for (const [k, v] of Object.entries(entries || {})) {
+            const text = String(v?.text || '').trim();
+            const hasSynced = Array.isArray(v?.syncedLines) && v.syncedLines.length > 0;
+            if (text || hasSynced) {
+                lyricsMetaByPath.set(catalogPathFromLyricsClientInput(k), {
+                    hasLyrics: true,
+                    lyricsKind: v?.kind === 'synced' || hasSynced ? 'synced' : 'plain',
+                });
+            }
+        }
+        lyricsMetaLoadedAt = Date.now();
+    };
+    const updateSingleLyricsMeta = (trackPath: string, hasLyrics: boolean, lyricsKind: 'synced' | 'plain' | null) => {
+        const key = catalogPathFromLyricsClientInput(trackPath);
+        if (hasLyrics && lyricsKind) {
+            lyricsMetaByPath.set(key, { hasLyrics: true, lyricsKind });
+        } else {
+            lyricsMetaByPath.delete(key);
+        }
+        const indexed = lookupMusicIndexByRelativePath(trackPath);
+        if (indexed) {
+            indexed.hasLyrics = hasLyrics;
+            indexed.lyricsKind = hasLyrics ? lyricsKind : null;
+        }
+    };
+    const ensureLyricsMetaLoaded = async () => {
+        if (lyricsMetaLoadedAt && Date.now() - lyricsMetaLoadedAt < 5000) return;
+        try {
+            const doc = await store.loadAppDocument<{
+                entries?: Record<string, { text?: string; kind?: string; syncedLines?: unknown[] }>;
+            }>('lyrics');
+            syncLyricsMetaMap(doc?.entries || {});
+        } catch {
+            /* ignore */
+        }
+    };
+
     const hydratePlaylistTracks = async (rawTracks: any[]): Promise<any[]> => {
         if (!Array.isArray(rawTracks) || rawTracks.length === 0) return [];
-        await reloadMusicIndexFromCacheIfStale().catch(() => undefined);
+        await Promise.all([
+            reloadMusicIndexFromCacheIfStale().catch(() => undefined),
+            ensureLyricsMetaLoaded(),
+        ]);
         const identityBefore = trackIdentityBook.toJSON();
         let anyChanged = false;
         const out = rawTracks.map((raw) => {
@@ -1593,8 +1638,15 @@ async function startServer() {
                       hasCover: raw.hasCover !== undefined ? raw.hasCover : indexed.hasCover,
                       coverBust: raw.coverBust ?? indexed.coverBust,
                       duration: typeof raw.duration === 'number' && raw.duration > 0 ? raw.duration : indexed.duration,
+                      titleEn: raw.titleEn || indexed.titleEn,
+                      albumEn: raw.albumEn || indexed.albumEn,
                   }
                 : { ...raw };
+            if (relPath) {
+                const lm = lyricsMetaByPath.get(catalogPathFromLyricsClientInput(relPath));
+                merged.hasLyrics = Boolean(lm?.hasLyrics);
+                merged.lyricsKind = lm?.lyricsKind ?? null;
+            }
             if (merged.path && !isTrackId(merged.trackId)) {
                 const ensured = trackIdentityBook.ensure(merged, { assign: true, actor: 'playlist' });
                 if (ensured.changed) {
@@ -1639,21 +1691,40 @@ async function startServer() {
     };
 
     const enrichTrackDuration = (track: Record<string, unknown>) => {
+        const relPath = String(track.path || '');
+        const indexed = relPath ? lookupMusicIndexByRelativePath(relPath) : null;
+        const lm = relPath ? lyricsMetaByPath.get(catalogPathFromLyricsClientInput(relPath)) : undefined;
         const d = track.duration;
-        if (typeof d === 'number' && Number.isFinite(d) && d > 0) return track;
-        const indexed = lookupMusicIndexByRelativePath(String(track.path || ''));
-        const id = indexed?.duration;
-        if (typeof id === 'number' && Number.isFinite(id) && id > 0) {
-            return { ...track, duration: id };
-        }
-        return track;
+        const nextDuration =
+            typeof d === 'number' && Number.isFinite(d) && d > 0
+                ? d
+                : typeof indexed?.duration === 'number' && Number.isFinite(indexed.duration) && indexed.duration > 0
+                  ? indexed.duration
+                  : d;
+        return {
+            ...track,
+            ...(nextDuration !== undefined ? { duration: nextDuration } : {}),
+            ...(indexed?.titleEn && !track.titleEn ? { titleEn: indexed.titleEn } : {}),
+            ...(indexed?.albumEn && !track.albumEn ? { albumEn: indexed.albumEn } : {}),
+            hasLyrics: Boolean(lm?.hasLyrics ?? track.hasLyrics),
+            lyricsKind: lm?.lyricsKind ?? (track.lyricsKind as 'synced' | 'plain' | null | undefined) ?? null,
+        };
     };
 
     const applyMusicIndexFromCache = async (cache: MusicIndexCacheFile) => {
+        await ensureLyricsMetaLoaded();
         let tracks = Object.values(cache.tracks)
             .map((entry) => entry?.track)
             .filter(Boolean) as Record<string, unknown>[];
         tracks = await applyAllOverridesToMusicIndex(store, tracks);
+        tracks = tracks.map((t) => {
+            const lm = lyricsMetaByPath.get(catalogPathFromLyricsClientInput(String(t.path || '')));
+            return {
+                ...t,
+                hasLyrics: Boolean(lm?.hasLyrics),
+                lyricsKind: lm?.lyricsKind ?? null,
+            };
+        });
         const assignIdentity = process.env.TRACK_IDENTITY_AUTOSAVE === '1';
         const identityBefore = trackIdentityBook.toJSON();
         const hydrated = hydrateCatalogIdentities(tracks, trackIdentityBook, {
@@ -3654,8 +3725,9 @@ async function startServer() {
         text: string;
         /** plain = static text; synced = timed lines in `syncedLines` */
         kind?: 'plain' | 'synced';
-        source?: 'lrclib' | 'lyrics.ovh' | 'manual' | null;
+        source?: 'lrclib' | 'lyrics.ovh' | 'manual' | 'import' | null;
         syncedLines?: SyncedLyricLine[];
+        rawLrc?: string | null;
         lrclibId?: number | null;
         updatedBy: string;
         updatedAt: number;
@@ -3757,11 +3829,13 @@ async function startServer() {
         const normalized = doc && doc.entries ? doc : { entries: {} };
         lyricsDocCache = normalized;
         lyricsDocCacheAt = now;
+        syncLyricsMetaMap(normalized.entries);
         return normalized;
     };
     const invalidateLyricsDocCache = () => {
         lyricsDocCache = null;
         lyricsDocCacheAt = 0;
+        lyricsMetaLoadedAt = 0;
     };
 
     const findLyricsStorageKey = (doc: { entries: Record<string, LyricsEntry> }, rawPath: string) => {
@@ -3789,6 +3863,8 @@ async function startServer() {
                     kind: 'plain',
                     source: null,
                     syncedLines: null,
+                    rawLrc: null,
+                    lrclibId: null,
                     updatedBy: null,
                     updatedAt: null,
                 });
@@ -3801,6 +3877,8 @@ async function startServer() {
                 ...entry,
                 kind,
                 source: entry.source ?? null,
+                rawLrc: entry.rawLrc ?? null,
+                lrclibId: entry.lrclibId ?? null,
                 syncedLines:
                     kind === 'synced' && Array.isArray(entry.syncedLines) && entry.syncedLines.length
                         ? entry.syncedLines
@@ -3878,15 +3956,22 @@ async function startServer() {
         res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
         const username = req.session.user!.username;
         const rawPath = String(req.body?.path || '');
-        const text = String(req.body?.text ?? '').trim();
+        const rawText = String(req.body?.text ?? '').trim();
+        const rawSource = String(req.body?.source || '').trim();
+        const allowedSource: LyricsEntry['source'] =
+            rawSource === 'lrclib' || rawSource === 'lyrics.ovh' || rawSource === 'import' || rawSource === 'manual'
+                ? rawSource
+                : 'manual';
+        const lrclibIdRaw = Number(req.body?.lrclibId);
+        const lrclibId = Number.isFinite(lrclibIdRaw) && lrclibIdRaw > 0 ? Math.floor(lrclibIdRaw) : undefined;
         const bodyKeys = req.body && typeof req.body === 'object' ? Object.keys(req.body as object) : [];
         if (!rawPath) {
             console.warn('[lyrics] PUT 400 missing path', { user: username, bodyKeys });
             return res.status(400).json({ error: 'path is required' });
         }
-        if (text.length > 20000) {
-            console.warn('[lyrics] PUT 400 too long', { user: username, textLen: text.length });
-            return res.status(400).json({ error: 'Lyrics are too long (max 20000 chars)' });
+        if (rawText.length > 35000) {
+            console.warn('[lyrics] PUT 400 too long', { user: username, textLen: rawText.length });
+            return res.status(400).json({ error: 'Lyrics are too long (max 35000 chars)' });
         }
 
         const storageKey = catalogPathFromLyricsClientInput(rawPath);
@@ -3903,26 +3988,60 @@ async function startServer() {
                 delete doc.entries[legacyKey];
             }
 
+            // Explicit empty text clears lyrics cleanly
+            if (!rawText) {
+                delete doc.entries[storageKey];
+                await store.saveAppDocument('lyrics', doc);
+                invalidateLyricsDocCache();
+                updateSingleLyricsMeta(storageKey, false, null);
+                invalidateSitemapCache();
+                return res.json({
+                    text: '',
+                    kind: 'plain',
+                    source: null,
+                    syncedLines: null,
+                    rawLrc: null,
+                    lrclibId: null,
+                    updatedBy: username,
+                    updatedAt: Date.now(),
+                    history: [],
+                });
+            }
+
+            // Auto-detect and parse LRC synced timestamps ([mm:ss.xx] ...) when present
+            const explicitRawLrc = typeof req.body?.rawLrc === 'string' && req.body.rawLrc.trim()
+                ? req.body.rawLrc.trim()
+                : '';
+            const lrcCandidate = explicitRawLrc || rawText;
+            const parsedSynced = parseLrcSyncedBody(lrcCandidate);
+            const isSynced = parsedSynced.length >= 2;
+            const plainText = isSynced ? plainTextFromSynced(parsedSynced) : rawText;
+
             const history = (prev?.history || []).slice(-9);
             history.push({ username, at: Date.now() });
             doc.entries[storageKey] = {
-                text,
-                kind: 'plain',
-                source: 'manual',
-                syncedLines: undefined,
-                lrclibId: undefined,
+                text: plainText,
+                kind: isSynced ? 'synced' : 'plain',
+                source: allowedSource,
+                syncedLines: isSynced ? parsedSynced : undefined,
+                rawLrc: isSynced ? lrcCandidate : null,
+                lrclibId,
                 updatedBy: username,
                 updatedAt: Date.now(),
                 history,
             };
             await store.saveAppDocument('lyrics', doc);
             invalidateLyricsDocCache();
+            updateSingleLyricsMeta(storageKey, true, isSynced ? 'synced' : 'plain');
             invalidateSitemapCache();
             generateLyricsPage(storageKey).catch(err => console.error('lyrics page gen failed:', err));
             console.log('[lyrics] PUT saved', {
                 user: username,
                 storageKey,
-                textLen: text.length,
+                kind: isSynced ? 'synced' : 'plain',
+                source: allowedSource,
+                textLen: plainText.length,
+                syncedCount: parsedSynced.length,
                 totalKeys: Object.keys(doc.entries).length,
             });
             res.json(doc.entries[storageKey]);
@@ -3941,10 +4060,18 @@ async function startServer() {
             return res.status(400).json({ ok: false, error: 'bad_path' });
         }
 
-        const title =
-            String(req.body?.title || req.body?.name || '').trim() || path.basename(storageKey, path.extname(storageKey));
-        const artist = String(req.body?.artist || '').trim();
-        const durationSec = Number(req.body?.duration);
+        const indexedTrack = lookupMusicIndexByRelativePath(storageKey);
+        // Prefer English title metadata (`titleEn`) for LRCLIB lookup per user requirement
+        const titleEn = String(req.body?.titleEn || indexedTrack?.titleEn || '').trim();
+        const fallbackTitle =
+            String(req.body?.title || req.body?.name || indexedTrack?.title || '').trim() ||
+            path.basename(storageKey, path.extname(storageKey));
+        const title = titleEn || fallbackTitle;
+        const artist = String(req.body?.artist || indexedTrack?.artist || '').trim();
+        const albumName = String(
+            req.body?.albumEn || indexedTrack?.albumEn || req.body?.album || indexedTrack?.album || '',
+        ).trim();
+        const durationSec = Number(req.body?.duration ?? indexedTrack?.duration);
         const durOk = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : undefined;
 
         const isLyricsSyncExempt = username === 'admin';
@@ -3975,6 +4102,7 @@ async function startServer() {
             kind: 'plain' | 'synced';
             source: 'lrclib' | 'lyrics.ovh';
             syncedLines?: SyncedLyricLine[];
+            rawLrc?: string | null;
             lrclibId?: number | null;
         }) => {
             const doc = await loadLyricsDoc();
@@ -3990,6 +4118,7 @@ async function startServer() {
                 kind: payload.kind,
                 source: payload.source,
                 syncedLines: payload.syncedLines && payload.syncedLines.length ? payload.syncedLines : undefined,
+                rawLrc: payload.rawLrc ?? null,
                 lrclibId: payload.lrclibId ?? undefined,
                 updatedBy: username,
                 updatedAt: Date.now(),
@@ -3997,6 +4126,7 @@ async function startServer() {
             };
             await store.saveAppDocument('lyrics', doc);
             invalidateLyricsDocCache();
+            updateSingleLyricsMeta(storageKey, true, payload.kind);
             invalidateSitemapCache();
             generateLyricsPage(storageKey).catch(err => console.error('lyrics page gen failed:', err));
             const remaining = await bumpUsageAfterSuccessfulSave();
@@ -4074,24 +4204,23 @@ async function startServer() {
                     kind: syncedLines.length > 0 ? 'synced' : kind,
                     source: 'lrclib',
                     syncedLines: syncedLines.length > 0 ? syncedLines : undefined,
+                    rawLrc: syncedLines.length > 0 ? syncRaw : null,
                     lrclibId: typeof best.id === 'number' ? best.id : null,
                 });
-                emitPhase(via === 'get' ? 'Lyrics saved from LRCLIB (get).' : 'Lyrics saved from LRCLIB.');
+                emitPhase(via === 'get' ? 'متن از LRCLIB (دریافت مستقیم) ذخیره شد.' : 'متن از LRCLIB ذخیره شد.');
                 finish({
                     ok: true,
                     kind: entry.kind,
                     source: entry.source,
                     text: entry.text,
                     syncedLines: entry.syncedLines || null,
+                    rawLrc: entry.rawLrc || null,
+                    lrclibId: entry.lrclibId ?? null,
                     remaining,
                     message:
                         entry.kind === 'synced'
-                            ? via === 'get'
-                                ? 'Synced lyrics saved from LRCLIB (direct lookup).'
-                                : 'Synced lyrics saved from LRCLIB.'
-                            : via === 'get'
-                              ? 'Plain lyrics saved from LRCLIB (direct lookup).'
-                              : 'Plain lyrics saved from LRCLIB.',
+                            ? 'متن همگام‌شده (Synced) از LRCLIB ذخیره شد.'
+                            : 'متن ساده از LRCLIB ذخیره شد.',
                 });
                 return true;
             };
@@ -4116,14 +4245,15 @@ async function startServer() {
                 const stepLabel = mode === 'get' ? 'LRCLIB get' : 'LRCLIB search';
                 emitPhase(
                     step === 0
-                        ? `Trying ${stepLabel}…`
-                        : `${stepLabel} (step ${step + 1}/${lrclibOrder.length})…`,
+                        ? `در حال بررسی ${stepLabel}…`
+                        : `بررسی ${stepLabel} (مرحله ${step + 1}/${lrclibOrder.length})…`,
                 );
                 const lookupUrl = lrclibUrlForMode(
                     mode,
                     settings.lyricsProviderBaseUrl,
                     title,
                     artist,
+                    { albumName: albumName || undefined, durationSec: durOk },
                 );
                 const { result } = await runLyricsProviderFetch({
                     settings,
@@ -4136,6 +4266,25 @@ async function startServer() {
                 });
                 lrResult = result;
                 if (await trySaveFromLrclibResult(result, mode)) {
+                    return;
+                }
+            }
+
+            // Fallback keyword search (?q=<titleEn>) when artist metadata is Persian or mismatched
+            if (title) {
+                emitPhase('جستجوی تکمیلی در LRCLIB بر اساس عنوان…');
+                const queryUrl = buildLrclibQuerySearchUrl(settings.lyricsProviderBaseUrl, title);
+                const { result: qResult } = await runLyricsProviderFetch({
+                    settings,
+                    trackName: title,
+                    artistName: artist,
+                    username,
+                    source: 'sync',
+                    providerUrl: queryUrl,
+                    onPhase: emitPhase,
+                });
+                if (!lrResult || lrResult.status === 'not_found') lrResult = qResult;
+                if (await trySaveFromLrclibResult(qResult, 'search')) {
                     return;
                 }
             }

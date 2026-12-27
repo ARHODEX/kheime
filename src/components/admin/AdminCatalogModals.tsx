@@ -1,8 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Save, Tags, X, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { fetchLyricsForPath } from '../../lib/lyricsApi';
-import { catalogPathFromLyricsClientInput } from '../../shared/lyricsPath';
 import type { CatalogGenreRow, CatalogTrack } from '../../lib/adminCatalogApi';
 import {
   batchAssignGenres,
@@ -12,6 +10,7 @@ import {
   uploadCatalogCover,
 } from '../../lib/adminCatalogApi';
 import { AdminGenreMultiSelect } from './AdminGenreSelect';
+import { UnifiedLyricsEditor } from './UnifiedLyricsEditor';
 
 type ModalShellProps = {
   title: string;
@@ -84,6 +83,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
     titleEn: String(track.titleEn || ''),
     artistsText: artistsFromTrack(track),
     album: String(track.album || ''),
+    albumEn: String(track.albumEn || ''),
     created_date: trackUnifiedIsoDate(track),
   });
   const [genres, setGenres] = useState<string[]>(
@@ -100,6 +100,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
       titleEn: String(track.titleEn || ''),
       artistsText: artistsFromTrack(track),
       album: String(track.album || ''),
+      albumEn: String(track.albumEn || ''),
       created_date: trackUnifiedIsoDate(track),
     });
     setGenres(
@@ -128,6 +129,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
         artist: artists[0] || form.artistsText.trim(),
         artists,
         album: form.album.trim(),
+        albumEn: form.albumEn.trim(),
         genres,
         created_date: form.created_date.trim() || null,
       });
@@ -222,14 +224,25 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
           />
         </label>
         <label className="block text-xs font-bold text-slate-500">
-          آلبوم
+          آلبوم (فارسی)
           <input
             className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
             value={form.album}
             onChange={(e) => setForm((f) => ({ ...f, album: e.target.value }))}
+            placeholder="نام فارسی آلبوم"
           />
         </label>
         <label className="block text-xs font-bold text-slate-500">
+          آلبوم (انگلیسی)
+          <input
+            dir="ltr"
+            className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white text-left"
+            value={form.albumEn}
+            onChange={(e) => setForm((f) => ({ ...f, albumEn: e.target.value }))}
+            placeholder="English album name"
+          />
+        </label>
+        <label className="block text-xs font-bold text-slate-500 sm:col-span-2">
           تاریخ انتشار (میلادی YYYY-MM-DD)
           <input
             type="date"
@@ -307,14 +320,15 @@ type BulkMetaModalProps = {
 };
 
 export function CatalogBulkMetaModal({ paths, onClose, onSaved }: BulkMetaModalProps) {
-  const [form, setForm] = useState({ title: '', artist: '', album: '', created_date: '' });
+  const [form, setForm] = useState({ title: '', artist: '', album: '', albumEn: '', created_date: '' });
   const [saving, setSaving] = useState(false);
 
   const save = async () => {
-    const metadata: { title?: string; artist?: string; album?: string; created_date?: string | null } = {};
+    const metadata: { title?: string; artist?: string; album?: string; albumEn?: string; created_date?: string | null } = {};
     if (form.title.trim()) metadata.title = form.title.trim();
     if (form.artist.trim()) metadata.artist = form.artist.trim();
     if (form.album.trim()) metadata.album = form.album.trim();
+    if (form.albumEn.trim()) metadata.albumEn = form.albumEn.trim();
     if (form.created_date.trim()) metadata.created_date = form.created_date.trim();
     
     if (!Object.keys(metadata).length) {
@@ -336,7 +350,7 @@ export function CatalogBulkMetaModal({ paths, onClose, onSaved }: BulkMetaModalP
 
   return (
     <ModalShell
-      title="ویرایش گروهی — عنوان، مداح، آلبوم"
+      title="ویرایش گروهی — عنوان، مداح، آلبوم دوزبانه"
       subtitle={`${paths.length.toLocaleString('fa-IR')} نوحه · فیلد خالی = بدون تغییر`}
       onClose={onClose}
       footer={
@@ -359,13 +373,21 @@ export function CatalogBulkMetaModal({ paths, onClose, onSaved }: BulkMetaModalP
         فقط فیلدهایی که پر کنید روی همهٔ انتخاب‌شده‌ها اعمال می‌شود. برای تغییر جداگانهٔ عنوان هر نوحه، تک‌تک ویرایش کنید.
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {(['title', 'artist', 'album', 'created_date'] as const).map((field) => (
-          <label key={field} className="block text-xs font-bold text-slate-500">
-            {field === 'title' ? 'عنوان' : field === 'artist' ? 'مداح' : field === 'album' ? 'آلبوم' : 'تاریخ انتشار (YYYY-MM-DD)'}
+        {(['title', 'artist', 'album', 'albumEn', 'created_date'] as const).map((field) => (
+          <label key={field} className={`block text-xs font-bold text-slate-500 ${field === 'created_date' ? 'sm:col-span-2' : ''}`}>
+            {field === 'title'
+              ? 'عنوان'
+              : field === 'artist'
+                ? 'مداح'
+                : field === 'album'
+                  ? 'آلبوم (فارسی)'
+                  : field === 'albumEn'
+                    ? 'آلبوم (انگلیسی)'
+                    : 'تاریخ انتشار (YYYY-MM-DD)'}
             <input
               type={field === 'created_date' ? 'date' : 'text'}
-              className={`mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white ${field === 'created_date' ? 'text-left' : ''}`}
-              dir={field === 'created_date' ? 'ltr' : 'rtl'}
+              className={`mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white ${field === 'created_date' || field === 'albumEn' ? 'text-left' : ''}`}
+              dir={field === 'created_date' || field === 'albumEn' ? 'ltr' : 'rtl'}
               value={form[field]}
               placeholder="خالی = بدون تغییر"
               onChange={(e) => setForm((f) => ({ ...f, [field]: e.target.value }))}
@@ -451,54 +473,12 @@ type LyricsModalProps = {
 };
 
 export function CatalogLyricsModal({ track, onClose, onSaved }: LyricsModalProps) {
-  const [lyricsText, setLyricsText] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    fetchLyricsForPath(track.path)
-      .then((data) => {
-        if (active) {
-          setLyricsText(data.text || '');
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [track.path]);
-
-  const save = async () => {
-    setSaving(true);
-    try {
-      const res = await fetch('/api/lyrics', {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path: catalogPathFromLyricsClientInput(track.path),
-          text: lyricsText,
-        }),
-      });
-      if (!res.ok) throw new Error('save_failed');
-      toast.success('متن شعر با موفقیت ذخیره شد');
-      if (onSaved) await onSaved();
-      onClose();
-    } catch {
-      toast.error('خطا در ذخیره متن شعر');
-    } finally {
-      setSaving(false);
-    }
-  };
+  const editorRef = useRef<{ loading: boolean; saving: boolean; save: () => Promise<void> } | null>(null);
+  const [btnState, setBtnState] = useState({ loading: true, saving: false });
 
   return (
     <ModalShell
-      title="افزودن/ویرایش متن شعر"
+      title="مدیریت متن نوا و Synced Lyrics"
       subtitle={track.title || track.name || track.path}
       onClose={onClose}
       footer={
@@ -508,37 +488,33 @@ export function CatalogLyricsModal({ track, onClose, onSaved }: LyricsModalProps
             onClick={onClose}
             className="flex-1 py-2.5 rounded-xl bg-white/5 text-slate-300 text-sm font-bold"
           >
-            انصراف
+            بستن
           </button>
           <button
             type="button"
-            disabled={loading || saving}
-            onClick={() => void save()}
+            disabled={btnState.loading || btnState.saving}
+            onClick={() => void editorRef.current?.save()}
             className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-sm font-black disabled:opacity-50"
           >
-            {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />} ذخیره
+            {btnState.saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />} ذخیره
           </button>
         </>
       }
     >
-      <div className="space-y-3">
-        <p className="text-xs text-slate-400 leading-relaxed text-right">
-          متن شعر این نوحه را در کادر زیر وارد کنید.
-        </p>
-        {loading ? (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 className="w-8 h-8 animate-spin text-teal-400" />
-          </div>
-        ) : (
-          <textarea
-            className="w-full h-80 bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-teal-500 font-medium leading-relaxed text-center"
-            placeholder="متن شعر را اینجا وارد کنید..."
-            dir="rtl"
-            value={lyricsText}
-            onChange={(e) => setLyricsText(e.target.value)}
-          />
-        )}
-      </div>
+      <UnifiedLyricsEditor
+        track={track}
+        hideFooter
+        onSaved={async () => {
+          if (onSaved) await onSaved();
+          onClose();
+        }}
+        onReadyStateChange={(s) => {
+          editorRef.current = s;
+          if (s.loading !== btnState.loading || s.saving !== btnState.saving) {
+            setBtnState({ loading: s.loading, saving: s.saving });
+          }
+        }}
+      />
     </ModalShell>
   );
 }

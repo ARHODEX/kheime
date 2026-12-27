@@ -12,9 +12,13 @@ export type Track = {
   artist?: string;
   artists?: string[];
   album?: string;
+  albumEn?: string;
   title?: string;
+  titleEn?: string;
   duration?: number;
   hasCover?: boolean;
+  hasLyrics?: boolean;
+  lyricsKind?: 'synced' | 'plain' | null;
   genres?: string[];
   addedByUsername?: string;
   addedByDisplayName?: string;

@@ -3866,6 +3866,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     try {
       const data = await fetchLyricsForPath(track.path, ac.signal);
       applyLyricsPayload(data);
+      if (data.rawLrc) {
+        setLyricsText(data.rawLrc);
+      }
     } finally {
       window.clearTimeout(t);
       setLyricsLoading(false);
@@ -3911,7 +3914,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       return;
     }
     setLyricsSyncing(true);
-    setLyricsSyncPhase('Starting…');
+    setLyricsSyncPhase('در حال بررسی LRCLIB…');
     try {
       const res = await fetch('/api/lyrics/sync?stream=1', {
         method: 'POST',
@@ -3923,7 +3926,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         body: JSON.stringify({
           path: catalogPathFromLyricsClientInput(track.path),
           title: track.title || track.name,
+          titleEn: track.titleEn || undefined,
           artist: track.artist || '',
+          album: track.album || '',
+          albumEn: track.albumEn || undefined,
           duration: track.duration,
         }),
       });
@@ -3977,10 +3983,14 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         return;
       }
       if (data.ok) {
-        applyLyricsPayload(normalizeLyricsJson(data));
-        toast.success(String(data.message || 'Lyrics updated'));
+        const normalized = normalizeLyricsJson(data);
+        applyLyricsPayload(normalized);
+        if (lyricsTarget && normalized.rawLrc) {
+          setLyricsText(normalized.rawLrc);
+        }
+        toast.success(String(data.message || 'متن نوا به‌روزرسانی شد'));
         if (typeof data.remaining === 'number') {
-          setLyricsSyncPhase(`Syncs left today: ${data.remaining}`);
+          setLyricsSyncPhase(`سهمیه امروز: ${data.remaining}`);
         } else {
           setLyricsSyncPhase('');
         }
@@ -4015,7 +4025,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: catalogPathFromLyricsClientInput(lyricsTarget.path), text: lyricsText }),
+        body: JSON.stringify({
+          path: catalogPathFromLyricsClientInput(lyricsTarget.path),
+          text: lyricsText,
+          source: lyricsSource || 'manual',
+        }),
         signal: ac.signal,
       });
       if (!res.ok) {
@@ -4025,7 +4039,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       }
       const saved = await res.json();
       applyLyricsPayload(normalizeLyricsJson(saved));
-      toast.success('شعر ذخیره شد');
+      toast.success(saved.kind === 'synced' ? 'متن همگام‌شده (Synced) ذخیره شد' : 'متن نوا ذخیره شد');
       setLyricsTarget(null);
     } catch {
       toast.error('خطا در ذخیره شعر');
@@ -9522,20 +9536,21 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   {lyricsLoading ? (
                     <div className="h-64 flex flex-col items-center justify-center gap-4">
                       <Loader2 className="animate-spin text-teal-500" size={32} />
-                      <p className="text-[10px] font-mono text-teal-400/40 uppercase tracking-widest">Loading_Content...</p>
+                      <p className="text-[11px] font-bold text-teal-400/70">در حال بارگذاری متن نوا...</p>
                     </div>
                   ) : (
                     <textarea
                       value={lyricsText}
-                      onChange={(e) => setLyricsText(e.target.value.slice(0, 20000))}
-                      placeholder="متن شعر را اینجا وارد کنید..."
+                      onChange={(e) => setLyricsText(e.target.value.slice(0, 35000))}
+                      placeholder={'متن ساده یا همگام‌شده (LRC) را اینجا وارد کنید...\nمثال:\n[00:12.50] خط اول نوا\n[00:18.20] خط دوم نوا'}
                       rows={12}
+                      dir="auto"
                       className="w-full bg-[#061210] rounded-xl px-4 py-3 text-[15px] text-teal-50 placeholder:text-gray-600 focus:ring-2 focus:ring-teal-500/60 outline-none resize-y min-h-[300px] leading-relaxed border border-teal-500/15 transition-all"
                     />
                   )}
-                  {!lyricsLoading && lyricsKind === 'synced' && lyricsSyncedLines.length > 0 ? (
-                    <p className="text-[11px] text-amber-200/90 leading-relaxed">
-                      This track has synced (timed) lyrics. Saving from the editor converts it to plain text only.
+                  {!lyricsLoading && /^\s*\[\d+:\d+(?:\.\d+)?\]/m.test(lyricsText) ? (
+                    <p className="text-[11px] text-teal-300/90 leading-relaxed">
+                      کدهای زمانی LRC تشخیص داده شد — این متن به‌صورت همگام‌شده (Synced Lyrics) ذخیره می‌شود و با کلیک روی هر خط می‌توانید به همان زمان بپرید.
                     </p>
                   ) : null}
                   <div className="flex flex-wrap items-center justify-center gap-2 text-center">
@@ -9546,26 +9561,28 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                       className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-500/15 border border-teal-500/30 text-[11px] font-black text-teal-200 hover:bg-teal-500/25 disabled:opacity-40"
                     >
                       {lyricsSyncing ? <Loader2 size={14} className="animate-spin" /> : <CloudDownload size={14} />}
-                      Sync Lyrics
+                      بررسی و دریافت از LRCLIB
                     </button>
-                    <span className="text-[10px] text-gray-500 w-full sm:w-auto">
-                      Source:{' '}
+                    <span className="text-[10px] text-gray-400 w-full sm:w-auto">
+                      منبع:{' '}
                       {lyricsSource === 'lrclib'
                         ? 'LRCLIB'
                         : lyricsSource === 'lyrics.ovh'
                           ? 'lyrics.ovh'
-                          : lyricsSource === 'manual'
-                            ? 'Manual'
-                            : '—'}{' '}
-                      · Kind: {lyricsKind === 'synced' ? 'Synced' : 'Plain'}
+                          : lyricsSource === 'import'
+                            ? 'ایمپورت'
+                            : lyricsSource === 'manual'
+                              ? 'دستی'
+                              : '—'}{' '}
+                      · نوع: {lyricsKind === 'synced' ? 'همگام‌شده (Synced)' : 'ساده'}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between text-[10px] uppercase font-black tracking-widest text-teal-500/50">
-                    <span>{lyricsText.length} / 20,000 CHARS</span>
+                  <div className="flex items-center justify-between text-[10px] font-bold text-teal-500/60">
+                    <span>{lyricsText.length.toLocaleString('fa-IR')} / ۳۵٬۰۰۰ نویسه</span>
                     {lyricsMeta?.updatedBy ? (
-                      <span>Updated by @{lyricsMeta.updatedBy}</span>
+                      <span>آخرین ویرایش: @{lyricsMeta.updatedBy}</span>
                     ) : (
-                      <span>New Entry</span>
+                      <span>ورودی جدید</span>
                     )}
                   </div>
                 </div>
@@ -9576,7 +9593,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     disabled={lyricsSaving}
                     className="px-5 py-2.5 rounded-full text-sm font-black text-gray-400 hover:text-white hover:bg-white/5 active:scale-95 transition-all disabled:opacity-40"
                   >
-                    Cancel
+                    انصراف
                   </button>
                   <button
                     type="button"
@@ -9587,9 +9604,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     {lyricsSaving ? (
                       <>
                         <Loader2 size={16} className="animate-spin text-black" />
-                        Saving
+                        در حال ذخیره...
                       </>
-                    ) : 'Save Changes'}
+                    ) : 'ذخیره تغییرات'}
                   </button>
                 </div>
               </motion.div>

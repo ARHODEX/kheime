@@ -8,6 +8,7 @@ export type CatalogTrack = {
   artist?: string;
   artists?: string[];
   album?: string;
+  albumEn?: string;
   category?: string | null;
   genres?: string[];
   duration?: number | null;
@@ -34,6 +35,8 @@ export type CatalogTrack = {
   playCount?: number;
   /** True when the lyrics doc has non-empty text for this track */
   hasLyrics?: boolean;
+  /** Synced (timed LRC) vs plain lyrics */
+  lyricsKind?: 'synced' | 'plain' | null;
   /** Client-side only: cache-busting cover URL set after a fresh upload */
   _coverBustUrl?: string;
 };
@@ -191,7 +194,7 @@ export async function deleteCatalogGenre(name: string) {
 
 export async function batchAssignMetadata(
   paths: string[],
-  metadata: { title?: string; artist?: string; album?: string; created_date?: string | null },
+  metadata: { title?: string; artist?: string; album?: string; albumEn?: string; created_date?: string | null },
 ) {
   const res = await adminFetch('/api/admin/catalog/batch-metadata', {
     method: 'POST',

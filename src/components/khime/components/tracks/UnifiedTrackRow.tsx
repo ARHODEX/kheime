@@ -2,6 +2,7 @@ import React, { memo } from 'react';
 import { Heart, ListPlus, Loader2, Pause, Play, Share2 } from 'lucide-react';
 import { CoverImage } from '../../../../features/khime/components/tracks/CoverImage';
 import { formatTime } from '../../../../features/khime/utils/format';
+import { LyricsBadge } from './LyricsBadge';
 
 export type UnifiedTrackItem = {
   path: string;
@@ -10,8 +11,11 @@ export type UnifiedTrackItem = {
   artist?: string;
   artists?: string[];
   album?: string;
+  albumEn?: string;
   duration?: number;
   hasCover?: boolean;
+  hasLyrics?: boolean;
+  lyricsKind?: 'synced' | 'plain' | null;
   coverBust?: number;
   genres?: string[];
   slug?: string;
@@ -117,27 +121,30 @@ export const UnifiedTrackRow = memo(function UnifiedTrackRow({
       </button>
 
       <div className="flex-1 min-w-0">
-        {onOpenTitle ? (
-          <button
-            type="button"
-            onClick={onOpenTitle}
-            className={`block w-full text-right text-sm font-bold truncate leading-snug hover:underline underline-offset-4 cursor-pointer ${
-              isCurrent ? 'text-teal-300' : 'text-white'
-            }`}
-          >
-            {title}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onPlay}
-            className={`block w-full text-right text-sm font-bold truncate leading-snug cursor-pointer ${
-              isCurrent ? 'text-teal-300' : 'text-white'
-            }`}
-          >
-            {title}
-          </button>
-        )}
+        <div className="flex items-center gap-1.5 min-w-0">
+          {onOpenTitle ? (
+            <button
+              type="button"
+              onClick={onOpenTitle}
+              className={`block min-w-0 text-right text-sm font-bold truncate leading-snug hover:underline underline-offset-4 cursor-pointer ${
+                isCurrent ? 'text-teal-300' : 'text-white'
+              }`}
+            >
+              {title}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onPlay}
+              className={`block min-w-0 text-right text-sm font-bold truncate leading-snug cursor-pointer ${
+                isCurrent ? 'text-teal-300' : 'text-white'
+              }`}
+            >
+              {title}
+            </button>
+          )}
+          {track.hasLyrics ? <LyricsBadge kind={track.lyricsKind} /> : null}
+        </div>
 
         <div className="flex items-center gap-1.5 text-xs text-gray-400 truncate mt-0.5">
           {artists.slice(0, 3).map((name, i) => (

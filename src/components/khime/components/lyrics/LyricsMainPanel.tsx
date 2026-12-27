@@ -7,6 +7,7 @@ import { APP_LOGO_URL, BRAND_NAME } from '../../../../lib/brand';
 export type LyricsPanelTrack = {
   path: string;
   title?: string;
+  titleEn?: string;
   name?: string;
   artist?: string | null;
 };
@@ -209,10 +210,10 @@ export const LyricsMainPanel = memo(function LyricsMainPanel({
               disabled={isIndexing}
               onClick={onIndexLyrics}
               className="h-9 px-2.5 rounded-full flex items-center justify-center gap-1 bg-violet-500/15 text-violet-300 hover:bg-violet-500/25 border border-violet-500/30 text-[10px] font-black uppercase tracking-wide disabled:opacity-40"
-              title="Index lyrics for SEO"
+              title="بررسی و دریافت لیریکس از LRCLIB"
             >
               {isIndexing ? <Loader2 size={14} className="animate-spin shrink-0" /> : <CloudDownload size={14} className="shrink-0" />}
-              <span className="hidden sm:inline">ایندکس لیریکس</span>
+              <span className="hidden sm:inline">بررسی لیریکس (LRCLIB)</span>
             </button>
           )}
           {user?.isAdmin && (
@@ -236,15 +237,19 @@ export const LyricsMainPanel = memo(function LyricsMainPanel({
             ? 'LRCLIB'
             : lyricsSource === 'lyrics.ovh'
               ? 'lyrics.ovh'
-              : lyricsSource === 'manual'
-                ? 'دستی'
-                : lyricsText.trim()
-                  ? '—'
-                  : 'هیچ‌کدام'}
+              : lyricsSource === 'import'
+                ? 'ایمپورت'
+                : lyricsSource === 'manual'
+                  ? 'دستی'
+                  : lyricsText.trim()
+                    ? '—'
+                    : 'هیچ‌کدام'}
         </span>
         <span className="mx-2 text-gray-600">·</span>
         <span className="font-bold text-gray-400">نوع</span>{' '}
-        <span className="text-gray-200">{lyricsKind === 'synced' ? 'همگام‌شده' : 'ساده'}</span>
+        <span className={lyricsKind === 'synced' ? 'text-teal-300 font-bold' : 'text-gray-200'}>
+          {lyricsKind === 'synced' ? 'همگام‌شده (Synced)' : 'ساده'}
+        </span>
       </div>
       <div
         ref={scrollRef}
@@ -308,7 +313,7 @@ export const LyricsMainPanel = memo(function LyricsMainPanel({
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-violet-500 text-white text-xs font-black hover:bg-violet-400 disabled:opacity-40"
                 >
                   {isIndexing ? <Loader2 size={14} className="animate-spin" /> : <CloudDownload size={14} />}
-                  ایندکس لیریکس
+                  بررسی لیریکس (LRCLIB)
                 </button>
               )}
               <button

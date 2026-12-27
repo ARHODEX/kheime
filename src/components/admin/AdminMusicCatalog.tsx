@@ -53,6 +53,8 @@ import {
 import { fetchLyricsForPath } from '../../lib/lyricsApi';
 import { catalogPathFromLyricsClientInput } from '../../shared/lyricsPath';
 import { AdminGenreMultiSelect, AdminGenreSelect } from './AdminGenreSelect';
+import { LyricsBadge } from '../khime/components/tracks/LyricsBadge';
+import { UnifiedLyricsEditor } from './UnifiedLyricsEditor';
 
 const PAGE_SIZE = 25;
 
@@ -156,6 +158,7 @@ function TrackInspectorDrawer({
     titleEn: String(track.titleEn || ''),
     artistsText: artistsFromTrack(track),
     album: String(track.album || ''),
+    albumEn: String(track.albumEn || ''),
     created_date: trackUnifiedIsoDate(track),
   });
   const [genres, setGenres] = useState<string[]>(
@@ -166,10 +169,9 @@ function TrackInspectorDrawer({
   const [coverUploading, setCoverUploading] = useState(false);
   const [coverBust, setCoverBust] = useState<number>(track.coverBust || 0);
 
-  // Lyrics state inside the same drawer
-  const [lyricsText, setLyricsText] = useState('');
-  const [lyricsLoading, setLyricsLoading] = useState(false);
-  const [lyricsSaving, setLyricsSaving] = useState(false);
+  // Unified lyrics editor bridge ref
+  const lyricsEditorRef = useRef<{ loading: boolean; saving: boolean; save: () => Promise<void> } | null>(null);
+  const [lyricsBtnState, setLyricsBtnState] = useState({ loading: false, saving: false });
 
   useEffect(() => {
     setSection(initialSection);
@@ -181,6 +183,7 @@ function TrackInspectorDrawer({
       titleEn: String(track.titleEn || ''),
       artistsText: artistsFromTrack(track),
       album: String(track.album || ''),
+      albumEn: String(track.albumEn || ''),
       created_date: trackUnifiedIsoDate(track),
     });
     setGenres(
@@ -188,22 +191,6 @@ function TrackInspectorDrawer({
     );
     setCoverBust(track.coverBust || 0);
   }, [track.path, track.coverBust]);
-
-  useEffect(() => {
-    let active = true;
-    setLyricsLoading(true);
-    fetchLyricsForPath(track.path)
-      .then((d) => {
-        if (active) setLyricsText(d.text || '');
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setLyricsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [track.path]);
 
   const parseArtists = () =>
     form.artistsText
@@ -225,6 +212,7 @@ function TrackInspectorDrawer({
         artist: artists[0] || form.artistsText.trim(),
         artists,
         album: form.album.trim(),
+        albumEn: form.albumEn.trim(),
         genres,
         created_date: form.created_date.trim() || null,
       });
@@ -235,28 +223,6 @@ function TrackInspectorDrawer({
       toast.error(err instanceof Error && err.message !== 'patch_failed' ? err.message : 'ذخیره ناموفق بود');
     } finally {
       setSaving(false);
-    }
-  };
-
-  const saveLyrics = async () => {
-    setLyricsSaving(true);
-    try {
-      const res = await fetch('/api/lyrics', {
-        method: 'PUT',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          path: catalogPathFromLyricsClientInput(track.path),
-          text: lyricsText,
-        }),
-      });
-      if (!res.ok) throw new Error('save_failed');
-      toast.success('متن شعر ذخیره شد');
-      await onSaved();
-    } catch {
-      toast.error('خطا در ذخیره متن شعر');
-    } finally {
-      setLyricsSaving(false);
     }
   };
 
@@ -469,15 +435,27 @@ function TrackInspectorDrawer({
                 </div>
 
                 <label className="block text-xs font-bold text-slate-400">
-                  آلبوم
+                  آلبوم (فارسی)
                   <input
                     className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
                     value={form.album}
                     onChange={(e) => setForm((f) => ({ ...f, album: e.target.value }))}
+                    placeholder="نام فارسی آلبوم"
                   />
                 </label>
 
                 <label className="block text-xs font-bold text-slate-400">
+                  آلبوم (انگلیسی)
+                  <input
+                    dir="ltr"
+                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white text-left outline-none focus:border-teal-500/60"
+                    value={form.albumEn}
+                    onChange={(e) => setForm((f) => ({ ...f, albumEn: e.target.value }))}
+                    placeholder="English album name"
+                  />
+                </label>
+
+                <label className="block text-xs font-bold text-slate-400 sm:col-span-2">
                   تاریخ انتشار
                   <input
                     type="date"
@@ -527,23 +505,18 @@ function TrackInspectorDrawer({
                 </div>
               </div>
             </>
-          ) : lyricsLoading ? (
-            <div className="flex items-center justify-center py-20">
-              <Loader2 className="w-7 h-7 animate-spin text-[var(--kh-accent-hover)]" />
-            </div>
           ) : (
-            <div className="space-y-2 h-full flex flex-col">
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                متن واردشده در صفحات اختصاصی نوا و نتایج جستجوی گوگل ایندکس می‌شود.
-              </p>
-              <textarea
-                className="w-full flex-1 min-h-[22rem] bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl p-3.5 text-sm text-white resize-none leading-8 outline-none focus:border-[var(--kh-border-accent)]"
-                dir="rtl"
-                value={lyricsText}
-                onChange={(e) => setLyricsText(e.target.value)}
-                placeholder="متن کامل نوحه یا مناجات را اینجا وارد کنید…"
-              />
-            </div>
+            <UnifiedLyricsEditor
+              track={track}
+              hideFooter
+              onSaved={onSaved}
+              onReadyStateChange={(s) => {
+                lyricsEditorRef.current = s;
+                if (s.loading !== lyricsBtnState.loading || s.saving !== lyricsBtnState.saving) {
+                  setLyricsBtnState({ loading: s.loading, saving: s.saving });
+                }
+              }}
+            />
           )}
         </div>
 
@@ -578,11 +551,11 @@ function TrackInspectorDrawer({
           ) : (
             <button
               type="button"
-              disabled={lyricsLoading || lyricsSaving}
-              onClick={() => void saveLyrics()}
+              disabled={lyricsBtnState.loading || lyricsBtnState.saving}
+              onClick={() => void lyricsEditorRef.current?.save()}
               className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50"
             >
-              {lyricsSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} ذخیره متن شعر
+              {lyricsBtnState.saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />} ذخیره متن نوا
             </button>
           )}
         </div>
@@ -764,13 +737,20 @@ function InlineAlbumCell({
   const [newAlbum, setNewAlbum] = useState('');
   const [loadingAlbums, setLoadingAlbums] = useState(false);
   const [deletingAlbum, setDeletingAlbum] = useState<string | null>(null);
+  const [confirmDeleteName, setConfirmDeleteName] = useState<string | null>(null);
+  const [confirmClearCurrent, setConfirmClearCurrent] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const dropRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const onSaveRef = useRef(onSave);
   onSaveRef.current = onSave;
 
-  const close = useCallback(() => { setOpen(false); setNewAlbum(''); }, []);
+  const close = useCallback(() => {
+    setOpen(false);
+    setNewAlbum('');
+    setConfirmDeleteName(null);
+    setConfirmClearCurrent(false);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -816,7 +796,7 @@ function InlineAlbumCell({
 
   const removeAlbum = async (name: string) => {
     if (!albumArtistName || deletingAlbum) return;
-    if (!window.confirm(`حذف کامل آلبوم «${name}»؟ این آلبوم از همه نواهای این مداح پاک می‌شود.`)) return;
+    setConfirmDeleteName(null);
     setDeletingAlbum(name);
     const tid = toast.loading('در حال حذف آلبوم…');
     try {
@@ -835,6 +815,8 @@ function InlineAlbumCell({
   };
 
   const currentAlbum = String(track.album || '').trim();
+  const currentAlbumEn = String(track.albumEn || '').trim();
+  const displayAlbum = [currentAlbum, currentAlbumEn].filter(Boolean).join(' | ');
 
   return (
     <>
@@ -843,13 +825,13 @@ function InlineAlbumCell({
         type="button"
         onClick={open ? close : () => void openDrop()}
         disabled={saving}
-        title="ویرایش آلبوم"
-        className="flex items-center gap-1 min-h-[1.5rem] max-w-[8.5rem] text-right"
+        title={displayAlbum || 'ویرایش آلبوم'}
+        className="flex items-center gap-1 min-h-[1.5rem] max-w-[9.5rem] text-right"
       >
         {saving && <Loader2 size={11} className="animate-spin text-teal-400 shrink-0" />}
-        {currentAlbum ? (
+        {displayAlbum ? (
           <span className="text-amber-200/90 text-xs font-medium hover:text-amber-200 transition-colors truncate">
-            {currentAlbum}
+            {displayAlbum}
           </span>
         ) : (
           <span className="text-slate-600 text-[11px] hover:text-slate-400 transition-colors">—</span>
@@ -881,15 +863,34 @@ function InlineAlbumCell({
                   </span>
                   <span className="truncate">{name}</span>
                 </button>
-                <button
-                  type="button"
-                  title="حذف کامل آلبوم"
-                  onClick={(e) => { e.stopPropagation(); void removeAlbum(name); }}
-                  disabled={deletingAlbum === name}
-                  className="shrink-0 text-slate-600 hover:text-red-400 disabled:opacity-40"
-                >
-                  {deletingAlbum === name ? <Loader2 size={11} className="animate-spin" /> : <Trash2 size={11} />}
-                </button>
+                {confirmDeleteName === name ? (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); void removeAlbum(name); }}
+                      className="px-1.5 py-0.5 rounded bg-red-500/25 text-red-300 text-[10px] font-bold hover:bg-red-500/35"
+                    >
+                      حذف
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); setConfirmDeleteName(null); }}
+                      className="px-1.5 py-0.5 rounded bg-white/10 text-slate-300 text-[10px]"
+                    >
+                      لغو
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    title="حذف کامل آلبوم"
+                    onClick={(e) => { e.stopPropagation(); setConfirmDeleteName(name); }}
+                    disabled={deletingAlbum === name}
+                    className="shrink-0 text-slate-600 hover:text-red-400 disabled:opacity-40"
+                  >
+                    {deletingAlbum === name ? <Loader2 size={11} className="animate-spin" /> : <Trash2 size={11} />}
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -915,11 +916,37 @@ function InlineAlbumCell({
               ثبت
             </button>
           </div>
-          {currentAlbum && (
-            <div className="border-t border-white/5 px-3 py-1.5">
-              <button type="button" onClick={() => pick('')} className="text-xs text-slate-500 hover:text-red-400">
-                پاک‌کردن آلبوم
-              </button>
+          {(currentAlbum || currentAlbumEn) && (
+            <div className="border-t border-white/5 px-3 py-1.5 flex items-center justify-between gap-2">
+              {confirmClearCurrent ? (
+                <>
+                  <span className="text-[11px] text-rose-300">آلبوم حذف شود؟</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => pick('')}
+                      className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold hover:bg-rose-500/30"
+                    >
+                      بله، حذف
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearCurrent(false)}
+                      className="px-2 py-0.5 rounded bg-white/5 text-slate-300 text-[10px]"
+                    >
+                      لغو
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearCurrent(true)}
+                  className="text-xs text-slate-500 hover:text-red-400"
+                >
+                  پاک‌کردن آلبوم
+                </button>
+              )}
             </div>
           )}
         </div>,
@@ -941,6 +968,7 @@ function InlineGenreCell({
   onSave: (genres: string[]) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
   const [local, setLocal] = useState<string[]>(() =>
     Array.isArray(track.genres) ? track.genres.map(String).filter(Boolean) : [],
@@ -965,6 +993,7 @@ function InlineGenreCell({
       timerRef.current = null;
       onSaveRef.current(localRef.current);
     }
+    setConfirmClear(false);
     setOpen(false);
   }, []);
 
@@ -1046,17 +1075,38 @@ function InlineGenreCell({
           <div className="border-t border-white/10 px-3 py-1.5 flex justify-between items-center">
             <button type="button" onClick={flushAndClose} className="text-xs text-teal-400 font-bold hover:text-teal-300">تأیید</button>
             {local.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setLocal([]);
-                  if (timerRef.current) clearTimeout(timerRef.current);
-                  timerRef.current = setTimeout(() => { timerRef.current = null; onSaveRef.current([]); }, 350);
-                }}
-                className="text-xs text-slate-500 hover:text-red-400"
-              >
-                پاک‌کردن
-              </button>
+              confirmClear ? (
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] text-rose-300">حذف شود؟</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLocal([]);
+                      setConfirmClear(false);
+                      if (timerRef.current) clearTimeout(timerRef.current);
+                      timerRef.current = setTimeout(() => { timerRef.current = null; onSaveRef.current([]); }, 350);
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold hover:bg-rose-500/30"
+                  >
+                    بله
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(false)}
+                    className="px-1.5 py-0.5 rounded bg-white/5 text-slate-300 text-[10px]"
+                  >
+                    لغو
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(true)}
+                  className="text-xs text-slate-500 hover:text-red-400"
+                >
+                  پاک‌کردن
+                </button>
+              )
             )}
           </div>
         </div>,
@@ -2104,9 +2154,12 @@ export default function AdminMusicCatalog() {
                           </td>
 
                           <td className="px-3 py-2.5 max-w-[15rem]">
-                            <p className="text-white font-bold truncate leading-snug text-[13px]">
-                              {track.title || track.name || '—'}
-                            </p>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <p className="text-white font-bold truncate leading-snug text-[13px]">
+                                {track.title || track.name || '—'}
+                              </p>
+                              {track.hasLyrics ? <LyricsBadge kind={track.lyricsKind} /> : null}
+                            </div>
                             {track.titleEn ? (
                               <p className="text-[11px] text-slate-400 truncate mt-0.5 text-left" dir="ltr">
                                 {track.titleEn}
@@ -2114,7 +2167,6 @@ export default function AdminMusicCatalog() {
                             ) : null}
                             <p className="text-[11px] text-slate-500 truncate mt-0.5 tabular-nums">
                               {artistsFromTrack(track) || 'بدون مداح'}
-                              {track.hasLyrics ? ' · متن دارد' : ''}
                             </p>
                           </td>
 
