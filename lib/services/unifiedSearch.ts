@@ -115,6 +115,7 @@ export async function runUnifiedSearch(
   const trackResults = (deps.musicIndex as Array<Record<string, unknown>>).filter((track) =>
     matchesQuery(String(track.name || ''), query) ||
     matchesQuery(String(track.title || ''), query) ||
+    matchesQuery(String(track.titleEn || ''), query) ||
     matchesQuery(String(track.artist || ''), query) ||
     matchesQuery(String(track.album || ''), query),
   );

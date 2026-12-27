@@ -67,12 +67,24 @@ function artistsFromTrack(track: CatalogTrack): string {
   return String(track.artist || '').trim();
 }
 
+function trackUnifiedIsoDate(track: CatalogTrack): string {
+  if (track.created_date && String(track.created_date).trim()) {
+    return String(track.created_date).trim().slice(0, 10);
+  }
+  const ms = Number(track.createdAt || track.createdDate || track.modified || 0);
+  if (Number.isFinite(ms) && ms > 0) {
+    try { return new Date(ms).toISOString().slice(0, 10); } catch { /* ignore */ }
+  }
+  return '';
+}
+
 export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: EditModalProps) {
   const [form, setForm] = useState({
     title: String(track.title || track.name || ''),
+    titleEn: String(track.titleEn || ''),
     artistsText: artistsFromTrack(track),
     album: String(track.album || ''),
-    created_date: String(track.created_date || ''),
+    created_date: trackUnifiedIsoDate(track),
   });
   const [genres, setGenres] = useState<string[]>(
     Array.isArray(track.genres) ? track.genres.map((g) => String(g).trim()).filter(Boolean) : [],
@@ -85,9 +97,10 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
   useEffect(() => {
     setForm({
       title: String(track.title || track.name || ''),
+      titleEn: String(track.titleEn || ''),
       artistsText: artistsFromTrack(track),
       album: String(track.album || ''),
-      created_date: String(track.created_date || ''),
+      created_date: trackUnifiedIsoDate(track),
     });
     setGenres(
       Array.isArray(track.genres) ? track.genres.map((g) => String(g).trim()).filter(Boolean) : [],
@@ -102,11 +115,16 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
       .filter(Boolean);
 
   const save = async () => {
+    if (!form.title.trim()) {
+      toast.error('عنوان فارسی نوا الزامی است');
+      return;
+    }
     setSaving(true);
     try {
       const artists = parseArtists();
       await patchCatalogTrack(track.path, {
         title: form.title.trim(),
+        titleEn: form.titleEn.trim(),
         artist: artists[0] || form.artistsText.trim(),
         artists,
         album: form.album.trim(),
@@ -177,7 +195,7 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
       
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <label className="block text-xs font-bold text-slate-500">
-          عنوان
+          عنوان فارسی (الزامی)
           <input
             className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
             value={form.title}
@@ -185,6 +203,16 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
           />
         </label>
         <label className="block text-xs font-bold text-slate-500">
+          عنوان انگلیسی (اختیاری)
+          <input
+            dir="ltr"
+            className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white text-left"
+            value={form.titleEn}
+            onChange={(e) => setForm((f) => ({ ...f, titleEn: e.target.value }))}
+            placeholder="English title (optional)"
+          />
+        </label>
+        <label className="block text-xs font-bold text-slate-500 sm:col-span-2">
           مداح / ذاکر (با «،» جدا کنید)
           <input
             className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"

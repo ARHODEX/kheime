@@ -38,6 +38,13 @@ import {
   scanExternalSite,
   type ScannedSiteAudioItem,
 } from './externalSiteScanner';
+import {
+  extractRichAudioMetadata,
+  extractBilingualTitles,
+  resolveCanonicalArtistCrossScript,
+  type RichAudioMetadata,
+} from './smartAudioMetadata';
+import { loadLyricsDoc, saveLyricsDoc } from './lyricsStore';
 
 const execFileAsync = promisify(execFile);
 
@@ -263,11 +270,23 @@ export type PendingUploadSession = {
   captionRaw?: string;
   extracted: {
     title: string;
+    titleEn?: string;
     artist: string;
     album: string;
     genres: string[];
     playlist: string;
     hasCover: boolean;
+    created_date?: string | null;
+    createdDate?: number | null;
+    createdAt?: number | null;
+    format?: string;
+    bitrate?: number | null;
+    sampleRate?: number | null;
+    channels?: number | null;
+    trackLabel?: string | null;
+    duration?: number | null;
+    lyricsHint?: string | null;
+    needsPersianTitle?: boolean;
   };
   customCoverTempPath?: string;
   customCoverExt?: string;
@@ -303,12 +322,23 @@ export type BatchUploadItem = {
   originalName: string;
   ext: string;
   title: string;
+  titleEn?: string;
   artist: string;
   hasCover: boolean;
   customCoverTempPath?: string;
   customCoverExt?: string;
   coverSource?: 'embedded' | 'telegram' | 'external' | 'none';
   captionRaw?: string;
+  created_date?: string | null;
+  createdDate?: number | null;
+  createdAt?: number | null;
+  format?: string;
+  bitrate?: number | null;
+  sampleRate?: number | null;
+  channels?: number | null;
+  trackLabel?: string | null;
+  duration?: number | null;
+  lyricsHint?: string | null;
   missingFields: Array<'title' | 'artist' | 'cover'>;
   duplicateMatches: Array<{ title: string; artist: string; path: string }>;
   status: BatchUploadItemStatus;
@@ -3391,12 +3421,23 @@ export class TelegramBotService {
         originalName: existingSingle.originalName,
         ext: existingSingle.ext,
         title: existingSingle.extracted.title,
+        titleEn: existingSingle.extracted.titleEn,
         artist: existingSingle.extracted.artist,
         hasCover: existingSingle.extracted.hasCover,
         customCoverTempPath: existingSingle.customCoverTempPath,
         customCoverExt: existingSingle.customCoverExt,
         coverSource: existingSingle.coverSource,
         captionRaw: existingSingle.captionRaw,
+        created_date: existingSingle.extracted.created_date,
+        createdDate: existingSingle.extracted.createdDate,
+        createdAt: existingSingle.extracted.createdAt,
+        format: existingSingle.extracted.format,
+        bitrate: existingSingle.extracted.bitrate,
+        sampleRate: existingSingle.extracted.sampleRate,
+        channels: existingSingle.extracted.channels,
+        trackLabel: existingSingle.extracted.trackLabel,
+        duration: existingSingle.extracted.duration,
+        lyricsHint: existingSingle.extracted.lyricsHint,
       });
       batch.items.push(firstItem);
       this.batchSessions.set(sessionKey, batch);
@@ -3536,28 +3577,43 @@ export class TelegramBotService {
     batchItemId?: string;
     skipPlaylistAndGenres?: boolean;
     initialTitle?: string;
+    initialTitleEn?: string;
     initialArtist?: string;
     initialGenres?: string[];
   }): Promise<void> {
-    let id3Title = String(opts.initialTitle ?? opts.fallbackTitle ?? '').trim();
-    let id3Artist = String(opts.initialArtist ?? opts.fallbackArtist ?? '').trim();
+    let richMeta: RichAudioMetadata | null = null;
+    try {
+      richMeta = await extractRichAudioMetadata(opts.tempFilePath, opts.originalName);
+    } catch {
+      /* parse rich metadata best effort */
+    }
+
+    const bilingual = extractBilingualTitles({
+      filename: opts.originalName,
+      id3Title: opts.initialTitle || richMeta?.title || opts.fallbackTitle,
+      caption: opts.caption,
+    });
+
+    const detectedTitleFa = opts.initialTitle || bilingual.titleFa || '';
+    const detectedTitleEn = opts.initialTitleEn || bilingual.titleEn || undefined;
+    const needsPersianTitle = Boolean(bilingual.needsPersianTitle && !opts.initialTitle);
+
+    let id3Artist = String(opts.initialArtist ?? richMeta?.artist ?? opts.fallbackArtist ?? '').trim();
+    const musicIndex = this.deps.getMusicIndex();
+    const knownArtists: string[] = [...new Set(musicIndex.map((t) => String(t.artist || '').trim()).filter((a): a is string => Boolean(a)))];
+    const canonicalMatch = resolveCanonicalArtistCrossScript(id3Artist, knownArtists);
+    if (canonicalMatch?.candidate?.display) {
+      id3Artist = canonicalMatch.candidate.display;
+    }
+
     let hasCover = Boolean(opts.customCoverTempPath && fs.existsSync(opts.customCoverTempPath));
     let coverSource: 'embedded' | 'telegram' | 'external' | 'none' = hasCover
       ? (opts.coverSource || 'external')
       : 'none';
 
-    if (!opts.skipPlaylistAndGenres) {
-      try {
-        const parsed = await parseFile(opts.tempFilePath);
-        if (parsed.common.title && !opts.initialTitle) id3Title = String(parsed.common.title).trim();
-        if (parsed.common.artist && !opts.initialArtist) id3Artist = String(parsed.common.artist).trim();
-        if (!hasCover && parsed.common.picture?.[0]) {
-          hasCover = true;
-          coverSource = 'embedded';
-        }
-      } catch {
-        /* parseFile best effort */
-      }
+    if (!hasCover && richMeta?.hasCover) {
+      hasCover = true;
+      coverSource = 'embedded';
     }
 
     const playlistEntries = await this.listAllPlaylistsMerged();
@@ -3565,17 +3621,21 @@ export class TelegramBotService {
     const genreOptions = this.listKnownGenres();
 
     const missingSteps: UploadStepKey[] = [];
-    if (isBlankOrUnknown(id3Title, 'title', opts.originalName)) missingSteps.push('title');
-    if (isBlankOrUnknown(id3Artist, 'artist', opts.originalName)) missingSteps.push('artist');
+    if (isBlankOrUnknown(detectedTitleFa, 'title', opts.originalName) || needsPersianTitle) {
+      missingSteps.push('title');
+    }
+    if (isBlankOrUnknown(id3Artist, 'artist', opts.originalName)) {
+      missingSteps.push('artist');
+    }
     if (!hasCover) missingSteps.push('cover');
     if (!opts.skipPlaylistAndGenres) {
       missingSteps.push('playlist');
       missingSteps.push('genres');
     }
 
-    const initialGenres = Array.isArray(opts.initialGenres)
+    const initialGenres = Array.isArray(opts.initialGenres) && opts.initialGenres.length > 0
       ? opts.initialGenres.filter(Boolean)
-      : [];
+      : (richMeta?.genres && richMeta.genres.length > 0 ? richMeta.genres : []);
 
     const session: PendingUploadSession = {
       id: opts.sessionId,
@@ -3589,12 +3649,24 @@ export class TelegramBotService {
       hashtags: extractHashtags(String(opts.caption || '').trim()),
       captionRaw: String(opts.caption || '').trim() || undefined,
       extracted: {
-        title: id3Title || path.basename(opts.originalName, opts.ext),
+        title: detectedTitleFa || (detectedTitleEn ? detectedTitleEn : path.basename(opts.originalName, opts.ext)),
+        titleEn: detectedTitleEn,
         artist: isBlankOrUnknown(id3Artist, 'artist') ? 'Unknown Artist' : id3Artist,
         album: '',
         genres: initialGenres,
         playlist: '',
         hasCover,
+        created_date: richMeta?.created_date || null,
+        createdDate: richMeta?.createdDate || null,
+        createdAt: richMeta?.createdAt || null,
+        format: richMeta?.format || opts.ext.replace(/^\./, '').toUpperCase(),
+        bitrate: richMeta?.bitrate || null,
+        sampleRate: richMeta?.sampleRate || null,
+        channels: richMeta?.channels || null,
+        trackLabel: richMeta?.trackLabel || null,
+        duration: richMeta?.duration || null,
+        lyricsHint: richMeta?.lyricsHint || null,
+        needsPersianTitle,
       },
       customCoverTempPath: opts.customCoverTempPath,
       customCoverExt: opts.customCoverExt,
@@ -3648,6 +3720,25 @@ export class TelegramBotService {
     );
     session.artistSuggestions = suggestions;
 
+    const technicalParts: string[] = [];
+    if (session.extracted.format) technicalParts.push(session.extracted.format.toUpperCase());
+    if (session.extracted.bitrate) technicalParts.push(`${session.extracted.bitrate} kbps`);
+    if (session.extracted.sampleRate) {
+      const khz = Math.round(session.extracted.sampleRate / 100) / 10;
+      technicalParts.push(`${khz} kHz`);
+    }
+    if (session.extracted.channels) {
+      technicalParts.push(session.extracted.channels === 2 ? 'Stereo' : session.extracted.channels === 1 ? 'Mono' : `${session.extracted.channels}ch`);
+    }
+    if (session.extracted.duration && session.extracted.duration > 0) {
+      const mins = Math.floor(session.extracted.duration / 60);
+      const secs = Math.floor(session.extracted.duration % 60);
+      technicalParts.push(`${mins}:${secs < 10 ? '0' : ''}${secs}`);
+    }
+    if (session.extracted.trackLabel) {
+      technicalParts.push(`ترک ${session.extracted.trackLabel}`);
+    }
+
     const selectedPls = session.selectedPlaylists || [];
     const playlistLabel = selectedPls.length
       ? this.mdEscape(selectedPls.join(lang === 'en' ? ', ' : '، '))
@@ -3671,7 +3762,19 @@ export class TelegramBotService {
         : this.tr(lang, '🔎 *پیش‌نمایش و تأیید نهایی انتشار*', '🔎 *Final Preview & Confirmation*'),
       '',
       this.tr(lang, `🎵 عنوان: *${this.mdEscape(session.extracted.title)}*`, `🎵 Title: *${this.mdEscape(session.extracted.title)}*`),
+      ...(session.extracted.titleEn
+        ? [this.tr(lang, `🌐 عنوان انگلیسی (ID3): *${this.mdEscape(session.extracted.titleEn)}*`, `🌐 English Title: *${this.mdEscape(session.extracted.titleEn)}*`)]
+        : []),
       this.tr(lang, `🎙 مداح / هنرمند: *${this.mdEscape(session.extracted.artist)}*`, `🎙 Artist: *${this.mdEscape(session.extracted.artist)}*`),
+      ...(session.extracted.created_date
+        ? [this.tr(lang, `📅 تاریخ ثبت/انتشار: *${this.mdEscape(session.extracted.created_date)}*`, `📅 Release Date: *${this.mdEscape(session.extracted.created_date)}*`)]
+        : []),
+      ...(technicalParts.length > 0
+        ? [this.tr(lang, `📻 مشخصات فنی: \`${this.mdEscape(technicalParts.join(' | '))}\``, `📻 Audio Specs: \`${this.mdEscape(technicalParts.join(' | '))}\``)]
+        : []),
+      ...(session.extracted.lyricsHint
+        ? [this.tr(lang, `📝 متن شعر: همراه با فایل شناسایی شد ✅`, `📝 Lyrics: Embedded in audio tag ✅`)]
+        : []),
       this.tr(lang, `💿 آلبوم: حذف‌شده (خالی)`, `💿 Album: Cleared (empty)`),
       ...(isBatchFix
         ? []
@@ -3790,8 +3893,12 @@ export class TelegramBotService {
       field === 'title'
         ? this.tr(
             lang,
-            `✏️ *ویرایش عنوان اثر*\nعنوان فعلی: *${this.mdEscape(session.extracted.title)}*\n\nعنوان جدید را تایپ و ارسال کنید:`,
-            `✏️ *Edit Track Title*\nCurrent: *${this.mdEscape(session.extracted.title)}*\n\nType and send the new title:`,
+            `✏️ *ویرایش عنوان اثر*\nعنوان فعلی: *${this.mdEscape(session.extracted.title)}*` +
+              (session.extracted.titleEn ? `\n🌐 عنوان انگلیسی شناسایی‌شده (ID3): *${this.mdEscape(session.extracted.titleEn)}*` : '') +
+              `\n\nعنوان فارسی جدید را تایپ و ارسال کنید:`,
+            `✏️ *Edit Track Title*\nCurrent: *${this.mdEscape(session.extracted.title)}*` +
+              (session.extracted.titleEn ? `\n🌐 English (ID3): *${this.mdEscape(session.extracted.titleEn)}*` : '') +
+              `\n\nType and send the new title:`,
           )
         : this.tr(
             lang,
@@ -3874,13 +3981,26 @@ export class TelegramBotService {
     }
 
     const lang = session.lang;
+    const isNeedsPersian = session.extracted.needsPersianTitle || (session.extracted.titleEn && isBlankOrUnknown(session.extracted.title, 'title', session.originalName));
     const promptText =
       step === 'title'
-        ? this.tr(
-            lang,
-            `🎵 *نام اثر / عنوان* مشخص نیست\nفایل: \`${this.mdEscape(session.originalName)}\`\n\nلطفاً عنوان را تایپ و ارسال کنید، یا روی رد کردن بزنید:`,
-            `🎵 *Track Title* is missing\nFile: \`${this.mdEscape(session.originalName)}\`\n\nPlease type the title, or tap Skip:`,
-          )
+        ? isNeedsPersian
+          ? this.tr(
+              lang,
+              `🎵 *عنوان فارسی اثر الزامی است*\n` +
+                (session.extracted.titleEn ? `🌐 عنوان انگلیسی شناسایی‌شده در تگ: *${this.mdEscape(session.extracted.titleEn)}*\n` : '') +
+                `فایل: \`${this.mdEscape(session.originalName)}\`\n\n` +
+                `لطفاً عنوان فارسی این اثر را تایپ و ارسال کنید:`,
+              `🎵 *Persian Title is required*\n` +
+                (session.extracted.titleEn ? `🌐 English Title in tag: *${this.mdEscape(session.extracted.titleEn)}*\n` : '') +
+                `File: \`${this.mdEscape(session.originalName)}\`\n\n` +
+                `Please type the Persian title for this track:`,
+            )
+          : this.tr(
+              lang,
+              `🎵 *نام اثر / عنوان* مشخص نیست\nفایل: \`${this.mdEscape(session.originalName)}\`\n\nلطفاً عنوان را تایپ و ارسال کنید، یا روی رد کردن بزنید:`,
+              `🎵 *Track Title* is missing\nFile: \`${this.mdEscape(session.originalName)}\`\n\nPlease type the title, or tap Skip:`,
+            )
         : this.tr(
             lang,
             `🎙 *نام مداح / هنرمند* مشخص نیست\n\nلطفاً نام را تایپ و ارسال کنید، یا روی رد کردن بزنید:`,
@@ -4091,6 +4211,7 @@ export class TelegramBotService {
       const clean = value.trim();
       if (step === 'title') {
         session.extracted.title = clean;
+        session.extracted.needsPersianTitle = false;
       } else if (step === 'artist') {
         session.extracted.artist = clean;
       } else if (step === 'genres') {
@@ -4187,6 +4308,7 @@ export class TelegramBotService {
     originalName: string;
     ext: string;
     title: string;
+    titleEn?: string;
     artist: string;
     selectedPlaylists: string[];
     genres: string[];
@@ -4194,6 +4316,15 @@ export class TelegramBotService {
     customCoverExt?: string;
     actorLabel: string;
     lang: 'fa' | 'en';
+    created_date?: string | null;
+    createdDate?: number | null;
+    createdAt?: number | null;
+    format?: string;
+    bitrate?: number | null;
+    sampleRate?: number | null;
+    channels?: number | null;
+    trackLabel?: string | null;
+    lyricsHint?: string | null;
   }): Promise<{
     ok: boolean;
     blockedDuplicate?: boolean;
@@ -4279,11 +4410,20 @@ export class TelegramBotService {
 
       const metaPatch: TrackMetadataOverride = {
         title: opts.title,
+        ...(opts.titleEn ? { titleEn: opts.titleEn } : {}),
         artist: opts.artist,
         artists: [opts.artist],
         album: '',
         category: primaryCategory,
         genres: opts.genres.length > 0 ? opts.genres : [],
+        ...(opts.created_date ? { created_date: opts.created_date } : {}),
+        ...(opts.createdDate ? { createdDate: opts.createdDate } : {}),
+        ...(opts.createdAt ? { createdAt: opts.createdAt } : {}),
+        ...(opts.bitrate ? { bitrate: opts.bitrate } : {}),
+        ...(opts.sampleRate ? { sampleRate: opts.sampleRate } : {}),
+        ...(opts.channels ? { channels: opts.channels } : {}),
+        ...(opts.trackLabel ? { trackLabel: opts.trackLabel } : {}),
+        ...(opts.format ? { format: opts.format } : {}),
         ...(savedCustomCover ? { hasCover: true, coverBust: Date.now() } : {}),
       };
 
@@ -4296,6 +4436,28 @@ export class TelegramBotService {
         track.coverBust = metaPatch.coverBust;
       }
       await syncArtistsForSingleTrack(this.deps.store, track);
+
+      // If lyricsHint was extracted from audio file tags and track doesn't have lyrics doc entry, save it:
+      if (opts.lyricsHint && opts.lyricsHint.trim()) {
+        try {
+          const ldoc = await loadLyricsDoc(this.deps.store);
+          const existing = ldoc.entries?.[relativePath];
+          if (!existing || !existing.text?.trim()) {
+            ldoc.entries = ldoc.entries || {};
+            ldoc.entries[relativePath] = {
+              text: opts.lyricsHint.trim(),
+              kind: 'plain',
+              source: 'import',
+              updatedBy: 'telegram-bot-id3',
+              updatedAt: Date.now(),
+              history: [{ username: 'telegram-bot-id3', at: Date.now() }],
+            };
+            await saveLyricsDoc(this.deps.store, ldoc);
+          }
+        } catch {
+          /* best effort auto-save lyrics */
+        }
+      }
 
       if (this.deps.onTrackIndexed) {
         await this.deps.onTrackIndexed(track, relativePath, destPath);
@@ -4345,6 +4507,7 @@ export class TelegramBotService {
       originalName: session.originalName,
       ext: session.ext,
       title: session.extracted.title,
+      titleEn: session.extracted.titleEn,
       artist: session.extracted.artist,
       selectedPlaylists,
       genres: session.extracted.genres,
@@ -4352,6 +4515,15 @@ export class TelegramBotService {
       customCoverExt: session.customCoverExt,
       actorLabel: session.actorLabel,
       lang,
+      created_date: session.extracted.created_date,
+      createdDate: session.extracted.createdDate,
+      createdAt: session.extracted.createdAt,
+      format: session.extracted.format,
+      bitrate: session.extracted.bitrate,
+      sampleRate: session.extracted.sampleRate,
+      channels: session.extracted.channels,
+      trackLabel: session.extracted.trackLabel,
+      lyricsHint: session.extracted.lyricsHint,
     });
 
     if (!res.ok) {
@@ -4413,7 +4585,13 @@ export class TelegramBotService {
         this.tr(lang, '✅ *آپلود نوا منتشر و تأیید شد.*', '✅ *Track upload confirmed and published.*'),
         '',
         this.tr(lang, `🎵 عنوان: ${this.mdEscape(session.extracted.title)}`, `🎵 Title: ${this.mdEscape(session.extracted.title)}`),
+        ...(session.extracted.titleEn
+          ? [this.tr(lang, `🌐 عنوان انگلیسی: ${this.mdEscape(session.extracted.titleEn)}`, `🌐 English Title: ${this.mdEscape(session.extracted.titleEn)}`)]
+          : []),
         this.tr(lang, `🎙 مداح / هنرمند: ${this.mdEscape(session.extracted.artist)}`, `🎙 Artist: ${this.mdEscape(session.extracted.artist)}`),
+        ...(session.extracted.created_date
+          ? [this.tr(lang, `📅 تاریخ ثبت: ${this.mdEscape(session.extracted.created_date)}`, `📅 Release Date: ${this.mdEscape(session.extracted.created_date)}`)]
+          : []),
         this.tr(lang, `📂 پلی‌لیست‌ها: ${this.mdEscape(playlistLog)}`, `📂 Playlists: ${this.mdEscape(playlistLog)}`),
         genresLine,
         this.tr(lang, `🖼 کاور: ${res.hasCover ? 'دارد ✅' : 'ندارد'}`, `🖼 Cover: ${res.hasCover ? 'Yes ✅' : 'No'}`),
@@ -4584,12 +4762,23 @@ export class TelegramBotService {
     originalName: string;
     ext: string;
     title: string;
+    titleEn?: string;
     artist: string;
     hasCover: boolean;
     customCoverTempPath?: string;
     customCoverExt?: string;
     coverSource?: 'embedded' | 'telegram' | 'external' | 'none';
     captionRaw?: string;
+    created_date?: string | null;
+    createdDate?: number | null;
+    createdAt?: number | null;
+    format?: string;
+    bitrate?: number | null;
+    sampleRate?: number | null;
+    channels?: number | null;
+    trackLabel?: string | null;
+    duration?: number | null;
+    lyricsHint?: string | null;
   }): BatchUploadItem {
     const item: BatchUploadItem = {
       id: opts.id,
@@ -4597,12 +4786,23 @@ export class TelegramBotService {
       originalName: opts.originalName,
       ext: opts.ext,
       title: opts.title || path.basename(opts.originalName, opts.ext),
+      titleEn: opts.titleEn,
       artist: isBlankOrUnknown(opts.artist, 'artist') ? '' : opts.artist,
       hasCover: opts.hasCover,
       customCoverTempPath: opts.customCoverTempPath,
       customCoverExt: opts.customCoverExt,
       coverSource: opts.coverSource || (opts.hasCover ? 'embedded' : 'none'),
       captionRaw: opts.captionRaw,
+      created_date: opts.created_date,
+      createdDate: opts.createdDate,
+      createdAt: opts.createdAt,
+      format: opts.format,
+      bitrate: opts.bitrate,
+      sampleRate: opts.sampleRate,
+      channels: opts.channels,
+      trackLabel: opts.trackLabel,
+      duration: opts.duration,
+      lyricsHint: opts.lyricsHint,
       missingFields: [],
       duplicateMatches: [],
       status: 'incomplete',
@@ -4640,17 +4840,29 @@ export class TelegramBotService {
       return;
     }
 
-    let title = String(input.fallbackTitle || '').trim();
-    let artist = String(input.fallbackArtist || '').trim();
-    let hasCover = false;
+    let richMeta: RichAudioMetadata | null = null;
     try {
-      const parsed = await parseFile(tempFilePath);
-      if (parsed.common.title) title = String(parsed.common.title).trim();
-      if (parsed.common.artist) artist = String(parsed.common.artist).trim();
-      hasCover = Boolean(parsed.common.picture?.[0]);
+      richMeta = await extractRichAudioMetadata(tempFilePath, input.originalName);
     } catch {
-      /* parseFile best effort */
+      /* parse rich metadata best effort */
     }
+
+    const bilingual = extractBilingualTitles({
+      filename: input.originalName,
+      id3Title: richMeta?.title || input.fallbackTitle,
+      caption: input.caption,
+    });
+
+    const title = bilingual.titleFa || input.fallbackTitle || path.basename(input.originalName, input.ext);
+    const titleEn = bilingual.titleEn || undefined;
+    let artist = String(richMeta?.artist || input.fallbackArtist || '').trim();
+    const musicIndex = this.deps.getMusicIndex();
+    const knownArtists: string[] = [...new Set(musicIndex.map((t) => String(t.artist || '').trim()).filter((a): a is string => Boolean(a)))];
+    const canonicalMatch = resolveCanonicalArtistCrossScript(artist, knownArtists);
+    if (canonicalMatch?.candidate?.display) {
+      artist = canonicalMatch.candidate.display;
+    }
+    const hasCover = Boolean(richMeta?.hasCover);
 
     const item = this.buildBatchItemFromTempFile({
       id: itemId,
@@ -4658,10 +4870,21 @@ export class TelegramBotService {
       originalName: input.originalName,
       ext: input.ext,
       title,
+      titleEn,
       artist,
       hasCover,
       coverSource: hasCover ? 'embedded' : 'none',
       captionRaw: input.caption,
+      created_date: richMeta?.created_date || null,
+      createdDate: richMeta?.createdDate || null,
+      createdAt: richMeta?.createdAt || null,
+      format: richMeta?.format || input.ext.replace(/^\./, '').toUpperCase(),
+      bitrate: richMeta?.bitrate || null,
+      sampleRate: richMeta?.sampleRate || null,
+      channels: richMeta?.channels || null,
+      trackLabel: richMeta?.trackLabel || null,
+      duration: richMeta?.duration || null,
+      lyricsHint: richMeta?.lyricsHint || null,
     });
     batch.items.push(item);
     batch.mode = 'dashboard';
@@ -4879,11 +5102,22 @@ export class TelegramBotService {
     const item = batch.items.find((i) => i.id === session.batchItemId);
     if (item) {
       item.title = session.extracted.title;
+      item.titleEn = session.extracted.titleEn;
       item.artist = session.extracted.artist;
       item.hasCover = session.extracted.hasCover;
       item.customCoverTempPath = session.customCoverTempPath;
       item.customCoverExt = session.customCoverExt;
       item.coverSource = session.coverSource;
+      item.created_date = session.extracted.created_date;
+      item.createdDate = session.extracted.createdDate;
+      item.createdAt = session.extracted.createdAt;
+      item.format = session.extracted.format;
+      item.bitrate = session.extracted.bitrate;
+      item.sampleRate = session.extracted.sampleRate;
+      item.channels = session.extracted.channels;
+      item.trackLabel = session.extracted.trackLabel;
+      item.duration = session.extracted.duration;
+      item.lyricsHint = session.extracted.lyricsHint;
       this.refreshBatchItemStatus(item);
       // Even if user explicitly skipped cover/title/artist during interactive fix, mark as ready unless duplicate!
       if (item.status === 'incomplete') {
@@ -4931,6 +5165,7 @@ export class TelegramBotService {
         originalName: item.originalName,
         ext: item.ext,
         title: item.title,
+        titleEn: item.titleEn,
         artist: item.artist || 'Unknown Artist',
         selectedPlaylists: batch.selectedPlaylists,
         genres: batch.selectedGenres,
@@ -4938,6 +5173,15 @@ export class TelegramBotService {
         customCoverExt: item.customCoverExt,
         actorLabel: batch.actorLabel,
         lang,
+        created_date: item.created_date,
+        createdDate: item.createdDate,
+        createdAt: item.createdAt,
+        format: item.format,
+        bitrate: item.bitrate,
+        sampleRate: item.sampleRate,
+        channels: item.channels,
+        trackLabel: item.trackLabel,
+        lyricsHint: item.lyricsHint,
       });
 
       if (res.ok) {
@@ -5099,6 +5343,7 @@ export class TelegramBotService {
         originalName: incomplete.originalName,
         ext: incomplete.ext,
         initialTitle: incomplete.title,
+        initialTitleEn: incomplete.titleEn,
         initialArtist: incomplete.artist,
         customCoverTempPath: incomplete.customCoverTempPath,
         customCoverExt: incomplete.customCoverExt,

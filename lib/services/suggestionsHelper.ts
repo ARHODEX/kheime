@@ -51,11 +51,14 @@ export const projectTrack = (track: any) => ({
   name: track.name,
   path: track.path,
   title: track.title,
+  ...(track.titleEn ? { titleEn: track.titleEn } : {}),
   artist: track.artist,
   album: track.album,
   duration: track.duration,
   hasCover: track.hasCover,
   genres: track.genres,
+  ...(track.created_date ? { created_date: track.created_date } : {}),
+  ...(track.createdAt || track.createdDate ? { createdAt: track.createdAt || track.createdDate } : {}),
 });
 
 export const pickMosaic = (tracks: any[], count = 4) => {
@@ -309,10 +312,10 @@ export async function loadSuggestionsConfig(store: MontiboxDataStore): Promise<R
   };
 }
 
-/** Release date (newest first). Falls back to createdDate, then file mtime. */
+/** Release date (newest first). Falls back to unified createdAt/createdDate, then file mtime. */
 const byReleaseDateDesc = (a: any, b: any): number => {
-  const ta = a?.created_date ? Date.parse(String(a.created_date)) : Number(a?.createdDate || a?.modified || 0);
-  const tb = b?.created_date ? Date.parse(String(b.created_date)) : Number(b?.createdDate || b?.modified || 0);
+  const ta = a?.created_date ? Date.parse(String(a.created_date)) : Number(a?.createdAt || a?.createdDate || a?.modified || 0);
+  const tb = b?.created_date ? Date.parse(String(b.created_date)) : Number(b?.createdAt || b?.createdDate || b?.modified || 0);
   return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
 };
 

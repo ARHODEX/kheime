@@ -1,6 +1,7 @@
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { getArtistProfile, isArtistUser, publicStageName } from './namayehStore';
 import { isPhoneLikeHandle } from '../../src/shared/usernameValidation';
+import { toPhoneticTokenSkeletons } from './smartAudioMetadata';
 
 export type ArtistIndexDoc = {
   version: 1;
@@ -217,6 +218,14 @@ const emptyIndex = (): ArtistIndexDoc => ({
   byName: {},
 });
 
+const PHONETIC_KEY_PREFIX = '__ph:';
+
+export function artistPhoneticKey(name: string): string {
+  const skeletons = toPhoneticTokenSkeletons(name);
+  if (!skeletons.length) return '';
+  return `${PHONETIC_KEY_PREFIX}${skeletons.join('').toLowerCase()}`;
+}
+
 function collectProfileKeys(username: string, profile: Record<string, unknown>): string[] {
   const keys = new Set<string>();
   const ap = getArtistProfile(profile);
@@ -235,6 +244,8 @@ function collectProfileKeys(username: string, profile: Record<string, unknown>):
     if (exactKey) keys.add(exactKey);
     if (baseKey) keys.add(baseKey);
     if (stemKey && stemKey !== baseKey) keys.add(stemKey);
+    const phKey = artistPhoneticKey(name);
+    if (phKey) keys.add(phKey);
   }
 
   const userKey = normalizeKey(username);
@@ -297,11 +308,16 @@ export async function resolveArtistUsername(
 ): Promise<string | null> {
   if (!name || isIgnoredArtistName(name)) return null;
   const { exactKey, baseKey, stemKey } = artistCandidateKeys(name);
-  if (!exactKey && !baseKey) return null;
+  const phKey = artistPhoneticKey(name);
+  if (!exactKey && !baseKey && !phKey) return null;
 
   let doc = await loadArtistIndex(store);
   const lookup = (d: ArtistIndexDoc): string | null =>
-    d.byName[exactKey] || d.byName[baseKey] || (stemKey ? d.byName[stemKey] : '') || null;
+    d.byName[exactKey] ||
+    d.byName[baseKey] ||
+    (stemKey ? d.byName[stemKey] : '') ||
+    (phKey ? d.byName[phKey] : '') ||
+    null;
 
   let hit = lookup(doc);
   if (!hit) {
@@ -326,9 +342,11 @@ export async function cleanupEmptyArtistsFromIndex(
       const raw = String(n || '').trim();
       if (!raw || isIgnoredArtistName(raw)) continue;
       const { exactKey, baseKey, stemKey } = artistCandidateKeys(raw);
+      const phKey = artistPhoneticKey(raw);
       if (exactKey) present.add(exactKey);
       if (baseKey) present.add(baseKey);
       if (stemKey) present.add(stemKey);
+      if (phKey) present.add(phKey);
     }
   }
   const doc = await loadArtistIndex(store);
@@ -355,20 +373,22 @@ export function searchArtistIndex(
 ): { username: string; stageName: string }[] {
   const low = normalizeKey(q);
   const baseLow = normalizeArtistBaseKey(q);
+  const phQ = artistPhoneticKey(q).slice(PHONETIC_KEY_PREFIX.length);
   const seen = new Set<string>();
   const matches: { username: string; stageName: string }[] = [];
   for (const [nameKey, username] of Object.entries(doc.byName)) {
     if (seen.has(username)) continue;
-    if (
-      low &&
-      !nameKey.includes(low) &&
-      (!baseLow || !nameKey.includes(baseLow)) &&
-      !username.toLowerCase().includes(low)
-    ) {
-      continue;
-    }
+    const isPhEntry = nameKey.startsWith(PHONETIC_KEY_PREFIX);
+    const matchesText =
+      !low ||
+      (!isPhEntry &&
+        (nameKey.includes(low) ||
+          (baseLow && nameKey.includes(baseLow)) ||
+          username.toLowerCase().includes(low))) ||
+      (isPhEntry && phQ.length >= 3 && nameKey.slice(PHONETIC_KEY_PREFIX.length).includes(phQ));
+    if (!matchesText) continue;
     seen.add(username);
-    matches.push({ username, stageName: nameKey });
+    matches.push({ username, stageName: isPhEntry ? username : nameKey });
   }
   return matches.slice(query.offset, query.offset + query.limit);
 }

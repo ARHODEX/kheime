@@ -7,6 +7,7 @@ import {
 } from './homeExploreCuration';
 import {
   artistCandidateKeys,
+  artistPhoneticKey,
   isIgnoredArtistName,
   loadArtistIndex,
   normalizeArtistExactKey,
@@ -14,6 +15,10 @@ import {
   splitArtistCredits,
   stripPersianHonorificsDisplay,
 } from './artistIndex';
+import {
+  containsPersianScript,
+  doArtistNamesMatchCrossScript,
+} from './smartAudioMetadata';
 import { getArtistProfile, isArtistUser, publicStageName } from './namayehStore';
 import { generateUniqueUsernameFromName } from './usernameService';
 import { markUserActive } from '../utils/auth';
@@ -114,6 +119,7 @@ export async function syncArtistsFromCatalogTracks(
     const exactMap = new Map<string, CachedArtistEntry>();
     const baseMap = new Map<string, CachedArtistEntry>();
     const stemMap = new Map<string, CachedArtistEntry>();
+    const phoneticMap = new Map<string, CachedArtistEntry>();
     const entryByUsername = new Map<string, CachedArtistEntry>();
 
     const registerKeys = (entry: CachedArtistEntry, rawName: string) => {
@@ -122,6 +128,8 @@ export async function syncArtistsFromCatalogTracks(
       if (exactKey && !exactMap.has(exactKey)) exactMap.set(exactKey, entry);
       if (baseKey && !baseMap.has(baseKey)) baseMap.set(baseKey, entry);
       if (stemKey && stemKey !== baseKey && !stemMap.has(stemKey)) stemMap.set(stemKey, entry);
+      const phKey = artistPhoneticKey(rawName);
+      if (phKey && !phoneticMap.has(phKey)) phoneticMap.set(phKey, entry);
     };
 
     for (const username of existingUsernames) {
@@ -163,6 +171,7 @@ export async function syncArtistsFromCatalogTracks(
       if (!name || typeof name !== 'string') return;
       if (!indexDoc.byName) indexDoc.byName = {};
       const { exactKey, baseKey, stemKey } = artistCandidateKeys(name);
+      const phKey = artistPhoneticKey(name);
       if (exactKey && indexDoc.byName[exactKey] !== entry.username) {
         indexDoc.byName[exactKey] = entry.username;
         indexChanged = true;
@@ -173,6 +182,10 @@ export async function syncArtistsFromCatalogTracks(
       }
       if (stemKey && stemKey !== baseKey && indexDoc.byName[stemKey] !== entry.username) {
         indexDoc.byName[stemKey] = entry.username;
+        indexChanged = true;
+      }
+      if (phKey && indexDoc.byName[phKey] !== entry.username) {
+        indexDoc.byName[phKey] = entry.username;
         indexChanged = true;
       }
       const uk = normalizeArtistExactKey(entry.username);
@@ -206,10 +219,26 @@ export async function syncArtistsFromCatalogTracks(
       for (const rawName of credits) {
         if (!rawName || typeof rawName !== 'string') continue;
         const { exactKey, baseKey, stemKey } = artistCandidateKeys(rawName);
+        const phKey = artistPhoneticKey(rawName);
         let matched =
           (exactKey ? exactMap.get(exactKey) : undefined) ||
           (baseKey ? baseMap.get(baseKey) : undefined) ||
-          (stemKey ? stemMap.get(stemKey) : undefined);
+          (stemKey ? stemMap.get(stemKey) : undefined) ||
+          (phKey ? phoneticMap.get(phKey) : undefined);
+
+        if (!matched) {
+          let bestScore = 0;
+          for (const entry of entryByUsername.values()) {
+            const namesToCheck = [entry.stageName, ...entry.aliases];
+            for (const cand of namesToCheck) {
+              const res = doArtistNamesMatchCrossScript(rawName, cand);
+              if (res.match && res.score > bestScore) {
+                bestScore = res.score;
+                matched = entry;
+              }
+            }
+          }
+        }
 
         if (matched) {
           result.matchedExisting += 1;
@@ -240,8 +269,14 @@ export async function syncArtistsFromCatalogTracks(
         }
 
         // No match -> smartly auto-create a clean artist profile
-        const stripped = stripPersianHonorificsDisplay(rawName);
-        const cleanDisplay = (stripped && stripped.trim()) || rawName.trim() || 'هنرمند';
+        // Prefer any Persian equivalent detected on track (e.g. detectedPersianArtist) over Latin ID3 tag
+        const fallbackFa =
+          typeof track.detectedPersianArtist === 'string' && containsPersianScript(track.detectedPersianArtist)
+            ? track.detectedPersianArtist.trim()
+            : '';
+        const sourceForDisplay = !containsPersianScript(rawName) && fallbackFa ? fallbackFa : rawName;
+        const stripped = stripPersianHonorificsDisplay(sourceForDisplay);
+        const cleanDisplay = (stripped && stripped.trim()) || sourceForDisplay.trim() || 'هنرمند';
         let username: string;
         try {
           username = await generateUniqueArtistUsername(store, cleanDisplay, existingUsernames);
@@ -251,10 +286,10 @@ export async function syncArtistsFromCatalogTracks(
         }
         existingUsernames.add(username);
 
-        const initialAliases =
-          normalizeArtistExactKey(rawName) !== normalizeArtistExactKey(cleanDisplay)
-            ? [rawName.trim()]
-            : [];
+        const initialAliases = [...new Set(
+          [rawName.trim(), fallbackFa]
+            .filter((n) => n && normalizeArtistExactKey(n) !== normalizeArtistExactKey(cleanDisplay)),
+        )];
 
         const newRow: Record<string, unknown> = {
           username,

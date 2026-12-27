@@ -252,7 +252,7 @@ export function AdminCatalogArtistAliases({ adminFetch }: Props) {
               </div>
               <input
                 className="w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
-                placeholder="نام نمایشی در اپ (بدون تغییر فایل‌ها)"
+                placeholder="نام معادل / نمایشی فارسی در اپ (مثلاً اتصال نام انگلیسی به معادل فارسی)"
                 value={aliases[row.aliasKey] ?? ''}
                 onChange={(e) =>
                   setAliases((prev) => {

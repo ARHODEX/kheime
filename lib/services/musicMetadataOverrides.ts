@@ -1,7 +1,9 @@
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { isoDateToTimestamp, normalizeIsoDateString, timestampToIsoDate } from './smartAudioMetadata';
 
 export type TrackMetadataOverride = {
   title?: string;
+  titleEn?: string;
   artist?: string;
   artists?: string[];
   album?: string;
@@ -9,10 +11,19 @@ export type TrackMetadataOverride = {
   genres?: string[];
   year?: number | null;
   trackNo?: number | null;
+  trackTotal?: number | null;
+  trackLabel?: string | null;
+  format?: string;
+  codec?: string;
+  bitrate?: number | null;
+  sampleRate?: number | null;
+  channels?: number | null;
   /** ISO date string e.g. "2026-06-01" representing the publication/release date */
   created_date?: string | null;
   /** Unix ms timestamp derived from created_date; falls back to file mtime when absent */
   createdDate?: number | null;
+  /** Unified Unix ms timestamp synchronized with createdDate / created_date */
+  createdAt?: number | null;
   lyricsSlug?: string;
   hasCover?: boolean;
   coverBust?: number;
@@ -57,6 +68,11 @@ export function applyOverrideToTrack(
     next.title = String(override.title).trim();
     next.name = next.title;
   }
+  if (override.titleEn !== undefined) {
+    const tEn = String(override.titleEn ?? '').trim();
+    if (tEn) next.titleEn = tEn;
+    else delete next.titleEn;
+  }
   const overrideArtists = Array.isArray(override.artists)
     ? override.artists.map((a) => String(a || '').trim()).filter(Boolean)
     : [];
@@ -75,15 +91,48 @@ export function applyOverrideToTrack(
   if (Array.isArray(override.genres)) next.genres = override.genres;
   if (override.year !== undefined) next.year = override.year;
   if (override.trackNo !== undefined) next.trackNo = override.trackNo;
+  if (override.trackTotal !== undefined) next.trackTotal = override.trackTotal;
+  if (override.trackLabel !== undefined) next.trackLabel = override.trackLabel;
+  if (override.format !== undefined) next.format = override.format;
+  if (override.codec !== undefined) next.codec = override.codec;
+  if (override.bitrate !== undefined) next.bitrate = override.bitrate;
+  if (override.sampleRate !== undefined) next.sampleRate = override.sampleRate;
+  if (override.channels !== undefined) next.channels = override.channels;
+
   if (override.created_date !== undefined) {
-    next.created_date = override.created_date;
-    if (override.created_date) {
-      const d = new Date(override.created_date);
-      if (!isNaN(d.getTime())) next.createdDate = d.getTime();
+    const normIso = normalizeIsoDateString(override.created_date);
+    next.created_date = normIso;
+    if (normIso) {
+      const ts = isoDateToTimestamp(normIso);
+      if (ts) {
+        next.createdDate = ts;
+        next.createdAt = ts;
+      }
     }
-  } else if (override.createdDate !== undefined) {
-    next.createdDate = override.createdDate;
+  } else if (override.createdAt !== undefined || override.createdDate !== undefined) {
+    const ts = Number(override.createdAt ?? override.createdDate ?? 0);
+    if (Number.isFinite(ts) && ts > 0) {
+      next.createdDate = ts;
+      next.createdAt = ts;
+      next.created_date = next.created_date || timestampToIsoDate(ts);
+    }
+  } else {
+    // Keep existing created_date, createdDate, and createdAt synchronized on tracks
+    const curIso = normalizeIsoDateString(next.created_date);
+    const curTs = Number(next.createdAt || next.createdDate || 0);
+    if (curIso) {
+      const ts = curTs > 0 ? curTs : (isoDateToTimestamp(curIso) || 0);
+      if (ts > 0) {
+        next.createdDate = ts;
+        next.createdAt = ts;
+      }
+    } else if (Number.isFinite(curTs) && curTs > 0) {
+      next.createdDate = curTs;
+      next.createdAt = curTs;
+      next.created_date = timestampToIsoDate(curTs);
+    }
   }
+
   if (override.lyricsSlug !== undefined) next.lyricsSlug = override.lyricsSlug;
   if (override.hasCover !== undefined) next.hasCover = Boolean(override.hasCover);
   if (override.coverBust !== undefined) next.coverBust = override.coverBust;

@@ -1,4 +1,5 @@
 import { artistCandidateKeys, isIgnoredArtistName, normalizePersianText } from './artistIndex';
+import { doArtistNamesMatchCrossScript } from './smartAudioMetadata';
 
 export type TrackIndexLike = Record<string, unknown>;
 
@@ -49,7 +50,7 @@ function artistsShareIdentity(inputArtist: string, existingArtist: string): bool
   if (a.exactKey && a.exactKey === b.exactKey) return true;
   if (a.baseKey && a.baseKey === b.baseKey) return true;
   if (a.stemKey && b.stemKey && a.stemKey === b.stemKey) return true;
-  return false;
+  return doArtistNamesMatchCrossScript(inputArtist, existingArtist).match;
 }
 
 /**
@@ -93,14 +94,19 @@ export function findCanonicalArtistSuggestions(
         score = 100;
       } else if (inKeys.stemKey && dKeys.stemKey === inKeys.stemKey) {
         score = 92;
-      } else if (inTokens.size > 0 && dKeys.stemKey) {
-        const dTokens = dKeys.stemKey.split(' ').filter((t) => t.length >= 2);
-        const overlap = dTokens.filter((t) => inTokens.has(t)).length;
-        const maxLen = Math.max(inTokens.size, dTokens.length);
-        if (overlap >= 2 && overlap / maxLen >= 0.5) {
-          score = 60 + Math.round((overlap / maxLen) * 25);
-        } else if (overlap === 1 && inTokens.size === 1 && dTokens.length >= 2 && dTokens.includes([...inTokens][0])) {
-          score = 45;
+      } else {
+        const cross = doArtistNamesMatchCrossScript(cleanInput, display);
+        if (cross.match) {
+          score = Math.round(78 + cross.score * 16);
+        } else if (inTokens.size > 0 && dKeys.stemKey) {
+          const dTokens = dKeys.stemKey.split(' ').filter((t) => t.length >= 2);
+          const overlap = dTokens.filter((t) => inTokens.has(t)).length;
+          const maxLen = Math.max(inTokens.size, dTokens.length);
+          if (overlap >= 2 && overlap / maxLen >= 0.5) {
+            score = 60 + Math.round((overlap / maxLen) * 25);
+          } else if (overlap === 1 && inTokens.size === 1 && dTokens.length >= 2 && dTokens.includes([...inTokens][0])) {
+            score = 45;
+          }
         }
       }
 
@@ -145,8 +151,10 @@ export function findStrictDuplicateTracks(
     if (!itPath || seenPaths.has(itPath)) continue;
 
     const itTitle = String(item.title || item.name || '').trim();
+    const itTitleEn = String(item.titleEn || '').trim();
     const itTitleKey = normalizeTrackTitleKey(itTitle);
-    if (!itTitleKey || itTitleKey !== titleKey) continue;
+    const itTitleEnKey = itTitleEn ? normalizeTrackTitleKey(itTitleEn) : '';
+    if ((!itTitleKey || itTitleKey !== titleKey) && (!itTitleEnKey || itTitleEnKey !== titleKey)) continue;
 
     const itArtistCandidates: string[] = [];
     if (Array.isArray(item.artists)) {

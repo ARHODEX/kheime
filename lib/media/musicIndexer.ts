@@ -1,10 +1,14 @@
 import fs from 'fs';
 import path from 'path';
-import { parseFile } from 'music-metadata';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { catalogPathFromLyricsClientInput } from '../../src/shared/lyricsPath';
 import { applyAllOverridesToMusicIndex } from '../routes/registerCatalogAdminRoutes';
 import { loadMetadataOverrides, applyOverrideToTrack } from '../services/musicMetadataOverrides';
+import {
+  extractBilingualTitles,
+  extractRichAudioMetadata,
+  resolveUnifiedTrackDates,
+} from '../services/smartAudioMetadata';
 
 const SIDECAR_COVER_EXTS = ['.cover.webp', '.cover.jpg', '.cover.jpeg', '.cover.png'];
 
@@ -110,49 +114,98 @@ export class MusicIndexer {
     }
   }
 
-  public async buildTrackFromFile(fullPath: string, relativePath: string, stats: fs.Stats) {
-    // Use birthtime as initial createdDate — prefer it over mtime so that
-    // editing a file's metadata (which bumps mtime) doesn't reset the date.
-    const initialCreatedDate = stats.birthtimeMs > 0 ? stats.birthtimeMs : stats.mtimeMs;
+  public async buildTrackFromFile(
+    fullPath: string,
+    relativePath: string,
+    stats: fs.Stats,
+    existingDates?: { created_date?: string | null; createdDate?: number | null; createdAt?: number | null },
+  ) {
     const pathParts = relativePath.split('/');
     const sidecarExists = hasSidecarCoverFile(fullPath);
+    const fileName = path.basename(fullPath);
     try {
-      const m = await parseFile(fullPath);
+      const meta = await extractRichAudioMetadata(fullPath, fileName, {
+        stats,
+        existingCreated_date: existingDates?.created_date,
+        existingCreatedDate: existingDates?.createdDate,
+        existingCreatedAt: existingDates?.createdAt,
+      });
+      const titles = extractBilingualTitles({
+        originalName: fileName,
+        id3Title: meta.id3Title,
+        rawArtist: meta.id3Artist,
+        synopsis: meta.synopsis,
+        hashtags: meta.hashtags,
+      });
+      const resolvedArtist = meta.id3Artist || titles.detectedPersianArtist || 'Unknown Artist';
+      const resolvedArtists = meta.id3Artists.length
+        ? meta.id3Artists
+        : resolvedArtist !== 'Unknown Artist'
+          ? [resolvedArtist]
+          : ['Unknown Artist'];
+      const title = titles.titleFa || meta.id3Title || fileName;
       return {
-        name: path.basename(fullPath),
+        name: fileName,
         path: relativePath,
         size: stats.size,
         modified: stats.mtimeMs,
-        createdDate: initialCreatedDate,
-        artist: m.common.artist || 'Unknown Artist',
-        artists: m.common.artists || (m.common.artist ? [m.common.artist] : ['Unknown Artist']),
-        album: m.common.album || 'Unknown Album',
-        title: m.common.title || path.basename(fullPath),
-        duration: m.format.duration,
-        hasCover: !!m.common.picture?.[0] || sidecarExists,
-        trackNo: m.common.track?.no ?? null,
-        discNo: m.common.disk?.no ?? null,
-        year: m.common.year || (m.common.date ? new Date(m.common.date).getFullYear() : null),
-        genres: m.common.genre || [],
+        created_date: meta.created_date,
+        createdDate: meta.createdDate,
+        createdAt: meta.createdAt,
+        artist: resolvedArtist,
+        artists: resolvedArtists,
+        ...(titles.detectedPersianArtist ? { detectedPersianArtist: titles.detectedPersianArtist } : {}),
+        album: meta.album || 'Unknown Album',
+        title,
+        ...(titles.titleEn ? { titleEn: titles.titleEn } : {}),
+        duration: meta.durationSec,
+        hasCover: meta.hasCover || sidecarExists,
+        trackNo: meta.trackNo,
+        trackTotal: meta.trackTotal,
+        trackLabel: meta.trackLabel,
+        discNo: meta.discNo,
+        year: meta.year,
+        genres: meta.genres,
+        format: meta.format,
+        codec: meta.codec,
+        bitrate: meta.bitrateKbps,
+        sampleRate: meta.sampleRate,
+        channels: meta.channels,
         category: pathParts.length > 1 ? pathParts[0] : 'Uncategorized',
       };
     } catch {
+      const fallbackDates = resolveUnifiedTrackDates({
+        existingCreated_date: existingDates?.created_date,
+        existingCreatedDate: existingDates?.createdDate,
+        existingCreatedAt: existingDates?.createdAt,
+        birthtimeMs: stats.birthtimeMs,
+        mtimeMs: stats.mtimeMs,
+      });
       return {
-        name: path.basename(fullPath),
+        name: fileName,
         path: relativePath,
         size: stats.size,
         modified: stats.mtimeMs,
-        createdDate: initialCreatedDate,
+        created_date: fallbackDates.created_date,
+        createdDate: fallbackDates.createdDate,
+        createdAt: fallbackDates.createdAt,
         artist: 'Unknown Artist',
         artists: ['Unknown Artist'],
         album: 'Unknown Album',
-        title: path.basename(fullPath),
+        title: fileName,
         duration: null,
         hasCover: sidecarExists,
         trackNo: null,
+        trackTotal: null,
+        trackLabel: null,
         discNo: null,
-        year: null,
+        year: fallbackDates.year,
         genres: [],
+        format: path.extname(fileName).replace('.', '').toUpperCase() || 'AUDIO',
+        codec: null,
+        bitrate: null,
+        sampleRate: null,
+        channels: null,
         category: pathParts.length > 1 ? pathParts[0] : 'Uncategorized',
       };
     }
@@ -224,7 +277,8 @@ export class MusicIndexer {
           cached?.track &&
           (cached.track.artist === 'Unknown Artist' ||
             !String(cached.track.title || '').trim() ||
-            cached.track.title === cached.track.name);
+            cached.track.format === undefined ||
+            !cached.track.created_date);
 
         const sidecarCover = hasSidecarCoverFile(file.fullPath);
 
@@ -244,69 +298,19 @@ export class MusicIndexer {
             reusedTrack === cached.track ? cached : { ...cached, track: reusedTrack };
           this.musicIndexStatus.reused += 1;
         } else {
-          // Preserve existing createdDate — never overwrite with mtime on re-index.
-          // The field is set once (on first index or via created_date override) and must not change.
-          const preservedCreatedDate =
-            (cached?.track?.createdDate as number | undefined) ||
-            file.stats.birthtimeMs ||
-            modified;
-          try {
-            const m = await parseFile(file.fullPath);
-            const pathParts = file.relativePath.split('/');
-            const track = {
-              name: path.basename(file.fullPath),
-              path: file.relativePath,
-              size: file.stats.size,
-              modified,
-              createdDate: preservedCreatedDate,
-              artist: m.common.artist || 'Unknown Artist',
-              artists: m.common.artists || (m.common.artist ? [m.common.artist] : ['Unknown Artist']),
-              album: m.common.album || 'Unknown Album',
-              title: m.common.title || path.basename(file.fullPath),
-              duration: m.format.duration,
-              hasCover: !!m.common.picture?.[0] || sidecarCover,
-              trackNo: m.common.track?.no ?? null,
-              discNo: m.common.disk?.no ?? null,
-              year: m.common.year || (m.common.date ? new Date(m.common.date).getFullYear() : null),
-              genres: m.common.genre || [],
-              category: pathParts.length > 1 ? pathParts[0] : 'Uncategorized',
-            };
-
-            newIndex.push(track);
-            nextCache.tracks[file.relativePath] = { size: file.stats.size, modified, track };
-            this.musicIndexStatus.parsed += 1;
-          } catch {
-            const fallbackTrack = cached?.track
-              ? {
-                  ...cached.track,
-                  size: file.stats.size,
-                  modified,
-                  createdDate: preservedCreatedDate,
-                  hasCover: Boolean(cached.track.hasCover || sidecarCover),
-                }
-              : {
-                  name: path.basename(file.fullPath),
-                  path: file.relativePath,
-                  size: file.stats.size,
-                  modified,
-                  createdDate: preservedCreatedDate,
-                  artist: 'Unknown Artist',
-                  artists: ['Unknown Artist'],
-                  album: 'Unknown Album',
-                  title: path.basename(file.fullPath),
-                  duration: null,
-                  hasCover: sidecarCover,
-                  trackNo: null,
-                  discNo: null,
-                  year: null,
-                  genres: [],
-                  category: file.relativePath.split('/')[0] || 'Uncategorized',
-                };
-
-            newIndex.push(fallbackTrack);
-            nextCache.tracks[file.relativePath] = { size: file.stats.size, modified, track: fallbackTrack };
+          // Preserve existing created_date/createdDate/createdAt — never overwrite with mtime on re-index.
+          const track = await this.buildTrackFromFile(file.fullPath, file.relativePath, file.stats, {
+            created_date: (cached?.track?.created_date as string | undefined) ?? null,
+            createdDate: (cached?.track?.createdDate as number | undefined) ?? null,
+            createdAt: (cached?.track?.createdAt as number | undefined) ?? null,
+          });
+          if (track.duration == null) {
             this.musicIndexStatus.failed += 1;
+          } else {
+            this.musicIndexStatus.parsed += 1;
           }
+          newIndex.push(track);
+          nextCache.tracks[file.relativePath] = { size: file.stats.size, modified, track };
         }
 
         this.musicIndexStatus.processedFiles = index + 1;

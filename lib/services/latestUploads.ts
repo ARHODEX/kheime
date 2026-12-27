@@ -13,6 +13,7 @@ export type MusicIndexTrack = {
   uploadDate?: number | string;
   releaseDate?: number | string;
   title?: string;
+  titleEn?: string;
   name?: string;
   artist?: string;
   album?: string;
@@ -24,8 +25,8 @@ export type MusicIndexTrack = {
 };
 
 export function trackReleaseTimestamp(track: MusicIndexTrack): number {
-  // Priority: explicit ISO date string → createdDate (ms) → legacy fields → mtime
-  const raw = [track.created_date, track.createdDate, track.createdAt, track.uploadDate, track.releaseDate, track.modified];
+  // Priority: explicit ISO date string → unified createdAt/createdDate (ms) → legacy fields → mtime
+  const raw = [track.created_date, track.createdAt, track.createdDate, track.uploadDate, track.releaseDate, track.modified];
   for (const v of raw) {
     if (v == null || v === '') continue;
     const n = typeof v === 'number' ? v : Date.parse(String(v));
@@ -48,23 +49,33 @@ export function getLatestUploadedTracks(
 export function serializeLatestUploadTrack(track: MusicIndexTrack) {
   const path = String(track.path || '').trim();
   const title = String(track.title || track.name || path.split('/').pop() || 'بدون عنوان').trim();
+  const titleEn = track.titleEn ? String(track.titleEn).trim() : undefined;
   const artist = String(track.artist || 'نامشخص').trim();
   const ts = trackReleaseTimestamp(track);
+  const createdDateMs = Number(track.createdAt || track.createdDate || ts || 0) || undefined;
+  const createdDateIso =
+    track.created_date != null && String(track.created_date).trim()
+      ? String(track.created_date).trim()
+      : createdDateMs
+        ? new Date(createdDateMs).toISOString().slice(0, 10)
+        : undefined;
   return {
     path,
     title,
+    ...(titleEn ? { titleEn } : {}),
     name: title,
     artist,
     album: track.album != null ? String(track.album) : undefined,
     duration: track.duration ?? null,
     modified: ts || Number(track.modified || 0) || undefined,
-    createdAt: track.createdAt != null ? Number(track.createdAt) || undefined : undefined,
+    createdDate: createdDateMs,
+    createdAt: createdDateMs,
     uploadDate: track.uploadDate != null ? track.uploadDate : undefined,
     releaseDate: track.releaseDate != null ? track.releaseDate : undefined,
     hasCover: Boolean(track.hasCover),
     cover: path && track.hasCover ? `/api/cover?file=${encodeURIComponent(path)}` : null,
     genres: Array.isArray(track.genres) ? track.genres : [],
     category: track.category != null ? String(track.category) : undefined,
-    created_date: track.created_date != null ? String(track.created_date) : undefined,
+    created_date: createdDateIso,
   };
 }

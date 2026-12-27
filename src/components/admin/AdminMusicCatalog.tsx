@@ -109,6 +109,23 @@ function formatTimeSec(sec: number | null | undefined): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function trackUnifiedIsoDate(track: CatalogTrack): string {
+  if (track.created_date && String(track.created_date).trim()) {
+    return String(track.created_date).trim().slice(0, 10);
+  }
+  const ms = Number(track.createdAt || track.createdDate || track.modified || 0);
+  if (Number.isFinite(ms) && ms > 0) {
+    try { return new Date(ms).toISOString().slice(0, 10); } catch { /* ignore */ }
+  }
+  return '';
+}
+
+function formatBytesCompact(bytes: number | undefined): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '—';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function artistsFromTrack(track: CatalogTrack): string {
   if (Array.isArray(track.artists) && track.artists.length) {
     return track.artists.map((a) => String(a).trim()).filter(Boolean).join('، ');
@@ -136,9 +153,10 @@ function TrackInspectorDrawer({
   const [section, setSection] = useState<'meta' | 'lyrics'>(initialSection);
   const [form, setForm] = useState({
     title: String(track.title || track.name || ''),
+    titleEn: String(track.titleEn || ''),
     artistsText: artistsFromTrack(track),
     album: String(track.album || ''),
-    created_date: String(track.created_date || ''),
+    created_date: trackUnifiedIsoDate(track),
   });
   const [genres, setGenres] = useState<string[]>(
     Array.isArray(track.genres) ? track.genres.map((g) => String(g).trim()).filter(Boolean) : [],
@@ -160,9 +178,10 @@ function TrackInspectorDrawer({
   useEffect(() => {
     setForm({
       title: String(track.title || track.name || ''),
+      titleEn: String(track.titleEn || ''),
       artistsText: artistsFromTrack(track),
       album: String(track.album || ''),
-      created_date: String(track.created_date || ''),
+      created_date: trackUnifiedIsoDate(track),
     });
     setGenres(
       Array.isArray(track.genres) ? track.genres.map((g) => String(g).trim()).filter(Boolean) : [],
@@ -193,11 +212,16 @@ function TrackInspectorDrawer({
       .filter(Boolean);
 
   const saveMetadata = async () => {
+    if (!form.title.trim()) {
+      toast.error('عنوان فارسی نوا الزامی است');
+      return;
+    }
     setSaving(true);
     try {
       const artists = parseArtists();
       await patchCatalogTrack(track.path, {
         title: form.title.trim(),
+        titleEn: form.titleEn.trim(),
         artist: artists[0] || form.artistsText.trim(),
         artists,
         album: form.album.trim(),
@@ -354,12 +378,23 @@ function TrackInspectorDrawer({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <label className="block text-xs font-bold text-slate-400 sm:col-span-2">
-                  عنوان نوا
+                <label className="block text-xs font-bold text-slate-400">
+                  عنوان فارسی (الزامی)
                   <input
                     className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white outline-none focus:border-teal-500/60"
                     value={form.title}
                     onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
+                  />
+                </label>
+
+                <label className="block text-xs font-bold text-slate-400">
+                  عنوان انگلیسی (اختیاری)
+                  <input
+                    dir="ltr"
+                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white text-left outline-none focus:border-teal-500/60"
+                    value={form.titleEn}
+                    onChange={(e) => setForm((f) => ({ ...f, titleEn: e.target.value }))}
+                    placeholder="English ID3 title"
                   />
                 </label>
 
@@ -459,6 +494,37 @@ function TrackInspectorDrawer({
                   <Tags size={14} className="text-[var(--kh-accent-hover)]" /> سبک‌های نوا
                 </p>
                 <AdminGenreMultiSelect compact genres={catalogGenres} value={genres} onChange={setGenres} />
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[var(--kh-bg-canvas)] border border-white/[0.08] space-y-2">
+                <p className="text-xs font-bold text-slate-300">اطلاعات فنی فایل و ID3</p>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px] text-slate-400 tabular-nums">
+                  <div>
+                    فرمت / حجم:{' '}
+                    <span className="text-slate-200 font-semibold" dir="ltr">
+                      {track.format || 'MP3'} · {formatBytesCompact(track.size)}
+                    </span>
+                  </div>
+                  <div>
+                    مدت‌زمان:{' '}
+                    <span className="text-slate-200 font-semibold" dir="ltr">
+                      {formatTimeSec(track.duration)}
+                    </span>
+                  </div>
+                  <div>
+                    بیت‌ریت / نرخ نمونه:{' '}
+                    <span className="text-slate-200 font-semibold" dir="ltr">
+                      {track.bitrate ? `${track.bitrate} kbps` : '—'} · {track.sampleRate ? `${track.sampleRate} Hz` : '—'}
+                    </span>
+                  </div>
+                  <div>
+                    کانال / شماره قطعه:{' '}
+                    <span className="text-slate-200 font-semibold" dir="ltr">
+                      {track.channels === 1 ? 'Mono' : track.channels === 2 ? 'Stereo' : track.channels ? `${track.channels}ch` : '—'}
+                      {track.trackLabel ? ` · #${track.trackLabel}` : track.trackNo ? ` · #${track.trackNo}` : ''}
+                    </span>
+                  </div>
+                </div>
               </div>
             </>
           ) : lyricsLoading ? (
@@ -1426,7 +1492,18 @@ export default function AdminMusicCatalog() {
     setInlineSaving((s) => new Set([...s, `date:${path}`]));
     try {
       const res = await patchCatalogTrack(path, { created_date: trimmed });
-      setTracks((prev) => prev.map((t) => t.path === path ? { ...t, created_date: res.track.created_date ?? trimmed } : t));
+      setTracks((prev) =>
+        prev.map((t) =>
+          t.path === path
+            ? {
+                ...t,
+                created_date: res.track.created_date ?? trimmed,
+                createdDate: res.track.createdDate ?? t.createdDate,
+                createdAt: res.track.createdAt ?? t.createdAt,
+              }
+            : t,
+        ),
+      );
       toast.success('تاریخ ذخیره شد');
     } catch {
       toast.error('ذخیره تاریخ ناموفق بود');
@@ -2030,6 +2107,11 @@ export default function AdminMusicCatalog() {
                             <p className="text-white font-bold truncate leading-snug text-[13px]">
                               {track.title || track.name || '—'}
                             </p>
+                            {track.titleEn ? (
+                              <p className="text-[11px] text-slate-400 truncate mt-0.5 text-left" dir="ltr">
+                                {track.titleEn}
+                              </p>
+                            ) : null}
                             <p className="text-[11px] text-slate-500 truncate mt-0.5 tabular-nums">
                               {artistsFromTrack(track) || 'بدون مداح'}
                               {track.hasLyrics ? ' · متن دارد' : ''}
@@ -2091,11 +2173,11 @@ export default function AdminMusicCatalog() {
                               <button
                                 type="button"
                                 title="کلیک برای ویرایش تاریخ انتشار"
-                                onClick={() => setInlineDateEdit({ path: track.path, value: track.created_date || '' })}
+                                onClick={() => setInlineDateEdit({ path: track.path, value: trackUnifiedIsoDate(track) })}
                                 className="hover:text-teal-300 transition-colors text-right"
                               >
-                                {track.created_date ? (
-                                  <span className="text-slate-300">{formatJalali(track.created_date)}</span>
+                                {trackUnifiedIsoDate(track) ? (
+                                  <span className="text-slate-300">{formatJalali(trackUnifiedIsoDate(track))}</span>
                                 ) : (
                                   <span className="text-slate-600">{formatMtimeJalali(track.modified)}</span>
                                 )}

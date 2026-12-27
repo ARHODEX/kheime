@@ -4,6 +4,7 @@ export type CatalogTrack = {
   path: string;
   name?: string;
   title?: string;
+  titleEn?: string;
   artist?: string;
   artists?: string[];
   album?: string;
@@ -14,10 +15,21 @@ export type CatalogTrack = {
   coverBust?: number;
   modified?: number;
   size?: number;
-  /** ISO date string e.g. "2026-06-01" — publication/release date from lyrics JSON */
+  format?: string;
+  codec?: string | null;
+  bitrate?: number | null;
+  sampleRate?: number | null;
+  channels?: number | null;
+  trackNo?: number | null;
+  trackTotal?: number | null;
+  trackLabel?: string | null;
+  year?: number | null;
+  /** ISO date string e.g. "2026-06-01" — publication/release date */
   created_date?: string | null;
   /** Unix ms timestamp for created_date; falls back to file mtime */
   createdDate?: number | null;
+  /** Unified Unix ms timestamp synchronized with createdDate / created_date */
+  createdAt?: number | null;
   /** Total play count from trackPlayStats */
   playCount?: number;
   /** True when the lyrics doc has non-empty text for this track */

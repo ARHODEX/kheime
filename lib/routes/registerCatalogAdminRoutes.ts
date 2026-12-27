@@ -279,6 +279,7 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
       tracks = tracks.filter((t) => {
         const hay = [
           t.title,
+          t.titleEn,
           t.name,
           t.artist,
           ...(Array.isArray(t.artists) ? t.artists : []),
@@ -330,7 +331,7 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
       } else if (sortBy === 'created_date') {
         const toTs = (t: Record<string, unknown>) => {
           if (t.created_date) { const d = Date.parse(String(t.created_date)); if (Number.isFinite(d)) return d; }
-          return Number(t.createdDate || t.modified || 0);
+          return Number(t.createdAt || t.createdDate || t.modified || 0);
         };
         cmp = toTs(a) - toTs(b);
       } else if (sortBy === 'title') {
@@ -374,6 +375,9 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
         overridePatch.title = val;
       }
     }
+    if (patch.titleEn !== undefined) {
+      overridePatch.titleEn = String(patch.titleEn ?? '').trim();
+    }
     const explicitArtists = Array.isArray(patch.artists)
       ? patch.artists.flatMap((a) => splitArtistCredits(String(a ?? ''))).filter(Boolean)
       : [];
@@ -403,48 +407,64 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     if (patch.category != null) overridePatch.category = patch.category;
     if (patch.year !== undefined) overridePatch.year = patch.year;
     if (patch.trackNo !== undefined) overridePatch.trackNo = patch.trackNo;
-    if (patch.created_date !== undefined) overridePatch.created_date = patch.created_date ?? null;
-    if ((patch as TrackMetadataOverride).lyricsSlug !== undefined) {
-      overridePatch.lyricsSlug = String((patch as TrackMetadataOverride).lyricsSlug || '').trim();
-    }
-    if ((patch as TrackMetadataOverride).seoDescription !== undefined) {
-      overridePatch.seoDescription = String((patch as TrackMetadataOverride).seoDescription || '').trim();
-    }
-
-    const hasFileFields =
-      filePatch.title !== undefined ||
-      filePatch.artist !== undefined ||
-      filePatch.artists !== undefined ||
-      filePatch.album !== undefined;
-
-    try {
-      let embeddedInFile = false;
-      if (hasFileFields && canEmbedMetadataInFile(fullPath)) {
-        try {
-          await embedTrackMetadataInFile(fullPath, filePatch);
-          embeddedInFile = true;
-        } catch (embedErr) {
-          console.warn('[admin/catalog/track] ffmpeg embed failed, persisting via override:', embedErr);
+      if (patch.created_date !== undefined) {
+        const iso = patch.created_date ? String(patch.created_date).trim() : null;
+        overridePatch.created_date = iso || null;
+        if (iso) {
+          const parsedTs = Date.parse(iso);
+          if (Number.isFinite(parsedTs) && parsedTs > 0) {
+            overridePatch.createdDate = parsedTs;
+            overridePatch.createdAt = parsedTs;
+          }
         }
       }
-
-      if (Object.keys(overridePatch).length) {
-        await setTrackOverride(store, rel, overridePatch);
+      if ((patch as TrackMetadataOverride).lyricsSlug !== undefined) {
+        overridePatch.lyricsSlug = String((patch as TrackMetadataOverride).lyricsSlug || '').trim();
       }
-      void embeddedInFile;
-
-      // Capture existing createdDate before re-indexing — will be restored if not explicitly changed
-      const cache = await loadMusicIndexCache();
-      const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
-      const createdDateExplicitlyChanged = 'created_date' in patch;
-
-      const track = await indexSingleTrackFromFile(fullPath, rel);
-
-      // createdDate must never be overwritten by a metadata edit unless the admin
-      // explicitly sent a new created_date in this patch request.
-      if (oldCreatedDate && !createdDateExplicitlyChanged) {
-        (track as Record<string, unknown>).createdDate = oldCreatedDate;
+      if ((patch as TrackMetadataOverride).seoDescription !== undefined) {
+        overridePatch.seoDescription = String((patch as TrackMetadataOverride).seoDescription || '').trim();
       }
+
+      const hasFileFields =
+        filePatch.title !== undefined ||
+        filePatch.artist !== undefined ||
+        filePatch.artists !== undefined ||
+        filePatch.album !== undefined;
+
+      try {
+        let embeddedInFile = false;
+        if (hasFileFields && canEmbedMetadataInFile(fullPath)) {
+          try {
+            await embedTrackMetadataInFile(fullPath, filePatch);
+            embeddedInFile = true;
+          } catch (embedErr) {
+            console.warn('[admin/catalog/track] ffmpeg embed failed, persisting via override:', embedErr);
+          }
+        }
+
+        if (Object.keys(overridePatch).length) {
+          await setTrackOverride(store, rel, overridePatch);
+        }
+        void embeddedInFile;
+
+        // Capture existing createdDate/createdAt/created_date before re-indexing — will be restored if not explicitly changed
+        const cache = await loadMusicIndexCache();
+        const oldCachedTrack = cache.tracks[rel]?.track as Record<string, unknown> | undefined;
+        const oldCreatedDate = Number(oldCachedTrack?.createdAt || oldCachedTrack?.createdDate || 0);
+        const oldCreatedDateIso = typeof oldCachedTrack?.created_date === 'string' ? oldCachedTrack.created_date : null;
+        const createdDateExplicitlyChanged = 'created_date' in patch;
+
+        const track = await indexSingleTrackFromFile(fullPath, rel);
+
+        // createdDate/createdAt must never be overwritten by a metadata edit unless the admin
+        // explicitly sent a new created_date in this patch request.
+        if (!createdDateExplicitlyChanged) {
+          if (oldCreatedDateIso && !track.created_date) (track as Record<string, unknown>).created_date = oldCreatedDateIso;
+          if (oldCreatedDate) {
+            (track as Record<string, unknown>).createdDate = oldCreatedDate;
+            (track as Record<string, unknown>).createdAt = oldCreatedDate;
+          }
+        }
 
       const st = fs.statSync(fullPath);
       cache.tracks[rel] = { size: st.size, modified: st.mtimeMs, track };
@@ -495,10 +515,14 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
       for (const rel of relPaths) {
         const fullPath = safeStoragePath(storageDir, rel);
         if (!fullPath || !fs.existsSync(fullPath)) continue;
-        const oldCreatedDate = Number(cache.tracks[rel]?.track?.createdDate) || 0;
+        const oldCached = cache.tracks[rel]?.track as Record<string, unknown> | undefined;
+        const oldCreatedDate = Number(oldCached?.createdAt || oldCached?.createdDate || 0);
         const track = await indexSingleTrackFromFile(fullPath, rel);
-        // Preserve createdDate across publish re-indexes
-        if (oldCreatedDate) (track as Record<string, unknown>).createdDate = oldCreatedDate;
+        // Preserve createdDate/createdAt across publish re-indexes
+        if (oldCreatedDate) {
+          (track as Record<string, unknown>).createdDate = oldCreatedDate;
+          (track as Record<string, unknown>).createdAt = oldCreatedDate;
+        }
         const st = fs.statSync(fullPath);
         cache.tracks[rel] = { size: st.size, modified: st.mtimeMs, track };
         tracksByPath.set(rel, {
@@ -576,8 +600,10 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
         const destKind = String(req.body?.destKind || 'playlist');
         const destName = sanitizeFileName(String(req.body?.destName || ''));
         const title = String(req.body?.title || '').trim();
+        const titleEn = String(req.body?.titleEn || '').trim();
         const artist = String(req.body?.artist || '').trim();
         const album = String(req.body?.album || '').trim();
+        const createdDateRaw = String(req.body?.created_date || '').trim();
         const genresRaw = String(req.body?.genres || '').trim();
         const uploadGenres = genresRaw
           ? genresRaw
@@ -611,9 +637,18 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
 
         const metaPatch: TrackMetadataOverride = {};
         if (title) metaPatch.title = title;
+        if (titleEn) metaPatch.titleEn = titleEn;
         if (artist) metaPatch.artist = artist;
         if (album) metaPatch.album = album;
         if (uploadGenres.length > 0) metaPatch.genres = uploadGenres;
+        if (createdDateRaw) {
+          metaPatch.created_date = createdDateRaw;
+          const ts = Date.parse(createdDateRaw);
+          if (Number.isFinite(ts) && ts > 0) {
+            metaPatch.createdDate = ts;
+            metaPatch.createdAt = ts;
+          }
+        }
         if (Object.keys(metaPatch).length > 0) {
           await setTrackOverride(store, relativePath, metaPatch);
           track = applyOverrideToTrack(track, metaPatch);
@@ -1072,6 +1107,13 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     if (req.body?.created_date !== undefined) {
       const d = String(req.body.created_date || '').trim();
       patch.created_date = d || null;
+      if (d) {
+        const ts = Date.parse(d);
+        if (Number.isFinite(ts) && ts > 0) {
+          patch.createdDate = ts;
+          patch.createdAt = ts;
+        }
+      }
     }
     if (!Object.keys(patch).length) {
       return res.status(400).json({ error: 'metadata_required' });
