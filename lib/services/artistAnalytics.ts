@@ -347,6 +347,11 @@ export async function computeArtistDetailedAnalytics(
       artist: String(t.artist || stageName),
       artists: Array.isArray(t.artists) ? t.artists : [String(t.artist || stageName)],
       album: String(t.album || ''),
+      albumEn: String(t.albumEn || ''),
+      trackNo: typeof t.trackNo === 'number' && Number.isFinite(t.trackNo) ? t.trackNo : null,
+      trackTotal: typeof t.trackTotal === 'number' && Number.isFinite(t.trackTotal) ? t.trackTotal : null,
+      trackLabel: typeof t.trackLabel === 'string' && t.trackLabel.trim() ? t.trackLabel.trim() : null,
+      discNo: typeof t.discNo === 'number' && Number.isFinite(t.discNo) ? t.discNo : null,
       genres: Array.isArray(t.genres) ? t.genres : [],
       category: String(t.category || ''),
       duration: typeof t.duration === 'number' ? t.duration : null,
@@ -435,19 +440,57 @@ export async function computeArtistDetailedAnalytics(
     null,
   );
 
-  // Albums
-  const albumMap = new Map<string, { trackCount: number; totalPlays: number; totalLikes: number; coverUrl: string | null }>();
+  // Albums (bilingual: default display prefers Persian `album`, fallback to `albumEn`)
+  const albumMap = new Map<
+    string,
+    {
+      album: string;
+      albumEn: string;
+      trackCount: number;
+      totalPlays: number;
+      totalLikes: number;
+      coverUrl: string | null;
+      paths: string[];
+    }
+  >();
   for (const t of tracksWithStats) {
-    const album = t.album || 'تک‌آهنگ‌ها';
-    const existing = albumMap.get(album) ?? { trackCount: 0, totalPlays: 0, totalLikes: 0, coverUrl: null };
+    const albumFa = String(t.album || '').trim();
+    const albumEn = String(t.albumEn || '').trim();
+    const groupKey = albumFa
+      ? `fa:${albumFa.toLowerCase()}`
+      : albumEn
+        ? `en:${albumEn.toLowerCase()}`
+        : '__singles__';
+    const existing = albumMap.get(groupKey) ?? {
+      album: albumFa,
+      albumEn,
+      trackCount: 0,
+      totalPlays: 0,
+      totalLikes: 0,
+      coverUrl: null,
+      paths: [],
+    };
+    if (!existing.album && albumFa) existing.album = albumFa;
+    if (!existing.albumEn && albumEn) existing.albumEn = albumEn;
     existing.trackCount++;
     existing.totalPlays += t.playCount;
     existing.totalLikes += t.likeCount;
     if (!existing.coverUrl && t.coverUrl) existing.coverUrl = t.coverUrl;
-    albumMap.set(album, existing);
+    if (t.path) existing.paths.push(t.path);
+    albumMap.set(groupKey, existing);
   }
   const albums = [...albumMap.entries()]
-    .map(([name, s]) => ({ name, ...s }))
+    .map(([key, s]) => ({
+      name: s.album || s.albumEn || 'تک‌آهنگ‌ها',
+      album: s.album,
+      albumEn: s.albumEn,
+      isSingles: key === '__singles__',
+      trackCount: s.trackCount,
+      totalPlays: s.totalPlays,
+      totalLikes: s.totalLikes,
+      coverUrl: s.coverUrl,
+      paths: s.paths,
+    }))
     .sort((a, b) => b.totalPlays - a.totalPlays);
 
   // Namayehs

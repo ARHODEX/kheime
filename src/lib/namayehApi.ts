@@ -240,8 +240,8 @@ export async function fetchArtistTopTracks(username: string, limit = 5) {
 
 export async function fetchArtistAlbums(username: string) {
   const res = await fetch(`/api/artists/${encodeURIComponent(username)}/albums`, authCred());
-  if (!res.ok) return { albums: [] as Array<{ name: string; coverUrl: string | null; trackCount: number }> };
-  return res.json() as Promise<{ albums: Array<{ name: string; coverUrl: string | null; trackCount: number }> }>;
+  if (!res.ok) return { albums: [] as Array<{ name: string; album?: string; albumEn?: string; coverUrl: string | null; trackCount: number }> };
+  return res.json() as Promise<{ albums: Array<{ name: string; album?: string; albumEn?: string; coverUrl: string | null; trackCount: number }> }>;
 }
 
 export async function fetchAlbumTracks(albumName: string, artistName?: string) {
@@ -249,7 +249,7 @@ export async function fetchAlbumTracks(albumName: string, artistName?: string) {
   const res = await fetch(`/api/albums/${encodeURIComponent(albumName)}/tracks?${params}`, authCred());
   if (!res.ok) throw new Error('album_tracks_failed');
   return res.json() as Promise<{
-    album: { name: string; coverUrl: string | null; artistName: string; trackCount: number };
+    album: { name: string; album?: string; albumEn?: string; coverUrl: string | null; artistName: string; trackCount: number };
     tracks: Record<string, unknown>[];
   }>;
 }

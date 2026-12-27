@@ -2,14 +2,18 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   BadgeCheck,
+  ChevronDown,
+  ChevronUp,
   Disc3,
   Edit3,
   Eye,
   Film,
   GitMerge,
+  GripVertical,
   Heart,
   ImagePlus,
   Link2,
+  ListOrdered,
   Loader2,
   Music2,
   Pause,
@@ -47,6 +51,11 @@ export type ArtistTrackItem = {
   artist: string;
   artists: string[];
   album: string;
+  albumEn?: string;
+  trackNo?: number | null;
+  trackTotal?: number | null;
+  trackLabel?: string | null;
+  discNo?: number | null;
   genres: string[];
   category: string;
   duration: number | null;
@@ -111,7 +120,17 @@ export type ArtistDetailsPayload = {
   playTrend: { date: string; plays: number; tracks: string[] }[];
   weeklyTrend: { label: string; plays: number }[];
   peakDay: { date: string; plays: number } | null;
-  albums: { name: string; trackCount: number; totalPlays: number; totalLikes: number; coverUrl: string | null }[];
+  albums: {
+    name: string;
+    album?: string;
+    albumEn?: string;
+    isSingles?: boolean;
+    trackCount: number;
+    totalPlays: number;
+    totalLikes: number;
+    coverUrl: string | null;
+    paths?: string[];
+  }[];
   namayehs: {
     id: string;
     title: string;
@@ -184,13 +203,14 @@ export function AdminArtistDetailView({
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadAlbum, setUploadAlbum] = useState('');
+  const [uploadAlbumEn, setUploadAlbumEn] = useState('');
   const [uploadGenres, setUploadGenres] = useState('');
   const [uploadingTrack, setUploadingTrack] = useState(false);
 
   const [assignOpen, setAssignOpen] = useState(false);
   const [assignQ, setAssignQ] = useState('');
   const [assignResults, setAssignResults] = useState<
-    { path: string; title: string; artist: string; album: string; hasCover: boolean; playCount: number }[]
+    { path: string; title: string; artist: string; album: string; albumEn?: string; hasCover: boolean; playCount: number }[]
   >([]);
   const [assignSearching, setAssignSearching] = useState(false);
   const [assigningPath, setAssigningPath] = useState<string | null>(null);
@@ -199,9 +219,21 @@ export function AdminArtistDetailView({
   const [tTitle, setTTitle] = useState('');
   const [tArtist, setTArtist] = useState('');
   const [tAlbum, setTAlbum] = useState('');
+  const [tAlbumEn, setTAlbumEn] = useState('');
   const [tCategory, setTCategory] = useState('');
   const [tGenres, setTGenres] = useState('');
   const [tSaving, setTSaving] = useState(false);
+
+  const [editingAlbum, setEditingAlbum] = useState<ArtistDetailsPayload['albums'][number] | null>(null);
+  const [albFa, setAlbFa] = useState('');
+  const [albEn, setAlbEn] = useState('');
+  const [albSaving, setAlbSaving] = useState(false);
+
+  const [reorderAlbum, setReorderAlbum] = useState<ArtistDetailsPayload['albums'][number] | null>(null);
+  const [reorderItems, setReorderItems] = useState<ArtistTrackItem[]>([]);
+  const [reorderSaving, setReorderSaving] = useState(false);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeTarget, setMergeTarget] = useState('');
@@ -372,6 +404,7 @@ export function AdminArtistDetailView({
       form.append('file', uploadFile);
       if (uploadTitle.trim()) form.append('title', uploadTitle.trim());
       if (uploadAlbum.trim()) form.append('album', uploadAlbum.trim());
+      if (uploadAlbumEn.trim()) form.append('albumEn', uploadAlbumEn.trim());
       if (uploadGenres.trim()) form.append('genres', uploadGenres.trim());
 
       const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/tracks/upload`, {
@@ -384,6 +417,7 @@ export function AdminArtistDetailView({
       setUploadFile(null);
       setUploadTitle('');
       setUploadAlbum('');
+      setUploadAlbumEn('');
       setUploadGenres('');
       await loadDetails();
       onChanged();
@@ -444,8 +478,146 @@ export function AdminArtistDetailView({
     setTTitle(t.title || '');
     setTArtist(t.artist || '');
     setTAlbum(t.album || '');
+    setTAlbumEn(t.albumEn || '');
     setTCategory(t.category || '');
     setTGenres((t.genres || []).join('، '));
+  };
+
+  const openEditAlbum = (alb: ArtistDetailsPayload['albums'][number]) => {
+    setEditingAlbum(alb);
+    setAlbFa(alb.album || '');
+    setAlbEn(alb.albumEn || '');
+  };
+
+  const saveEditAlbum = async () => {
+    if (!editingAlbum) return;
+    setAlbSaving(true);
+    try {
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/albums`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentAlbum: editingAlbum.album || '',
+          currentAlbumEn: editingAlbum.albumEn || '',
+          paths: editingAlbum.paths || [],
+          album: albFa.trim(),
+          albumEn: albEn.trim(),
+        }),
+      });
+      const body = await res.json().catch(() => ({})) as { updatedTracks?: number; message?: string; error?: string };
+      if (!res.ok) {
+        throw new Error(body.message || body.error || 'album_update_failed');
+      }
+      toast.success(`نام آلبوم روی ${(body.updatedTracks ?? 0).toLocaleString('fa-IR')} نوا ذخیره و همگام‌سازی شد`);
+      setEditingAlbum(null);
+      await loadDetails();
+      onChanged();
+    } catch (err) {
+      toast.error(err instanceof Error && err.message !== 'album_update_failed' ? err.message : 'ویرایش آلبوم ناموفق بود');
+    } finally {
+      setAlbSaving(false);
+    }
+  };
+
+  const sortAlbumTracksByTrackMeta = (tracks: ArtistTrackItem[]): ArtistTrackItem[] => {
+    return [...tracks].sort((a, b) => {
+      const aHas = typeof a.trackNo === 'number' && Number.isFinite(a.trackNo) && a.trackNo > 0;
+      const bHas = typeof b.trackNo === 'number' && Number.isFinite(b.trackNo) && b.trackNo > 0;
+      if (aHas && !bHas) return -1;
+      if (!aHas && bHas) return 1;
+      if (aHas && bHas) {
+        const aDisc = typeof a.discNo === 'number' && a.discNo > 0 ? a.discNo : 1;
+        const bDisc = typeof b.discNo === 'number' && b.discNo > 0 ? b.discNo : 1;
+        if (aDisc !== bDisc) return aDisc - bDisc;
+        if (a.trackNo! !== b.trackNo!) return a.trackNo! - b.trackNo!;
+      }
+      return (a.title || a.name || '').localeCompare(b.title || b.name || '', 'fa');
+    });
+  };
+
+  const openReorderAlbum = (alb: ArtistDetailsPayload['albums'][number]) => {
+    if (!data) return;
+    let items: ArtistTrackItem[] = [];
+    if (alb.paths && alb.paths.length > 0) {
+      const pathSet = new Set(alb.paths);
+      items = data.tracks.filter((t) => pathSet.has(t.path));
+    }
+    if (items.length === 0) {
+      const targetFa = (alb.album || '').trim().toLowerCase();
+      const targetEn = (alb.albumEn || '').trim().toLowerCase();
+      const targetName = (alb.name || '').trim().toLowerCase();
+      items = data.tracks.filter((t) => {
+        const tFa = (t.album || '').trim().toLowerCase();
+        const tEn = (t.albumEn || '').trim().toLowerCase();
+        if (targetFa && tFa === targetFa) return true;
+        if (targetEn && tEn === targetEn) return true;
+        if (targetName && (tFa === targetName || tEn === targetName)) return true;
+        return false;
+      });
+    }
+    setReorderAlbum(alb);
+    setReorderItems(sortAlbumTracksByTrackMeta(items));
+    setDragIndex(null);
+    setDragOverIndex(null);
+  };
+
+  const autoSortReorderItems = () => {
+    setReorderItems((prev) => sortAlbumTracksByTrackMeta(prev));
+  };
+
+  const moveReorderItem = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0) return;
+    setReorderItems((prev) => {
+      if (fromIdx >= prev.length || toIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  };
+
+  const saveReorderAlbum = async () => {
+    if (!reorderAlbum || reorderItems.length === 0) return;
+    setReorderSaving(true);
+    try {
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/albums/reorder`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderedPaths: reorderItems.map((t) => t.path),
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        updatedTracks?: number;
+        autoAssignedCount?: number;
+        embeddedCount?: number;
+        embedFailedCount?: number;
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(body.message || body.error || 'reorder_failed');
+      }
+      const updated = body.updatedTracks ?? reorderItems.length;
+      const autoCount = body.autoAssignedCount ?? 0;
+      const failedEmbeds = body.embedFailedCount ?? 0;
+      let msg = `ترتیب ${fmtNum(updated)} نوا ذخیره و در متادیتا اعمال شد`;
+      if (autoCount > 0) {
+        msg += ` (${fmtNum(autoCount)} مورد بدون شماره خودکار شماره‌گذاری شد)`;
+      }
+      if (failedEmbeds > 0) {
+        msg += ` — تگ ${fmtNum(failedEmbeds)} فایل صوتی به‌روز نشد`;
+      }
+      toast.success(msg);
+      setReorderAlbum(null);
+      setReorderItems([]);
+      await loadDetails();
+      onChanged();
+    } catch (err) {
+      toast.error(err instanceof Error && err.message !== 'reorder_failed' ? err.message : 'ذخیره ترتیب آلبوم ناموفق بود');
+    } finally {
+      setReorderSaving(false);
+    }
   };
 
   const saveEditTrack = async () => {
@@ -460,6 +632,7 @@ export function AdminArtistDetailView({
           title: tTitle.trim(),
           artist: tArtist.trim(),
           album: tAlbum.trim(),
+          albumEn: tAlbumEn.trim(),
           category: tCategory.trim(),
           genres: tGenres
             .split(/[،,]/)
@@ -688,6 +861,11 @@ export function AdminArtistDetailView({
   const mergeCandidates = useMemo(
     () => allArtists.filter((a) => a.accountId !== accountId),
     [allArtists, accountId],
+  );
+
+  const missingTrackNoCount = useMemo(
+    () => reorderItems.filter((t) => !(typeof t.trackNo === 'number' && Number.isFinite(t.trackNo) && t.trackNo > 0)).length,
+    [reorderItems],
   );
 
   if (loading && !data) {
@@ -1170,7 +1348,18 @@ export function AdminArtistDetailView({
                             </button>
                           </div>
                           <div className="min-w-0">
-                            <p className="font-bold text-white truncate max-w-[230px]">{t.title}</p>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <p className="font-bold text-white truncate max-w-[210px]">{t.title}</p>
+                              {(t.trackLabel || (typeof t.trackNo === 'number' && t.trackNo > 0)) ? (
+                                <span
+                                  dir="ltr"
+                                  className="shrink-0 px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-[10px] font-mono text-teal-300 tabular-nums"
+                                  title="شماره ترک در آلبوم"
+                                >
+                                  Track: {t.trackLabel || t.trackNo}
+                                </span>
+                              ) : null}
+                            </div>
                             <p className="text-[11px] text-slate-400 truncate max-w-[230px]">
                               {t.artist}
                             </p>
@@ -1178,7 +1367,14 @@ export function AdminArtistDetailView({
                         </div>
                       </td>
                       <td className="py-3 px-3 text-slate-300">
-                        <div className="truncate max-w-[160px]">{t.album || '—'}</div>
+                        <div className="truncate max-w-[160px]" title={[t.album, t.albumEn].filter(Boolean).join(' | ') || undefined}>
+                          {t.album || t.albumEn || '—'}
+                        </div>
+                        {t.album && t.albumEn ? (
+                          <div className="text-[10px] text-slate-500 truncate max-w-[160px]" dir="ltr">
+                            {t.albumEn}
+                          </div>
+                        ) : null}
                         {(t.genres?.length || t.category) ? (
                           <div className="text-[11px] text-slate-500 truncate max-w-[160px]">
                             {t.genres?.length ? t.genres.join('، ') : t.category}
@@ -1269,30 +1465,60 @@ export function AdminArtistDetailView({
             <p className="text-xs text-slate-500 py-4">آلبومی ثبت نشده است.</p>
           ) : (
             <div className="space-y-2 max-h-64 overflow-y-auto">
-              {albums.map((alb) => (
-                <div
-                  key={alb.name}
-                  className="flex items-center justify-between p-3 rounded-xl bg-[var(--kh-bg-canvas)] border border-white/5 text-xs"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    {alb.coverUrl ? (
-                      <img src={alb.coverUrl} alt={alb.name} className="w-9 h-9 rounded-lg object-cover" />
-                    ) : (
-                      <div className="w-9 h-9 rounded-lg bg-white/5 flex items-center justify-center">
-                        <Disc3 size={16} className="text-slate-500" />
+              {albums.map((alb) => {
+                const displayName = alb.album || alb.albumEn || alb.name;
+                return (
+                  <div
+                    key={`${alb.isSingles ? 'singles' : 'alb'}:${alb.album || ''}:${alb.albumEn || ''}:${alb.name}`}
+                    className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[var(--kh-bg-canvas)] border border-white/5 text-xs"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {alb.coverUrl ? (
+                        <img src={alb.coverUrl} alt={displayName} className="w-9 h-9 rounded-lg object-cover shrink-0" />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-white/5 flex items-center justify-center shrink-0">
+                          <Disc3 size={16} className="text-slate-500" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-bold text-white truncate">{displayName}</p>
+                        {alb.album && alb.albumEn ? (
+                          <p className="text-[10px] text-slate-500 truncate" dir="ltr">
+                            {alb.albumEn}
+                          </p>
+                        ) : !alb.album && alb.albumEn ? (
+                          <p className="text-[10px] text-amber-400/80 truncate">فاقد نام فارسی</p>
+                        ) : null}
+                        <p className="text-[11px] text-slate-400 tabular-nums">{fmtNum(alb.trackCount)} نوا</p>
                       </div>
-                    )}
-                    <div className="min-w-0">
-                      <p className="font-bold text-white truncate">{alb.name}</p>
-                      <p className="text-[11px] text-slate-400 tabular-nums">{fmtNum(alb.trackCount)} نوا</p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-left text-[11px] text-slate-300 tabular-nums">
+                        <div>{fmtNum(alb.totalPlays)} پخش</div>
+                        <div className="text-rose-300">{fmtNum(alb.totalLikes)} لایک</div>
+                      </div>
+                      {!alb.isSingles && alb.trackCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => openReorderAlbum(alb)}
+                          className="p-2 rounded-lg bg-teal-500/10 hover:bg-teal-500/20 text-teal-300"
+                          title="مرتب‌سازی ترک‌ها و شماره Track"
+                        >
+                          <ListOrdered size={14} />
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => openEditAlbum(alb)}
+                        className="p-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300"
+                        title={alb.isSingles ? 'افزودن به آلبوم (فارسی / انگلیسی)' : 'ویرایش نام فارسی و انگلیسی آلبوم'}
+                      >
+                        <Edit3 size={14} />
+                      </button>
                     </div>
                   </div>
-                  <div className="text-left text-[11px] text-slate-300 tabular-nums">
-                    <div>{fmtNum(alb.totalPlays)} پخش</div>
-                    <div className="text-rose-300">{fmtNum(alb.totalLikes)} لایک</div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1462,14 +1688,26 @@ export function AdminArtistDetailView({
                   onChange={(e) => setUploadTitle(e.target.value)}
                 />
               </label>
-              <label className="block text-xs font-bold text-slate-400">
-                آلبوم / مراسم (اختیاری)
-                <input
-                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
-                  value={uploadAlbum}
-                  onChange={(e) => setUploadAlbum(e.target.value)}
-                />
-              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block text-xs font-bold text-slate-400">
+                  آلبوم (فارسی — نمایش پیش‌فرض)
+                  <input
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                    value={uploadAlbum}
+                    onChange={(e) => setUploadAlbum(e.target.value)}
+                  />
+                </label>
+                <label className="block text-xs font-bold text-slate-400">
+                  Album (انگلیسی)
+                  <input
+                    dir="ltr"
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm text-left"
+                    value={uploadAlbumEn}
+                    onChange={(e) => setUploadAlbumEn(e.target.value)}
+                    placeholder="English name"
+                  />
+                </label>
+              </div>
               <label className="block text-xs font-bold text-slate-400">
                 سبک / دسته‌بندی (اختیاری، با ویرگول جدا کنید)
                 <input
@@ -1545,7 +1783,7 @@ export function AdminArtistDetailView({
                       <div className="min-w-0">
                         <p className="font-bold text-[var(--kh-accent-ink)] truncate">{item.title}</p>
                         <p className="text-[11px] text-slate-400 truncate">
-                          {item.artist} · {item.album || 'بدون آلبوم'} · {fmtNum(item.playCount)} پخش
+                          {item.artist} · {item.album || item.albumEn || 'بدون آلبوم'} · {fmtNum(item.playCount)} پخش
                         </p>
                       </div>
                       <button
@@ -1604,14 +1842,26 @@ export function AdminArtistDetailView({
                   onChange={(e) => setTArtist(e.target.value)}
                 />
               </label>
-              <label className="block text-xs font-bold text-slate-400">
-                آلبوم
-                <input
-                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
-                  value={tAlbum}
-                  onChange={(e) => setTAlbum(e.target.value)}
-                />
-              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block text-xs font-bold text-slate-400">
+                  آلبوم (فارسی — نمایش پیش‌فرض)
+                  <input
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                    value={tAlbum}
+                    onChange={(e) => setTAlbum(e.target.value)}
+                  />
+                </label>
+                <label className="block text-xs font-bold text-slate-400">
+                  Album (انگلیسی)
+                  <input
+                    dir="ltr"
+                    className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm text-left"
+                    value={tAlbumEn}
+                    onChange={(e) => setTAlbumEn(e.target.value)}
+                    placeholder="English name"
+                  />
+                </label>
+              </div>
               <div className="grid grid-cols-2 gap-3">
                 <label className="block text-xs font-bold text-slate-400">
                   دسته‌بندی
@@ -1647,6 +1897,260 @@ export function AdminArtistDetailView({
               >
                 {tSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                 ذخیره
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Edit Album (Bilingual) Modal */}
+      {editingAlbum ? (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
+          <div className="w-full max-w-md rounded-[var(--kh-radius-lg)] border border-white/10 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold text-amber-400">ویرایش دوزبانه آلبوم</p>
+                <p className="text-white font-black truncate max-w-xs">
+                  {editingAlbum.album || editingAlbum.albumEn || editingAlbum.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingAlbum(null)}
+                className="p-2 rounded-full hover:bg-white/10 text-slate-300"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <p className="text-xs text-slate-400">
+                تغییر نام روی تمام {fmtNum(editingAlbum.trackCount)} نوای این آلبوم برای «{artist.stageName}» اعمال می‌شود. نمایش پیش‌فرض در سایت فارسی است.
+              </p>
+              <label className="block text-xs font-bold text-slate-400">
+                نام فارسی آلبوم (نمایش پیش‌فرض)
+                <input
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                  value={albFa}
+                  onChange={(e) => setAlbFa(e.target.value)}
+                  placeholder="مثلاً: شب عاشورا"
+                />
+              </label>
+              <label className="block text-xs font-bold text-slate-400">
+                نام انگلیسی آلبوم (English Album Name)
+                <input
+                  dir="ltr"
+                  className="mt-1 w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-white text-sm text-left"
+                  value={albEn}
+                  onChange={(e) => setAlbEn(e.target.value)}
+                  placeholder="e.g. Shab-e Ashura"
+                />
+              </label>
+            </div>
+            <div className="p-5 border-t border-white/10 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingAlbum(null)}
+                className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={albSaving}
+                onClick={() => void saveEditAlbum()}
+                className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                {albSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                ذخیره روی همه نواها
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Reorder Album Tracks Modal */}
+      {reorderAlbum ? (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center bg-black/75 p-4" dir="rtl">
+          <div className="w-full max-w-2xl rounded-[var(--kh-radius-lg)] border border-white/10 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+            <div className="p-5 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <p className="text-[11px] font-bold text-teal-400">مرتب‌سازی ترک‌های آلبوم و شماره Track</p>
+                <p className="text-white font-black truncate">
+                  {reorderAlbum.album || reorderAlbum.albumEn || reorderAlbum.name}
+                </p>
+                {reorderAlbum.album && reorderAlbum.albumEn ? (
+                  <p className="text-[11px] text-slate-400 truncate" dir="ltr">
+                    {reorderAlbum.albumEn}
+                  </p>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                disabled={reorderSaving}
+                onClick={() => setReorderAlbum(null)}
+                className="p-2 rounded-full hover:bg-white/10 text-slate-300 shrink-0 disabled:opacity-50"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="px-5 pt-4 pb-3 border-b border-white/5 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="text-xs text-slate-400 space-y-0.5">
+                <p>
+                  نواها را بکشید یا با دکمه‌های بالا/پایین جابه‌جا کنید. پس از ذخیره، شماره{' '}
+                  <span className="font-mono text-teal-300" dir="ltr">Track: i/{reorderItems.length}</span>{' '}
+                  در متادیتا و فایل صوتی ثبت می‌شود.
+                </p>
+                {missingTrackNoCount > 0 ? (
+                  <p className="text-amber-300 font-semibold">
+                    {fmtNum(missingTrackNoCount)} نوا بدون شماره Track — هنگام ذخیره خودکار شماره‌گذاری می‌شوند.
+                  </p>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                disabled={reorderSaving || reorderItems.length < 2}
+                onClick={autoSortReorderItems}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-slate-200 disabled:opacity-50 shrink-0"
+              >
+                <ListOrdered size={13} />
+                مرتب‌سازی بر اساس Track فعلی
+              </button>
+            </div>
+
+            <div className="p-4 space-y-2 overflow-y-auto flex-1">
+              {reorderItems.length === 0 ? (
+                <p className="py-10 text-center text-xs text-slate-500">نوایی در این آلبوم یافت نشد.</p>
+              ) : (
+                reorderItems.map((item, idx) => {
+                  const total = reorderItems.length;
+                  const newLabel = `${idx + 1}/${total}`;
+                  const hasPrevNo = typeof item.trackNo === 'number' && Number.isFinite(item.trackNo) && item.trackNo > 0;
+                  const prevLabel = item.trackLabel || (hasPrevNo ? `${item.trackNo}${item.trackTotal ? `/${item.trackTotal}` : ''}` : null);
+                  const isChanged = hasPrevNo && prevLabel !== newLabel;
+                  const isDragging = dragIndex === idx;
+                  const isOver = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
+
+                  return (
+                    <div
+                      key={item.path}
+                      draggable={!reorderSaving}
+                      onDragStart={(e) => {
+                        setDragIndex(idx);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', String(idx));
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dragOverIndex !== idx) setDragOverIndex(idx);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverIndex === idx) setDragOverIndex(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        const from = dragIndex !== null ? dragIndex : Number(e.dataTransfer.getData('text/plain'));
+                        if (Number.isInteger(from) && from >= 0 && from < reorderItems.length) {
+                          moveReorderItem(from, idx);
+                        }
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragIndex(null);
+                        setDragOverIndex(null);
+                      }}
+                      className={`flex items-center gap-3 p-2.5 rounded-xl border transition-all select-none ${
+                        isDragging
+                          ? 'opacity-50 bg-teal-500/10 border-teal-400/50'
+                          : isOver
+                            ? 'bg-teal-500/15 border-teal-400 ring-1 ring-teal-400/40'
+                            : 'bg-[var(--kh-bg-elevated)] border-white/10 hover:border-white/20'
+                      } ${reorderSaving ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`}
+                    >
+                      <GripVertical size={16} className="text-slate-500 shrink-0" />
+
+                      <span
+                        dir="ltr"
+                        className="shrink-0 px-2 py-1 rounded-lg bg-teal-500/15 border border-teal-500/30 text-[11px] font-mono font-bold text-teal-300 tabular-nums min-w-[78px] text-center"
+                      >
+                        Track: {newLabel}
+                      </span>
+
+                      <div className="w-10 h-10 rounded-lg bg-[var(--kh-bg-canvas)] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                        {item.coverUrl ? (
+                          <img src={item.coverUrl} alt={item.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <Music2 size={15} className="text-slate-600" />
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-white truncate">{item.title || item.name}</p>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] mt-0.5">
+                          <span className="text-slate-400 tabular-nums" dir="ltr">
+                            {fmtDuration(item.duration)}
+                          </span>
+                          {!hasPrevNo ? (
+                            <span className="text-amber-300 font-semibold">
+                              بدون شماره → خودکار {newLabel}
+                            </span>
+                          ) : isChanged ? (
+                            <span className="text-sky-300" dir="ltr">
+                              قبلی: {prevLabel}
+                            </span>
+                          ) : (
+                            <span className="text-slate-500" dir="ltr">
+                              فعلی: {prevLabel}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={reorderSaving || idx === 0}
+                          onClick={() => moveReorderItem(idx, idx - 1)}
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-200 disabled:opacity-30 disabled:hover:bg-white/5"
+                          title="انتقال به بالا"
+                        >
+                          <ChevronUp size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reorderSaving || idx === reorderItems.length - 1}
+                          onClick={() => moveReorderItem(idx, idx + 1)}
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-200 disabled:opacity-30 disabled:hover:bg-white/5"
+                          title="انتقال به پایین"
+                        >
+                          <ChevronDown size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="p-5 border-t border-white/10 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={reorderSaving}
+                onClick={() => setReorderAlbum(null)}
+                className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black disabled:opacity-50"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={reorderSaving || reorderItems.length === 0}
+                onClick={() => void saveReorderAlbum()}
+                className="px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                {reorderSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                ذخیره ترتیب و اعمال در متادیتا
               </button>
             </div>
           </div>

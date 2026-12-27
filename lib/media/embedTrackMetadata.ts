@@ -21,6 +21,10 @@ export type EmbedTrackMetadataInput = {
   artists?: string[];
   album?: string;
   coverPath?: string;
+  trackNo?: number | null;
+  trackTotal?: number | null;
+  trackLabel?: string | null;
+  discNo?: number | null;
 };
 
 function artistDisplay(input: EmbedTrackMetadataInput): string | undefined {
@@ -110,6 +114,26 @@ export async function embedTrackMetadataInFile(
       }
       if (input.album !== undefined) {
         outOpts.push('-metadata', `album=${sanitizeMetaValue(input.album)}`);
+      }
+      const resolvedTrackTag = (() => {
+        if (input.trackLabel != null && String(input.trackLabel).trim()) {
+          return sanitizeMetaValue(String(input.trackLabel).trim());
+        }
+        const tNo = typeof input.trackNo === 'number' && Number.isFinite(input.trackNo) && input.trackNo > 0
+          ? Math.trunc(input.trackNo)
+          : null;
+        const tTot = typeof input.trackTotal === 'number' && Number.isFinite(input.trackTotal) && input.trackTotal > 0
+          ? Math.trunc(input.trackTotal)
+          : null;
+        if (tNo != null && tTot != null) return `${tNo}/${tTot}`;
+        if (tNo != null) return String(tNo);
+        return '';
+      })();
+      if (resolvedTrackTag) {
+        outOpts.push('-metadata', `track=${resolvedTrackTag}`);
+      }
+      if (typeof input.discNo === 'number' && Number.isFinite(input.discNo) && input.discNo > 0) {
+        outOpts.push('-metadata', `disc=${Math.trunc(input.discNo)}`);
       }
       if (ext === '.mp3') outOpts.push('-id3v2_version', '3');
 

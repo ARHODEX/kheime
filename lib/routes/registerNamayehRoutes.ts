@@ -16,6 +16,7 @@ import {
 } from '../services/artistIndex';
 import { trackBelongsToArtist } from '../services/artistAnalytics';
 import { syncArtistsForSingleTrack } from '../services/artistAutoSync';
+import { compareByTrackOrder } from '../services/smartAudioMetadata';
 import {
   canUseArtistStudio,
   getArtistProfile,
@@ -1142,14 +1143,22 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     const username = row.username;
     const profile = row.profile as Record<string, unknown>;
     const allTracks = await mergeArtistTracks(username, profile, row);
-    const albumMap = new Map<string, { tracks: typeof allTracks; image: string | null }>();
+    const albumMap = new Map<
+      string,
+      { album: string; albumEn: string; tracks: typeof allTracks; image: string | null }
+    >();
     for (const t of allTracks) {
-      const album = String((t as Record<string, unknown>).album || '').trim();
-      if (!album) continue;
-      if (!albumMap.has(album)) albumMap.set(album, { tracks: [], image: null });
-      const entry = albumMap.get(album)!;
+      const rec = t as Record<string, unknown>;
+      const albumFa = String(rec.album || '').trim();
+      const albumEn = String(rec.albumEn || '').trim();
+      if (!albumFa && !albumEn) continue;
+      const key = albumFa ? `fa:${albumFa.toLowerCase()}` : `en:${albumEn.toLowerCase()}`;
+      if (!albumMap.has(key)) albumMap.set(key, { album: albumFa, albumEn, tracks: [], image: null });
+      const entry = albumMap.get(key)!;
+      if (!entry.album && albumFa) entry.album = albumFa;
+      if (!entry.albumEn && albumEn) entry.albumEn = albumEn;
       entry.tracks.push(t);
-      if (!entry.image && (t as Record<string, unknown>).hasCover && t.path) {
+      if (!entry.image && rec.hasCover && t.path) {
         entry.image = `/api/cover?file=${encodeURIComponent(String(t.path))}`;
       }
     }
@@ -1159,29 +1168,45 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       albumMeta = await store.loadAppDocument<Record<string, { coverUrl?: string; createdAt?: number }>>(`manager_album_meta_${username}`) ?? {};
     } catch { /* ignore */ }
 
-    const albums = Array.from(albumMap.entries()).map(([name, data]) => ({
-      name,
-      coverUrl: albumMeta[name]?.coverUrl ?? data.image,
-      trackCount: data.tracks.length,
-      createdDate: albumMeta[name]?.createdAt ?? null,
-    }));
+    const albums = Array.from(albumMap.values()).map((data) => {
+      const name = data.album || data.albumEn;
+      const meta = albumMeta[name] || (data.albumEn ? albumMeta[data.albumEn] : undefined);
+      return {
+        name,
+        album: data.album,
+        albumEn: data.albumEn,
+        coverUrl: meta?.coverUrl ?? data.image,
+        trackCount: data.tracks.length,
+        createdDate: meta?.createdAt ?? null,
+      };
+    });
     res.json({ albums });
   });
 
   // ── GET /api/albums/:albumName/tracks ────────────────────────────────
   app.get('/api/albums/:albumName/tracks', async (req, res) => {
     const albumName = decodeURIComponent(String(req.params.albumName || '')).trim();
+    const albumNameLow = albumName.toLowerCase();
     const artistName = String(req.query.artistName || '').trim();
     const musicIndex = getMusicIndex();
-    const tracks = musicIndex.filter((t) => {
-      const album = String(t.album || '').trim();
-      if (album !== albumName) return false;
-      if (artistName) {
-        const a = String(t.artist || '').trim().toLowerCase();
-        return a === artistName.toLowerCase();
-      }
-      return true;
-    });
+    const tracks = musicIndex
+      .filter((t) => {
+        const album = String(t.album || '').trim();
+        const albumEn = String(t.albumEn || '').trim();
+        const matchesAlbum =
+          (album && album.toLowerCase() === albumNameLow) ||
+          (albumEn && albumEn.toLowerCase() === albumNameLow);
+        if (!matchesAlbum) return false;
+        if (artistName) {
+          const a = String(t.artist || '').trim().toLowerCase();
+          return a === artistName.toLowerCase();
+        }
+        return true;
+      })
+      .sort(compareByTrackOrder);
+    const resolvedAlbumFa = String(tracks.find((t) => String(t.album || '').trim())?.album || '').trim();
+    const resolvedAlbumEn = String(tracks.find((t) => String(t.albumEn || '').trim())?.albumEn || '').trim();
+    const displayName = resolvedAlbumFa || resolvedAlbumEn || albumName;
     const trackCoverUrl = tracks.find((t) => t.hasCover && t.path)
       ? `/api/cover?file=${encodeURIComponent(String(tracks.find((t) => t.hasCover && t.path)!.path))}`
       : null;
@@ -1192,12 +1217,23 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
         const meta = await store.loadAppDocument<Record<string, { coverUrl?: string }>>(
           `manager_album_meta_${resolvedArtist}`,
         );
-        managerCoverUrl = meta?.[albumName]?.coverUrl ?? null;
+        managerCoverUrl =
+          meta?.[displayName]?.coverUrl ??
+          meta?.[albumName]?.coverUrl ??
+          (resolvedAlbumEn ? meta?.[resolvedAlbumEn]?.coverUrl : undefined) ??
+          null;
       } catch { /* ignore */ }
     }
     const coverUrl = managerCoverUrl ?? trackCoverUrl;
     res.json({
-      album: { name: albumName, coverUrl, artistName: tracks[0]?.artist ?? artistName, trackCount: tracks.length },
+      album: {
+        name: displayName,
+        album: resolvedAlbumFa,
+        albumEn: resolvedAlbumEn,
+        coverUrl,
+        artistName: tracks[0]?.artist ?? artistName,
+        trackCount: tracks.length,
+      },
       tracks,
     });
   });

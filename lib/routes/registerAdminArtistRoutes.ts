@@ -60,6 +60,7 @@ import {
 } from '../media/embedTrackMetadata';
 import { syncManyTracksInAllUserLibraries, syncTrackFieldsInAllUserLibraries } from '../services/syncTrackFieldsInUserLibraries';
 import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
+import { parseTrackPosition, sortGroupSlotsInPlace } from '../services/smartAudioMetadata';
 
 type MusicIndexCacheFile = {
   version: 1;
@@ -444,6 +445,7 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
         title: String(t.title || t.name || ''),
         artist: String(t.artist || 'Unknown Artist'),
         album: String(t.album || ''),
+        albumEn: String(t.albumEn || ''),
         hasCover: Boolean(t.hasCover),
         playCount: statsDoc.tracks[trackStatsKey(p)]?.playCount ?? 0,
       };
@@ -538,6 +540,7 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
         const stageName = publicStageName(profile, username);
         const title = String(req.body?.title || '').trim();
         const album = String(req.body?.album || '').trim();
+        const albumEn = String(req.body?.albumEn || '').trim();
         const category = String(req.body?.category || '').trim();
         const genresRaw = String(req.body?.genres || '').trim();
         const genres = genresRaw
@@ -546,8 +549,9 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
             ? [category]
             : [];
 
-        const destDirRel = album
-          ? `Artists/${username}/${sanitizeFileName(album)}`
+        const folderAlbumName = album || albumEn;
+        const destDirRel = folderAlbumName
+          ? `Artists/${username}/${sanitizeFileName(folderAlbumName)}`
           : `Artists/${username}`;
         const destDirFull = containInsideStorage(storageDir, destDirRel)
           || path.join(storageDir, 'Playlists', usersMusicsDirName);
@@ -571,7 +575,7 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
               ...(title ? { title } : {}),
               artist: stageName,
               artists: [stageName],
-              ...(album ? { album } : {}),
+              ...(folderAlbumName ? { album: folderAlbumName } : {}),
             });
           } catch { /* fallback to override */ }
         }
@@ -581,6 +585,7 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
           artists: [stageName],
           ...(title ? { title } : {}),
           ...(album ? { album } : {}),
+          ...(albumEn ? { albumEn } : {}),
           ...(category ? { category } : {}),
           ...(genres.length ? { genres } : {}),
         };
@@ -627,6 +632,7 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
       patch.artists = a ? [a] : [];
     }
     if (typeof req.body?.album === 'string') patch.album = req.body.album.trim();
+    if (typeof req.body?.albumEn === 'string') patch.albumEn = req.body.albumEn.trim();
     if (typeof req.body?.category === 'string') patch.category = req.body.category.trim();
     if (Array.isArray(req.body?.genres)) {
       patch.genres = req.body.genres.map((g: unknown) => String(g || '').trim()).filter(Boolean);
@@ -641,7 +647,9 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
         filePatch.artist = patch.artist;
         filePatch.artists = patch.artists;
       }
-      if (patch.album !== undefined) filePatch.album = patch.album;
+      if (patch.album !== undefined || patch.albumEn !== undefined) {
+        filePatch.album = patch.album || patch.albumEn || '';
+      }
 
       if (Object.keys(filePatch).length && canEmbedMetadataInFile(fullPath)) {
         try {
@@ -681,6 +689,7 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
         artist: track.artist,
         artists: track.artists,
         album: track.album,
+        ...(track.albumEn !== undefined ? { albumEn: track.albumEn } : {}),
         duration: track.duration,
         hasCover: track.hasCover,
       });
@@ -691,6 +700,385 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
     } catch (err) {
       console.error('[admin/artists/tracks PATCH]', err);
       res.status(500).json({ error: 'patch_failed' });
+    }
+  });
+
+  /** Edit an artist's album Persian & English names across all matching tracks belonging to this artist. */
+  app.patch('/api/admin/artists/:username/albums', adminAuthenticate, async (req, res) => {
+    const rawUsername = String(req.params.username || '').trim();
+    if (!rawUsername) return res.status(400).json({ error: 'username_required' });
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
+    if (!row) return res.status(404).json({ error: 'artist_not_found' });
+    const username = row.username;
+    const profile = (row.profile || {}) as Record<string, unknown>;
+    const stageName = publicStageName(profile, username);
+    const ap = getArtistProfile(profile) as Record<string, unknown>;
+    const aliases = Array.isArray(ap.aliases) ? (ap.aliases as unknown[]).map(String) : [];
+
+    const currentAlbum = String(req.body?.currentAlbum ?? '').trim();
+    const currentAlbumEn = String(req.body?.currentAlbumEn ?? '').trim();
+    const nextAlbum = String(req.body?.album ?? '').trim();
+    const nextAlbumEn = String(req.body?.albumEn ?? '').trim();
+    const explicitPaths = Array.isArray(req.body?.paths)
+      ? new Set(
+          (req.body.paths as unknown[])
+            .map((p) => String(p || '').trim().replace(/\\/g, '/').replace(/^\/+/, ''))
+            .filter(Boolean),
+        )
+      : null;
+
+    if (!currentAlbum && !currentAlbumEn && (!explicitPaths || explicitPaths.size === 0)) {
+      return res.status(400).json({ error: 'album_identifier_required' });
+    }
+
+    // Build artist key set to match all tracks of this artist cleanly
+    const artistExactKeys = new Set<string>();
+    const artistBaseKeys = new Set<string>();
+    for (const name of [stageName, String(profile.displayName || ''), ...aliases]) {
+      const clean = String(name || '').trim();
+      if (!clean) continue;
+      const { exactKey, baseKey } = artistCandidateKeys(clean);
+      if (exactKey) artistExactKeys.add(exactKey);
+      if (baseKey) artistBaseKeys.add(baseKey);
+    }
+
+    const trackBelongsToArtist = (t: Record<string, unknown>): boolean => {
+      const u = String(t.artistUsername || '').trim();
+      if (u && (u === username || u === rawUsername)) return true;
+      const rawList = Array.isArray(t.artists) && t.artists.length
+        ? (t.artists as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
+        : splitArtistCredits(String(t.artist || ''));
+      for (const n of rawList) {
+        const { exactKey, baseKey } = artistCandidateKeys(n);
+        if ((exactKey && artistExactKeys.has(exactKey)) || (baseKey && artistBaseKeys.has(baseKey))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    try {
+      const idx = getMusicIndex();
+      const cache = await loadMusicIndexCache();
+      const overrideUpdates = new Map<string, TrackMetadataOverride>();
+      const libUpdates = new Map<string, Record<string, unknown>>();
+      const embedTargets: string[] = [];
+      let updatedTracks = 0;
+
+      for (const track of idx) {
+        if (!track || typeof track !== 'object') continue;
+        const rel = String(track.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!rel) continue;
+
+        let matched = false;
+        if (explicitPaths && explicitPaths.size > 0) {
+          matched = explicitPaths.has(rel) && trackBelongsToArtist(track);
+        } else {
+          if (!trackBelongsToArtist(track)) continue;
+          const tAlb = String(track.album || '').trim().toLowerCase();
+          const tAlbEn = String(track.albumEn || '').trim().toLowerCase();
+          if (currentAlbum && tAlb === currentAlbum.toLowerCase()) matched = true;
+          if (currentAlbumEn && tAlbEn === currentAlbumEn.toLowerCase()) matched = true;
+        }
+        if (!matched) continue;
+
+        track.album = nextAlbum;
+        if (nextAlbumEn) track.albumEn = nextAlbumEn;
+        else delete track.albumEn;
+
+        overrideUpdates.set(rel, { album: nextAlbum, albumEn: nextAlbumEn });
+        libUpdates.set(rel, { album: nextAlbum, albumEn: nextAlbumEn || '' });
+        if (cache.tracks[rel]?.track) {
+          const nextCached: Record<string, unknown> = { ...cache.tracks[rel].track, album: nextAlbum };
+          if (nextAlbumEn) nextCached.albumEn = nextAlbumEn;
+          else delete nextCached.albumEn;
+          cache.tracks[rel].track = nextCached;
+        }
+        const fullPath = containInsideStorage(storageDir, rel);
+        if (fullPath && fs.existsSync(fullPath) && canEmbedMetadataInFile(fullPath)) {
+          embedTargets.push(fullPath);
+        }
+        updatedTracks += 1;
+      }
+
+      if (updatedTracks === 0) {
+        return res.status(404).json({ error: 'album_tracks_not_found' });
+      }
+
+      // Best-effort embed of preferred Persian (or fallback English) album name into audio files
+      const embeddedAlbumLabel = nextAlbum || nextAlbumEn;
+      for (const fp of embedTargets) {
+        try {
+          await embedTrackMetadataInFile(fp, { album: embeddedAlbumLabel });
+        } catch {
+          /* override remains authoritative */
+        }
+      }
+
+      await setManyTrackOverrides(store, overrideUpdates);
+      cache.updatedAt = Date.now();
+      saveMusicIndexCache(cache);
+      setMusicIndex(idx);
+      rebuildMusicIndexPathMap();
+      await syncManyTracksInAllUserLibraries(store, libUpdates);
+
+      // Migrate manager_album_meta cover key if primary album display key changed
+      const oldMetaKey = currentAlbum || currentAlbumEn;
+      const newMetaKey = nextAlbum || nextAlbumEn;
+      if (oldMetaKey && newMetaKey && oldMetaKey !== newMetaKey) {
+        try {
+          const metaDocId = `manager_album_meta_${username}`;
+          const meta = (await store.loadAppDocument<Record<string, unknown>>(metaDocId)) || {};
+          if (meta[oldMetaKey] && !meta[newMetaKey]) {
+            meta[newMetaKey] = meta[oldMetaKey];
+            delete meta[oldMetaKey];
+            await store.saveAppDocument(metaDocId, meta);
+          }
+        } catch { /* ignore */ }
+      }
+
+      const version = await bumpCatalogVersion(store);
+      scheduleMusicIndexSoon();
+      res.json({
+        success: true,
+        version,
+        updatedTracks,
+        album: nextAlbum,
+        albumEn: nextAlbumEn,
+        name: nextAlbum || nextAlbumEn,
+      });
+    } catch (err) {
+      console.error('[admin/artists/albums PATCH]', err);
+      res.status(500).json({ error: 'album_update_failed' });
+    }
+  });
+
+  /** Reorder an artist's album tracks, auto-assigning Track i/N to unnumbered tracks and writing metadata overrides + embedded tags. */
+  app.post('/api/admin/artists/:username/albums/reorder', adminAuthenticate, async (req, res) => {
+    const rawUsername = String(req.params.username || '').trim();
+    if (!rawUsername) return res.status(400).json({ error: 'username_required' });
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
+    if (!row) return res.status(404).json({ error: 'artist_not_found' });
+    const username = row.username;
+    const profile = (row.profile || {}) as Record<string, unknown>;
+    const stageName = publicStageName(profile, username);
+    const ap = getArtistProfile(profile) as Record<string, unknown>;
+    const aliases = Array.isArray(ap.aliases) ? (ap.aliases as unknown[]).map(String) : [];
+
+    const rawPaths = Array.isArray(req.body?.orderedPaths) ? (req.body.orderedPaths as unknown[]) : [];
+    const seen = new Set<string>();
+    const orderedPaths: string[] = [];
+    for (const p of rawPaths) {
+      const clean = String(p || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        orderedPaths.push(clean);
+      }
+    }
+    if (orderedPaths.length === 0) {
+      return res.status(400).json({ error: 'ordered_paths_required', message: 'فهرست ترک‌ها خالی است.' });
+    }
+
+    const artistExactKeys = new Set<string>();
+    const artistBaseKeys = new Set<string>();
+    for (const name of [stageName, String(profile.displayName || ''), ...aliases]) {
+      const clean = String(name || '').trim();
+      if (!clean) continue;
+      const { exactKey, baseKey } = artistCandidateKeys(clean);
+      if (exactKey) artistExactKeys.add(exactKey);
+      if (baseKey) artistBaseKeys.add(baseKey);
+    }
+
+    const trackBelongsToArtist = (t: Record<string, unknown>): boolean => {
+      const u = String(t.artistUsername || '').trim();
+      if (u && (u === username || u === rawUsername)) return true;
+      const rawList = Array.isArray(t.artists) && t.artists.length
+        ? (t.artists as unknown[]).map((x) => String(x || '').trim()).filter(Boolean)
+        : splitArtistCredits(String(t.artist || ''));
+      for (const n of rawList) {
+        const { exactKey, baseKey } = artistCandidateKeys(n);
+        if ((exactKey && artistExactKeys.has(exactKey)) || (baseKey && artistBaseKeys.has(baseKey))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    try {
+      const idx = getMusicIndex();
+      const trackByPath = new Map<string, Record<string, unknown>>();
+      for (const t of idx) {
+        if (!t || typeof t !== 'object') continue;
+        const rel = String(t.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (rel) trackByPath.set(rel, t);
+      }
+
+      const validPaths = orderedPaths.filter((rel) => {
+        const t = trackByPath.get(rel);
+        return Boolean(t && trackBelongsToArtist(t));
+      });
+      if (validPaths.length === 0) {
+        return res.status(404).json({ error: 'album_tracks_not_found', message: 'هیچ ترکی متعلق به این هنرمند یافت نشد.' });
+      }
+
+      const total = validPaths.length;
+      const orderRank = new Map<string, number>();
+      const cache = await loadMusicIndexCache();
+      const overrideUpdates = new Map<string, TrackMetadataOverride>();
+      const libUpdates = new Map<string, Record<string, unknown>>();
+      let autoAssignedCount = 0;
+      let embeddedCount = 0;
+      let embedFailedCount = 0;
+      const updatedTracks: Array<{ path: string; trackNo: number; trackTotal: number; trackLabel: string; autoAssigned: boolean }> = [];
+
+      for (let i = 0; i < total; i += 1) {
+        const rel = validPaths[i];
+        const track = trackByPath.get(rel)!;
+        const prevPos = parseTrackPosition({
+          trackNo: track.trackNo as number | null | undefined,
+          trackTotal: track.trackTotal as number | null | undefined,
+          trackLabel: track.trackLabel as string | null | undefined,
+          discNo: track.discNo as number | null | undefined,
+        });
+        const autoAssigned = prevPos.trackNo == null;
+        if (autoAssigned) autoAssignedCount += 1;
+
+        const nextTrackNo = i + 1;
+        const nextTrackTotal = total;
+        const nextTrackLabel = `${nextTrackNo}/${nextTrackTotal}`;
+        orderRank.set(rel, i);
+
+        track.trackNo = nextTrackNo;
+        track.trackTotal = nextTrackTotal;
+        track.trackLabel = nextTrackLabel;
+
+        overrideUpdates.set(rel, {
+          trackNo: nextTrackNo,
+          trackTotal: nextTrackTotal,
+          trackLabel: nextTrackLabel,
+        });
+        libUpdates.set(rel, {
+          trackNo: nextTrackNo,
+          trackTotal: nextTrackTotal,
+          trackLabel: nextTrackLabel,
+        });
+
+        const fullPath = containInsideStorage(storageDir, rel);
+        let nextModified = Number(track.modified || 0);
+        let nextSize = Number(track.size || 0);
+        if (fullPath && fs.existsSync(fullPath) && canEmbedMetadataInFile(fullPath)) {
+          try {
+            await embedTrackMetadataInFile(fullPath, {
+              trackNo: nextTrackNo,
+              trackTotal: nextTrackTotal,
+              trackLabel: nextTrackLabel,
+              ...(prevPos.discNo != null ? { discNo: prevPos.discNo } : {}),
+            });
+            const st = fs.statSync(fullPath);
+            nextModified = st.mtimeMs;
+            nextSize = st.size;
+            track.modified = nextModified;
+            track.size = nextSize;
+            embeddedCount += 1;
+          } catch (embedErr) {
+            embedFailedCount += 1;
+            console.warn('[admin/artists/albums/reorder] non-fatal embed failed:', rel, embedErr);
+          }
+        }
+
+        if (cache.tracks[rel]?.track) {
+          cache.tracks[rel] = {
+            size: nextSize || cache.tracks[rel].size,
+            modified: nextModified || cache.tracks[rel].modified,
+            track: {
+              ...cache.tracks[rel].track,
+              trackNo: nextTrackNo,
+              trackTotal: nextTrackTotal,
+              trackLabel: nextTrackLabel,
+              ...(nextModified ? { modified: nextModified } : {}),
+              ...(nextSize ? { size: nextSize } : {}),
+            },
+          };
+        }
+
+        updatedTracks.push({
+          path: rel,
+          trackNo: nextTrackNo,
+          trackTotal: nextTrackTotal,
+          trackLabel: nextTrackLabel,
+          autoAssigned,
+        });
+      }
+
+      // Re-order matching slots inside musicIndex immediately
+      sortGroupSlotsInPlace(
+        idx,
+        (t) => {
+          const rel = String(t?.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+          return orderRank.has(rel);
+        },
+        (a, b) => {
+          const ra = orderRank.get(String(a?.path || '').replace(/\\/g, '/').replace(/^\/+/, '')) ?? 9999;
+          const rb = orderRank.get(String(b?.path || '').replace(/\\/g, '/').replace(/^\/+/, '')) ?? 9999;
+          return ra - rb;
+        },
+      );
+
+      // Re-order matching slots inside any curated playlists in suggestions_config
+      try {
+        const rawCfg = (await store.loadAppDocument<Record<string, unknown>>('suggestions_config')) || {};
+        if (Array.isArray(rawCfg.customDailyPlaylists)) {
+          let plChanged = false;
+          const nextList = rawCfg.customDailyPlaylists.map((pl) => {
+            const rec = { ...(pl as Record<string, unknown>) };
+            if (!Array.isArray(rec.paths)) return rec;
+            const curPaths = [...(rec.paths as string[])];
+            const reordered = sortGroupSlotsInPlace(
+              curPaths,
+              (p) => orderRank.has(String(p || '').replace(/\\/g, '/').replace(/^\/+/, '')),
+              (pa, pb) => {
+                const ra = orderRank.get(String(pa || '').replace(/\\/g, '/').replace(/^\/+/, '')) ?? 9999;
+                const rb = orderRank.get(String(pb || '').replace(/\\/g, '/').replace(/^\/+/, '')) ?? 9999;
+                return ra - rb;
+              },
+            );
+            if (reordered) {
+              rec.paths = curPaths;
+              plChanged = true;
+            }
+            return rec;
+          });
+          if (plChanged) {
+            await store.saveAppDocument('suggestions_config', {
+              ...rawCfg,
+              cacheBustNonce: Number(rawCfg.cacheBustNonce || 0) + 1,
+              customDailyPlaylists: nextList,
+            });
+          }
+        }
+      } catch { /* best effort playlist sync */ }
+
+      await setManyTrackOverrides(store, overrideUpdates);
+      cache.updatedAt = Date.now();
+      saveMusicIndexCache(cache);
+      setMusicIndex(idx);
+      rebuildMusicIndexPathMap();
+      await syncManyTracksInAllUserLibraries(store, libUpdates);
+
+      const version = await bumpCatalogVersion(store);
+      scheduleMusicIndexSoon();
+      res.json({
+        success: true,
+        version,
+        updatedTracks: total,
+        autoAssignedCount,
+        embeddedCount,
+        embedFailedCount,
+        tracks: updatedTracks,
+      });
+    } catch (err) {
+      console.error('[admin/artists/albums/reorder POST]', err);
+      res.status(500).json({ error: 'album_reorder_failed', message: 'ذخیره ترتیب ترک‌ها ناموفق بود.' });
     }
   });
 

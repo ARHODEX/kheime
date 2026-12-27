@@ -718,31 +718,39 @@ export function ArtistProfilePage({
           <section>
             <h2 className="text-lg sm:text-xl font-black text-white mb-4">آلبوم‌ها و مجموعه‌ها</h2>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-              {albums.map((album) => (
-                <button
-                  key={album.name}
-                  type="button"
-                  onClick={() => setSelectedAlbum(album.name)}
-                  className="group flex flex-col items-start text-right rounded-2xl p-2.5 bg-[#121717] hover:bg-[#172020] border border-white/[0.06] hover:border-teal-500/35 transition cursor-pointer"
-                >
-                  <div className="w-full aspect-square rounded-xl overflow-hidden bg-[#1a1f1f] relative border border-white/5">
-                    {album.coverUrl ? (
-                      <img
-                        src={album.coverUrl}
-                        alt={album.name}
-                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                        onError={applyCoverImageFallback}
-                      />
-                    ) : (
-                      <Disc3 size={44} className="text-teal-400/30 absolute inset-0 m-auto" />
-                    )}
-                  </div>
-                  <p className="text-sm font-bold text-white truncate w-full mt-2.5">{album.name}</p>
-                  <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-                    {album.trackCount.toLocaleString('fa-IR')} نوا
-                  </p>
-                </button>
-              ))}
+              {albums.map((album) => {
+                const displayName = album.album || album.albumEn || album.name;
+                return (
+                  <button
+                    key={album.name}
+                    type="button"
+                    onClick={() => setSelectedAlbum(album.name)}
+                    className="group flex flex-col items-start text-right rounded-2xl p-2.5 bg-[#121717] hover:bg-[#172020] border border-white/[0.06] hover:border-teal-500/35 transition cursor-pointer"
+                  >
+                    <div className="w-full aspect-square rounded-xl overflow-hidden bg-[#1a1f1f] relative border border-white/5">
+                      {album.coverUrl ? (
+                        <img
+                          src={album.coverUrl}
+                          alt={displayName}
+                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                          onError={applyCoverImageFallback}
+                        />
+                      ) : (
+                        <Disc3 size={44} className="text-teal-400/30 absolute inset-0 m-auto" />
+                      )}
+                    </div>
+                    <p
+                      className="text-sm font-bold text-white truncate w-full mt-2.5"
+                      title={[album.album, album.albumEn].filter(Boolean).join(' | ') || displayName}
+                    >
+                      {displayName}
+                    </p>
+                    <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                      {album.trackCount.toLocaleString('fa-IR')} نوا
+                    </p>
+                  </button>
+                );
+              })}
             </div>
           </section>
         )}
@@ -861,7 +869,7 @@ export function ArtistProfilePage({
                     track={t}
                     index={i + 1}
                     variant="card"
-                    metaText={t.album || undefined}
+                    metaText={t.album || (t as { albumEn?: string }).albumEn || undefined}
                     isCurrent={currentTrackPath === t.path}
                     isPlaying={isPlaying && currentTrackPath === t.path}
                     isBuffering={isBuffering && currentTrackPath === t.path}
@@ -970,7 +978,7 @@ function AlbumView({
   onAddToQueue,
   onShareTrack,
 }: AlbumViewProps) {
-  const [data, setData] = useState<{ name: string; coverUrl: string | null; artistName: string; trackCount: number } | null>(null);
+  const [data, setData] = useState<{ name: string; album?: string; albumEn?: string; coverUrl: string | null; artistName: string; trackCount: number } | null>(null);
   const [tracks, setTracks] = useState<TrackLike[]>([]);
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
@@ -1028,7 +1036,9 @@ function AlbumView({
         >
           <ArrowRight size={18} />
         </button>
-        <h2 className="text-base font-black text-white truncate">{albumName}</h2>
+        <h2 className="text-base font-black text-white truncate">
+          {data?.album || data?.albumEn || data?.name || albumName}
+        </h2>
       </div>
 
       {loading ? (
@@ -1044,7 +1054,7 @@ function AlbumView({
                 <img
                   key={data.coverUrl}
                   src={data.coverUrl}
-                  alt={albumName}
+                  alt={data?.album || data?.albumEn || data?.name || albumName}
                   className="w-full h-full object-cover"
                   onError={applyCoverImageFallback}
                 />
@@ -1054,7 +1064,14 @@ function AlbumView({
             </div>
             <div className="text-center sm:text-right min-w-0 flex-1 space-y-2">
               <p className="text-xs font-bold text-teal-400">آلبوم</p>
-              <h1 className="text-2xl sm:text-3xl font-black text-white">{albumName}</h1>
+              <h1 className="text-2xl sm:text-3xl font-black text-white">
+                {data?.album || data?.albumEn || data?.name || albumName}
+              </h1>
+              {data?.album && data?.albumEn ? (
+                <p className="text-xs text-slate-400 font-medium" dir="ltr">
+                  {data.albumEn}
+                </p>
+              ) : null}
               <p className="text-sm text-slate-300">{data?.artistName ?? artistName}</p>
               <p className="text-xs text-slate-400 tabular-nums">
                 {tracks.length.toLocaleString('fa-IR')} نوا
