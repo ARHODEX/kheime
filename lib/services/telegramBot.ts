@@ -39,9 +39,11 @@ import {
   type ScannedSiteAudioItem,
 } from './externalSiteScanner';
 import {
+  containsPersianScript,
   extractRichAudioMetadata,
   extractBilingualTitles,
   resolveCanonicalArtistCrossScript,
+  smartTranslateEnglishTitleToPersian,
   splitBilingualAlbum,
   type RichAudioMetadata,
 } from './smartAudioMetadata';
@@ -280,6 +282,9 @@ export type PendingUploadSession = {
   extracted: {
     title: string;
     titleSuggested?: string;
+    titleSuggestedFromTranslation?: boolean;
+    titleSuggestedOriginalEn?: string;
+    titleTranslationUnavailableReason?: 'missing_key' | 'api_error' | 'invalid_output';
     titleEn?: string;
     artist: string;
     album: string;
@@ -336,6 +341,8 @@ export type BatchUploadItem = {
   ext: string;
   title: string;
   titleEn?: string;
+  titleSuggestedFromTranslation?: boolean;
+  titleSuggestedOriginalEn?: string;
   artist: string;
   hasCover: boolean;
   customCoverTempPath?: string;
@@ -3157,6 +3164,9 @@ export class TelegramBotService {
       const pending = this.uploadSessions.get(sessionKey);
       if (!pending) return;
       pending.activeMessageId = msgId || pending.activeMessageId;
+      if (pending.extracted.titleSuggested) {
+        pending.extracted.title = pending.extracted.titleSuggested;
+      }
       pending.extracted.needsPersianTitle = false;
       await this.finishCurrentWizardStep(token, pending, sessionKey);
       return;
@@ -3487,6 +3497,8 @@ export class TelegramBotService {
         ext: existingSingle.ext,
         title: existingSingle.extracted.title,
         titleEn: existingSingle.extracted.titleEn,
+        titleSuggestedFromTranslation: existingSingle.extracted.titleSuggestedFromTranslation,
+        titleSuggestedOriginalEn: existingSingle.extracted.titleSuggestedOriginalEn,
         artist: existingSingle.extracted.artist,
         hasCover: existingSingle.extracted.hasCover,
         customCoverTempPath: existingSingle.customCoverTempPath,
@@ -3653,22 +3665,59 @@ export class TelegramBotService {
       /* parse rich metadata best effort */
     }
 
-    const bilingual = extractBilingualTitles({
-      filename: opts.originalName,
-      id3Title: opts.initialTitle || richMeta?.title || opts.fallbackTitle,
-      caption: opts.caption,
-    });
-
-    const detectedTitleFa = opts.initialTitle || bilingual.titleFa || '';
-    const detectedTitleEn = opts.initialTitleEn || bilingual.titleEn || undefined;
-    const needsPersianTitle = Boolean(bilingual.needsPersianTitle && !opts.initialTitle);
-
     let id3Artist = String(opts.initialArtist ?? richMeta?.artist ?? opts.fallbackArtist ?? '').trim();
     const musicIndex = this.deps.getMusicIndex();
-    const knownArtists: string[] = [...new Set(musicIndex.map((t) => String(t.artist || '').trim()).filter((a): a is string => Boolean(a)))];
+    const knownArtists: string[] = [
+      ...new Set(musicIndex.map((t) => String(t.artist || '').trim()).filter((a): a is string => Boolean(a))),
+    ];
     const canonicalMatch = resolveCanonicalArtistCrossScript(id3Artist, knownArtists);
     if (canonicalMatch?.candidate?.display) {
       id3Artist = canonicalMatch.candidate.display;
+    }
+
+    const bilingual = extractBilingualTitles({
+      filename: opts.originalName,
+      id3Title: opts.initialTitle || richMeta?.title || opts.fallbackTitle,
+      rawArtist: id3Artist,
+      knownArtistNames: knownArtists,
+      caption: opts.caption,
+    });
+
+    if (isBlankOrUnknown(id3Artist, 'artist', opts.originalName) && bilingual.detectedPersianArtist) {
+      id3Artist = bilingual.detectedPersianArtist;
+    }
+
+    let detectedTitleFa = opts.initialTitle || bilingual.titleFa || '';
+    const detectedTitleEn = opts.initialTitleEn || bilingual.titleEn || undefined;
+    let needsPersianTitle = Boolean(bilingual.needsPersianTitle && !opts.initialTitle);
+    let titleSuggestedFromTranslation = false;
+    let titleSuggestedOriginalEn: string | undefined;
+    let titleTranslationUnavailableReason: 'missing_key' | 'api_error' | 'invalid_output' | undefined;
+
+    // If the filename title is completely English/Latin (no Persian title extracted yet),
+    // intelligently translate/transliterate it into a suggested Persian title for confirmation.
+    const translationCandidateEn =
+      !opts.initialTitle && !detectedTitleFa
+        ? (bilingual.isFilenameEnglishOnly ? bilingual.filenameTitleEn : undefined) || detectedTitleEn
+        : undefined;
+
+    if (translationCandidateEn && !containsPersianScript(translationCandidateEn)) {
+      const trRes = await smartTranslateEnglishTitleToPersian(translationCandidateEn, {
+        artistContext: id3Artist,
+        filenameHint: opts.originalName,
+      });
+      if (trRes.ok) {
+        detectedTitleFa = trRes.titleFa;
+        needsPersianTitle = false;
+        titleSuggestedFromTranslation = true;
+        titleSuggestedOriginalEn = translationCandidateEn;
+      } else {
+        const failReason = 'reason' in trRes ? trRes.reason : undefined;
+        if (failReason && failReason !== 'empty_or_persian') {
+          titleSuggestedOriginalEn = translationCandidateEn;
+          titleTranslationUnavailableReason = failReason;
+        }
+      }
     }
 
     let hasCover = Boolean(opts.customCoverTempPath && fs.existsSync(opts.customCoverTempPath));
@@ -3698,7 +3747,7 @@ export class TelegramBotService {
     if (isBlankOrUnknown(detectedTitleFa, 'title', opts.originalName) || needsPersianTitle) {
       missingSteps.push('title');
     } else if (!opts.initialTitle) {
-      // Confirm filename-extracted Persian title with copyable block before continuing
+      // Confirm filename-extracted or smart-translated Persian title with copyable block before continuing
       missingSteps.push('titleConfirm');
     }
     if (isBlankOrUnknown(id3Artist, 'artist', opts.originalName)) {
@@ -3733,6 +3782,9 @@ export class TelegramBotService {
       extracted: {
         title: detectedTitleFa || (detectedTitleEn ? detectedTitleEn : path.basename(opts.originalName, opts.ext)),
         titleSuggested: detectedTitleFa || undefined,
+        titleSuggestedFromTranslation,
+        titleSuggestedOriginalEn,
+        titleTranslationUnavailableReason,
         titleEn: detectedTitleEn,
         artist: isBlankOrUnknown(id3Artist, 'artist') ? 'Unknown Artist' : id3Artist,
         album: detectedAlbumFa,
@@ -3847,7 +3899,19 @@ export class TelegramBotService {
         ? this.tr(lang, '🔎 *پیش‌نمایش تکمیل اثر (بازگشت به صف گروهی)*', '🔎 *Track Edit Preview (Return to Batch)*')
         : this.tr(lang, '🔎 *پیش‌نمایش و تأیید نهایی انتشار*', '🔎 *Final Preview & Confirmation*'),
       '',
-      this.tr(lang, `🎵 عنوان: *${this.mdEscape(session.extracted.title)}*`, `🎵 Title: *${this.mdEscape(session.extracted.title)}*`),
+      this.tr(
+        lang,
+        `🎵 عنوان: *${this.mdEscape(session.extracted.title)}*` +
+          (session.extracted.titleSuggestedFromTranslation &&
+          session.extracted.titleSuggested === session.extracted.title
+            ? ' _(ترجمه هوشمند)_'
+            : ''),
+        `🎵 Title: *${this.mdEscape(session.extracted.title)}*` +
+          (session.extracted.titleSuggestedFromTranslation &&
+          session.extracted.titleSuggested === session.extracted.title
+            ? ' _(smart translation)_'
+            : ''),
+      ),
       ...(session.extracted.titleEn
         ? [this.tr(lang, `🌐 عنوان انگلیسی (ID3): *${this.mdEscape(session.extracted.titleEn)}*`, `🌐 English Title: *${this.mdEscape(session.extracted.titleEn)}*`)]
         : []),
@@ -3998,11 +4062,32 @@ export class TelegramBotService {
       field === 'title'
         ? this.tr(
             lang,
-            `✏️ *ویرایش عنوان فارسی اثر*\nعنوان پیشنهادی (برای کپی و اصلاح لمس کنید):\n\`${this.mdEscape(copyableTitle)}\`` +
-              (session.extracted.titleEn ? `\n🌐 عنوان انگلیسی (متادیتای ID3 برای لیریکس): \`${this.mdEscape(session.extracted.titleEn)}\`` : '') +
+            `✏️ *ویرایش عنوان فارسی اثر*\n` +
+              (session.extracted.titleSuggestedFromTranslation
+                ? `عنوان پیشنهادی فارسی (ترجمه هوشمند — برای کپی و اصلاح لمس کنید):\n`
+                : `عنوان پیشنهادی (برای کپی و اصلاح لمس کنید):\n`) +
+              `\`${this.mdEscape(copyableTitle)}\`` +
+              (session.extracted.titleSuggestedOriginalEn
+                ? `\n📄 عنوان انگلیسی فایل: \`${this.mdEscape(session.extracted.titleSuggestedOriginalEn)}\``
+                : '') +
+              (session.extracted.titleEn &&
+              session.extracted.titleEn !== session.extracted.titleSuggestedOriginalEn
+                ? `\n🌐 عنوان انگلیسی (متادیتای ID3 برای لیریکس): \`${this.mdEscape(session.extracted.titleEn)}\``
+                : session.extracted.titleEn
+                  ? `\n🌐 این عنوان انگلیسی برای یافتن لیریکس حفظ می‌شود.`
+                  : '') +
               `\n\nعنوان فارسی جدید را تایپ و ارسال کنید:`,
-            `✏️ *Edit Track Title*\nSuggested (tap to copy & edit):\n\`${this.mdEscape(copyableTitle)}\`` +
-              (session.extracted.titleEn ? `\n🌐 English (ID3): \`${this.mdEscape(session.extracted.titleEn)}\`` : '') +
+            `✏️ *Edit Track Title*\n` +
+              (session.extracted.titleSuggestedFromTranslation
+                ? `Suggested Persian title (smart translation — tap to copy & edit):\n`
+                : `Suggested (tap to copy & edit):\n`) +
+              `\`${this.mdEscape(copyableTitle)}\`` +
+              (session.extracted.titleSuggestedOriginalEn
+                ? `\n📄 Original English filename title: \`${this.mdEscape(session.extracted.titleSuggestedOriginalEn)}\``
+                : '') +
+              (session.extracted.titleEn
+                ? `\n🌐 English (ID3): \`${this.mdEscape(session.extracted.titleEn)}\``
+                : '') +
               `\n\nType and send the new title:`,
           )
         : field === 'album'
@@ -4085,28 +4170,61 @@ export class TelegramBotService {
     if (step === 'titleConfirm') {
       const lang = session.lang;
       const suggested = session.extracted.titleSuggested || session.extracted.title;
-      const text = this.tr(
-        lang,
-        `🎵 *تأیید عنوان فارسی استخراج‌شده از نام فایل*\n\n` +
-          `عنوان پیشنهادی (برای کپی و اصلاح لمس کنید):\n\`${this.mdEscape(suggested)}\`\n` +
-          (session.extracted.titleEn
-            ? `\n🌐 عنوان انگلیسی متادیتا (برای یافتن لیریکس): \`${this.mdEscape(session.extracted.titleEn)}\`\n`
-            : '') +
-          `\nآیا این عنوان فارسی مورد تأیید است؟`,
-        `🎵 *Confirm Persian Title extracted from filename*\n\n` +
-          `Suggested (tap to copy & edit):\n\`${this.mdEscape(suggested)}\`\n` +
-          (session.extracted.titleEn
-            ? `\n🌐 English metadata title (used for lyrics): \`${this.mdEscape(session.extracted.titleEn)}\`\n`
-            : '') +
-          `\nConfirm this title?`,
-      );
+      const isSmartTranslated = Boolean(session.extracted.titleSuggestedFromTranslation);
+      const originalEn = session.extracted.titleSuggestedOriginalEn;
+      const text = isSmartTranslated
+        ? this.tr(
+            lang,
+            `✨ *عنوان پیشنهادی فارسی (ترجمه هوشمند)*\n\n` +
+              `نام فایل به زبان انگلیسی است و به‌صورت هوشمند به فارسی ترجمه شد:\n\n` +
+              `عنوان پیشنهادی (برای کپی و اصلاح لمس کنید):\n\`${this.mdEscape(suggested)}\`\n` +
+              (originalEn
+                ? `\n📄 عنوان انگلیسی فایل: \`${this.mdEscape(originalEn)}\`\n`
+                : '') +
+              (session.extracted.titleEn && session.extracted.titleEn !== originalEn
+                ? `🌐 عنوان انگلیسی متادیتا (برای یافتن لیریکس): \`${this.mdEscape(session.extracted.titleEn)}\`\n`
+                : session.extracted.titleEn
+                  ? `🌐 عنوان انگلیسی برای یافتن لیریکس دست‌نخورده حفظ می‌شود.\n`
+                  : '') +
+              `\nآیا این عنوان پیشنهادی مورد تأیید است؟`,
+            `✨ *Suggested Persian Title (Smart Translation)*\n\n` +
+              `The filename title is completely in English and was translated intelligently to Persian:\n\n` +
+              `Suggested (tap to copy & edit):\n\`${this.mdEscape(suggested)}\`\n` +
+              (originalEn
+                ? `\n📄 English filename title: \`${this.mdEscape(originalEn)}\`\n`
+                : '') +
+              (session.extracted.titleEn
+                ? `🌐 English title preserved for lyrics lookup.\n`
+                : '') +
+              `\nConfirm this suggested title?`,
+          )
+        : this.tr(
+            lang,
+            `🎵 *تأیید عنوان فارسی استخراج‌شده از نام فایل*\n\n` +
+              `عنوان پیشنهادی (برای کپی و اصلاح لمس کنید):\n\`${this.mdEscape(suggested)}\`\n` +
+              (session.extracted.titleEn
+                ? `\n🌐 عنوان انگلیسی متادیتا (برای یافتن لیریکس): \`${this.mdEscape(session.extracted.titleEn)}\`\n`
+                : '') +
+              `\nآیا این عنوان فارسی مورد تأیید است؟`,
+            `🎵 *Confirm Persian Title extracted from filename*\n\n` +
+              `Suggested (tap to copy & edit):\n\`${this.mdEscape(suggested)}\`\n` +
+              (session.extracted.titleEn
+                ? `\n🌐 English metadata title (used for lyrics): \`${this.mdEscape(session.extracted.titleEn)}\`\n`
+                : '') +
+              `\nConfirm this title?`,
+          );
       const msgId = await this.editOrSendMessage(token, session.chatId, session.activeMessageId, {
         text,
         parse_mode: 'Markdown',
         reply_markup: {
           inline_keyboard: [
             [
-              { text: this.tr(lang, '✅ تأیید عنوان', '✅ Confirm Title'), callback_data: 'up:title:ok' },
+              {
+                text: isSmartTranslated
+                  ? this.tr(lang, '✅ تأیید عنوان پیشنهادی', '✅ Confirm Suggested')
+                  : this.tr(lang, '✅ تأیید عنوان', '✅ Confirm Title'),
+                callback_data: 'up:title:ok',
+              },
               { text: this.tr(lang, '✏️ کپی و ویرایش', '✏️ Copy & Edit'), callback_data: 'up:edit:title' },
             ],
             [{ text: this.tr(lang, '❌ لغو', '❌ Cancel'), callback_data: 'up:cancel' }],
@@ -4191,17 +4309,44 @@ export class TelegramBotService {
 
     const lang = session.lang;
     const isNeedsPersian = session.extracted.needsPersianTitle || (session.extracted.titleEn && isBlankOrUnknown(session.extracted.title, 'title', session.originalName));
+    const unavailableReason = session.extracted.titleTranslationUnavailableReason;
+    const unavailableNoteFa =
+      unavailableReason === 'missing_key'
+        ? `⚠️ ترجمه هوشمند فعال نیست (کلید \`GEMINI_API_KEY\` روی سرور تنظیم نشده است).\n`
+        : unavailableReason
+          ? `⚠️ ترجمه هوشمند موقتاً در دسترس نبود.\n`
+          : '';
+    const unavailableNoteEn =
+      unavailableReason === 'missing_key'
+        ? `⚠️ Smart translation is unavailable (\`GEMINI_API_KEY\` is not configured on the server).\n`
+        : unavailableReason
+          ? `⚠️ Smart translation was temporarily unavailable.\n`
+          : '';
     const promptText =
       step === 'title'
         ? isNeedsPersian
           ? this.tr(
               lang,
               `🎵 *عنوان فارسی اثر الزامی است*\n` +
-                (session.extracted.titleEn ? `🌐 عنوان انگلیسی شناسایی‌شده در تگ: *${this.mdEscape(session.extracted.titleEn)}*\n` : '') +
+                unavailableNoteFa +
+                (session.extracted.titleSuggestedOriginalEn
+                  ? `📄 عنوان انگلیسی فایل (برای کپی لمس کنید): \`${this.mdEscape(session.extracted.titleSuggestedOriginalEn)}\`\n`
+                  : '') +
+                (session.extracted.titleEn &&
+                session.extracted.titleEn !== session.extracted.titleSuggestedOriginalEn
+                  ? `🌐 عنوان انگلیسی شناسایی‌شده در تگ: \`${this.mdEscape(session.extracted.titleEn)}\`\n`
+                  : '') +
                 `فایل: \`${this.mdEscape(session.originalName)}\`\n\n` +
                 `لطفاً عنوان فارسی این اثر را تایپ و ارسال کنید:`,
               `🎵 *Persian Title is required*\n` +
-                (session.extracted.titleEn ? `🌐 English Title in tag: *${this.mdEscape(session.extracted.titleEn)}*\n` : '') +
+                unavailableNoteEn +
+                (session.extracted.titleSuggestedOriginalEn
+                  ? `📄 English filename title (tap to copy): \`${this.mdEscape(session.extracted.titleSuggestedOriginalEn)}\`\n`
+                  : '') +
+                (session.extracted.titleEn &&
+                session.extracted.titleEn !== session.extracted.titleSuggestedOriginalEn
+                  ? `🌐 English Title in tag: \`${this.mdEscape(session.extracted.titleEn)}\`\n`
+                  : '') +
                 `File: \`${this.mdEscape(session.originalName)}\`\n\n` +
                 `Please type the Persian title for this track:`,
             )
@@ -4420,6 +4565,8 @@ export class TelegramBotService {
       const clean = value.trim();
       if (step === 'title' || step === 'titleConfirm') {
         session.extracted.title = clean;
+        session.extracted.titleSuggested = clean;
+        session.extracted.titleSuggestedFromTranslation = false;
         session.extracted.needsPersianTitle = false;
       } else if (step === 'artist') {
         session.extracted.artist = clean;
@@ -4996,6 +5143,8 @@ export class TelegramBotService {
     ext: string;
     title: string;
     titleEn?: string;
+    titleSuggestedFromTranslation?: boolean;
+    titleSuggestedOriginalEn?: string;
     artist: string;
     hasCover: boolean;
     customCoverTempPath?: string;
@@ -5020,6 +5169,8 @@ export class TelegramBotService {
       ext: opts.ext,
       title: opts.title || path.basename(opts.originalName, opts.ext),
       titleEn: opts.titleEn,
+      titleSuggestedFromTranslation: opts.titleSuggestedFromTranslation,
+      titleSuggestedOriginalEn: opts.titleSuggestedOriginalEn,
       artist: isBlankOrUnknown(opts.artist, 'artist') ? '' : opts.artist,
       hasCover: opts.hasCover,
       customCoverTempPath: opts.customCoverTempPath,
@@ -5080,20 +5231,44 @@ export class TelegramBotService {
       /* parse rich metadata best effort */
     }
 
-    const bilingual = extractBilingualTitles({
-      filename: input.originalName,
-      id3Title: richMeta?.title || input.fallbackTitle,
-      caption: input.caption,
-    });
-
-    const title = bilingual.titleFa || input.fallbackTitle || path.basename(input.originalName, input.ext);
-    const titleEn = bilingual.titleEn || undefined;
     let artist = String(richMeta?.artist || input.fallbackArtist || '').trim();
     const musicIndex = this.deps.getMusicIndex();
     const knownArtists: string[] = [...new Set(musicIndex.map((t) => String(t.artist || '').trim()).filter((a): a is string => Boolean(a)))];
     const canonicalMatch = resolveCanonicalArtistCrossScript(artist, knownArtists);
     if (canonicalMatch?.candidate?.display) {
       artist = canonicalMatch.candidate.display;
+    }
+
+    const bilingual = extractBilingualTitles({
+      filename: input.originalName,
+      id3Title: richMeta?.title || input.fallbackTitle,
+      rawArtist: artist,
+      knownArtistNames: knownArtists,
+      caption: input.caption,
+    });
+
+    if (isBlankOrUnknown(artist, 'artist', input.originalName) && bilingual.detectedPersianArtist) {
+      artist = bilingual.detectedPersianArtist;
+    }
+
+    let title = bilingual.titleFa || input.fallbackTitle || path.basename(input.originalName, input.ext);
+    const titleEn = bilingual.titleEn || undefined;
+    let titleSuggestedFromTranslation = false;
+    let titleSuggestedOriginalEn: string | undefined;
+
+    if (!bilingual.titleFa) {
+      const candidateEn = (bilingual.isFilenameEnglishOnly ? bilingual.filenameTitleEn : undefined) || titleEn;
+      if (candidateEn && !containsPersianScript(candidateEn)) {
+        const trRes = await smartTranslateEnglishTitleToPersian(candidateEn, {
+          artistContext: artist,
+          filenameHint: input.originalName,
+        });
+        if (trRes.ok) {
+          title = trRes.titleFa;
+          titleSuggestedFromTranslation = true;
+          titleSuggestedOriginalEn = candidateEn;
+        }
+      }
     }
     const hasCover = Boolean(richMeta?.hasCover);
 
@@ -5104,6 +5279,8 @@ export class TelegramBotService {
       ext: input.ext,
       title,
       titleEn,
+      titleSuggestedFromTranslation,
+      titleSuggestedOriginalEn,
       artist,
       hasCover,
       coverSource: hasCover ? 'embedded' : 'none',
@@ -5176,8 +5353,11 @@ export class TelegramBotService {
             : item.status === 'duplicate'
               ? this.tr(lang, ' _(تکراری — مسدود)_', ' _(duplicate — blocked)_')
               : '';
+        const suggestedTag = item.titleSuggestedFromTranslation
+          ? this.tr(lang, ' ✨_(عنوان پیشنهادی هوشمند)_', ' ✨_(smart suggested)_')
+          : '';
         lines.push(
-          `${idx + 1}. ${icon} *${this.mdEscape(item.title || item.originalName)}* — ${this.mdEscape(item.artist || this.tr(lang, 'نامشخص', 'Unknown'))}${missingLabel}`,
+          `${idx + 1}. ${icon} *${this.mdEscape(item.title || item.originalName)}* — ${this.mdEscape(item.artist || this.tr(lang, 'نامشخص', 'Unknown'))}${suggestedTag}${missingLabel}`,
         );
       });
       if (batch.items.length > 15) {

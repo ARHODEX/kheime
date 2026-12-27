@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { GoogleGenAI } from '@google/genai';
 import { parseFile, type IAudioMetadata } from 'music-metadata';
 import {
   artistCandidateKeys,
@@ -57,10 +58,22 @@ export interface RichAudioMetadata {
 export interface ExtractedBilingualTitles {
   titleFa: string;
   titleEn?: string;
+  /** Cleaned English/Latin title extracted specifically from the filename when present. */
+  filenameTitleEn?: string;
+  /** True when the filename title contains Latin text and zero Persian characters. */
+  isFilenameEnglishOnly?: boolean;
   needsPersianTitle: boolean;
   detectedPersianArtist?: string;
   synopsisTitleHint?: string;
 }
+
+export type SmartTitleTranslationResult =
+  | { ok: true; titleFa: string; source: 'gemini' | 'cache' }
+  | {
+      ok: false;
+      reason: 'missing_key' | 'empty_or_persian' | 'api_error' | 'invalid_output';
+      error?: string;
+    };
 
 export interface CrossScriptMatchCandidate {
   display: string;
@@ -1118,58 +1131,145 @@ function stripArtistSliceFromTokens(
   return { remaining: work, detectedPersianArtist };
 }
 
+const TRANSLATION_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const TRANSLATION_CACHE_MAX_ENTRIES = 250;
+const smartTitleTranslationCache = new Map<string, { titleFa: string; expiresAt: number }>();
+
+const SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION = [
+  'You are an expert bilingual Persian (Farsi) and English translator & editor for Khime, a Persian audio archive featuring Shia/Islamic nohe, madahi, religious recitals, poetry, and general music.',
+  'Given an English or Latin-script audio track title (possibly from a filename), produce the single most accurate, natural, and concise suggested Persian (Farsi) title.',
+  '',
+  'CRITICAL RULES:',
+  '1. Distinguish carefully between:',
+  '   - PURE ENGLISH titles (e.g., "The Night of Tears" -> "شب اشک‌ها", "Journey to Karbala" -> "سفر به کربلا", "Silent Prayer" -> "نیایش خاموش", "Rainy Evening" -> "عصر بارانی"): translate accurately and naturally into fluent, idiomatic Persian (never clumsy literal word-for-word translation).',
+  '   - FINGLISH / ROMANIZED PERSIAN OR ARABIC titles (e.g., "Shab-e-Ashura" -> "شب عاشورا", "Ya Hossein" -> "یا حسین", "Biya Ke Mirim Karbala" -> "بیا که می‌ریم کربلا", "Delam Gerefteh" -> "دلم گرفته", "Alamdar" -> "علمدار", "Zeynab Zeynab" -> "زینب زینب", "Salam Bar Hossein" -> "سلام بر حسین"): accurately restore the exact original Persian/Arabic script — DO NOT translate Finglish words as English!',
+  '   - MIXED English + proper religious/Persian names (e.g., "Lament of Zainab" -> "سوگ زینب", "Dawn of Mahdi" -> "طلوع مهدی", "Tears for Abbas" -> "اشک‌های عباس"): keep proper names in standard Persian orthography (کربلا، حسین، زینب، عباس، مهدی، فاطمه، علی، عاشورا، اربعین، محرم، رمضان).',
+  '2. Ignore stray filename artifacts if any appear (leading track numbers like "01", words like "Track", "Final", "Master", "Audio", "Remix" only when clearly technical noise; keep meaningful musical subtitles like "دمو" or "بخش دوم" if clearly part of the title).',
+  '3. Use proper Persian characters (ی and ک, never Arabic ي/ك) and proper half-space / ZWNJ (نیم‌فاصله) such as می‌روم، شب‌های، اشک‌های، بی‌قرار.',
+  '4. Do NOT leave English words unless absolutely unavoidable (e.g. a proper non-translatable acronym).',
+  '5. Output ONLY the single final Persian title text — no quotes, no «», no markdown, no labels like "ترجمه:" or "عنوان:", no explanations, no line breaks.',
+].join('\n');
+
+let cachedGeminiClient: { apiKey: string; client: GoogleGenAI } | null = null;
+
+function getGeminiTranslationClient(apiKey: string): GoogleGenAI {
+  if (cachedGeminiClient && cachedGeminiClient.apiKey === apiKey) {
+    return cachedGeminiClient.client;
+  }
+  const client = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  cachedGeminiClient = { apiKey, client };
+  return client;
+}
+
+function sanitizeTranslatedPersianTitle(raw: string): string {
+  const firstLine = String(raw || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0) || '';
+
+  return firstLine
+    .replace(/^(?:عنوان\s*پیشنهادی|عنوان\s*فارسی|عنوان|ترجمه\s*فارسی|ترجمه)\s*[:：\-—]\s*/i, '')
+    .replace(/^["'`«»“”*_\s]+|["'`«»“”*_\s]+$/g, '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /**
- * Optional Gemini REST helper when GEMINI_API_KEY is present and no Persian title exists
- * anywhere in filename/ID3/synopsis. Fails safely to null when offline or key missing.
+ * Smart server-side English/Finglish -> Persian track title translator powered by
+ * the @google/genai Interactions API (model: gemini-helium).
+ * Returns structured error reasons without fabricating fallback translations.
+ */
+export async function smartTranslateEnglishTitleToPersian(
+  titleEn: string,
+  opts?: { artistContext?: string; filenameHint?: string },
+): Promise<SmartTitleTranslationResult> {
+  const cleanEn = String(titleEn || '').replace(/\s+/g, ' ').trim();
+  if (!cleanEn || containsPersianScript(cleanEn) || !containsLatinScript(cleanEn)) {
+    return { ok: false, reason: 'empty_or_persian' };
+  }
+
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    return { ok: false, reason: 'missing_key' };
+  }
+
+  const artistContext = String(opts?.artistContext || '').trim();
+  const safeArtistContext = artistContext && !isIgnoredArtistName(artistContext) ? artistContext : '';
+  const cacheKey = `${safeArtistContext.toLowerCase()}::${cleanEn.toLowerCase()}`;
+  const cached = smartTitleTranslationCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { ok: true, titleFa: cached.titleFa, source: 'cache' };
+  }
+
+  const inputParts = [
+    `Source title: ${cleanEn}`,
+    safeArtistContext ? `Artist/Reciter context: ${safeArtistContext}` : '',
+    opts?.filenameHint && opts.filenameHint !== cleanEn ? `Raw filename context: ${opts.filenameHint}` : '',
+  ].filter(Boolean);
+
+  try {
+    const ai = getGeminiTranslationClient(apiKey);
+    const timeoutMs = 12_000;
+    const interactionPromise = ai.interactions.create({
+      model: 'gemini-helium',
+      input: inputParts.join('\n'),
+      system_instruction: SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION,
+      generation_config: {
+        thinking_level: 'low',
+      },
+      store: false,
+    });
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      const t = setTimeout(() => reject(new Error('Translation timeout')), timeoutMs);
+      if (typeof (t as NodeJS.Timeout).unref === 'function') {
+        (t as NodeJS.Timeout).unref();
+      }
+    });
+
+    const interaction = await Promise.race([interactionPromise, timeoutPromise]);
+    const rawOutput = String((interaction as { output_text?: string | null })?.output_text || '');
+    const cleaned = sanitizeTranslatedPersianTitle(rawOutput);
+
+    if (!cleaned || !containsPersianScript(cleaned) || cleaned.length > 160) {
+      return { ok: false, reason: 'invalid_output' };
+    }
+
+    if (smartTitleTranslationCache.size >= TRANSLATION_CACHE_MAX_ENTRIES) {
+      const oldestKey = smartTitleTranslationCache.keys().next().value;
+      if (oldestKey) smartTitleTranslationCache.delete(oldestKey);
+    }
+    smartTitleTranslationCache.set(cacheKey, {
+      titleFa: cleaned,
+      expiresAt: Date.now() + TRANSLATION_CACHE_TTL_MS,
+    });
+
+    return { ok: true, titleFa: cleaned, source: 'gemini' };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn('[smartAudioMetadata] Gemini smart title translation failed:', message);
+    return { ok: false, reason: 'api_error', error: message };
+  }
+}
+
+/**
+ * Convenience wrapper returning the translated Persian title or null.
  */
 export async function translateTitleToPersianIfConfigured(
   titleEn: string,
   artistContext?: string,
 ): Promise<string | null> {
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
-  const cleanEn = String(titleEn || '').trim();
-  if (!apiKey || !cleanEn || containsPersianScript(cleanEn)) return null;
-
-  const model = process.env.GEMINI_TRANSLATE_MODEL || 'gemini-2.5-flash';
-  const prompt = [
-    'Translate this Islamic / Shia eulogy (نوحه/مداحی) or religious music track title into natural, concise Persian (Farsi).',
-    'Return ONLY the Persian title text with no quotes, explanations, or English words.',
-    artistContext ? `Artist: ${artistContext}` : '',
-    `Title: ${cleanEn}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 60 },
-        }),
-        signal: controller.signal,
-      },
-    );
-    clearTimeout(timer);
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const out = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '')
-      .replace(/^["'«»]+|["'«»]+$/g, '')
-      .trim();
-    return out && containsPersianScript(out) ? out : null;
-  } catch {
-    return null;
-  }
+  const res = await smartTranslateEnglishTitleToPersian(titleEn, { artistContext });
+  return res.ok ? res.titleFa : null;
 }
 
 export function extractBilingualTitles(opts: {
@@ -1217,14 +1317,19 @@ export function extractBilingualTitles(opts: {
 
   const cleanedFilenameFa = persianTokens.join(' ').replace(/\s+/g, ' ').trim();
   const cleanedFilenameEn = latinTokens.join(' ').replace(/\s+/g, ' ').trim();
+  const filenameMatchesArtistOnly =
+    Boolean(cleanedFilenameEn) &&
+    Boolean(rawArtist) &&
+    doArtistNamesMatchCrossScript(cleanedFilenameEn, rawArtist).match;
+  const filenameTitleEn =
+    cleanedFilenameEn && !filenameMatchesArtistOnly ? cleanedFilenameEn : undefined;
+  const isFilenameEnglishOnly = Boolean(filenameTitleEn && !cleanedFilenameFa);
 
   // Always preserve Latin/English ID3 title metadata for LRCLIB lyrics lookup
   const titleEn =
     id3Title && containsLatinScript(id3Title)
       ? id3Title.replace(/\s+/g, ' ').trim()
-      : cleanedFilenameEn && !doArtistNamesMatchCrossScript(cleanedFilenameEn, rawArtist).match
-        ? cleanedFilenameEn
-        : undefined;
+      : filenameTitleEn;
 
   // Priority for Persian title:
   // 1) Filename (user-requested source of truth for Persian title)
@@ -1234,6 +1339,8 @@ export function extractBilingualTitles(opts: {
     return {
       titleFa: cleanedFilenameFa,
       titleEn,
+      filenameTitleEn,
+      isFilenameEnglishOnly: false,
       needsPersianTitle: false,
       detectedPersianArtist: detectedPersianArtist || hashtagArtist,
       synopsisTitleHint,
@@ -1245,6 +1352,8 @@ export function extractBilingualTitles(opts: {
     return {
       titleFa: cleanId3Fa,
       titleEn,
+      filenameTitleEn,
+      isFilenameEnglishOnly,
       needsPersianTitle: false,
       detectedPersianArtist: detectedPersianArtist || hashtagArtist,
       synopsisTitleHint,
@@ -1255,6 +1364,8 @@ export function extractBilingualTitles(opts: {
     return {
       titleFa: synopsisTitleHint,
       titleEn,
+      filenameTitleEn,
+      isFilenameEnglishOnly,
       needsPersianTitle: false,
       detectedPersianArtist: detectedPersianArtist || hashtagArtist,
       synopsisTitleHint,
@@ -1264,6 +1375,8 @@ export function extractBilingualTitles(opts: {
   return {
     titleFa: '',
     titleEn,
+    filenameTitleEn,
+    isFilenameEnglishOnly,
     needsPersianTitle: true,
     detectedPersianArtist: detectedPersianArtist || hashtagArtist,
     synopsisTitleHint,
