@@ -28,3 +28,4 @@ storage/**
 *.sqlite
 *.sqlite3
 /*.tar.gz
+package-lock.json
