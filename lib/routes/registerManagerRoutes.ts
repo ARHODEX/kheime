@@ -31,14 +31,22 @@ import {
   loadNamayehCatalog,
   saveNamayehCatalog,
   getArtistProfile,
+  loadUsernameAliases,
   type NamayehItem,
 } from '../services/namayehStore';
 import {
   setTrackOverride,
+  setManyTrackOverrides,
   removeTrackOverride,
   loadMetadataOverrides,
   bumpCatalogVersion,
+  type TrackMetadataOverride,
 } from '../services/musicMetadataOverrides';
+import {
+  canEmbedMetadataInFile,
+  embedTrackMetadataInFile,
+} from '../media/embedTrackMetadata';
+import { syncManyTracksInAllUserLibraries } from '../services/syncTrackFieldsInUserLibraries';
 import { loadCatalogGenreRegistry, saveCatalogGenreRegistry } from '../services/catalogGenreRegistry';
 import { upsertArtistIndexEntry } from '../services/artistIndex';
 import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
@@ -91,13 +99,36 @@ export type ManagerRouteDeps = {
   store: MontiboxDataStore;
   storageDir: string;
   getMusicIndex: () => Record<string, unknown>[];
+  setMusicIndex?: (tracks: Record<string, unknown>[]) => void;
+  rebuildMusicIndexPathMap?: () => void;
+  loadMusicIndexCache?: () => Promise<{
+    version: 1;
+    updatedAt: number;
+    tracks: Record<string, { size: number; modified: number; track: Record<string, unknown> }>;
+  }>;
+  saveMusicIndexCache?: (cache: {
+    version: 1;
+    updatedAt: number;
+    tracks: Record<string, { size: number; modified: number; track: Record<string, unknown> }>;
+  }) => void;
   scheduleMusicIndexSoon: () => void;
   loadLyricsDoc?: () => Promise<{ entries: Record<string, unknown> }>;
   invalidateLyricsDocCache?: () => void;
 };
 
 export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): void {
-  const { store, storageDir, getMusicIndex, scheduleMusicIndexSoon, loadLyricsDoc, invalidateLyricsDocCache } = deps;
+  const {
+    store,
+    storageDir,
+    getMusicIndex,
+    setMusicIndex,
+    rebuildMusicIndexPathMap,
+    loadMusicIndexCache,
+    saveMusicIndexCache,
+    scheduleMusicIndexSoon,
+    loadLyricsDoc,
+    invalidateLyricsDocCache,
+  } = deps;
   const managerAuthenticate = createManagerAuthenticate(store);
 
   const loadManagedArtistCtx = async (artistUsername: string) => {
@@ -106,12 +137,21 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     const canonicalUsername = row?.username || artistUsername;
     const profile = (row?.profile || {}) as Record<string, unknown>;
     const legacy = Array.isArray(profile.legacyUsernames)
-      ? (profile.legacyUsernames as unknown[]).map((u) => String(u || '').trim().toLowerCase()).filter(Boolean)
+      ? (profile.legacyUsernames as unknown[]).map((u) => String(u || '').trim()).filter(Boolean)
       : [];
+    const legacyAliases = new Set<string>(legacy);
+    try {
+      const rawAliases = await loadUsernameAliases(store);
+      for (const [oldName, target] of Object.entries(rawAliases)) {
+        if (target === canonicalUsername && oldName.trim()) {
+          legacyAliases.add(oldName.trim());
+        }
+      }
+    } catch { /* non-critical */ }
     const aliases = new Set<string>([
       canonicalUsername.trim().toLowerCase(),
       artistUsername.trim().toLowerCase(),
-      ...legacy,
+      ...[...legacyAliases].map((u) => u.toLowerCase()),
     ]);
     const displayName = String(profile.displayName || safePublicUsername(profile, canonicalUsername)).trim();
     return {
@@ -121,6 +161,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       displayName,
       displayNameLower: displayName.toLowerCase(),
       aliases,
+      legacyAliases,
       safeHandle: safePublicUsername(profile, canonicalUsername),
     };
   };
@@ -137,7 +178,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     const track = getMusicIndex().find((t) => {
       const p = String(t.path || '').replace(/\\/g, '/');
       if (p !== norm) return false;
-      return trackBelongsToArtist(t, ctx.canonicalUsername, ctx.profile);
+      return trackBelongsToArtist(t, ctx.canonicalUsername, ctx.profile, ctx.legacyAliases);
     });
     return { owned: !!track, track };
   };
@@ -501,16 +542,14 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   app.get('/api/manager/music', managerAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
-
-    // Match manager-uploaded tracks + catalog tracks belonging to this artist (including Persian honorific variants)
-    const row = await store.getUserRow(artistUsername);
-    const profile = (row?.profile || {}) as Record<string, unknown>;
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
 
     const page = Math.max(1, Number(req.query.page) || 1);
     const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize) || 20));
 
-    const all = getMusicIndex().filter((t) => trackBelongsToArtist(t, artistUsername, profile));
+    const all = getMusicIndex().filter((t) =>
+      trackBelongsToArtist(t, ctx.canonicalUsername, ctx.profile, ctx.legacyAliases),
+    );
     const total = all.length;
     const start = (page - 1) * pageSize;
     const slice = all.slice(start, start + pageSize);
@@ -686,7 +725,32 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     if (!fs.existsSync(fullPath)) return sendApiError(res, 404, 'not_found', 'فایل یافت نشد.');
 
     fs.unlinkSync(fullPath);
+    // Clean up any sidecar cover files
+    try {
+      const dir = path.dirname(fullPath);
+      const base = path.basename(fullPath, path.extname(fullPath));
+      for (const ext of ['.cover.webp', '.cover.jpg', '.cover.jpeg', '.cover.png']) {
+        const sp = path.join(dir, `${base}${ext}`);
+        if (fs.existsSync(sp)) fs.unlinkSync(sp);
+      }
+    } catch { /* non-critical */ }
     await removeTrackOverride(store, relPath);
+    if (setMusicIndex) {
+      setMusicIndex(
+        getMusicIndex().filter((t) => String(t.path || '').replace(/\\/g, '/').replace(/^\/+/, '') !== relPath),
+      );
+    }
+    if (loadMusicIndexCache && saveMusicIndexCache) {
+      try {
+        const cache = await loadMusicIndexCache();
+        for (const k of Object.keys(cache.tracks || {})) {
+          if (k.replace(/\\/g, '/').replace(/^\/+/, '') === relPath) delete cache.tracks[k];
+        }
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+      } catch { /* non-critical */ }
+    }
+    if (rebuildMusicIndexPathMap) rebuildMusicIndexPathMap();
     scheduleMusicIndexSoon();
     void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
     invalidateManagerAnalyticsCache(artistUsername);
@@ -800,52 +864,91 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
   app.get('/api/manager/albums', managerAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const artistUsername = getManagedArtist(req);
+    const ctx = await loadManagedArtistCtx(getManagedArtist(req));
+    const artistUsername = ctx.canonicalUsername;
     const artistDir = artistStorageDir(storageDir, artistUsername);
 
-    // Load DB metadata for all albums of this artist
+    // Load DB metadata for all albums of this artist (check both canonical & session key)
     const metaDocId = `manager_album_meta_${artistUsername}`;
     const metaDoc = await store.loadAppDocument<Record<string, { coverUrl?: string; createdAt?: number }>>(metaDocId);
     const meta = metaDoc ?? {};
 
     // Albums from filesystem (manager-created)
     const fsAlbumMap = new Map<string, { trackCount: number; source: 'db' }>();
-    if (fs.existsSync(artistDir)) {
-      for (const e of fs.readdirSync(artistDir, { withFileTypes: true })) {
+    const fsAlbumLowSet = new Set<string>();
+    const fsDirsToCheck = new Set<string>([artistDir]);
+    for (const alias of ctx.legacyAliases) {
+      if (alias.trim()) fsDirsToCheck.add(artistStorageDir(storageDir, alias.trim()));
+    }
+    for (const dir of fsDirsToCheck) {
+      if (!fs.existsSync(dir)) continue;
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         if (!e.isDirectory()) continue;
-        const albumPath = path.join(artistDir, e.name);
+        const albumPath = path.join(dir, e.name);
         const files = fs.readdirSync(albumPath).filter((f) => AUDIO_EXTS.has(path.extname(f).toLowerCase()));
-        fsAlbumMap.set(e.name, { trackCount: files.length, source: 'db' });
+        if (!fsAlbumMap.has(e.name)) {
+          fsAlbumMap.set(e.name, { trackCount: files.length, source: 'db' });
+          fsAlbumLowSet.add(e.name.trim().toLowerCase());
+        }
       }
     }
 
-    // Albums from music index metadata (pre-existing tracks)
-    const row = await store.getUserRow(artistUsername);
-    const profile = (row?.profile || {}) as Record<string, unknown>;
-    const metaAlbumMap = new Map<string, number>();
+    // Albums from music index metadata (bilingual: prefer Persian `album`, fallback to `albumEn`)
+    const metaAlbumMap = new Map<string, { album: string; albumEn: string; trackCount: number; coverUrl: string | null }>();
     for (const t of getMusicIndex()) {
-      if (!trackBelongsToArtist(t, artistUsername, profile)) continue;
-      const album = String(t.album || '').trim();
-      if (!album) continue;
-      if (fsAlbumMap.has(album)) continue; // already counted in fs albums
-      metaAlbumMap.set(album, (metaAlbumMap.get(album) ?? 0) + 1);
+      if (!trackBelongsToArtist(t, artistUsername, ctx.profile, ctx.legacyAliases)) continue;
+      const albumFa = String(t.album || '').trim();
+      const albumEn = String(t.albumEn || '').trim();
+      if (!albumFa && !albumEn) continue;
+      if (
+        (albumFa && fsAlbumLowSet.has(albumFa.toLowerCase())) ||
+        (albumEn && fsAlbumLowSet.has(albumEn.toLowerCase()))
+      ) {
+        continue; // already counted in fs albums
+      }
+      const groupKey = albumFa ? `fa:${albumFa.toLowerCase()}` : `en:${albumEn.toLowerCase()}`;
+      const existing = metaAlbumMap.get(groupKey) ?? {
+        album: albumFa,
+        albumEn,
+        trackCount: 0,
+        coverUrl: null,
+      };
+      if (!existing.album && albumFa) existing.album = albumFa;
+      if (!existing.albumEn && albumEn) existing.albumEn = albumEn;
+      existing.trackCount += 1;
+      if (!existing.coverUrl && t.hasCover && t.path) {
+        const bust = Number(t.coverBust || 0);
+        existing.coverUrl = `/api/cover?file=${encodeURIComponent(String(t.path))}${bust ? `&t=${bust}` : ''}`;
+      }
+      metaAlbumMap.set(groupKey, existing);
     }
 
     const albums = [
       ...Array.from(fsAlbumMap.entries()).map(([name, data]) => ({
         name,
+        album: name,
+        albumEn: '',
         trackCount: data.trackCount,
         source: 'db' as const,
         coverUrl: meta[name]?.coverUrl ?? null,
         createdAt: meta[name]?.createdAt ?? null,
       })),
-      ...Array.from(metaAlbumMap.entries()).map(([name, count]) => ({
-        name,
-        trackCount: count,
-        source: 'metadata' as const,
-        coverUrl: meta[name]?.coverUrl ?? null,
-        createdAt: meta[name]?.createdAt ?? null,
-      })),
+      ...Array.from(metaAlbumMap.values()).map((data) => {
+        const displayName = data.album || data.albumEn;
+        const savedMeta =
+          meta[displayName] ||
+          (data.album ? meta[data.album] : undefined) ||
+          (data.albumEn ? meta[data.albumEn] : undefined);
+        return {
+          name: displayName,
+          album: data.album,
+          albumEn: data.albumEn,
+          trackCount: data.trackCount,
+          source: 'metadata' as const,
+          coverUrl: savedMeta?.coverUrl ?? data.coverUrl ?? null,
+          createdAt: savedMeta?.createdAt ?? null,
+        };
+      }),
     ];
 
     res.json({ albums });
@@ -923,7 +1026,11 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     res.setHeader('Cache-Control', 'no-store');
     const ctx = await loadManagedArtistCtx(getManagedArtist(req));
     const artistUsername = ctx.canonicalUsername;
-    const oldName = sanitizeName(decodeURIComponent(req.params.name));
+    const rawOldName = decodeURIComponent(req.params.name).trim();
+    const oldName = sanitizeName(rawOldName);
+    const oldCandidates = new Set<string>(
+      [rawOldName, oldName].map((s) => s.trim().toLowerCase()).filter(Boolean),
+    );
     const { newName } = req.body || {};
     if (!newName || typeof newName !== 'string') return sendApiError(res, 400, 'bad_request', 'نام جدید الزامی است.');
     const cleanNew = sanitizeName(String(newName));
@@ -933,14 +1040,39 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
 
     // Metadata-only album: no filesystem directory — rename album field in all matching tracks.
     if (!fs.existsSync(oldDir)) {
-      const matching = getMusicIndex().filter((t) => {
-        return trackBelongsToArtist(t, artistUsername, ctx.profile) && String(t.album || '').trim() === oldName;
+      const idx = getMusicIndex();
+      const matching = idx.filter((t) => {
+        if (!trackBelongsToArtist(t, artistUsername, ctx.profile, ctx.legacyAliases)) return false;
+        const alb = String(t.album || '').trim().toLowerCase();
+        const albEn = String(t.albumEn || '').trim().toLowerCase();
+        return (alb && oldCandidates.has(alb)) || (albEn && oldCandidates.has(albEn));
       });
       if (matching.length === 0) return sendApiError(res, 404, 'not_found', 'آلبوم یافت نشد.');
+      const overrideUpdates = new Map<string, TrackMetadataOverride>();
+      const libUpdates = new Map<string, Record<string, unknown>>();
+      const cache = loadMusicIndexCache ? await loadMusicIndexCache() : null;
       for (const t of matching) {
-        await setTrackOverride(store, String(t.path), { album: cleanNew });
+        const rel = String(t.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!rel) continue;
+        overrideUpdates.set(rel, { album: cleanNew });
+        libUpdates.set(rel, { album: cleanNew });
         (t as Record<string, unknown>).album = cleanNew;
+        if (cache?.tracks?.[rel]?.track) {
+          cache.tracks[rel].track = { ...cache.tracks[rel].track, album: cleanNew };
+        }
+        const fp = containInsideStorage(storageDir, rel);
+        if (fp && fs.existsSync(fp) && canEmbedMetadataInFile(fp)) {
+          await embedTrackMetadataInFile(fp, { album: cleanNew }).catch(() => undefined);
+        }
       }
+      await setManyTrackOverrides(store, overrideUpdates);
+      if (cache && saveMusicIndexCache) {
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+      }
+      if (setMusicIndex) setMusicIndex(idx);
+      if (rebuildMusicIndexPathMap) rebuildMusicIndexPathMap();
+      await syncManyTracksInAllUserLibraries(store, libUpdates).catch(() => undefined);
       scheduleMusicIndexSoon();
       void bumpCatalogVersion(store); // live-notify public app + admin of catalog change
       invalidateManagerAnalyticsCache(artistUsername);
@@ -960,14 +1092,15 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     res.setHeader('Cache-Control', 'no-store');
     const ctx = await loadManagedArtistCtx(getManagedArtist(req));
     const artistUsername = ctx.canonicalUsername;
-    const rawName = decodeURIComponent(req.params.name);
+    const rawName = decodeURIComponent(req.params.name).trim();
     const albumName = sanitizeName(rawName);
+    const targetNamesLow = new Set<string>(
+      [rawName, albumName].map((s) => s.trim().toLowerCase()).filter(Boolean),
+    );
     try {
       const artistDir = artistStorageDir(storageDir, artistUsername);
 
-      // Find the real on-disk album directory by raw OR sanitized name. The folder on disk may
-      // contain characters that sanitizeName() rewrites (e.g. trailing/extra spaces) — that
-      // mismatch is why one album appeared in the list but could never be deleted.
+      // Find the real on-disk album directory by raw OR sanitized name.
       let albumDir: string | null = null;
       if (fs.existsSync(artistDir)) {
         for (const e of fs.readdirSync(artistDir, { withFileTypes: true })) {
@@ -987,21 +1120,60 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
         }
       }
 
-      // Clear the album field from every matching metadata track (this is the "metadata of all
-      // the songs" the operation must touch). Match by sanitized OR raw album name.
-      const matching = getMusicIndex().filter((t) => {
-        const alb = String(t.album || '').trim();
-        return trackBelongsToArtist(t, artistUsername, ctx.profile) && (alb === albumName || alb === rawName);
+      // Clear BOTH `album` and `albumEn` from every matching metadata track (case-insensitive)
+      // so bilingual Telegram-bot-uploaded albums do not reappear under their English name.
+      const idx = getMusicIndex();
+      const matching = idx.filter((t) => {
+        if (!trackBelongsToArtist(t, artistUsername, ctx.profile, ctx.legacyAliases)) return false;
+        const alb = String(t.album || '').trim().toLowerCase();
+        const albEn = String(t.albumEn || '').trim().toLowerCase();
+        return (alb && targetNamesLow.has(alb)) || (albEn && targetNamesLow.has(albEn));
       });
+
+      const deletedKeysLow = new Set<string>(targetNamesLow);
+      const overrideUpdates = new Map<string, TrackMetadataOverride>();
+      const libUpdates = new Map<string, Record<string, unknown>>();
+      const cache = loadMusicIndexCache ? await loadMusicIndexCache() : null;
       let clearedCount = 0;
+
       for (const t of matching) {
-        await setTrackOverride(store, String(t.path), { album: '' });
+        const rel = String(t.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!rel) continue;
+        const oldFa = String(t.album || '').trim().toLowerCase();
+        const oldEn = String(t.albumEn || '').trim().toLowerCase();
+        if (oldFa) deletedKeysLow.add(oldFa);
+        if (oldEn) deletedKeysLow.add(oldEn);
+
+        overrideUpdates.set(rel, { album: '', albumEn: '' });
+        libUpdates.set(rel, { album: '', albumEn: '' });
         (t as Record<string, unknown>).album = '';
+        delete (t as Record<string, unknown>).albumEn;
+        if (cache?.tracks?.[rel]?.track) {
+          const nextCached: Record<string, unknown> = { ...cache.tracks[rel].track, album: '' };
+          delete nextCached.albumEn;
+          cache.tracks[rel].track = nextCached;
+        }
+        const fp = containInsideStorage(storageDir, rel);
+        if (fp && fs.existsSync(fp) && canEmbedMetadataInFile(fp)) {
+          await embedTrackMetadataInFile(fp, { album: '' }).catch(() => undefined);
+        }
         clearedCount += 1;
       }
 
-      // Remove the (now audio-free) directory, including leftover non-audio files such as a
-      // cover image — rmdirSync would throw ENOTEMPTY on those, leaving the album undeletable.
+      if (overrideUpdates.size > 0) {
+        await setManyTrackOverrides(store, overrideUpdates);
+      }
+      if (cache && saveMusicIndexCache && clearedCount > 0) {
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+      }
+      if (clearedCount > 0) {
+        if (setMusicIndex) setMusicIndex(idx);
+        if (rebuildMusicIndexPathMap) rebuildMusicIndexPathMap();
+        await syncManyTracksInAllUserLibraries(store, libUpdates).catch(() => undefined);
+      }
+
+      // Remove the (now audio-free) directory, including leftover non-audio files such as a cover image.
       let removedDir = false;
       if (albumDir && fs.existsSync(albumDir)) {
         fs.rmSync(albumDir, { recursive: true, force: true });
@@ -1012,26 +1184,39 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
         return sendApiError(res, 404, 'not_found', 'آلبوم یافت نشد.');
       }
 
-      // Drop the album's saved-meta entry (cover/createdAt).
+      // Drop the album's saved-meta entry (cover/createdAt) across Persian/English keys.
       try {
         const metaDocId = `manager_album_meta_${artistUsername}`;
         const metaDoc = await store.loadAppDocument<Record<string, unknown>>(metaDocId);
-        if (metaDoc && (metaDoc[albumName] !== undefined || metaDoc[rawName] !== undefined)) {
-          delete metaDoc[albumName];
-          delete metaDoc[rawName];
-          await store.saveAppDocument(metaDocId, metaDoc);
+        if (metaDoc) {
+          let metaChanged = false;
+          for (const k of Object.keys(metaDoc)) {
+            if (deletedKeysLow.has(k.trim().toLowerCase())) {
+              delete metaDoc[k];
+              metaChanged = true;
+            }
+          }
+          if (metaChanged) await store.saveAppDocument(metaDocId, metaDoc);
         }
       } catch { /* non-critical */ }
 
       // Cleanup stale album references from all users' savedAlbums
       try {
+        const artistKeysLow = new Set<string>([
+          ...ctx.aliases,
+          ctx.displayNameLower,
+        ]);
         const usernames = await store.listUsernames();
         for (const uname of usernames) {
           const urow = await store.getUserRow(uname);
           if (!urow) continue;
           const saved = (urow as Record<string, unknown>).savedAlbums as Array<{ name: string; artistName: string }> | undefined;
           if (!Array.isArray(saved)) continue;
-          const filtered = saved.filter((a) => !((a.name === albumName || a.name === rawName) && a.artistName === artistUsername));
+          const filtered = saved.filter((a) => {
+            const nameLow = String(a?.name || '').trim().toLowerCase();
+            const artistLow = String(a?.artistName || '').trim().toLowerCase();
+            return !(deletedKeysLow.has(nameLow) && (!artistLow || artistKeysLow.has(artistLow)));
+          });
           if (filtered.length !== saved.length) {
             (urow as Record<string, unknown>).savedAlbums = filtered;
             await store.saveUserRow(urow);
@@ -1196,7 +1381,9 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     const ctx = await loadManagedArtistCtx(getManagedArtist(req));
     const artistUsername = ctx.canonicalUsername;
     const allIdx = getMusicIndex();
-    const tracks = allIdx.filter((t) => trackBelongsToArtist(t, artistUsername, ctx.profile));
+    const tracks = allIdx.filter((t) =>
+      trackBelongsToArtist(t, artistUsername, ctx.profile, ctx.legacyAliases),
+    );
 
     const catalog = await loadNamayehCatalog(store);
     const namayehs = catalog.items.filter((i) => ctx.aliases.has(String(i.artistUsername || '').trim().toLowerCase()));
@@ -1217,14 +1404,20 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       }
     } catch { /* play stats unavailable */ }
 
-    const albums = new Set(tracks.map((t) => String(t.album || '')).filter(Boolean));
+    const albums = new Set<string>();
+    for (const t of tracks) {
+      const albFa = String(t.album || '').trim();
+      const albEn = String(t.albumEn || '').trim();
+      const key = albFa || albEn;
+      if (key) albums.add(key.toLowerCase());
+    }
     // Also count manager-created album folders (which may have no tracks yet) so the
     // dashboard matches the Albums tab — otherwise a freshly created album shows 0.
     try {
       const artistDir = artistStorageDir(storageDir, artistUsername);
       if (fs.existsSync(artistDir)) {
         for (const e of fs.readdirSync(artistDir, { withFileTypes: true })) {
-          if (e.isDirectory()) albums.add(e.name);
+          if (e.isDirectory()) albums.add(e.name.trim().toLowerCase());
         }
       }
     } catch { /* fs unavailable — fall back to track-derived albums */ }

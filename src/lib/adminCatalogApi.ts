@@ -306,12 +306,16 @@ export async function fetchArtistAlbums(artistName: string): Promise<string[]> {
   return data.albums ?? [];
 }
 
-/** Delete an album entirely — clears it from every track of the artist. */
-export async function deleteCatalogAlbum(artistName: string, album: string): Promise<number> {
+/** Delete an album entirely — clears both Persian and English album fields from every track of the artist. */
+export async function deleteCatalogAlbum(
+  artistName: string,
+  album: string,
+  albumEn?: string,
+): Promise<number> {
   const res = await adminFetch('/api/admin/catalog/album-delete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ artist: artistName, album }),
+    body: JSON.stringify({ artist: artistName, album, ...(albumEn ? { albumEn } : {}) }),
   });
   const data = await res.json().catch(() => ({} as { cleared?: number; error?: string }));
   if (!res.ok) throw new Error((data as { error?: string })?.error || 'حذف آلبوم ناموفق بود');

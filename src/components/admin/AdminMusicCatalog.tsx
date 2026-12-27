@@ -726,10 +726,12 @@ function InlineAlbumCell({
   track,
   saving,
   onSave,
+  onAlbumDeleted,
 }: {
   track: CatalogTrack;
   saving: boolean;
   onSave: (album: string) => void;
+  onAlbumDeleted?: (deletedName: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
@@ -800,13 +802,19 @@ function InlineAlbumCell({
     setDeletingAlbum(name);
     const tid = toast.loading('در حال حذف آلبوم…');
     try {
-      const cleared = await deleteCatalogAlbum(albumArtistName, name);
+      const curFa = String(track.album || '').trim();
+      const curEn = String(track.albumEn || '').trim();
+      const cleared = await deleteCatalogAlbum(
+        albumArtistName,
+        name,
+        name === curFa && curEn ? curEn : undefined,
+      );
       setAlbumOptions((prev) => prev.filter((a) => a !== name));
       toast.success(
         cleared > 0 ? `آلبوم حذف شد — از ${cleared.toLocaleString('fa-IR')} نوا پاک شد` : 'آلبوم حذف شد',
         { id: tid },
       );
-      if (name === String(track.album || '').trim()) onSaveRef.current('');
+      onAlbumDeleted?.(name);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'حذف آلبوم ناموفق بود', { id: tid });
     } finally {
@@ -1496,12 +1504,25 @@ export default function AdminMusicCatalog() {
   const handleInlineAlbumSave = useCallback(async (track: CatalogTrack, newAlbum: string) => {
     const key = `${track.path}:album`;
     const prev = track.album;
+    const prevEn = track.albumEn;
+    const clearing = !newAlbum.trim();
     setInlineSaving((s) => new Set([...s, key]));
-    setTracks((cur) => cur.map((t) => t.path === track.path ? { ...t, album: newAlbum || undefined } : t));
+    setTracks((cur) =>
+      cur.map((t) =>
+        t.path === track.path
+          ? { ...t, album: newAlbum || undefined, ...(clearing ? { albumEn: undefined } : {}) }
+          : t,
+      ),
+    );
     try {
-      await patchCatalogTrack(track.path, { album: newAlbum });
+      await patchCatalogTrack(
+        track.path,
+        clearing ? { album: '', albumEn: '' } : { album: newAlbum },
+      );
     } catch {
-      setTracks((cur) => cur.map((t) => t.path === track.path ? { ...t, album: prev } : t));
+      setTracks((cur) =>
+        cur.map((t) => (t.path === track.path ? { ...t, album: prev, albumEn: prevEn } : t)),
+      );
       toast.error('ذخیره آلبوم ناموفق بود');
     } finally {
       setInlineSaving((s) => { const n = new Set(s); n.delete(key); return n; });
@@ -2202,6 +2223,7 @@ export default function AdminMusicCatalog() {
                               track={track}
                               saving={inlineSaving.has(`${track.path}:album`)}
                               onSave={(album) => void handleInlineAlbumSave(track, album)}
+                              onAlbumDeleted={() => void loadTracks(page)}
                             />
                           </td>
 

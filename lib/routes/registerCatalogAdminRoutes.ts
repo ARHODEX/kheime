@@ -12,6 +12,7 @@ import {
   loadCatalogVersion,
   loadMetadataOverrides,
   removeTrackOverride,
+  setManyTrackOverrides,
   setTrackOverride,
   stripFileFieldsFromTrackOverride,
   type TrackMetadataOverride,
@@ -27,8 +28,21 @@ import {
   normalizeCatalogArtistKey,
   saveHomeExploreCuration,
 } from '../services/homeExploreCuration';
-import { loadArtistIndex, cleanupEmptyArtistsFromIndex, splitArtistCredits } from '../services/artistIndex';
-import { getArtistVerification, isArtistUser, isVerifiedArtist, publicStageName } from '../services/namayehStore';
+import {
+  loadArtistIndex,
+  cleanupEmptyArtistsFromIndex,
+  splitArtistCredits,
+  artistCandidateKeys,
+} from '../services/artistIndex';
+import {
+  getArtistVerification,
+  isArtistUser,
+  isVerifiedArtist,
+  loadUsernameAliases,
+  publicStageName,
+} from '../services/namayehStore';
+import { trackBelongsToArtist } from '../services/artistAnalytics';
+import { resolveUserRowByIdentifier } from '../services/usernameService';
 import {
   canEmbedMetadataInFile,
   embedTrackCoverInFile,
@@ -164,47 +178,186 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     });
   });
 
-  app.get('/api/admin/catalog/artist-albums', adminAuthenticate, (req, res) => {
+  const buildTrackArtistMatcher = async (artistName: string) => {
+    const clean = artistName.trim();
+    const cleanLow = clean.toLowerCase();
+    const { exactKey, baseKey, stemKey } = artistCandidateKeys(clean);
+    const resolvedRow = await resolveUserRowByIdentifier(store, clean).catch(() => null);
+    const canonicalUsername = resolvedRow?.username || '';
+    const profile = (resolvedRow?.profile || {}) as Record<string, unknown>;
+    const legacyAliases = new Set<string>();
+    if (canonicalUsername) {
+      const legacyArr = Array.isArray(profile.legacyUsernames)
+        ? (profile.legacyUsernames as unknown[]).map((u) => String(u || '').trim()).filter(Boolean)
+        : [];
+      for (const u of legacyArr) legacyAliases.add(u);
+      try {
+        const rawAliases = await loadUsernameAliases(store);
+        for (const [oldName, target] of Object.entries(rawAliases)) {
+          if (target === canonicalUsername && oldName.trim()) legacyAliases.add(oldName.trim());
+        }
+      } catch { /* non-critical */ }
+    }
+    const matches = (t: Record<string, unknown>): boolean => {
+      if (resolvedRow && trackBelongsToArtist(t, canonicalUsername, profile, legacyAliases)) {
+        return true;
+      }
+      const names: string[] = [];
+      const ta = String(t.artist || '').trim();
+      if (ta) names.push(...splitArtistCredits(ta), ta);
+      if (Array.isArray(t.artists)) {
+        for (const a of t.artists) {
+          const s = String(a || '').trim();
+          if (s) names.push(...splitArtistCredits(s), s);
+        }
+      }
+      for (const n of names) {
+        if (n.toLowerCase() === cleanLow) return true;
+        const c = artistCandidateKeys(n);
+        if ((exactKey && c.exactKey === exactKey) || (baseKey && c.baseKey === baseKey) || (stemKey && c.stemKey === stemKey)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    return { matches, resolvedRow, canonicalUsername, profile, legacyAliases };
+  };
+
+  app.get('/api/admin/catalog/artist-albums', adminAuthenticate, async (req, res) => {
     const artistName = String(req.query.artist || '').trim();
     if (!artistName) return res.json({ albums: [] });
+    const { matches } = await buildTrackArtistMatcher(artistName);
     const allTracks = getMusicIndex();
-    const seen = new Set<string>();
+    const seenLow = new Set<string>();
+    const albums: string[] = [];
     for (const t of allTracks) {
-      const ta = String((t as Record<string, unknown>).artist || '').trim();
-      const artists = Array.isArray((t as Record<string, unknown>).artists)
-        ? ((t as Record<string, unknown>).artists as unknown[]).map(String)
-        : [];
-      if (ta === artistName || artists.some((a) => a === artistName)) {
-        const album = String((t as Record<string, unknown>).album || '').trim();
-        if (album) seen.add(album);
-      }
+      if (!matches(t)) continue;
+      const albFa = String(t.album || '').trim();
+      const albEn = String(t.albumEn || '').trim();
+      const display = albFa || albEn;
+      if (!display) continue;
+      const key = display.toLowerCase();
+      if (seenLow.has(key)) continue;
+      seenLow.add(key);
+      albums.push(display);
     }
-    return res.json({ albums: [...seen].sort((a, b) => a.localeCompare(b, 'fa')) });
+    return res.json({ albums: albums.sort((a, b) => a.localeCompare(b, 'fa')) });
   });
 
-  // Delete an album entirely: clear the album field from every track of the artist that
-  // belongs to it. Uses an explicit empty-string override (honored on reindex).
+  // Delete an album entirely: clear BOTH Persian `album` and English `albumEn` from every
+  // matching track of the artist (override + embedded file tag + memory + cache + user libs).
   app.post('/api/admin/catalog/album-delete', adminAuthenticate, async (req, res) => {
     const artistName = String(req.body?.artist || '').trim();
     const album = String(req.body?.album || '').trim();
-    if (!artistName || !album) return res.status(400).json({ error: 'artist_and_album_required' });
+    const albumEn = String(req.body?.albumEn || '').trim();
+    if (!artistName || (!album && !albumEn)) {
+      return res.status(400).json({ error: 'artist_and_album_required' });
+    }
+    const targetLow = new Set<string>(
+      [album, albumEn].map((s) => s.trim().toLowerCase()).filter(Boolean),
+    );
     try {
+      const { matches, canonicalUsername, profile, legacyAliases } = await buildTrackArtistMatcher(artistName);
       const idx = getMusicIndex();
       const matching = idx.filter((t) => {
-        const ta = String((t as Record<string, unknown>).artist || '').trim();
-        const artists = Array.isArray((t as Record<string, unknown>).artists)
-          ? ((t as Record<string, unknown>).artists as unknown[]).map(String)
-          : [];
-        const inArtist = ta === artistName || artists.some((a) => a === artistName);
-        return inArtist && String((t as Record<string, unknown>).album || '').trim() === album;
+        if (!matches(t)) return false;
+        const albFa = String(t.album || '').trim().toLowerCase();
+        const albEn = String(t.albumEn || '').trim().toLowerCase();
+        return (albFa && targetLow.has(albFa)) || (albEn && targetLow.has(albEn));
       });
+
+      const deletedKeysLow = new Set<string>(targetLow);
+      const overrideUpdates = new Map<string, TrackMetadataOverride>();
+      const libUpdates = new Map<string, Record<string, unknown>>();
+      const cache = await loadMusicIndexCache();
+      let cacheChanged = false;
+
       for (const t of matching) {
-        const rel = String((t as Record<string, unknown>).path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const rel = String(t.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
         if (!rel) continue;
-        await setTrackOverride(store, rel, { album: '' });
-        (t as Record<string, unknown>).album = ''; // immediate in-memory clear
+        const oldFa = String(t.album || '').trim().toLowerCase();
+        const oldEn = String(t.albumEn || '').trim().toLowerCase();
+        if (oldFa) deletedKeysLow.add(oldFa);
+        if (oldEn) deletedKeysLow.add(oldEn);
+
+        overrideUpdates.set(rel, { album: '', albumEn: '' });
+        libUpdates.set(rel, { album: '', albumEn: '' });
+        t.album = '';
+        delete t.albumEn;
+        if (cache.tracks[rel]?.track) {
+          const nextCached: Record<string, unknown> = { ...cache.tracks[rel].track, album: '' };
+          delete nextCached.albumEn;
+          cache.tracks[rel].track = nextCached;
+          cacheChanged = true;
+        }
+        const fullPath = safeStoragePath(storageDir, rel);
+        if (fullPath && fs.existsSync(fullPath) && canEmbedMetadataInFile(fullPath)) {
+          await embedTrackMetadataInFile(fullPath, { album: '' }).catch(() => undefined);
+        }
       }
-      rebuildMusicIndexPathMap();
+
+      if (overrideUpdates.size > 0) {
+        await setManyTrackOverrides(store, overrideUpdates);
+      }
+      if (cacheChanged) {
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+      }
+      if (matching.length > 0) {
+        setMusicIndex(idx);
+        rebuildMusicIndexPathMap();
+        await syncManyTracksInAllUserLibraries(store, libUpdates).catch(() => undefined);
+      }
+
+      // Drop stale manager_album_meta cover entries for this artist if resolved
+      if (canonicalUsername) {
+        try {
+          const metaDocId = `manager_album_meta_${canonicalUsername}`;
+          const metaDoc = await store.loadAppDocument<Record<string, unknown>>(metaDocId);
+          if (metaDoc) {
+            let metaChanged = false;
+            for (const k of Object.keys(metaDoc)) {
+              if (deletedKeysLow.has(k.trim().toLowerCase())) {
+                delete metaDoc[k];
+                metaChanged = true;
+              }
+            }
+            if (metaChanged) await store.saveAppDocument(metaDocId, metaDoc);
+          }
+        } catch { /* non-critical */ }
+      }
+
+      // Cleanup stale savedAlbums references across users
+      try {
+        const artistKeysLow = new Set<string>(
+          [
+            artistName,
+            canonicalUsername,
+            String(profile.displayName || ''),
+            canonicalUsername ? publicStageName(profile, canonicalUsername) : '',
+            ...legacyAliases,
+          ]
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean),
+        );
+        const usernames = await store.listUsernames();
+        for (const uname of usernames) {
+          const urow = await store.getUserRow(uname);
+          if (!urow) continue;
+          const saved = (urow as Record<string, unknown>).savedAlbums as Array<{ name: string; artistName: string }> | undefined;
+          if (!Array.isArray(saved)) continue;
+          const filtered = saved.filter((a) => {
+            const nameLow = String(a?.name || '').trim().toLowerCase();
+            const artistLow = String(a?.artistName || '').trim().toLowerCase();
+            return !(deletedKeysLow.has(nameLow) && (!artistLow || artistKeysLow.has(artistLow)));
+          });
+          if (filtered.length !== saved.length) {
+            (urow as Record<string, unknown>).savedAlbums = filtered;
+            await store.saveUserRow(urow);
+          }
+        }
+      } catch { /* non-critical */ }
+
       const version = await notifyCatalogUpdated(store);
       scheduleMusicIndexSoon();
       res.json({ success: true, version, cleared: matching.length });
@@ -1337,14 +1490,27 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     if (!fs.existsSync(fullPath)) return res.status(404).json({ error: 'not_found' });
     try {
       fs.unlinkSync(fullPath);
+      // Clean up sidecar cover files
+      try {
+        const dir = path.dirname(fullPath);
+        const base = path.basename(fullPath, path.extname(fullPath));
+        for (const ext of ['.cover.webp', '.cover.jpg', '.cover.jpeg', '.cover.png']) {
+          const sp = path.join(dir, `${base}${ext}`);
+          if (fs.existsSync(sp)) fs.unlinkSync(sp);
+        }
+      } catch { /* non-critical */ }
       await removeTrackOverride(store, rel);
       const cache = await loadMusicIndexCache();
-      delete cache.tracks[rel];
+      for (const k of Object.keys(cache.tracks || {})) {
+        if (k.replace(/\\/g, '/').replace(/^\/+/, '') === rel) delete cache.tracks[k];
+      }
+      cache.updatedAt = Date.now();
       saveMusicIndexCache(cache);
       const idx = getMusicIndex();
-      setMusicIndex(idx.filter((t) => String(t.path) !== rel));
+      setMusicIndex(idx.filter((t) => String(t.path || '').replace(/\\/g, '/').replace(/^\/+/, '') !== rel));
       rebuildMusicIndexPathMap();
       const version = await notifyCatalogUpdated(store);
+      scheduleMusicIndexSoon();
       res.json({ success: true, version });
     } catch (err) {
       console.error('[catalog] delete track failed', err);

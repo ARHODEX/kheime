@@ -6215,6 +6215,12 @@ async function startServer() {
         store,
         storageDir,
         getMusicIndex: () => musicIndex,
+        setMusicIndex: (tracks) => {
+            musicIndex = tracks;
+        },
+        rebuildMusicIndexPathMap,
+        loadMusicIndexCache,
+        saveMusicIndexCache,
         scheduleMusicIndexSoon,
         loadLyricsDoc,
         invalidateLyricsDocCache,

@@ -15,7 +15,11 @@ import {
   upsertArtistIndexEntry,
 } from '../services/artistIndex';
 import { syncArtistsForSingleTrack, syncArtistsFromCatalogTracks } from '../services/artistAutoSync';
-import { computeArtistDetailedAnalytics, summarizeAllArtistsStats } from '../services/artistAnalytics';
+import {
+  computeArtistDetailedAnalytics,
+  summarizeAllArtistsStats,
+  trackBelongsToArtist as sharedTrackBelongsToArtist,
+} from '../services/artistAnalytics';
 import { normalizePhone, profilePhoneCandidates } from '../../src/shared/phoneNormalize';
 import {
   findUserRowByPhone,
@@ -29,6 +33,7 @@ import {
   isArtistUser,
   isVerifiedArtist,
   loadNamayehCatalog,
+  loadUsernameAliases,
   publicStageName,
   saveNamayehCatalog,
   type ArtistVerificationDoc,
@@ -850,6 +855,176 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
     } catch (err) {
       console.error('[admin/artists/albums PATCH]', err);
       res.status(500).json({ error: 'album_update_failed' });
+    }
+  });
+
+  /** Delete an artist's album cleanly: clears both Persian `album` and English `albumEn` across all matching tracks, embedded tags, cache, user libraries, cover meta, and savedAlbums. */
+  app.delete('/api/admin/artists/:username/albums', adminAuthenticate, async (req, res) => {
+    const rawUsername = String(req.params.username || '').trim();
+    if (!rawUsername) return res.status(400).json({ error: 'username_required' });
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
+    if (!row) return res.status(404).json({ error: 'artist_not_found' });
+    const username = row.username;
+    const profile = (row.profile || {}) as Record<string, unknown>;
+    const stageName = publicStageName(profile, username);
+
+    const targetAlbum = String(req.body?.album ?? req.query?.album ?? '').trim();
+    const targetAlbumEn = String(req.body?.albumEn ?? req.query?.albumEn ?? '').trim();
+    const explicitPaths = Array.isArray(req.body?.paths)
+      ? new Set(
+          (req.body.paths as unknown[])
+            .map((p) => String(p || '').trim().replace(/\\/g, '/').replace(/^\/+/, ''))
+            .filter(Boolean),
+        )
+      : null;
+
+    if (!targetAlbum && !targetAlbumEn && (!explicitPaths || explicitPaths.size === 0)) {
+      return res.status(400).json({ error: 'album_identifier_required' });
+    }
+
+    const legacyAliases = new Set<string>(
+      Array.isArray(profile.legacyUsernames)
+        ? (profile.legacyUsernames as unknown[]).map((u) => String(u || '').trim()).filter(Boolean)
+        : [],
+    );
+    try {
+      const rawAliases = await loadUsernameAliases(store);
+      for (const [oldName, target] of Object.entries(rawAliases)) {
+        if (target === username && oldName.trim()) legacyAliases.add(oldName.trim());
+      }
+    } catch { /* non-critical */ }
+
+    const targetNamesLow = new Set<string>(
+      [targetAlbum, targetAlbumEn].map((s) => s.trim().toLowerCase()).filter(Boolean),
+    );
+
+    try {
+      const idx = getMusicIndex();
+      const cache = await loadMusicIndexCache();
+      const overrideUpdates = new Map<string, TrackMetadataOverride>();
+      const libUpdates = new Map<string, Record<string, unknown>>();
+      const deletedKeysLow = new Set<string>(targetNamesLow);
+      let clearedTracks = 0;
+
+      for (const track of idx) {
+        if (!track || typeof track !== 'object') continue;
+        const rel = String(track.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!rel) continue;
+        if (!sharedTrackBelongsToArtist(track, username, profile, legacyAliases)) continue;
+
+        let matched = false;
+        if (explicitPaths && explicitPaths.size > 0 && explicitPaths.has(rel)) {
+          matched = true;
+        } else {
+          const tAlb = String(track.album || '').trim().toLowerCase();
+          const tAlbEn = String(track.albumEn || '').trim().toLowerCase();
+          if ((tAlb && targetNamesLow.has(tAlb)) || (tAlbEn && targetNamesLow.has(tAlbEn))) {
+            matched = true;
+          }
+        }
+        if (!matched) continue;
+
+        const oldFa = String(track.album || '').trim().toLowerCase();
+        const oldEn = String(track.albumEn || '').trim().toLowerCase();
+        if (oldFa) deletedKeysLow.add(oldFa);
+        if (oldEn) deletedKeysLow.add(oldEn);
+
+        track.album = '';
+        delete track.albumEn;
+        overrideUpdates.set(rel, { album: '', albumEn: '' });
+        libUpdates.set(rel, { album: '', albumEn: '' });
+        if (cache.tracks[rel]?.track) {
+          const nextCached: Record<string, unknown> = { ...cache.tracks[rel].track, album: '' };
+          delete nextCached.albumEn;
+          cache.tracks[rel].track = nextCached;
+        }
+        const fullPath = containInsideStorage(storageDir, rel);
+        if (fullPath && fs.existsSync(fullPath) && canEmbedMetadataInFile(fullPath)) {
+          await embedTrackMetadataInFile(fullPath, { album: '' }).catch(() => undefined);
+        }
+        clearedTracks += 1;
+      }
+
+      // Check and remove empty on-disk album folder if present under Artists/{username}/
+      let removedDir = false;
+      const artistDir = path.join(storageDir, 'Artists', username);
+      if (fs.existsSync(artistDir)) {
+        for (const e of fs.readdirSync(artistDir, { withFileTypes: true })) {
+          if (!e.isDirectory()) continue;
+          if (!deletedKeysLow.has(e.name.trim().toLowerCase())) continue;
+          const dirPath = path.join(artistDir, e.name);
+          const audioFiles = fs
+            .readdirSync(dirPath)
+            .filter((f) => allowedAudioExts.includes(path.extname(f).toLowerCase()));
+          if (audioFiles.length === 0) {
+            fs.rmSync(dirPath, { recursive: true, force: true });
+            removedDir = true;
+          }
+        }
+      }
+
+      if (clearedTracks === 0 && !removedDir) {
+        return res.status(404).json({ error: 'album_tracks_not_found' });
+      }
+
+      if (overrideUpdates.size > 0) {
+        await setManyTrackOverrides(store, overrideUpdates);
+      }
+      if (clearedTracks > 0) {
+        cache.updatedAt = Date.now();
+        saveMusicIndexCache(cache);
+        setMusicIndex(idx);
+        rebuildMusicIndexPathMap();
+        await syncManyTracksInAllUserLibraries(store, libUpdates).catch(() => undefined);
+      }
+
+      // Drop saved cover metadata entries across Persian/English keys
+      try {
+        const metaDocId = `manager_album_meta_${username}`;
+        const meta = await store.loadAppDocument<Record<string, unknown>>(metaDocId);
+        if (meta) {
+          let metaChanged = false;
+          for (const k of Object.keys(meta)) {
+            if (deletedKeysLow.has(k.trim().toLowerCase())) {
+              delete meta[k];
+              metaChanged = true;
+            }
+          }
+          if (metaChanged) await store.saveAppDocument(metaDocId, meta);
+        }
+      } catch { /* non-critical */ }
+
+      // Cleanup stale savedAlbums references across users
+      try {
+        const artistKeysLow = new Set<string>(
+          [username, rawUsername, stageName, String(profile.displayName || ''), ...legacyAliases]
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean),
+        );
+        const usernames = await store.listUsernames();
+        for (const uname of usernames) {
+          const urow = await store.getUserRow(uname);
+          if (!urow) continue;
+          const saved = (urow as Record<string, unknown>).savedAlbums as Array<{ name: string; artistName: string }> | undefined;
+          if (!Array.isArray(saved)) continue;
+          const filtered = saved.filter((a) => {
+            const nameLow = String(a?.name || '').trim().toLowerCase();
+            const artistLow = String(a?.artistName || '').trim().toLowerCase();
+            return !(deletedKeysLow.has(nameLow) && (!artistLow || artistKeysLow.has(artistLow)));
+          });
+          if (filtered.length !== saved.length) {
+            (urow as Record<string, unknown>).savedAlbums = filtered;
+            await store.saveUserRow(urow);
+          }
+        }
+      } catch { /* non-critical */ }
+
+      const version = await bumpCatalogVersion(store);
+      scheduleMusicIndexSoon();
+      res.json({ success: true, version, clearedTracks, removedDir });
+    } catch (err) {
+      console.error('[admin/artists/albums DELETE]', err);
+      res.status(500).json({ error: 'album_delete_failed' });
     }
   });
 

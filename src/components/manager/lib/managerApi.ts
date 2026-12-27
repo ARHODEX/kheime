@@ -50,6 +50,8 @@ export type ManagerNamayehItem = {
 
 export type ManagerAlbum = {
   name: string;
+  album?: string;
+  albumEn?: string;
   trackCount: number;
   coverUrl?: string | null;
   createdAt?: number | null;

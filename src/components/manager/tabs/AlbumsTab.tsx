@@ -65,7 +65,9 @@ export default function AlbumsTab() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return albums;
-    return albums.filter((a) => a.name.toLowerCase().includes(q));
+    return albums.filter((a) =>
+      [a.name, a.album, a.albumEn].some((v) => String(v || '').toLowerCase().includes(q)),
+    );
   }, [albums, query]);
 
   const handleCreate = async () => {
@@ -108,6 +110,7 @@ export default function AlbumsTab() {
     try {
       const res = await managerApi.deleteAlbum(name);
       const n = Number(res?.trackCount) || 0;
+      setAlbums((prev) => prev.filter((a) => a.name !== name));
       toast.success(
         n > 0
           ? `آلبوم حذف شد — فیلد آلبوم از ${n.toLocaleString('fa-IR')} اثر پاک شد`
@@ -281,7 +284,10 @@ export default function AlbumsTab() {
                 ) : (
                   <>
                     <div className="min-w-0 px-0.5">
-                      <p className="text-sm font-bold text-[var(--kh-text-primary)] truncate">{a.name}</p>
+                      <p className="text-sm font-bold text-[var(--kh-text-primary)] truncate">{a.album || a.albumEn || a.name}</p>
+                      {a.album && a.albumEn ? (
+                        <p className="text-[10px] text-[var(--kh-text-muted)] truncate" dir="ltr">{a.albumEn}</p>
+                      ) : null}
                       <p className="text-[11px] text-[var(--kh-text-muted)] tabular-nums mt-0.5">
                         {a.trackCount.toLocaleString('fa-IR')} نوا
                       </p>

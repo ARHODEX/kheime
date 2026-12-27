@@ -229,6 +229,9 @@ export function AdminArtistDetailView({
   const [albEn, setAlbEn] = useState('');
   const [albSaving, setAlbSaving] = useState(false);
 
+  const [deletingAlbum, setDeletingAlbum] = useState<ArtistDetailsPayload['albums'][number] | null>(null);
+  const [albDeleting, setAlbDeleting] = useState(false);
+
   const [reorderAlbum, setReorderAlbum] = useState<ArtistDetailsPayload['albums'][number] | null>(null);
   const [reorderItems, setReorderItems] = useState<ArtistTrackItem[]>([]);
   const [reorderSaving, setReorderSaving] = useState(false);
@@ -516,6 +519,47 @@ export function AdminArtistDetailView({
       toast.error(err instanceof Error && err.message !== 'album_update_failed' ? err.message : 'ویرایش آلبوم ناموفق بود');
     } finally {
       setAlbSaving(false);
+    }
+  };
+
+  const confirmDeleteAlbum = async () => {
+    if (!deletingAlbum) return;
+    setAlbDeleting(true);
+    try {
+      const res = await adminFetch(`/api/admin/artists/${encodeURIComponent(accountId)}/albums`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          album: deletingAlbum.album || '',
+          albumEn: deletingAlbum.albumEn || '',
+          paths: deletingAlbum.paths || [],
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        clearedTracks?: number;
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(body.message || body.error || 'album_delete_failed');
+      }
+      const cleared = body.clearedTracks ?? 0;
+      toast.success(
+        cleared > 0
+          ? `آلبوم حذف شد — فیلد آلبوم از ${fmtNum(cleared)} نوا پاک شد`
+          : 'آلبوم حذف شد',
+      );
+      setDeletingAlbum(null);
+      await loadDetails();
+      onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error && err.message !== 'album_delete_failed'
+          ? err.message
+          : 'حذف آلبوم ناموفق بود',
+      );
+    } finally {
+      setAlbDeleting(false);
     }
   };
 
@@ -1515,6 +1559,16 @@ export function AdminArtistDetailView({
                       >
                         <Edit3 size={14} />
                       </button>
+                      {!alb.isSingles ? (
+                        <button
+                          type="button"
+                          onClick={() => setDeletingAlbum(alb)}
+                          className="p-2 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-300"
+                          title="حذف کامل آلبوم (پاک‌سازی نام فارسی و انگلیسی از همه ترک‌ها)"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      ) : null}
                     </div>
                   </div>
                 );
@@ -2151,6 +2205,55 @@ export function AdminArtistDetailView({
               >
                 {reorderSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                 ذخیره ترتیب و اعمال در متادیتا
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Delete Album Confirmation Modal */}
+      {deletingAlbum ? (
+        <div className="fixed inset-0 z-[225] flex items-center justify-center bg-black/75 p-4" dir="rtl">
+          <div className="w-full max-w-md rounded-[var(--kh-radius-lg)] border border-red-500/25 bg-[var(--kh-bg-canvas)] shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-white/10 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-bold text-red-300">حذف آلبوم</p>
+                <p className="text-white font-black">«{deletingAlbum.album || deletingAlbum.albumEn || deletingAlbum.name}»</p>
+              </div>
+              <button
+                type="button"
+                disabled={albDeleting}
+                onClick={() => setDeletingAlbum(null)}
+                className="p-2 rounded-full hover:bg-white/10 text-slate-300 disabled:opacity-50"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-2 text-xs text-slate-300 leading-relaxed">
+              <p>
+                نام فارسی و انگلیسی این آلبوم از متادیتای{' '}
+                <span className="font-bold text-white tabular-nums">{fmtNum(deletingAlbum.trackCount)}</span>{' '}
+                نوا (و تگ‌های داخلی فایل صوتی) پاک می‌شود.
+              </p>
+              <p className="text-slate-400">خود فایل‌های صوتی حذف نمی‌شوند و در بخش تک‌آهنگ‌ها باقی می‌مانند.</p>
+            </div>
+            <div className="p-5 border-t border-white/10 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={albDeleting}
+                onClick={() => setDeletingAlbum(null)}
+                className="px-4 py-2 rounded-xl bg-white/5 text-slate-200 text-xs font-black disabled:opacity-50"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={albDeleting}
+                onClick={() => void confirmDeleteAlbum()}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-black inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                {albDeleting ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                حذف آلبوم
               </button>
             </div>
           </div>
