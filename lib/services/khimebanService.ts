@@ -8,16 +8,23 @@ import {
 } from './geminiSettings';
 import { collectServerTelemetrySnapshot } from './serverTelemetryService';
 import {
+  CALENDAR_SCHEDULE_DOC_ID,
   buildActionId,
   buildActionReportMarkdown,
   buildContentCalendar,
   buildFullOverviewMarkdown,
+  describeScheduleRule,
+  getTehranDateParts,
+  isScheduleRuleActive,
   loadArtistSupportStaging,
   saveArtistSupportStaging,
   type ArtistSupportStagingDoc,
+  type CalendarScheduleDoc,
+  type CalendarScheduleRule,
   type KhimebanActionDiffLine,
   type KhimebanActionProposal,
   type KhimebanAnomaly,
+  type KhimebanContentCalendarItem,
   type KhimebanWeeklyReport,
 } from './khimebanEvolution';
 import {
@@ -34,6 +41,14 @@ import {
   type MediaCachePolicy,
 } from '../utils/cdnImageCache';
 import { loadHomeExploreCuration, saveHomeExploreCuration } from './homeExploreCuration';
+import {
+  buildCustomDailyPlaylist,
+  loadSuggestionsConfig,
+  pickMosaic,
+  projectTrack,
+  todayKey as suggestionsTodayKey,
+  type CustomDailyPlaylistConfig,
+} from './suggestionsHelper';
 
 export const KHIMEBAN_STATE_DOC_ID = 'khimeban_state';
 
@@ -362,11 +377,11 @@ export class KhimebanService {
       if (!t.hasCover) missingCover += 1;
     }
 
-    const [lyricsDoc, lyricsQueue, bilingualDoc, seoDoc, curationDoc, reportsDoc] = await Promise.all([
+    const [lyricsDoc, lyricsQueue, bilingualDoc, effectiveSeo, curationDoc, reportsDoc] = await Promise.all([
       this.deps.store.loadAppDocument<any>('lyrics').catch(() => null),
       this.deps.store.loadAppDocument<any>('lyrics_review_queue').catch(() => null),
       this.deps.store.loadAppDocument<any>('bilingual_ai_audit').catch(() => null),
-      this.deps.store.loadAppDocument<any>('seo_settings').catch(() => null),
+      loadSeoSettings(this.deps.store).catch(() => DEFAULT_SEO_SETTINGS),
       this.deps.store.loadAppDocument<any>('home_explore_curation').catch(() => null),
       this.deps.store.loadAppDocument<any>('user_reports').catch(() => null),
     ]);
@@ -409,30 +424,36 @@ export class KhimebanService {
     const recentUsers: Array<{ username: string; displayName: string; platform: string; createdAt: number }> = [];
     const topUsers: Array<{ username: string; displayName: string; plays: number }> = [];
 
-    const maxInspect = Math.min(usernames.length, 400);
-    for (let i = 0; i < maxInspect; i += 1) {
-      const row = await this.deps.store.getUserRow(usernames[i]).catch(() => null);
-      if (!row) continue;
-      const prof = (row.profile || {}) as Record<string, unknown>;
-      const createdAt = Number(prof.createdAt || prof.joinedAt || (row as any).createdAt || 0);
-      const platform = String(prof.signupPlatform || prof.platform || 'وب').trim().slice(0, 32) || 'وب';
-      platformMap.set(platform, (platformMap.get(platform) || 0) + 1);
-      if (createdAt >= h1) newLast1h += 1;
-      if (createdAt >= h6) newLast6h += 1;
-      if (createdAt >= h24) newLast24h += 1;
-      if (createdAt >= d7) newLast7d += 1;
-      else if (createdAt >= d14 && createdAt < d7) previous7dSignups += 1;
-      if (createdAt >= d30) newLast30d += 1;
-      const displayName = String(prof.displayName || prof.stageName || row.username).trim().slice(0, 48);
-      if (createdAt > 0) {
-        recentUsers.push({ username: row.username, displayName, platform, createdAt });
-      }
-      const statsObj = (row as any).stats || {};
-      const playHistoryCount = Array.isArray((row as any).playHistory) ? (row as any).playHistory.length : 0;
-      const plays = Math.max(Number(statsObj.totalPlays || prof.totalPlays || 0), playHistoryCount);
-      if (plays > 0) {
-        totalPlaysTracked += plays;
-        topUsers.push({ username: row.username, displayName, plays });
+    // Inspect ALL users in parallel batches so platform counts and growth stats are 100% accurate
+    const USER_BATCH_SIZE = 50;
+    for (let offset = 0; offset < usernames.length; offset += USER_BATCH_SIZE) {
+      const slice = usernames.slice(offset, offset + USER_BATCH_SIZE);
+      const rows = await Promise.all(
+        slice.map((u) => this.deps.store.getUserRow(u).catch(() => null)),
+      );
+      for (const row of rows) {
+        if (!row) continue;
+        const prof = (row.profile || {}) as Record<string, unknown>;
+        const createdAt = Number(prof.createdAt || prof.joinedAt || (row as any).createdAt || 0);
+        const platform = String(prof.signupPlatform || prof.platform || 'وب').trim().slice(0, 32) || 'وب';
+        platformMap.set(platform, (platformMap.get(platform) || 0) + 1);
+        if (createdAt >= h1) newLast1h += 1;
+        if (createdAt >= h6) newLast6h += 1;
+        if (createdAt >= h24) newLast24h += 1;
+        if (createdAt >= d7) newLast7d += 1;
+        else if (createdAt >= d14 && createdAt < d7) previous7dSignups += 1;
+        if (createdAt >= d30) newLast30d += 1;
+        const displayName = String(prof.displayName || prof.stageName || row.username).trim().slice(0, 48);
+        if (createdAt > 0) {
+          recentUsers.push({ username: row.username, displayName, platform, createdAt });
+        }
+        const statsObj = (row as any).stats || {};
+        const playHistoryCount = Array.isArray((row as any).playHistory) ? (row as any).playHistory.length : 0;
+        const plays = Math.max(Number(statsObj.totalPlays || prof.totalPlays || 0), playHistoryCount);
+        if (plays > 0) {
+          totalPlaysTracked += plays;
+          topUsers.push({ username: row.username, displayName, plays });
+        }
       }
     }
     recentUsers.sort((a, b) => b.createdAt - a.createdAt);
@@ -560,10 +581,13 @@ export class KhimebanService {
         notes: secNotes,
       },
       seo: {
-        configured: Boolean(seoDoc && typeof seoDoc === 'object'),
-        hasTitle: Boolean(seoDoc?.defaultTitle || seoDoc?.siteTitle || seoDoc?.title),
-        hasDescription: Boolean(seoDoc?.defaultDescription || seoDoc?.description || seoDoc?.metaDescription),
-        hasCanonical: Boolean(seoDoc?.siteUrl || seoDoc?.canonicalUrl),
+        configured: Boolean(
+          String(effectiveSeo.defaultTitle || '').trim() &&
+          String(effectiveSeo.defaultDescription || '').trim(),
+        ),
+        hasTitle: Boolean(String(effectiveSeo.defaultTitle || '').trim()),
+        hasDescription: Boolean(String(effectiveSeo.defaultDescription || '').trim()),
+        hasCanonical: Boolean(String(effectiveSeo.siteUrl || '').trim()),
       },
       nav: {
         namayehVisible: curationDoc?.navVisibility?.namayeh === true,
@@ -1351,7 +1375,7 @@ export class KhimebanService {
       ? Math.round((lyricsCovered / rag.catalog.totalTracks) * 100)
       : 0;
     const anomalies = this.detectAnomalies(rag);
-    const contentCalendar = buildContentCalendar(now);
+    const contentCalendar = await this.getMergedCalendarItems(now);
 
     const highlights: string[] = [
       `ثبت‌نام ۷ روز اخیر: ${cur.toLocaleString('fa-IR')} کاربر${signupDeltaPercent == null ? '' : ` (${signupDeltaPercent > 0 ? '+' : ''}${signupDeltaPercent}% نسبت به هفته قبل)`}`,
@@ -1427,7 +1451,21 @@ export class KhimebanService {
 
     const now = Date.now();
     const existingById = new Map<string, KhimebanActionProposal>();
-    for (const a of state.actions) existingById.set(a.id, a);
+    for (const a of state.actions) {
+      // Prune stale false-positive pending SEO advisories when SEO is genuinely configured
+      if (
+        a.status === 'pending' &&
+        a.kind === 'advisory_manual' &&
+        rag.seo.hasTitle &&
+        rag.seo.hasDescription
+      ) {
+        const blob = `${a.title} ${a.summary} ${JSON.stringify(a.beforeState || {})} ${JSON.stringify(a.evidence || [])}`;
+        if (/seo\.configured:\s*false|hasTitle:\s*false|hasDescription:\s*false|تنظیمات پایه سئو.*خالی/i.test(blob)) {
+          continue;
+        }
+      }
+      existingById.set(a.id, a);
+    }
 
     const candidates: KhimebanActionProposal[] = [];
     const newlyHighSensitive: KhimebanActionProposal[] = [];
@@ -1821,8 +1859,8 @@ export class KhimebanService {
               })),
               instructions:
                 'Examine the real Khime snapshot carefully. (1) For each existingCandidate, write sharper Persian rationale (WHY change it), expectedImpact, riskNote, and exact evidence. ' +
-                '(2) Optionally propose ONE concrete SEO rewrite in seoOptimization (with shouldPropose=true only if you can genuinely improve title/description/keywords grounded in the real catalog). ' +
-                '(3) Produce 3 to 5 concrete, explainable operational/product/content/growth/devops improvement proposals in proposals[]. Each proposal MUST have real before/after diffLines, clear Persian rationale, expectedImpact, riskNote, and evidence strictly grounded in ragSnapshot. NEVER invent fake metrics.',
+                '(2) Optionally propose ONE concrete SEO rewrite in seoOptimization (with shouldPropose=true only if you can genuinely improve title/description/keywords grounded in the real catalog). NOTE: Do NOT claim seo.configured=false when currentSeo has non-empty values. ' +
+                '(3) Produce 2 to 4 concrete, NON-DUPLICATE, explainable operational/product/content/growth/devops improvement proposals in proposals[]. NEVER repeat topics already covered in existingCandidates (e.g. missingTitleEn, missingCover, SEO setup, lyrics gap, media cache split). Each proposal MUST have real before/after diffLines, clear Persian rationale, expectedImpact, riskNote, and evidence strictly grounded in ragSnapshot. NEVER invent fake metrics.',
             },
             {
               type: 'object',
@@ -1962,11 +2000,32 @@ export class KhimebanService {
             }
           }
 
-          // Brand-new AI explainable advisory proposals
+          // Brand-new AI explainable advisory proposals (deduplicated against existing candidates)
+          const normalizeKey = (s: string) =>
+            String(s || '')
+              .toLowerCase()
+              .replace(/[\s‌،,.!؟?\-—_:()]+/g, '')
+              .trim();
+          const hasMetaGapCandidate = candidates.some((c) => /missingTitleEn|missingCover|عنوان انگلیسی|کاورهای ناقص/i.test(`${c.title} ${c.summary}`));
+          const hasLyricsGapCandidate = candidates.some((c) => /lyrics_gap|پوشش متن|لیریکس/i.test(`${c.id} ${c.title}`));
+          const hasSeoCandidate = candidates.some((c) => c.kind === 'seo_settings_patch');
+          const seenKeys = new Set<string>(candidates.map((c) => normalizeKey(c.title)));
+
           const aiProposals = Array.isArray(parsed.proposals) ? parsed.proposals.slice(0, 5) : [];
           for (const pr of aiProposals) {
             const title = sanitizeText(pr.title, 120);
             if (!title) continue;
+            const normTitle = normalizeKey(title);
+            const summary = sanitizeText(pr.summary, 320) || 'پیشنهاد بهبود تولیدشده توسط هوش مصنوعی بر اساس آمار زنده خیمه.';
+            const combinedText = `${title} ${summary} ${JSON.stringify(pr.evidence || [])}`;
+
+            // Skip duplicates & false-positive SEO-unconfigured advisories
+            if (seenKeys.has(normTitle)) continue;
+            if (hasMetaGapCandidate && /missingTitleEn|missingCover|عنوان انگلیسی.*کاور|کاور.*عنوان انگلیسی/i.test(combinedText)) continue;
+            if (hasLyricsGapCandidate && /پوشش متن|ارتقای پوشش لیریکس/i.test(title)) continue;
+            if (hasSeoCandidate && pr.role === 'seo' && /تنظیمات.*سئو|توضیحات متا|عنوان پیش‌فرض/i.test(title)) continue;
+            if (rag.seo.hasTitle && rag.seo.hasDescription && /seo\.configured:\s*false|hasTitle:\s*false|hasDescription:\s*false/i.test(combinedText)) continue;
+
             const prRole: KhimebanRole = VALID_ROLES.has(pr.role as KhimebanRole) ? (pr.role as KhimebanRole) : focusRole;
             const prSens: KhimebanActionProposal['sensitivity'] =
               pr.sensitivity === 'critical' || pr.sensitivity === 'high' || pr.sensitivity === 'medium' || pr.sensitivity === 'low'
@@ -1979,13 +2038,14 @@ export class KhimebanService {
                 before: sanitizeText(d.before, 160) || 'وضعیت فعلی',
                 after: sanitizeText(d.after, 160) || 'وضعیت پیشنهادی',
               }));
+            seenKeys.add(normTitle);
             pushCandidate({
               id: buildActionId('advisory_manual', `ai_${prRole}_${title}`),
               role: prRole,
               kind: 'advisory_manual',
               sensitivity: prSens,
               title,
-              summary: sanitizeText(pr.summary, 320) || 'پیشنهاد بهبود تولیدشده توسط هوش مصنوعی بر اساس آمار زنده خیمه.',
+              summary,
               rationale: sanitizeText(pr.rationale, 500),
               expectedImpact: sanitizeText(pr.expectedImpact, 320),
               riskNote: sanitizeText(pr.riskNote, 260) || 'این پیشنهاد مشورتی است و پیش از اعمال دستی شما هیچ تغییری ایجاد نمی‌کند.',
@@ -2230,5 +2290,469 @@ export class KhimebanService {
 
   async updateArtistSupportStaging(patch: Partial<ArtistSupportStagingDoc>): Promise<ArtistSupportStagingDoc> {
     return saveArtistSupportStaging(this.deps.store, patch);
+  }
+
+  // ─── Approve & Execute All Safe Pending Actions ───────────────────────────
+
+  async approveAllSafeActions(actor: string): Promise<{
+    ok: boolean;
+    executedCount: number;
+    failedCount: number;
+    results: Array<{ id: string; title: string; ok: boolean; message: string }>;
+    message: string;
+  }> {
+    const state = await this.loadState();
+    const targets = state.actions.filter((a) => a.status === 'pending' && a.canAutoExecute);
+    if (targets.length === 0) {
+      return {
+        ok: true,
+        executedCount: 0,
+        failedCount: 0,
+        results: [],
+        message: 'هیچ اقدام قابل‌اجرای ایمن منتظر تأیید وجود ندارد.',
+      };
+    }
+
+    let executedCount = 0;
+    let failedCount = 0;
+    const results: Array<{ id: string; title: string; ok: boolean; message: string }> = [];
+    for (const target of targets) {
+      const res = await this.decideAction(target.id, 'approve', actor);
+      if (res.ok) executedCount += 1;
+      else failedCount += 1;
+      results.push({ id: target.id, title: target.title, ok: res.ok, message: res.message });
+    }
+
+    return {
+      ok: failedCount === 0,
+      executedCount,
+      failedCount,
+      results,
+      message: `${executedCount.toLocaleString('fa-IR')} تغییر ایمن به‌صورت خودکار اعمال شد${failedCount > 0 ? ` (${failedCount.toLocaleString('fa-IR')} مورد ناموفق)` : ''}.`,
+    };
+  }
+
+  // ─── Dynamic Calendar-Driven Home Playlists ───────────────────────────────
+
+  private async loadCalendarScheduleDoc(): Promise<CalendarScheduleDoc> {
+    const raw = await this.deps.store
+      .loadAppDocument<Partial<CalendarScheduleDoc> | null>(CALENDAR_SCHEDULE_DOC_ID)
+      .catch(() => null);
+    if (!raw || typeof raw !== 'object') {
+      return { version: 1, updatedAt: 0, bindings: {}, customItems: [] };
+    }
+    return {
+      version: 1,
+      updatedAt: Number(raw.updatedAt || 0),
+      bindings: raw.bindings && typeof raw.bindings === 'object' ? { ...raw.bindings } : {},
+      customItems: Array.isArray(raw.customItems) ? raw.customItems.filter((x) => x && x.id) : [],
+    };
+  }
+
+  private async saveCalendarScheduleDoc(doc: CalendarScheduleDoc): Promise<CalendarScheduleDoc> {
+    doc.version = 1;
+    doc.updatedAt = Date.now();
+    await this.deps.store.saveAppDocument(CALENDAR_SCHEDULE_DOC_ID, doc);
+    return doc;
+  }
+
+  private normalizeScheduleRule(raw: Partial<CalendarScheduleRule> | undefined): CalendarScheduleRule | undefined {
+    if (!raw || !raw.type) return undefined;
+    const validTypes = new Set<CalendarScheduleRule['type']>([
+      'thursday_night',
+      'weekend',
+      'even_mornings',
+      'islamic_month',
+      'date_range',
+      'always',
+    ]);
+    if (!validTypes.has(raw.type)) return undefined;
+    return {
+      type: raw.type,
+      islamicMonth: raw.islamicMonth != null && Number.isFinite(Number(raw.islamicMonth))
+        ? Math.max(1, Math.min(12, Math.floor(Number(raw.islamicMonth))))
+        : null,
+      startDateIso: raw.startDateIso ? String(raw.startDateIso).trim().slice(0, 10) : null,
+      endDateIso: raw.endDateIso ? String(raw.endDateIso).trim().slice(0, 10) : null,
+      startHour: raw.startHour != null && Number.isFinite(Number(raw.startHour))
+        ? Math.max(0, Math.min(23, Math.floor(Number(raw.startHour))))
+        : null,
+      endHour: raw.endHour != null && Number.isFinite(Number(raw.endHour))
+        ? Math.max(0, Math.min(23, Math.floor(Number(raw.endHour))))
+        : null,
+    };
+  }
+
+  async listAvailablePlaylists(): Promise<Array<{
+    id: string;
+    name: string;
+    genres: string[];
+    trackCount: number;
+    coverPath: string | null;
+    visible: boolean;
+  }>> {
+    const cfg = await loadSuggestionsConfig(this.deps.store);
+    const musicIndex = this.deps.getMusicIndex() || [];
+    const byPath = new Map<string, any>();
+    for (const t of musicIndex) {
+      if (t?.path) byPath.set(String(t.path), t);
+    }
+
+    return cfg.customDailyPlaylists.map((pl) => {
+      let trackCount = Array.isArray(pl.paths) ? pl.paths.length : 0;
+      if (pl.id === 'latest-new-uploads') {
+        trackCount = Math.min(50, musicIndex.length);
+      } else if (pl.id.startsWith('Playlists/') || pl.id.startsWith('Albums/')) {
+        const prefix = pl.id + '/';
+        trackCount = musicIndex.filter((t) => t?.path && (t.path === pl.id || String(t.path).startsWith(prefix))).length;
+      } else if (trackCount === 0 && Array.isArray(pl.genres) && pl.genres.length > 0) {
+        const gSet = new Set(pl.genres);
+        trackCount = musicIndex.filter((t) => Array.isArray(t?.genres) && t.genres.some((g: string) => gSet.has(g))).length;
+      }
+      const coverPath = pl.coverPath || (pl.paths?.[0] && byPath.get(pl.paths[0])?.hasCover ? pl.paths[0] : null) || null;
+      return {
+        id: pl.id,
+        name: pl.name,
+        genres: Array.isArray(pl.genres) ? pl.genres : [],
+        trackCount,
+        coverPath,
+        visible: pl.visible !== false,
+      };
+    });
+  }
+
+  async getMergedCalendarItems(now = Date.now()): Promise<Array<KhimebanContentCalendarItem & {
+    isActiveNow: boolean;
+    scheduleLabel: string;
+  }>> {
+    const [doc, playlists] = await Promise.all([
+      this.loadCalendarScheduleDoc(),
+      this.listAvailablePlaylists(),
+    ]);
+    const playlistNameMap = new Map(playlists.map((p) => [p.id, p.name]));
+    const baseItems = [...buildContentCalendar(now), ...doc.customItems];
+
+    return baseItems.map((item) => {
+      const bind = doc.bindings[item.id] || {};
+      const scheduleRule = this.normalizeScheduleRule(bind.scheduleRule) || item.scheduleRule || { type: 'always' };
+      const linkedPlaylistId = bind.linkedPlaylistId !== undefined ? bind.linkedPlaylistId : (item.linkedPlaylistId ?? null);
+      const linkedPlaylistName = linkedPlaylistId
+        ? (playlistNameMap.get(linkedPlaylistId) || bind.linkedPlaylistName || item.linkedPlaylistName || linkedPlaylistId)
+        : null;
+      const autoFeatureEnabled = bind.autoFeatureEnabled !== undefined
+        ? Boolean(bind.autoFeatureEnabled)
+        : Boolean(item.autoFeatureEnabled);
+      const priority = bind.priority !== undefined && Number.isFinite(Number(bind.priority))
+        ? Number(bind.priority)
+        : Number(item.priority ?? 50);
+
+      const merged: KhimebanContentCalendarItem = {
+        ...item,
+        title: bind.title ? String(bind.title).trim() : item.title,
+        window: bind.window ? String(bind.window).trim() : item.window,
+        suggestedPlaylistTitle: bind.suggestedPlaylistTitle
+          ? String(bind.suggestedPlaylistTitle).trim()
+          : (item.suggestedPlaylistTitle || item.title),
+        scheduleRule,
+        linkedPlaylistId,
+        linkedPlaylistName,
+        autoFeatureEnabled,
+        priority,
+      };
+
+      return {
+        ...merged,
+        scheduleLabel: describeScheduleRule(scheduleRule),
+        isActiveNow: Boolean(autoFeatureEnabled && linkedPlaylistId && isScheduleRuleActive(scheduleRule, now)),
+      };
+    }).sort((a, b) => (Number(b.priority || 0) - Number(a.priority || 0)));
+  }
+
+  async getCalendarScheduleView(now = Date.now()) {
+    const [items, playlists] = await Promise.all([
+      this.getMergedCalendarItems(now),
+      this.listAvailablePlaylists(),
+    ]);
+    const tehran = getTehranDateParts(now);
+    const activeNow = items.filter((it) => it.isActiveNow);
+    return {
+      ok: true,
+      tehran,
+      items,
+      playlists,
+      activeNow,
+    };
+  }
+
+  async saveCalendarItemBinding(
+    id: string,
+    patch: {
+      linkedPlaylistId?: string | null;
+      linkedPlaylistName?: string | null;
+      autoFeatureEnabled?: boolean;
+      scheduleRule?: Partial<CalendarScheduleRule>;
+      priority?: number;
+      title?: string;
+      window?: string;
+      suggestedPlaylistTitle?: string;
+    },
+  ) {
+    const doc = await this.loadCalendarScheduleDoc();
+    const prev = doc.bindings[id] || {};
+    const nextRule = patch.scheduleRule
+      ? this.normalizeScheduleRule(patch.scheduleRule)
+      : prev.scheduleRule;
+
+    doc.bindings[id] = {
+      ...prev,
+      ...(patch.linkedPlaylistId !== undefined ? { linkedPlaylistId: patch.linkedPlaylistId || null } : {}),
+      ...(patch.linkedPlaylistName !== undefined ? { linkedPlaylistName: patch.linkedPlaylistName || null } : {}),
+      ...(patch.autoFeatureEnabled !== undefined ? { autoFeatureEnabled: Boolean(patch.autoFeatureEnabled) } : {}),
+      ...(nextRule ? { scheduleRule: nextRule } : {}),
+      ...(patch.priority !== undefined && Number.isFinite(Number(patch.priority))
+        ? { priority: Math.max(1, Math.min(200, Math.round(Number(patch.priority)))) }
+        : {}),
+      ...(patch.title !== undefined && String(patch.title).trim()
+        ? { title: sanitizeText(patch.title, 120) }
+        : {}),
+      ...(patch.window !== undefined && String(patch.window).trim()
+        ? { window: sanitizeText(patch.window, 120) }
+        : {}),
+      ...(patch.suggestedPlaylistTitle !== undefined && String(patch.suggestedPlaylistTitle).trim()
+        ? { suggestedPlaylistTitle: sanitizeText(patch.suggestedPlaylistTitle, 120) }
+        : {}),
+    };
+
+    await this.saveCalendarScheduleDoc(doc);
+    return this.getCalendarScheduleView();
+  }
+
+  async addCustomCalendarItem(input: {
+    title: string;
+    theme?: string;
+    window?: string;
+    suggestedPlaylistTitle?: string;
+    suggestedPlaylistDesc?: string;
+    suggestedGenres?: string[];
+    scheduleRule?: Partial<CalendarScheduleRule>;
+    linkedPlaylistId?: string | null;
+    autoFeatureEnabled?: boolean;
+    priority?: number;
+  }) {
+    const title = sanitizeText(input.title, 120);
+    if (!title) {
+      throw new Error('عنوان مناسبت الزامی است.');
+    }
+    const doc = await this.loadCalendarScheduleDoc();
+    const id = 'cal_custom_' + crypto.randomUUID().slice(0, 8);
+    const rule = this.normalizeScheduleRule(input.scheduleRule) || { type: 'date_range' };
+    const genres = Array.isArray(input.suggestedGenres)
+      ? input.suggestedGenres.map((g) => sanitizeText(g, 40)).filter(Boolean).slice(0, 6)
+      : [];
+
+    const item: KhimebanContentCalendarItem = {
+      id,
+      title,
+      window: sanitizeText(input.window || describeScheduleRule(rule), 120),
+      theme: sanitizeText(input.theme || `محتوای ویژه مناسبت ${title}`, 220),
+      suggestedGenres: genres.length ? genres : ['مناجات و دعا', 'روضه'],
+      recommendedAction: 'پلی‌لیست مرتبط را انتخاب کنید یا با یک کلیک به‌صورت هوشمند بسازید.',
+      suggestedPlaylistTitle: sanitizeText(input.suggestedPlaylistTitle || `گلچین ویژه ${title}`, 120),
+      suggestedPlaylistDesc: sanitizeText(input.suggestedPlaylistDesc || `مجموعه منتخب ویژه ${title}`, 240),
+      scheduleRule: rule,
+      linkedPlaylistId: input.linkedPlaylistId || null,
+      autoFeatureEnabled: input.autoFeatureEnabled !== false,
+      priority: Math.max(1, Math.min(200, Math.round(Number(input.priority) || 95))),
+      isCustom: true,
+    };
+
+    doc.customItems.push(item);
+    doc.bindings[id] = {
+      linkedPlaylistId: item.linkedPlaylistId,
+      autoFeatureEnabled: item.autoFeatureEnabled,
+      scheduleRule: rule,
+      priority: item.priority,
+    };
+    await this.saveCalendarScheduleDoc(doc);
+    return { item, view: await this.getCalendarScheduleView() };
+  }
+
+  async deleteCustomCalendarItem(id: string) {
+    const doc = await this.loadCalendarScheduleDoc();
+    const before = doc.customItems.length;
+    doc.customItems = doc.customItems.filter((it) => it.id !== id);
+    delete doc.bindings[id];
+    await this.saveCalendarScheduleDoc(doc);
+    return { removed: before - doc.customItems.length, view: await this.getCalendarScheduleView() };
+  }
+
+  async createSuggestedPlaylistForCalendar(calendarItemId: string) {
+    const items = await this.getMergedCalendarItems();
+    const target = items.find((it) => it.id === calendarItemId);
+    if (!target) {
+      throw new Error('مناسبت موردنظر یافت نشد.');
+    }
+
+    const musicIndex = this.deps.getMusicIndex() || [];
+    const wantedGenres = (target.suggestedGenres || []).map((g) => g.toLowerCase().trim()).filter(Boolean);
+    const keywordTokens = `${target.title} ${target.theme} ${target.suggestedPlaylistTitle || ''}`
+      .toLowerCase()
+      .split(/[\s—\-،,()\/]+/)
+      .filter((tok) => tok.length >= 3 && !['ویژه', 'ماه', 'گلچین', 'پلی', 'لیست', 'برای', 'نوای', 'نواهای', 'مجموعه'].includes(tok));
+
+    const scored = musicIndex
+      .filter((t) => t && t.path)
+      .map((t) => {
+        let score = 0;
+        const genres: string[] = Array.isArray(t.genres) ? t.genres.map((g: any) => String(g).toLowerCase()) : [];
+        for (const wg of wantedGenres) {
+          if (genres.some((g) => g.includes(wg) || wg.includes(g))) score += 4;
+        }
+        const textBlob = `${t.title || ''} ${t.album || ''} ${t.artist || ''} ${genres.join(' ')}`.toLowerCase();
+        for (const kw of keywordTokens) {
+          if (textBlob.includes(kw)) score += 2;
+        }
+        if (t.hasCover) score += 1;
+        const recency = t.created_date ? Date.parse(String(t.created_date)) : Number(t.createdAt || t.modified || 0);
+        return { track: t, score, recency: Number.isFinite(recency) ? recency : 0 };
+      })
+      .sort((a, b) => (b.score - a.score) || (b.recency - a.recency));
+
+    const matched = scored.filter((x) => x.score > 1).slice(0, 20);
+    const chosen = (matched.length >= 6 ? matched : scored.slice(0, 20)).map((x) => x.track);
+    if (chosen.length === 0) {
+      throw new Error('هیچ نوایی در کاتالوگ برای ساخت پلی‌لیست یافت نشد.');
+    }
+
+    const coverTrack = chosen.find((t) => t.hasCover) || chosen[0];
+    const playlistName = sanitizeText(target.suggestedPlaylistTitle || target.title, 100);
+    const playlistId = `khimeban-${calendarItemId.replace(/[^a-z0-9_-]/gi, '').toLowerCase()}-${Date.now().toString(36).slice(-4)}`;
+
+    const rawCfg = (await this.deps.store.loadAppDocument<any>('suggestions_config').catch(() => null)) || {};
+    const existingList: CustomDailyPlaylistConfig[] = Array.isArray(rawCfg.customDailyPlaylists)
+      ? rawCfg.customDailyPlaylists.slice()
+      : [];
+
+    const newPlaylist: CustomDailyPlaylistConfig = {
+      id: playlistId,
+      name: playlistName,
+      genres: (target.suggestedGenres || []).slice(0, 4),
+      paths: chosen.map((t) => String(t.path)),
+      trackCount: chosen.length,
+      showOnHome: false,
+      visible: true,
+      sortMode: 'manual',
+      coverPath: coverTrack?.hasCover ? String(coverTrack.path) : null,
+    };
+
+    rawCfg.customDailyPlaylists = [newPlaylist, ...existingList];
+    rawCfg.cacheBustNonce = (Number(rawCfg.cacheBustNonce) || 0) + 1;
+    await this.deps.store.saveAppDocument('suggestions_config', rawCfg);
+
+    const view = await this.saveCalendarItemBinding(calendarItemId, {
+      linkedPlaylistId: playlistId,
+      linkedPlaylistName: playlistName,
+      autoFeatureEnabled: true,
+    });
+
+    return {
+      ok: true,
+      playlist: newPlaylist,
+      trackCount: chosen.length,
+      view,
+    };
+  }
+
+  async resolveActiveCalendarPlaylists(now = Date.now()) {
+    const [items, cfg] = await Promise.all([
+      this.getMergedCalendarItems(now),
+      loadSuggestionsConfig(this.deps.store),
+    ]);
+    const tehran = getTehranDateParts(now);
+    const activeItems = items.filter((it) => it.isActiveNow && it.linkedPlaylistId);
+    if (activeItems.length === 0) {
+      return {
+        active: [],
+        tehranLabel: `${tehran.persianMonthLabel}${tehran.islamicMonthName ? ` · ماه ${tehran.islamicMonthName}` : ''}`,
+        checkedAt: now,
+      };
+    }
+
+    const dayKey = suggestionsTodayKey();
+    const refreshMs = cfg.dailyRefreshMinutes * 60 * 1000;
+    const period = Math.floor(now / refreshMs);
+    const musicIndex = this.deps.getMusicIndex() || [];
+    const byPath = new Map<string, any>();
+    for (const t of musicIndex) {
+      if (t?.path) byPath.set(String(t.path), t);
+    }
+
+    const active: Array<{
+      calendarId: string;
+      title: string;
+      theme: string;
+      window: string;
+      scheduleLabel: string;
+      playlist: {
+        id: string;
+        curatorId: string;
+        kind: 'daily';
+        name: string;
+        description: string;
+        coverPath: string | null;
+        coverMosaic: string[];
+        trackCount: number;
+        tracks: any[];
+      };
+    }> = [];
+
+    for (const item of activeItems) {
+      const plCfg = cfg.customDailyPlaylists.find((p) => p.id === item.linkedPlaylistId);
+      if (!plCfg) continue;
+      let built = buildCustomDailyPlaylist(plCfg, dayKey, period, cfg, this.deps.getMusicIndex, '');
+      if (!built && Array.isArray(plCfg.paths) && plCfg.paths.length > 0) {
+        const resolvedTracks = plCfg.paths.map((p) => byPath.get(p)).filter(Boolean).map(projectTrack);
+        if (resolvedTracks.length > 0) {
+          const coverTrack = resolvedTracks.find((t: any) => t.hasCover) || resolvedTracks[0];
+          const mosaic = pickMosaic(resolvedTracks.map((t: any) => byPath.get(t.path)).filter(Boolean), 4);
+          built = {
+            id: plCfg.id,
+            curatorId: plCfg.id,
+            kind: 'daily',
+            name: plCfg.name,
+            description: item.suggestedPlaylistDesc || item.theme,
+            coverPath: plCfg.coverPath || (coverTrack?.hasCover ? coverTrack.path : null),
+            coverMosaic: mosaic,
+            trackCount: resolvedTracks.length,
+            tracks: resolvedTracks,
+          };
+        }
+      }
+      if (!built || !Array.isArray(built.tracks) || built.tracks.length === 0) continue;
+      active.push({
+        calendarId: item.id,
+        title: item.title,
+        theme: item.theme,
+        window: item.window,
+        scheduleLabel: item.scheduleLabel,
+        playlist: {
+          id: String(built.id || plCfg.id),
+          curatorId: String(built.curatorId || plCfg.id),
+          kind: 'daily',
+          name: String(built.name || plCfg.name),
+          description: String(built.description || item.suggestedPlaylistDesc || item.theme),
+          coverPath: built.coverPath || null,
+          coverMosaic: Array.isArray(built.coverMosaic) ? built.coverMosaic : [],
+          trackCount: built.tracks.length,
+          tracks: built.tracks,
+        },
+      });
+    }
+
+    return {
+      active,
+      tehranLabel: `${tehran.persianMonthLabel}${tehran.islamicMonthName ? ` · ماه ${tehran.islamicMonthName}` : ''}`,
+      checkedAt: now,
+    };
   }
 }

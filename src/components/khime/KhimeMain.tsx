@@ -688,6 +688,14 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [artistAlbums, setArtistAlbums] = useState<ArtistAlbumCardItem[]>([]);
   const [homeSections, setHomeSections] = useState<HomeSectionConfig[]>(DEFAULT_HOME_SECTIONS);
   const [navVisibility, setNavVisibility] = useState<NavVisibilityConfig>(DEFAULT_NAV_VISIBILITY);
+  const [activeCalendarPlaylists, setActiveCalendarPlaylists] = useState<Array<{
+    calendarId: string;
+    title: string;
+    theme: string;
+    window: string;
+    scheduleLabel: string;
+    playlist: DailyPlaylist;
+  }>>([]);
   const [latestUploadsPlaylistMeta, setLatestUploadsPlaylistMeta] = useState<{
     id: string;
     name: string;
@@ -1532,6 +1540,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             ...DEFAULT_NAV_VISIBILITY,
             ...cfg.navVisibility,
           });
+        }
+      })
+      .catch(() => {});
+    fetch('/api/home/active-calendar-playlist', { signal: ac.signal, cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((payload) => {
+        if (!payload || ac.signal.aborted) return;
+        if (Array.isArray(payload.active)) {
+          setActiveCalendarPlaylists(payload.active);
         }
       })
       .catch(() => {});
@@ -7194,6 +7211,90 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     );
                   })()
                 : null}
+
+              {/* Dynamic Calendar-Driven Occasion Spotlight (auto-shown when date/time window matches) */}
+              {activeCalendarPlaylists.length > 0 ? (
+                <div className="max-w-[1200px] mx-auto w-full mb-7 sm:mb-9 space-y-3" dir="rtl">
+                  {activeCalendarPlaylists.slice(0, 2).map((entry) => {
+                    const pl = entry.playlist;
+                    const coverSrc = pl.coverPath
+                      ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}`
+                      : pl.coverMosaic && pl.coverMosaic[0]
+                        ? `/api/cover?file=${encodeURIComponent(pl.coverMosaic[0])}`
+                        : null;
+                    return (
+                      <section
+                        key={entry.calendarId}
+                        className="relative overflow-hidden rounded-2xl border border-teal-400/25 bg-[#0f171a] shadow-[0_18px_50px_rgba(0,0,0,0.45)]"
+                      >
+                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-l from-teal-500/15 via-transparent to-emerald-500/10" />
+                        <div className="relative z-10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center gap-4">
+                          <button
+                            type="button"
+                            onClick={() => openSuggestionPlaylist(pl)}
+                            className="shrink-0 w-20 h-20 sm:w-24 sm:h-24 rounded-xl overflow-hidden bg-white/[0.06] border border-white/10 shadow-lg cursor-pointer"
+                            aria-label={pl.name}
+                          >
+                            {coverSrc ? (
+                              <img
+                                src={coverSrc}
+                                alt={pl.name}
+                                className="w-full h-full object-cover"
+                                loading="lazy"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-teal-300">
+                                <ListMusic size={28} />
+                              </div>
+                            )}
+                          </button>
+
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="text-[11px] font-bold text-teal-300 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span>پلی‌لیست ویژه مناسبت</span>
+                              <span aria-hidden="true" className="text-white/25">·</span>
+                              <span className="text-slate-300 font-medium">{entry.scheduleLabel || entry.window}</span>
+                            </div>
+                            <h2 className="text-base sm:text-xl font-black text-white leading-snug truncate">
+                              {pl.name}
+                            </h2>
+                            <p className="text-xs sm:text-[13px] text-slate-300/90 line-clamp-2 leading-relaxed">
+                              {pl.description || entry.theme}
+                            </p>
+                            <div className="text-[11px] text-slate-400 tabular-nums">
+                              {pl.tracks.length.toLocaleString('fa-IR')} نوا
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0 sm:self-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (pl.tracks.length > 0) {
+                                  void playTrack(pl.tracks[0], pl.tracks);
+                                } else {
+                                  openSuggestionPlaylist(pl);
+                                }
+                              }}
+                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-400 hover:bg-teal-300 text-[#071316] text-xs font-black transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Play size={15} fill="currentColor" />
+                              <span>پخش اکنون</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openSuggestionPlaylist(pl)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <span>مشاهده لیست</span>
+                            </button>
+                          </div>
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+              ) : null}
 
               {/* Dynamic Admin-Ordered Home Sections */}
               <div className="space-y-8 sm:space-y-10">

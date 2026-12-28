@@ -189,6 +189,26 @@ export interface KhimebanAnomaly {
   metric: string;
 }
 
+export const CALENDAR_SCHEDULE_DOC_ID = 'khimeban_calendar_schedule';
+
+export type CalendarRuleType =
+  | 'thursday_night'
+  | 'weekend'
+  | 'even_mornings'
+  | 'islamic_month'
+  | 'date_range'
+  | 'always';
+
+export interface CalendarScheduleRule {
+  type: CalendarRuleType;
+  /** 1=محرم, 2=صفر, ..., 7=رجب, 8=شعبان, 9=رمضان, ... */
+  islamicMonth?: number | null;
+  startDateIso?: string | null; // YYYY-MM-DD
+  endDateIso?: string | null; // YYYY-MM-DD
+  startHour?: number | null; // 0..23 Asia/Tehran
+  endHour?: number | null; // 0..23 Asia/Tehran
+}
+
 export interface KhimebanContentCalendarItem {
   id: string;
   title: string;
@@ -196,6 +216,33 @@ export interface KhimebanContentCalendarItem {
   theme: string;
   suggestedGenres: string[];
   recommendedAction: string;
+  suggestedPlaylistTitle?: string;
+  suggestedPlaylistDesc?: string;
+  scheduleRule?: CalendarScheduleRule;
+  linkedPlaylistId?: string | null;
+  linkedPlaylistName?: string | null;
+  autoFeatureEnabled?: boolean;
+  priority?: number;
+  isCustom?: boolean;
+}
+
+export interface CalendarScheduleDoc {
+  version: 1;
+  updatedAt: number;
+  bindings: Record<
+    string,
+    {
+      linkedPlaylistId?: string | null;
+      linkedPlaylistName?: string | null;
+      autoFeatureEnabled?: boolean;
+      scheduleRule?: CalendarScheduleRule;
+      priority?: number;
+      title?: string;
+      window?: string;
+      suggestedPlaylistTitle?: string;
+    }
+  >;
+  customItems: KhimebanContentCalendarItem[];
 }
 
 export interface KhimebanWeeklyReport {
@@ -289,55 +336,250 @@ export function buildActionReportMarkdown(proposal: KhimebanActionProposal): str
   return lines.join('\n');
 }
 
-export function buildContentCalendar(now = Date.now()): KhimebanContentCalendarItem[] {
+const ISLAMIC_MONTH_META: Record<
+  number,
+  { name: string; theme: string; playlistTitle: string; genres: string[]; tip: string }
+> = {
+  1: {
+    name: 'محرم',
+    theme: 'روضه، زمینه، شور و واحدهای عاشورایی',
+    playlistTitle: 'گلچین محرم — عاشورا و روضه‌های منتخب',
+    genres: ['روضه', 'زمینه', 'شور', 'واحد'],
+    tip: 'پلی‌لیست ویژه محرم را برای نمایش تمام‌ماه در صدر صفحه اول فعال کنید.',
+  },
+  2: {
+    name: 'صفر',
+    theme: 'اربعین حسینی، روضه‌های پایانی صفر و شهادت امام رضا (ع)',
+    playlistTitle: 'نوای اربعین و ماه صفر',
+    genres: ['روضه', 'نوحه', 'زمینه', 'سنگین'],
+    tip: 'نواهای اربعین و پیاده‌روی را در هفته منتهی به اربعین برجسته کنید.',
+  },
+  3: {
+    name: 'ربیع‌الاول',
+    theme: 'مولودی، مدح پیامبر (ص) و امام صادق (ع)',
+    playlistTitle: 'گلچین مولودی و شاد ربیع‌الاول',
+    genres: ['مدح', 'مولودی', 'سرود'],
+    tip: 'با شروع ربیع‌الاول، حال‌وهوای صفحه اول را به نواهای مدح و مولودی منتقل کنید.',
+  },
+  7: {
+    name: 'رجب',
+    theme: 'مناجات ماه رجب، اعتکاف، میلاد امیرالمؤمنین (ع) و مبعث',
+    playlistTitle: 'مناجات و گلچین ویژه ماه رجب',
+    genres: ['مناجات و دعا', 'مدح', 'روضه'],
+    tip: 'برای شب‌های پنج‌شنبه و لیالی البیض ماه رجب، مناجات‌های آرام و مدح امیرالمؤمنین (ع) را اولویت دهید.',
+  },
+  8: {
+    name: 'شعبان',
+    theme: 'مناجات شعبانیه، اعیاد شعبانیه و انتظار نیمه شعبان',
+    playlistTitle: 'گلچین اعیاد و مناجات شعبانیه',
+    genres: ['مناجات و دعا', 'مدح', 'مولودی'],
+    tip: 'پلی‌لیست مناجات شعبانیه را برای بامدادها و مولودی‌های نیمه شعبان را برای نمایش اصلی تنظیم کنید.',
+  },
+  9: {
+    name: 'رمضان',
+    theme: 'دعای ابوحمزه ثمالی، افتتاح، لیالی قدر و روضه‌های سحر',
+    playlistTitle: 'همراه سحر و افطار — ماه مبارک رمضان',
+    genres: ['مناجات و دعا', 'روضه', 'دعای کمیل'],
+    tip: 'برای شب‌های قدر و سحرهای رمضان، مناجات‌های دارای متن زمان‌دار را در صدر قرار دهید.',
+  },
+  10: {
+    name: 'شوال',
+    theme: 'عید سعید فطر و شهادت امام صادق (ع)',
+    playlistTitle: 'گلچین شوال و عید فطر',
+    genres: ['مدح', 'مناجات و دعا'],
+    tip: 'پلی‌لیست عید فطر را برای روزهای اول ماه شوال فعال کنید.',
+  },
+  12: {
+    name: 'ذی‌الحجه',
+    theme: 'عید قربان، دعای عرفه و عید سعید غدیر خم',
+    playlistTitle: 'گلچین غدیر و عرفه',
+    genres: ['مدح', 'مولودی', 'مناجات و دعا'],
+    tip: 'در دهه ولایت، مدح‌های امیرالمؤمنین (ع) را در صفحه اول برجسته کنید.',
+  },
+};
+
+export function getTehranDateParts(now = Date.now()): {
+  dateIso: string; // YYYY-MM-DD
+  weekday: number; // 0=Sun..6=Sat
+  hour: number;
+  persianMonthLabel: string;
+  islamicMonthName: string;
+  islamicMonthNumber: number | null;
+} {
   const date = new Date(now);
-  let persianMonth = '';
+  let dateIso = date.toISOString().slice(0, 10);
+  let hour = date.getUTCHours();
+  let weekday = date.getUTCDay();
+
   try {
-    persianMonth = new Intl.DateTimeFormat('fa-IR-u-ca-persian', { month: 'long', year: 'numeric' }).format(date);
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Tehran',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      hourCycle: 'h23',
+      weekday: 'short',
+    }).formatToParts(date);
+    const get = (t: string) => parts.find((p) => p.type === t)?.value || '';
+    const y = get('year');
+    const m = get('month');
+    const d = get('day');
+    if (y && m && d) dateIso = `${y}-${m}-${d}`;
+    const h = Number(get('hour'));
+    if (Number.isFinite(h)) hour = h;
+    const wkMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    if (wkMap[get('weekday')] !== undefined) weekday = wkMap[get('weekday')];
   } catch {
-    persianMonth = `${date.getFullYear()}/${date.getMonth() + 1}`;
-  }
-  let islamicMonth = '';
-  try {
-    islamicMonth = new Intl.DateTimeFormat('fa-IR-u-ca-islamic', { month: 'long' }).format(date);
-  } catch {
-    islamicMonth = '';
+    // Keep UTC fallback
   }
 
-  const windowTag = islamicMonth ? `${persianMonth} (${islamicMonth})` : persianMonth;
+  let persianMonthLabel = '';
+  try {
+    persianMonthLabel = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+      timeZone: 'Asia/Tehran',
+      month: 'long',
+      year: 'numeric',
+    }).format(date);
+  } catch {
+    persianMonthLabel = dateIso;
+  }
+
+  let islamicMonthName = '';
+  let islamicMonthNumber: number | null = null;
+  try {
+    islamicMonthName = new Intl.DateTimeFormat('fa-IR-u-ca-islamic', {
+      timeZone: 'Asia/Tehran',
+      month: 'long',
+    }).format(date);
+    const numStr = new Intl.DateTimeFormat('en-US-u-ca-islamic', {
+      timeZone: 'Asia/Tehran',
+      month: 'numeric',
+    }).format(date);
+    const n = Number(numStr);
+    if (Number.isFinite(n) && n >= 1 && n <= 12) islamicMonthNumber = n;
+  } catch {
+    // ignore
+  }
+
+  return { dateIso, weekday, hour, persianMonthLabel, islamicMonthName, islamicMonthNumber };
+}
+
+export function isScheduleRuleActive(rule: CalendarScheduleRule | undefined, now = Date.now()): boolean {
+  if (!rule) return false;
+  const p = getTehranDateParts(now);
+
+  switch (rule.type) {
+    case 'always':
+      return true;
+    case 'thursday_night':
+      // Thursday >= 17:00 through Friday < 06:00 Tehran time
+      return (p.weekday === 4 && p.hour >= 17) || (p.weekday === 5 && p.hour < 6);
+    case 'weekend':
+      // Friday >= 06:00 through Saturday < 18:00 Tehran time
+      return (p.weekday === 5 && p.hour >= 6) || (p.weekday === 6 && p.hour < 18);
+    case 'even_mornings':
+      // Sat(6), Mon(1), Wed(3) from 04:00 to 10:00 Tehran time
+      return (p.weekday === 6 || p.weekday === 1 || p.weekday === 3) && p.hour >= 4 && p.hour < 10;
+    case 'islamic_month':
+      return rule.islamicMonth != null && p.islamicMonthNumber === Number(rule.islamicMonth);
+    case 'date_range': {
+      const start = String(rule.startDateIso || '').trim();
+      const end = String(rule.endDateIso || '').trim();
+      if (!start && !end) return false;
+      if (start && p.dateIso < start) return false;
+      if (end && p.dateIso > end) return false;
+      if (rule.startHour != null && rule.endHour != null) {
+        if (p.hour < rule.startHour || p.hour >= rule.endHour) return false;
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+export function describeScheduleRule(rule: CalendarScheduleRule | undefined): string {
+  if (!rule) return 'زمان‌بندی تنظیم نشده';
+  switch (rule.type) {
+    case 'always':
+      return 'نمایش دائم روی صفحه اول';
+    case 'thursday_night':
+      return 'هر پنج‌شنبه ساعت ۱۷ تا جمعه ۶ صبح';
+    case 'weekend':
+      return 'جمعه ساعت ۶ صبح تا شنبه ۱۸ عصر';
+    case 'even_mornings':
+      return 'روزهای زوج (شنبه، دوشنبه، چهارشنبه) ۴ تا ۱۰ صبح';
+    case 'islamic_month': {
+      const name = rule.islamicMonth ? ISLAMIC_MONTH_META[rule.islamicMonth]?.name || `ماه ${rule.islamicMonth}` : 'ماه جاری';
+      return `تمام روزهای ماه قمری ${name}`;
+    }
+    case 'date_range':
+      return `از ${rule.startDateIso || '—'} تا ${rule.endDateIso || '—'}`;
+    default:
+      return 'دستی';
+  }
+}
+
+export function buildContentCalendar(now = Date.now()): KhimebanContentCalendarItem[] {
+  const parts = getTehranDateParts(now);
+  const monthNum = parts.islamicMonthNumber || 7;
+  const lunarMeta = ISLAMIC_MONTH_META[monthNum];
+  const lunarName = parts.islamicMonthName || lunarMeta?.name || 'ماه جاری';
+  const windowTag = `${parts.persianMonthLabel} (${lunarName})`;
 
   return [
     {
       id: 'cal_thursday_night',
-      title: 'شب جمعه و زیارت عاشورا / کمیل',
-      window: 'هر پنج‌شنبه شب',
-      theme: 'مناجات، دعای کمیل و روضه‌های شب جمعه',
+      title: `شب جمعه و زیارت عاشورا / کمیل (${lunarName})`,
+      window: 'هر پنج‌شنبه شب (۱۷ تا ۶ صبح)',
+      theme: `مناجات، دعای کمیل و روضه‌های شب جمعه ویژه ماه ${lunarName}`,
       suggestedGenres: ['مناجات و دعا', 'روضه', 'دعای کمیل'],
-      recommendedAction: 'پلی‌لیست «شب جمعه» را در اسلایدر اول خانه برجسته کنید و نواهای دارای متن زمان‌دار را در صدر بگذارید.',
+      recommendedAction: `پلی‌لیست پیشنهادی شب جمعه ماه ${lunarName} را بسازید یا از فهرست انتخاب کنید تا هر پنج‌شنبه شب خودکار در صفحه اول قرار گیرد.`,
+      suggestedPlaylistTitle: `شب جمعه — مناجات و کمیل (${lunarName})`,
+      suggestedPlaylistDesc: `گلچین منتخب دعای کمیل، زیارت عاشورا و مناجات‌های شب جمعه ویژه ماه ${lunarName}.`,
+      scheduleRule: { type: 'thursday_night', startHour: 17, endHour: 6 },
+      priority: 90,
+      autoFeatureEnabled: true,
     },
     {
       id: 'cal_current_lunar',
-      title: `گلچین مناسبتی ماه جاری`,
+      title: `گلچین ویژه ماه ${lunarName}`,
       window: windowTag,
-      theme: islamicMonth ? `هماهنگ‌سازی کاورها و پلی‌لیست‌های ویژه ماه ${islamicMonth}` : 'بروزرسانی گلچین مناسبتی هفته',
-      suggestedGenres: ['مدح', 'زمینه', 'شور'],
-      recommendedAction: 'حداقل یک پلی‌لیست منتخب ویژه مناسبت پیش‌رو بسازید و عنوان دوزبانه آن را برای سئو تکمیل کنید.',
+      theme: lunarMeta?.theme || `هماهنگ‌سازی کاورها و پلی‌لیست‌های ویژه ماه ${lunarName}`,
+      suggestedGenres: lunarMeta?.genres || ['مدح', 'مناجات و دعا', 'روضه'],
+      recommendedAction: lunarMeta?.tip || `یک پلی‌لیست ویژه ماه ${lunarName} متصل کنید تا به‌صورت خودکار در طول این ماه نمایش داده شود.`,
+      suggestedPlaylistTitle: lunarMeta?.playlistTitle || `گلچین ویژه ماه ${lunarName}`,
+      suggestedPlaylistDesc: `منتخب آثار مذهبی و نواهای متناسب با حال‌وهوای ماه ${lunarName}.`,
+      scheduleRule: { type: 'islamic_month', islamicMonth: parts.islamicMonthNumber || 7 },
+      priority: 70,
+      autoFeatureEnabled: true,
     },
     {
       id: 'cal_weekend_album',
       title: 'معرفی آلبوم منتخب مداحان',
-      window: 'جمعه عصر تا شنبه',
+      window: 'جمعه ۶ صبح تا شنبه ۱۸ عصر',
       theme: 'آلبوم‌های کامل با ترتیب دقیق Track و متن تأییدشده',
-      suggestedGenres: ['آلبوم', 'واحد', 'سنگین'],
-      recommendedAction: 'آلبوم‌هایی را که کاور و ترتیب قطعه کامل دارند در ردیف «آلبوم‌های مداحان» در صفحه اول نگه دارید.',
+      suggestedGenres: ['آلبوم', 'واحد', 'سنگین', 'زمینه'],
+      recommendedAction: 'پلی‌لیست آلبوم منتخب هفته را متصل کنید تا در پایان هفته خودکار در صفحه اول برجسته شود.',
+      suggestedPlaylistTitle: `گلچین پایان هفته — نواهای برگزیده`,
+      suggestedPlaylistDesc: 'مجموعه‌ای از نواها و آلبوم‌های برگزیده برای شنیدن در پایان هفته.',
+      scheduleRule: { type: 'weekend', startHour: 6, endHour: 18 },
+      priority: 60,
+      autoFeatureEnabled: false,
     },
     {
       id: 'cal_dawn_munajat',
       title: 'مناجات و نوای سحرگاهی',
-      window: 'روزهای زوج — بامداد',
+      window: 'روزهای زوج — ۴ تا ۱۰ صبح',
       theme: 'نواهای آرام و مناجات‌های کوتاه با شنیدن پیوسته',
       suggestedGenres: ['مناجات و دعا', 'شعرخوانی'],
-      recommendedAction: 'لینک اشتراک‌گذاری کوتاه و اعلان هوشمند (در صورت فعال بودن) را روی یک گلچین آرام تنظیم کنید.',
+      recommendedAction: 'یک گلچین آرام سحرگاهی متصل کنید تا بامداد روزهای زوج خودکار در بالای صفحه خانه نمایش یابد.',
+      suggestedPlaylistTitle: `مناجات سحرگاهی — ${lunarName}`,
+      suggestedPlaylistDesc: 'نواها و مناجات‌های آرام‌بخش برای آغاز روز و ساعات سحر.',
+      scheduleRule: { type: 'even_mornings', startHour: 4, endHour: 10 },
+      priority: 80,
+      autoFeatureEnabled: false,
     },
   ];
 }

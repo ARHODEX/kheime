@@ -10,8 +10,11 @@ import {
   HardDrive,
   HeartHandshake,
   Layers,
+  ListMusic,
   Loader2,
   Lock,
+  Plus,
+  Radio,
   RefreshCw,
   Save,
   Send,
@@ -21,6 +24,7 @@ import {
   TrendingDown,
   TrendingUp,
   UserCheck,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
@@ -90,6 +94,23 @@ interface AnomalyItem {
   metric: string;
 }
 
+type CalendarRuleType =
+  | 'thursday_night'
+  | 'weekend'
+  | 'even_mornings'
+  | 'islamic_month'
+  | 'date_range'
+  | 'always';
+
+interface CalendarScheduleRule {
+  type: CalendarRuleType;
+  islamicMonth?: number | null;
+  startDateIso?: string | null;
+  endDateIso?: string | null;
+  startHour?: number | null;
+  endHour?: number | null;
+}
+
 interface ContentCalendarItem {
   id: string;
   title: string;
@@ -97,7 +118,63 @@ interface ContentCalendarItem {
   theme: string;
   suggestedGenres: string[];
   recommendedAction: string;
+  suggestedPlaylistTitle?: string;
+  suggestedPlaylistDesc?: string;
+  scheduleRule?: CalendarScheduleRule;
+  linkedPlaylistId?: string | null;
+  linkedPlaylistName?: string | null;
+  autoFeatureEnabled?: boolean;
+  priority?: number;
+  isCustom?: boolean;
+  isActiveNow?: boolean;
+  scheduleLabel?: string;
 }
+
+interface PlaylistOption {
+  id: string;
+  name: string;
+  genres: string[];
+  trackCount: number;
+  coverPath: string | null;
+  visible: boolean;
+}
+
+interface CalendarViewPayload {
+  ok: boolean;
+  tehran: {
+    dateIso: string;
+    persianMonthLabel: string;
+    islamicMonthName: string;
+    islamicMonthNumber: number | null;
+  };
+  items: ContentCalendarItem[];
+  playlists: PlaylistOption[];
+  activeNow: ContentCalendarItem[];
+}
+
+const RULE_TYPE_OPTIONS: Array<{ value: CalendarRuleType; label: string }> = [
+  { value: 'thursday_night', label: 'هر پنج‌شنبه شب (۱۷ تا جمعه ۶ صبح)' },
+  { value: 'weekend', label: 'پایان هفته (جمعه ۶ صبح تا شنبه ۱۸)' },
+  { value: 'even_mornings', label: 'بامداد روزهای زوج (۴ تا ۱۰ صبح)' },
+  { value: 'islamic_month', label: 'تمام یک ماه قمری' },
+  { value: 'date_range', label: 'بازه تاریخی مشخص (میلادی)' },
+  { value: 'always', label: 'نمایش دائم روی صفحه اول' },
+];
+
+const ISLAMIC_MONTH_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 1, label: 'محرم' },
+  { value: 2, label: 'صفر' },
+  { value: 3, label: 'ربیع‌الاول' },
+  { value: 4, label: 'ربیع‌الثانی' },
+  { value: 5, label: 'جمادی‌الاول' },
+  { value: 6, label: 'جمادی‌الثانی' },
+  { value: 7, label: 'رجب' },
+  { value: 8, label: 'شعبان' },
+  { value: 9, label: 'رمضان' },
+  { value: 10, label: 'شوال' },
+  { value: 11, label: 'ذی‌القعده' },
+  { value: 12, label: 'ذی‌الحجه' },
+];
 
 interface WeeklyReport {
   generatedAt: number;
@@ -298,13 +375,69 @@ export function AdminKhimebanPanel({
   const [actionsFilter, setActionsFilter] = useState<'all' | 'pending' | 'decided'>('all');
   const [aiActionsBanner, setAiActionsBanner] = useState<{ text: string; aiUsed: boolean } | null>(null);
   const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [approvingAllSafe, setApprovingAllSafe] = useState(false);
   const [refreshingWeekly, setRefreshingWeekly] = useState(false);
+
+  const [calendarView, setCalendarView] = useState<CalendarViewPayload | null>(null);
+  const [calendarDrafts, setCalendarDrafts] = useState<Record<string, {
+    linkedPlaylistId: string;
+    autoFeatureEnabled: boolean;
+    scheduleRule: CalendarScheduleRule;
+  }>>({});
+  const [savingCalId, setSavingCalId] = useState<string | null>(null);
+  const [creatingPlCalId, setCreatingPlCalId] = useState<string | null>(null);
+  const [deletingCalId, setDeletingCalId] = useState<string | null>(null);
+  const [showNewOccasion, setShowNewOccasion] = useState(false);
+  const [newOccasion, setNewOccasion] = useState<{
+    title: string;
+    suggestedPlaylistTitle: string;
+    theme: string;
+    genresText: string;
+    ruleType: CalendarRuleType;
+    islamicMonth: number;
+    startDateIso: string;
+    endDateIso: string;
+  }>({
+    title: '',
+    suggestedPlaylistTitle: '',
+    theme: '',
+    genresText: 'مناجات و دعا، روضه',
+    ruleType: 'date_range',
+    islamicMonth: 7,
+    startDateIso: new Date().toISOString().slice(0, 10),
+    endDateIso: new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10),
+  });
+  const [addingOccasion, setAddingOccasion] = useState(false);
 
   const [cacheDraft, setCacheDraft] = useState<MediaCachePolicy | null>(null);
   const [savingCache, setSavingCache] = useState(false);
 
   const [supportDraft, setSupportDraft] = useState<ArtistSupportStagingDoc | null>(null);
   const [savingSupport, setSavingSupport] = useState(false);
+
+  const syncCalendarView = useCallback((view: CalendarViewPayload) => {
+    setCalendarView(view);
+    const nextDrafts: Record<string, { linkedPlaylistId: string; autoFeatureEnabled: boolean; scheduleRule: CalendarScheduleRule }> = {};
+    for (const it of view.items || []) {
+      nextDrafts[it.id] = {
+        linkedPlaylistId: it.linkedPlaylistId || '',
+        autoFeatureEnabled: Boolean(it.autoFeatureEnabled),
+        scheduleRule: it.scheduleRule || { type: 'always' },
+      };
+    }
+    setCalendarDrafts(nextDrafts);
+  }, []);
+
+  const loadCalendar = useCallback(async () => {
+    try {
+      const res = await adminFetch('/api/admin/khimeban/calendar');
+      if (!res.ok) return;
+      const json = (await res.json()) as CalendarViewPayload;
+      if (json && Array.isArray(json.items)) syncCalendarView(json);
+    } catch {
+      // silent fallback
+    }
+  }, [adminFetch, syncCalendarView]);
 
   const loadStatus = useCallback(async () => {
     setLoading(true);
@@ -324,7 +457,8 @@ export function AdminKhimebanPanel({
 
   useEffect(() => {
     void loadStatus();
-  }, [loadStatus]);
+    void loadCalendar();
+  }, [loadStatus, loadCalendar]);
 
   const handleDownloadFullReport = async () => {
     try {
@@ -438,13 +572,148 @@ export function AdminKhimebanPanel({
     }
   };
 
+  const handleApproveAllSafe = async () => {
+    if (!isOwner) {
+      toast.error('اجرای گروهی اقدامات ایمن فقط برای مالک سیستم فعال است.');
+      return;
+    }
+    setApprovingAllSafe(true);
+    try {
+      const res = await adminFetch('/api/admin/khimeban/actions/approve-all-safe', { method: 'POST' });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.message || 'approve_all_failed');
+      if (json.executedCount > 0) {
+        toast.success(json.message || 'همه تغییرات ایمن با موفقیت اعمال شدند.');
+      } else {
+        toast.message(json.message || 'اقدام ایمن معلقی یافت نشد.');
+      }
+      await loadStatus();
+    } catch {
+      toast.error('اجرای گروهی اقدامات ایمن ناموفق بود.');
+    } finally {
+      setApprovingAllSafe(false);
+    }
+  };
+
+  const handleSaveCalendarItem = async (id: string) => {
+    const draft = calendarDrafts[id];
+    if (!draft) return;
+    setSavingCalId(id);
+    try {
+      const res = await adminFetch(`/api/admin/khimeban/calendar/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          linkedPlaylistId: draft.linkedPlaylistId || null,
+          autoFeatureEnabled: draft.autoFeatureEnabled,
+          scheduleRule: draft.scheduleRule,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.message || 'save_failed');
+      syncCalendarView(json as CalendarViewPayload);
+      toast.success('زمان‌بندی و پلی‌لیست مناسبت ذخیره شد.');
+    } catch {
+      toast.error('ذخیره تنظیمات مناسبت ناموفق بود.');
+    } finally {
+      setSavingCalId(null);
+    }
+  };
+
+  const handleCreateSmartPlaylist = async (id: string) => {
+    setCreatingPlCalId(id);
+    try {
+      const res = await adminFetch(`/api/admin/khimeban/calendar/${encodeURIComponent(id)}/create-playlist`, {
+        method: 'POST',
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) throw new Error(json?.message || 'create_pl_failed');
+      if (json.view) syncCalendarView(json.view as CalendarViewPayload);
+      toast.success(`پلی‌لیست «${json.playlist?.name || ''}» با ${fmtFa(json.trackCount)} نوای واقعی ساخته و متصل شد.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'ساخت هوشمند پلی‌لیست ناموفق بود.');
+    } finally {
+      setCreatingPlCalId(null);
+    }
+  };
+
+  const handleAddCustomOccasion = async () => {
+    const title = newOccasion.title.trim();
+    if (!title) {
+      toast.error('عنوان مناسبت را وارد کنید.');
+      return;
+    }
+    setAddingOccasion(true);
+    try {
+      const scheduleRule: CalendarScheduleRule = {
+        type: newOccasion.ruleType,
+        ...(newOccasion.ruleType === 'islamic_month' ? { islamicMonth: newOccasion.islamicMonth } : {}),
+        ...(newOccasion.ruleType === 'date_range'
+          ? { startDateIso: newOccasion.startDateIso, endDateIso: newOccasion.endDateIso }
+          : {}),
+      };
+      const suggestedGenres = newOccasion.genresText
+        .split(/[،,]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await adminFetch('/api/admin/khimeban/calendar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          suggestedPlaylistTitle: newOccasion.suggestedPlaylistTitle.trim() || `گلچین ویژه ${title}`,
+          theme: newOccasion.theme.trim() || `محتوای ویژه ${title}`,
+          suggestedGenres,
+          scheduleRule,
+          autoFeatureEnabled: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) throw new Error(json?.message || 'add_failed');
+      if (json.view) syncCalendarView(json.view as CalendarViewPayload);
+      setNewOccasion({
+        title: '',
+        suggestedPlaylistTitle: '',
+        theme: '',
+        genresText: 'مناجات و دعا، روضه',
+        ruleType: 'date_range',
+        islamicMonth: calendarView?.tehran?.islamicMonthNumber || 7,
+        startDateIso: new Date().toISOString().slice(0, 10),
+        endDateIso: new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10),
+      });
+      setShowNewOccasion(false);
+      toast.success('مناسبت جدید به تقویم محتوایی اضافه شد.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'افزودن مناسبت ناموفق بود.');
+    } finally {
+      setAddingOccasion(false);
+    }
+  };
+
+  const handleDeleteCustomOccasion = async (id: string) => {
+    setDeletingCalId(id);
+    try {
+      const res = await adminFetch(`/api/admin/khimeban/calendar/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) throw new Error('del_failed');
+      if (json.view) syncCalendarView(json.view as CalendarViewPayload);
+      toast.success('مناسبت از تقویم حذف شد.');
+    } catch {
+      toast.error('حذف مناسبت ناموفق بود.');
+    } finally {
+      setDeletingCalId(null);
+    }
+  };
+
   const handleRefreshWeekly = async () => {
     setRefreshingWeekly(true);
     try {
       const res = await adminFetch('/api/admin/khimeban/weekly-report', { method: 'POST' });
       if (!res.ok) throw new Error('weekly_failed');
       toast.success('گزارش هفتگی و تقویم محتوایی به‌روزرسانی شد.');
-      await loadStatus();
+      await Promise.all([loadStatus(), loadCalendar()]);
     } catch {
       toast.error('بروزرسانی گزارش هفتگی ناموفق بود.');
     } finally {
@@ -866,6 +1135,7 @@ export function AdminKhimebanPanel({
 
       {/* ─── TAB: AUTONOMOUS ACTIONS (Explainable AI + Before / After + .md) ─ */}
       {tab === 'actions' ? (() => {
+        const autoSafePendingCount = pendingActions.filter((a) => a.canAutoExecute).length;
         const filteredActions = actions.filter((a) => {
           if (actionsFilter === 'pending') return a.status === 'pending';
           if (actionsFilter === 'decided') return a.status !== 'pending';
@@ -899,6 +1169,17 @@ export function AdminKhimebanPanel({
                   </button>
                 ))}
               </div>
+              {isOwner && autoSafePendingCount > 0 ? (
+                <button
+                  type="button"
+                  disabled={approvingAllSafe}
+                  onClick={() => void handleApproveAllSafe()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-100 text-xs font-black disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {approvingAllSafe ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
+                  <span>تأیید و اجرای همه ایمن‌ها ({fmtFa(autoSafePendingCount)})</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={generatingActions}
@@ -1149,29 +1430,335 @@ export function AdminKhimebanPanel({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-            {/* Content Calendar */}
-            <section className="rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] p-5 space-y-3">
-              <h4 className="text-sm font-black text-white flex items-center gap-2">
-                <Calendar size={16} className="text-teal-400" />
-                تقویم محتوایی مناسب مناسبت‌های مذهبی
-              </h4>
-              <div className="space-y-2.5">
-                {weekly.contentCalendar.map((item) => (
-                  <div key={item.id} className="rounded-xl border border-white/[0.07] bg-black/25 p-3.5 space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-black text-white">{item.title}</span>
-                      <span className="text-[10px] font-bold text-teal-300">{item.window}</span>
+          {/* Live Active Home Calendar Status Strip */}
+          {calendarView ? (
+            <div className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs ${
+              calendarView.activeNow.length > 0
+                ? 'border-emerald-500/35 bg-emerald-500/[0.08] text-emerald-100'
+                : 'border-white/[0.08] bg-black/25 text-slate-300'
+            }`}>
+              <div className="flex items-center gap-2">
+                <Radio size={15} className={calendarView.activeNow.length > 0 ? 'text-emerald-400' : 'text-slate-400'} />
+                <span>
+                  {calendarView.activeNow.length > 0
+                    ? `اکنون روی صفحه اول فعال است: ${calendarView.activeNow.map((a) => `«${a.linkedPlaylistName || a.title}»`).join('، ')}`
+                    : 'در حال حاضر هیچ پلی‌لیست مناسبتی خودکاری روی صفحه اول فعال نیست — از فهرست زیر پلی‌لیست انتخاب یا هوشمند بسازید.'}
+                </span>
+              </div>
+              <span className="text-[11px] opacity-80">
+                زمان تهران: {calendarView.tehran.persianMonthLabel} · ماه قمری {calendarView.tehran.islamicMonthName}
+              </span>
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+            {/* Dynamic Calendar & Automated Home Playlists */}
+            <section className="xl:col-span-8 rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-black text-white flex items-center gap-2">
+                    <Calendar size={16} className="text-teal-400" />
+                    تقویم مناسبتی و نمایش خودکار پلی‌لیست در صفحه اول
+                  </h4>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    برای هر مناسبت یک پلی‌لیست موجود انتخاب کنید یا با یک کلیک بسازید؛ با فرا رسیدن تاریخ یا بازه زمانی آن، خودکار در صدر صفحه خانه نمایش داده می‌شود.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowNewOccasion((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-400/35 bg-teal-500/10 hover:bg-teal-500/20 text-teal-100 text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <Plus size={13} />
+                  <span>{showNewOccasion ? 'بستن فرم' : 'افزودن مناسبت جدید'}</span>
+                </button>
+              </div>
+
+              {showNewOccasion ? (
+                <div className="rounded-xl border border-teal-500/30 bg-black/35 p-4 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">عنوان مناسبت *</label>
+                      <input
+                        value={newOccasion.title}
+                        onChange={(e) => setNewOccasion({ ...newOccasion, title: e.target.value })}
+                        placeholder="مثلاً: ایام فاطمیه، لیالی قدر، اربعین حسینی"
+                        className="w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-xs text-white"
+                      />
                     </div>
-                    <p className="text-[11px] text-slate-300">{item.theme}</p>
-                    <p className="text-[11px] text-slate-400">{item.recommendedAction}</p>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">نام پیشنهادی پلی‌لیست</label>
+                      <input
+                        value={newOccasion.suggestedPlaylistTitle}
+                        onChange={(e) => setNewOccasion({ ...newOccasion, suggestedPlaylistTitle: e.target.value })}
+                        placeholder="مثلاً: گلچین ویژه شب‌های قدر"
+                        className="w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">سبک‌های مرتبط (با ویرگول جدا کنید)</label>
+                      <input
+                        value={newOccasion.genresText}
+                        onChange={(e) => setNewOccasion({ ...newOccasion, genresText: e.target.value })}
+                        className="w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-slate-300">زمان فعال‌سازی خودکار</label>
+                      <select
+                        value={newOccasion.ruleType}
+                        onChange={(e) => setNewOccasion({ ...newOccasion, ruleType: e.target.value as CalendarRuleType })}
+                        className="w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-xs text-white"
+                      >
+                        {RULE_TYPE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                    {newOccasion.ruleType === 'islamic_month' ? (
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-slate-300">ماه قمری</label>
+                        <select
+                          value={newOccasion.islamicMonth}
+                          onChange={(e) => setNewOccasion({ ...newOccasion, islamicMonth: Number(e.target.value) })}
+                          className="w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-xs text-white"
+                        >
+                          {ISLAMIC_MONTH_OPTIONS.map((m) => (
+                            <option key={m.value} value={m.value}>{m.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : null}
+                    {newOccasion.ruleType === 'date_range' ? (
+                      <div className="md:col-span-2 grid grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-300">از تاریخ</label>
+                          <input
+                            type="date"
+                            value={newOccasion.startDateIso}
+                            onChange={(e) => setNewOccasion({ ...newOccasion, startDateIso: e.target.value })}
+                            className="w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-xs text-white"
+                            dir="ltr"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-slate-300">تا تاریخ</label>
+                          <input
+                            type="date"
+                            value={newOccasion.endDateIso}
+                            onChange={(e) => setNewOccasion({ ...newOccasion, endDateIso: e.target.value })}
+                            className="w-full rounded-lg bg-black/40 border border-white/10 px-3 py-2 text-xs text-white"
+                            dir="ltr"
+                          />
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
-                ))}
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={addingOccasion}
+                      onClick={() => void handleAddCustomOccasion()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50 cursor-pointer"
+                    >
+                      {addingOccasion ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+                      ثبت مناسبت
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="space-y-3">
+                {(calendarView?.items || weekly.contentCalendar).map((item) => {
+                  const draft = calendarDrafts[item.id] || {
+                    linkedPlaylistId: item.linkedPlaylistId || '',
+                    autoFeatureEnabled: Boolean(item.autoFeatureEnabled),
+                    scheduleRule: item.scheduleRule || { type: 'always' as CalendarRuleType },
+                  };
+                  const playlists = calendarView?.playlists || [];
+                  const updateDraft = (patch: Partial<typeof draft>) => {
+                    setCalendarDrafts((prev) => ({
+                      ...prev,
+                      [item.id]: { ...draft, ...patch },
+                    }));
+                  };
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={`rounded-xl border p-4 space-y-3 ${
+                        item.isActiveNow
+                          ? 'border-emerald-500/40 bg-emerald-500/[0.05]'
+                          : 'border-white/[0.08] bg-black/25'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-black text-white">{item.title}</span>
+                            {item.isActiveNow ? (
+                              <span className="text-[10px] font-black text-emerald-300">● فعال روی صفحه اول</span>
+                            ) : draft.autoFeatureEnabled && draft.linkedPlaylistId ? (
+                              <span className="text-[10px] font-bold text-sky-300">زمان‌بندی‌شده</span>
+                            ) : (
+                              <span className="text-[10px] text-slate-500">نیاز به اتصال پلی‌لیست</span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-300">{item.theme}</p>
+                        </div>
+                        <span className="text-[10px] font-bold text-teal-300 shrink-0">{item.scheduleLabel || item.window}</span>
+                      </div>
+
+                      {item.suggestedPlaylistTitle ? (
+                        <div className="rounded-lg border border-white/[0.06] bg-white/[0.03] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-1.5 text-slate-200 min-w-0">
+                            <ListMusic size={13} className="text-teal-400 shrink-0" />
+                            <span className="text-slate-400 shrink-0">پلی‌لیست پیشنهادی:</span>
+                            <span className="font-bold text-white truncate">{item.suggestedPlaylistTitle}</span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={creatingPlCalId === item.id}
+                            onClick={() => void handleCreateSmartPlaylist(item.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-teal-400/35 bg-teal-500/15 hover:bg-teal-500/25 text-teal-100 font-bold disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            {creatingPlCalId === item.id ? <Loader2 size={12} className="animate-spin" /> : <Wand2 size={12} />}
+                            <span>ساخت هوشمند این پلی‌لیست</span>
+                          </button>
+                        </div>
+                      ) : null}
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-slate-400">پلی‌لیست متصل</label>
+                          <select
+                            value={draft.linkedPlaylistId}
+                            onChange={(e) => updateDraft({ linkedPlaylistId: e.target.value })}
+                            className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-2 text-xs text-white"
+                          >
+                            <option value="">— انتخاب از پلی‌لیست‌های موجود —</option>
+                            {playlists.map((pl) => (
+                              <option key={pl.id} value={pl.id}>
+                                {pl.name} ({fmtFa(pl.trackCount)} نوا)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-[11px] text-slate-400">بازه نمایش خودکار (به وقت تهران)</label>
+                          <select
+                            value={draft.scheduleRule.type}
+                            onChange={(e) =>
+                              updateDraft({
+                                scheduleRule: {
+                                  ...draft.scheduleRule,
+                                  type: e.target.value as CalendarRuleType,
+                                  ...(e.target.value === 'islamic_month' && !draft.scheduleRule.islamicMonth
+                                    ? { islamicMonth: calendarView?.tehran?.islamicMonthNumber || 7 }
+                                    : {}),
+                                },
+                              })
+                            }
+                            className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-2 text-xs text-white"
+                          >
+                            {RULE_TYPE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>{opt.label}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {draft.scheduleRule.type === 'islamic_month' ? (
+                          <div className="space-y-1">
+                            <label className="text-[11px] text-slate-400">ماه قمری</label>
+                            <select
+                              value={draft.scheduleRule.islamicMonth || 7}
+                              onChange={(e) =>
+                                updateDraft({
+                                  scheduleRule: { ...draft.scheduleRule, islamicMonth: Number(e.target.value) },
+                                })
+                              }
+                              className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-2 text-xs text-white"
+                            >
+                              {ISLAMIC_MONTH_OPTIONS.map((m) => (
+                                <option key={m.value} value={m.value}>{m.label}</option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : null}
+
+                        {draft.scheduleRule.type === 'date_range' ? (
+                          <div className="md:col-span-2 grid grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                              <label className="text-[11px] text-slate-400">از تاریخ</label>
+                              <input
+                                type="date"
+                                value={draft.scheduleRule.startDateIso || ''}
+                                onChange={(e) =>
+                                  updateDraft({
+                                    scheduleRule: { ...draft.scheduleRule, startDateIso: e.target.value },
+                                  })
+                                }
+                                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-xs text-white"
+                                dir="ltr"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-[11px] text-slate-400">تا تاریخ</label>
+                              <input
+                                type="date"
+                                value={draft.scheduleRule.endDateIso || ''}
+                                onChange={(e) =>
+                                  updateDraft({
+                                    scheduleRule: { ...draft.scheduleRule, endDateIso: e.target.value },
+                                  })
+                                }
+                                className="w-full rounded-lg bg-black/40 border border-white/10 px-2.5 py-1.5 text-xs text-white"
+                                dir="ltr"
+                              />
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/[0.06]">
+                        <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={draft.autoFeatureEnabled}
+                            onChange={(e) => updateDraft({ autoFeatureEnabled: e.target.checked })}
+                          />
+                          <span>نمایش خودکار در صدر صفحه اول هنگام فرارسیدن زمان</span>
+                        </label>
+                        <div className="flex items-center gap-2">
+                          {item.isCustom ? (
+                            <button
+                              type="button"
+                              disabled={deletingCalId === item.id}
+                              onClick={() => void handleDeleteCustomOccasion(item.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Trash2 size={12} /> حذف
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            disabled={savingCalId === item.id}
+                            onClick={() => void handleSaveCalendarItem(item.id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-[11px] font-black disabled:opacity-50 cursor-pointer"
+                          >
+                            {savingCalId === item.id ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
+                            ذخیره تنظیمات
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
             {/* Anomalies */}
-            <section className="rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] p-5 space-y-3">
+            <section className="xl:col-span-4 rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] p-5 space-y-3">
               <h4 className="text-sm font-black text-white flex items-center gap-2">
                 <AlertTriangle size={16} className="text-amber-300" />
                 ناهنجاری‌های تشخیص‌داده‌شده

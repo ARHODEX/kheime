@@ -137,6 +137,18 @@ export function registerAdminKhimebanRoutes(app: Express, deps: AdminKhimebanRou
     }
   });
 
+  app.post('/api/admin/khimeban/actions/approve-all-safe', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const actor = String((req as any).session?.user?.username || 'owner');
+      const result = await khimeban.approveAllSafeActions(actor);
+      logActivity?.(req, 'KhimeBan Approve All Safe', `executed=${result.executedCount} failed=${result.failedCount}`);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'اجرای گروهی اقدامات ایمن ناموفق بود.' });
+    }
+  });
+
   app.post('/api/admin/khimeban/actions/:id/decide', ownerAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     try {
@@ -203,6 +215,110 @@ export function registerAdminKhimebanRoutes(app: Express, deps: AdminKhimebanRou
       res.json({ ok: true, weeklyReport });
     } catch (err) {
       res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'تولید گزارش هفتگی ناموفق بود.' });
+    }
+  });
+
+  // ─── Dynamic Calendar-Driven Home Playlists ───────────────────────────────
+
+  app.get('/api/admin/khimeban/calendar', adminAuthenticate, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const view = await khimeban.getCalendarScheduleView();
+      res.json(view);
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'دریافت تقویم مناسبتی ناموفق بود.' });
+    }
+  });
+
+  app.post('/api/admin/khimeban/calendar', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const result = await khimeban.addCustomCalendarItem({
+        title: String(body.title || ''),
+        theme: body.theme ? String(body.theme) : undefined,
+        window: body.window ? String(body.window) : undefined,
+        suggestedPlaylistTitle: body.suggestedPlaylistTitle ? String(body.suggestedPlaylistTitle) : undefined,
+        suggestedPlaylistDesc: body.suggestedPlaylistDesc ? String(body.suggestedPlaylistDesc) : undefined,
+        suggestedGenres: Array.isArray(body.suggestedGenres) ? body.suggestedGenres : undefined,
+        scheduleRule: body.scheduleRule && typeof body.scheduleRule === 'object' ? body.scheduleRule : undefined,
+        linkedPlaylistId: body.linkedPlaylistId ? String(body.linkedPlaylistId) : null,
+        autoFeatureEnabled: body.autoFeatureEnabled,
+        priority: body.priority,
+      });
+      logActivity?.(req, 'KhimeBan Calendar Item Created', result.item.title);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'افزودن مناسبت ناموفق بود.' });
+    }
+  });
+
+  app.put('/api/admin/khimeban/calendar/:id', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!/^[a-z0-9_-]+$/i.test(id)) {
+        res.status(400).json({ ok: false, message: 'شناسه مناسبت نامعتبر است.' });
+        return;
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const view = await khimeban.saveCalendarItemBinding(id, {
+        linkedPlaylistId: body.linkedPlaylistId !== undefined ? (body.linkedPlaylistId ? String(body.linkedPlaylistId) : null) : undefined,
+        linkedPlaylistName: body.linkedPlaylistName !== undefined ? (body.linkedPlaylistName ? String(body.linkedPlaylistName) : null) : undefined,
+        autoFeatureEnabled: body.autoFeatureEnabled,
+        scheduleRule: body.scheduleRule && typeof body.scheduleRule === 'object' ? body.scheduleRule : undefined,
+        priority: body.priority,
+        title: body.title,
+        window: body.window,
+        suggestedPlaylistTitle: body.suggestedPlaylistTitle,
+      });
+      logActivity?.(req, 'KhimeBan Calendar Binding Updated', `id=${id}`);
+      res.json(view);
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'ذخیره تنظیمات مناسبت ناموفق بود.' });
+    }
+  });
+
+  app.delete('/api/admin/khimeban/calendar/:id', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!/^[a-z0-9_-]+$/i.test(id)) {
+        res.status(400).json({ ok: false, message: 'شناسه مناسبت نامعتبر است.' });
+        return;
+      }
+      const result = await khimeban.deleteCustomCalendarItem(id);
+      logActivity?.(req, 'KhimeBan Calendar Item Deleted', `id=${id}`);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'حذف مناسبت ناموفق بود.' });
+    }
+  });
+
+  app.post('/api/admin/khimeban/calendar/:id/create-playlist', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!/^[a-z0-9_-]+$/i.test(id)) {
+        res.status(400).json({ ok: false, message: 'شناسه مناسبت نامعتبر است.' });
+        return;
+      }
+      const result = await khimeban.createSuggestedPlaylistForCalendar(id);
+      logActivity?.(req, 'KhimeBan Smart Playlist Created', `id=${id} playlist=${result.playlist.id} tracks=${result.trackCount}`);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'ساخت هوشمند پلی‌لیست ناموفق بود.' });
+    }
+  });
+
+  // Public endpoint used by Home screen to dynamically feature active occasion playlists
+  app.get('/api/home/active-calendar-playlist', async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const payload = await khimeban.resolveActiveCalendarPlaylists();
+      res.json(payload);
+    } catch {
+      res.json({ active: [], tehranLabel: '', checkedAt: Date.now() });
     }
   });
 
