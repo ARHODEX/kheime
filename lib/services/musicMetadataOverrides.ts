@@ -10,6 +10,7 @@ export type TrackMetadataOverride = {
   albumEn?: string;
   category?: string;
   genres?: string[];
+  occasions?: string[];
   year?: number | null;
   trackNo?: number | null;
   trackTotal?: number | null;
@@ -96,6 +97,7 @@ export function applyOverrideToTrack(
   }
   if (override.category != null && String(override.category).trim()) next.category = String(override.category).trim();
   if (Array.isArray(override.genres)) next.genres = override.genres;
+  if (Array.isArray(override.occasions)) next.occasions = override.occasions;
   if (override.year !== undefined) next.year = override.year;
   if (override.trackNo !== undefined) next.trackNo = override.trackNo;
   if (override.trackTotal !== undefined) next.trackTotal = override.trackTotal;

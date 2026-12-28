@@ -4,6 +4,7 @@ import {
   Disc3,
   FileText,
   Heart,
+  Image as ImageIcon,
   ListMusic,
   Loader2,
   Maximize2,
@@ -33,6 +34,7 @@ export interface NowPlayingPanelProps {
   onOpenMiniPlayer: () => void;
   onOpenFullscreen: () => void;
   onShareTrack?: (track: Track) => void;
+  onCreateStory?: (track: Track) => void;
   onPlayQueueTrack?: (track: Track) => void;
   onSeekLine?: (sec: number) => void;
   onCoverError?: (e: React.SyntheticEvent<HTMLImageElement>) => void;
@@ -58,6 +60,7 @@ export const NowPlayingPanel: React.FC<NowPlayingPanelProps> = ({
   onOpenMiniPlayer,
   onOpenFullscreen,
   onShareTrack,
+  onCreateStory,
   onPlayQueueTrack,
   onSeekLine,
   onCoverError,
@@ -139,6 +142,17 @@ export const NowPlayingPanel: React.FC<NowPlayingPanelProps> = ({
           >
             {copiedShare ? <CheckCircle2 size={15} /> : <Share2 size={15} />}
           </button>
+          {onCreateStory ? (
+            <button
+              type="button"
+              onClick={() => onCreateStory(track)}
+              title="ساخت استوری اینستاگرام"
+              aria-label="ساخت استوری اینستاگرام"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-teal-300 hover:bg-teal-500/15 transition cursor-pointer"
+            >
+              <ImageIcon size={15} />
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={onOpenMiniPlayer}

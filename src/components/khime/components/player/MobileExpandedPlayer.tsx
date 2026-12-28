@@ -5,9 +5,12 @@ import {
   ChevronDown,
   CloudDownload,
   Flag,
+  Gauge,
   Heart,
+  Image as ImageIcon,
   ListMusic,
   Loader2,
+  Moon,
   MoreHorizontal,
   Music,
   Pause,
@@ -22,10 +25,19 @@ import {
   User,
   Volume2,
   VolumeX,
+  Wifi,
 } from 'lucide-react';
 import type { Track } from '../../../../features/khime/types';
+import type { DataSaverMode } from '../../../../lib/audioPreload';
 import type { LyricsPayload } from '../../../../lib/lyricsApi';
 import { useCoverAccentColor } from '../../../../hooks/useCoverAccentColor';
+import {
+  PLAYBACK_SPEED_OPTIONS,
+  SLEEP_MINUTE_PRESETS,
+  formatCountdownFa,
+  type PlaybackSpeedOption,
+  type SleepTimerMode,
+} from '../../hooks/useSleepTimer';
 import { SyncedLyricsView } from '../lyrics/SyncedLyricsView';
 import { PlayerSeekBar } from './PlayerSeekBar';
 
@@ -43,6 +55,11 @@ export interface MobileExpandedPlayerProps {
   queueCount: number;
   volume: number;
   isMuted: boolean;
+  playbackRate: PlaybackSpeedOption;
+  sleepMode: SleepTimerMode;
+  sleepRemainingSec: number | null;
+  dataSaverMode: DataSaverMode;
+  dataSaverActive: boolean;
   reducedMotion: boolean;
   audioRef: React.RefObject<HTMLAudioElement | null>;
   scrollRef: React.RefObject<HTMLDivElement | null>;
@@ -66,9 +83,15 @@ export interface MobileExpandedPlayerProps {
   onOpenLyricsFull: () => void;
   onArtistClick: (artist: string) => void;
   onShareTrack?: () => void;
+  onCreateStory?: () => void;
   onReportTrack: () => void;
   onToggleMute: () => void;
   onVolumeChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onChangePlaybackRate: (rate: PlaybackSpeedOption) => void;
+  onStartSleepMinutes: (minutes: number) => void;
+  onStartSleepTrackEnd: () => void;
+  onCancelSleepTimer: () => void;
+  onChangeDataSaverMode: (mode: DataSaverMode) => void;
   onCoverReady: () => void;
   onCoverError: (e: React.SyntheticEvent<HTMLImageElement>) => void;
 }
@@ -96,6 +119,11 @@ export const MobileExpandedPlayer: React.FC<MobileExpandedPlayerProps> = ({
   queueCount,
   volume,
   isMuted,
+  playbackRate,
+  sleepMode,
+  sleepRemainingSec,
+  dataSaverMode,
+  dataSaverActive,
   reducedMotion,
   audioRef,
   scrollRef,
@@ -119,9 +147,15 @@ export const MobileExpandedPlayer: React.FC<MobileExpandedPlayerProps> = ({
   onOpenLyricsFull,
   onArtistClick,
   onShareTrack,
+  onCreateStory,
   onReportTrack,
   onToggleMute,
   onVolumeChange,
+  onChangePlaybackRate,
+  onStartSleepMinutes,
+  onStartSleepTrackEnd,
+  onCancelSleepTimer,
+  onChangeDataSaverMode,
   onCoverReady,
   onCoverError,
 }) => {
@@ -421,6 +455,30 @@ export const MobileExpandedPlayer: React.FC<MobileExpandedPlayerProps> = ({
 
               <button
                 type="button"
+                onClick={() => setOptionsOpen(true)}
+                className={`flex h-11 items-center gap-1.5 rounded-full px-2 active:scale-95 transition-colors ${
+                  sleepMode !== 'off' || playbackRate !== 1
+                    ? 'text-[#14b8a6]'
+                    : 'text-white/75 hover:text-white'
+                }`}
+                aria-label="تایمر خواب و سرعت پخش"
+              >
+                <Moon size={19} />
+                {sleepMode === 'minutes' && sleepRemainingSec !== null ? (
+                  <span dir="ltr" className="text-[11px] font-bold font-mono tabular-nums">
+                    {formatCountdownFa(sleepRemainingSec)}
+                  </span>
+                ) : sleepMode === 'track_end' ? (
+                  <span className="text-[11px] font-bold">پایان نوا</span>
+                ) : playbackRate !== 1 ? (
+                  <span dir="ltr" className="text-[11px] font-bold font-mono tabular-nums">
+                    {playbackRate}x
+                  </span>
+                ) : null}
+              </button>
+
+              <button
+                type="button"
                 onClick={onOpenQueue}
                 className="flex h-11 items-center gap-1.5 rounded-full px-2 text-white/80 hover:text-white active:scale-95 transition-transform"
                 aria-label="صف پخش"
@@ -549,6 +607,109 @@ export const MobileExpandedPlayer: React.FC<MobileExpandedPlayerProps> = ({
                 </span>
               </div>
 
+              {/* Playback Speed & Sleep Timer Controls */}
+              <div className="px-5 py-3.5 border-b border-white/[0.06] space-y-3" dir="rtl">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white/75">
+                    <Gauge size={16} className="text-[#14b8a6]" />
+                    سرعت پخش
+                  </span>
+                  <div className="flex items-center gap-1" dir="ltr">
+                    {PLAYBACK_SPEED_OPTIONS.map((rate) => (
+                      <button
+                        key={rate}
+                        type="button"
+                        onClick={() => onChangePlaybackRate(rate)}
+                        className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold font-mono tabular-nums transition-colors ${
+                          playbackRate === rate
+                            ? 'bg-[#14b8a6] text-black'
+                            : 'bg-white/[0.07] text-white/80 hover:bg-white/[0.14]'
+                        }`}
+                      >
+                        {rate}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white/75">
+                      <Moon size={16} className="text-[#14b8a6]" />
+                      تایمر خواب
+                    </span>
+                    {sleepMode === 'minutes' && sleepRemainingSec !== null ? (
+                      <span dir="ltr" className="text-xs font-bold font-mono tabular-nums text-[#14b8a6]">
+                        {formatCountdownFa(sleepRemainingSec)}
+                      </span>
+                    ) : sleepMode === 'track_end' ? (
+                      <span className="text-xs font-bold text-[#14b8a6]">تا پایان نوا</span>
+                    ) : null}
+                  </div>
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                    <button
+                      type="button"
+                      onClick={() => onCancelSleepTimer()}
+                      className={`min-h-[36px] shrink-0 px-3 rounded-lg text-xs font-bold transition-colors ${
+                        sleepMode === 'off'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-white/[0.06] text-white/70'
+                      }`}
+                    >
+                      خاموش
+                    </button>
+                    {SLEEP_MINUTE_PRESETS.map((min) => (
+                      <button
+                        key={min}
+                        type="button"
+                        onClick={() => onStartSleepMinutes(min)}
+                        className="min-h-[36px] shrink-0 px-3 rounded-lg text-xs font-bold tabular-nums bg-white/[0.06] text-white/85 hover:bg-white/[0.14] transition-colors"
+                      >
+                        {min.toLocaleString('fa-IR')} د
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => onStartSleepTrackEnd()}
+                      className={`min-h-[36px] shrink-0 px-3 rounded-lg text-xs font-bold transition-colors ${
+                        sleepMode === 'track_end'
+                          ? 'bg-[#14b8a6] text-black'
+                          : 'bg-white/[0.06] text-white/85'
+                      }`}
+                    >
+                      پایان نوا
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white/75">
+                    <Wifi size={16} className={dataSaverActive ? 'text-[#14b8a6]' : 'text-white/60'} />
+                    صرفه‌جویی اینترنت
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {([
+                      { id: 'off', label: 'اصلی' },
+                      { id: 'auto', label: 'خودکار' },
+                      { id: 'on', label: '۶۴k' },
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeDataSaverMode(opt.id)}
+                        className={`min-h-[36px] px-2.5 rounded-lg text-xs font-bold transition-colors ${
+                          dataSaverMode === opt.id
+                            ? 'bg-[#14b8a6] text-black'
+                            : 'bg-white/[0.07] text-white/80 hover:bg-white/[0.14]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
               <div className="py-1.5">
                 <button
                   type="button"
@@ -584,6 +745,19 @@ export const MobileExpandedPlayer: React.FC<MobileExpandedPlayerProps> = ({
                   >
                     <Share2 size={20} className="text-white/75" />
                     <span>اشتراک‌گذاری نوا</span>
+                  </button>
+                ) : null}
+                {onCreateStory ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOptionsOpen(false);
+                      onCreateStory();
+                    }}
+                    className="flex w-full items-center gap-3.5 px-5 py-3.5 text-sm font-bold text-teal-300 active:bg-white/5"
+                  >
+                    <ImageIcon size={20} className="text-teal-300" />
+                    <span>ساخت کارت استوری اینستاگرام</span>
                   </button>
                 ) : null}
                 {artists[0] ? (

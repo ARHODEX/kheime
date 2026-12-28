@@ -1315,6 +1315,10 @@ export class KhimebanService {
     return raw.replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 90);
   }
 
+  public async suggestTrackTitleEn(titleFa: string, artist: string): Promise<string> {
+    return this.suggestTitleEnWithAiOrFallback(titleFa, artist);
+  }
+
   private async suggestTitleEnWithAiOrFallback(titleFa: string, artist: string): Promise<string> {
     const fallback = this.transliteratePersianToEnglish(titleFa);
     const state = await this.loadState();

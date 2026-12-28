@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import type { Express, RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
@@ -9,6 +10,22 @@ import {
   normalizeTelpatUsername,
   validateAndMergeTelpatPolicy,
 } from '../services/telpatPolicy';
+
+export type ScheduledCeremonyRecord = {
+  id: string;
+  title: string;
+  hostDisplayName: string;
+  hostUsername?: string;
+  scheduledAt: number;
+  occasion: string;
+  description?: string;
+  activeRoomId?: string | null;
+  status: 'scheduled' | 'live' | 'ended';
+  createdAt: number;
+  createdBy?: string;
+};
+
+const CEREMONIES_DOC_ID = 'telpat_scheduled_ceremonies';
 
 export type TelpatRouteDeps = {
   store: MontiboxDataStore;
@@ -24,6 +41,48 @@ export type TelpatRouteDeps = {
  */
 export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void {
   const { store, adminAuthenticate, ownerAuthenticate, telpat, logActivity } = deps;
+
+  const loadCeremoniesSynced = async (): Promise<ScheduledCeremonyRecord[]> => {
+    const doc = await store.loadAppDocument<{ items?: ScheduledCeremonyRecord[] }>(CEREMONIES_DOC_ID).catch(() => null);
+    const items: ScheduledCeremonyRecord[] = Array.isArray(doc?.items) ? [...doc.items] : [];
+    const now = Date.now();
+    let changed = false;
+
+    for (const c of items) {
+      if (c.status === 'live' && c.activeRoomId) {
+        const preview = await telpat.getPublicRoomPreview(c.activeRoomId, true).catch(() => null);
+        if (!preview || preview.status === 'closed') {
+          c.status = 'ended';
+          c.activeRoomId = null;
+          changed = true;
+        }
+      } else if (
+        c.status === 'scheduled' &&
+        c.scheduledAt <= now &&
+        now - c.scheduledAt < 4 * 3600_000 &&
+        telpat.getPolicy().enabled &&
+        !telpat.getPolicy().maintenanceMode
+      ) {
+        const launched = await telpat.createScheduledCeremonyRoom({
+          ceremonyId: c.id,
+          title: c.title,
+          hostDisplayName: c.hostDisplayName,
+          hostUsername: c.hostUsername,
+          occasion: c.occasion,
+        }).catch(() => ({ ok: false as const }));
+        if (launched.ok && launched.roomId) {
+          c.status = 'live';
+          c.activeRoomId = launched.roomId;
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      await store.saveAppDocument(CEREMONIES_DOC_ID, { items }).catch(() => undefined);
+    }
+    return items.sort((a, b) => a.scheduledAt - b.scheduledAt);
+  };
 
   const getActorUsername = (req: any): string =>
     String(req?.session?.adminUsername || req?.session?.user?.username || 'admin');
@@ -95,10 +154,17 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
         });
         return;
       }
-      const rooms = await telpat.getPublicJamList();
-      const maxRooms = telpat.getTelpatMaxOpenRooms();
-      const activeRooms = await telpat.countOpenJamRooms();
-      const activeRoom = username ? await telpat.findActiveRoomForUsername(username) : null;
+      const [rooms, maxRooms, activeRooms, activeRoom, allCeremonies] = await Promise.all([
+        telpat.getPublicJamList(),
+        Promise.resolve(telpat.getTelpatMaxOpenRooms()),
+        telpat.countOpenJamRooms(),
+        username ? telpat.findActiveRoomForUsername(username) : Promise.resolve(null),
+        loadCeremoniesSynced(),
+      ]);
+      const now = Date.now();
+      const visibleCeremonies = allCeremonies.filter(
+        (c) => c.status === 'live' || (c.status === 'scheduled' && c.scheduledAt > now - 3600_000),
+      );
       res.json({
         ok: true,
         discoveryEnabled: store.appConfig.publicTelpatDiscoveryEnabled !== false,
@@ -109,6 +175,7 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
         activeRoomId: activeRoom?.id || null,
         activeRoomIsHost: Boolean(activeRoom?.isHost),
         rooms,
+        ceremonies: visibleCeremonies,
         capacity: {
           maxRooms,
           activeRooms,
@@ -582,6 +649,102 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
     } catch (error) {
       console.error('[Telpat] POST /api/admin/telpat-discovery failed', error);
       res.status(500).json({ message: 'ذخیره تنظیمات نمایش اتاق‌های عمومی با خطا مواجه شد.' });
+    }
+  });
+
+  // --- Scheduled Public Heyat Ceremonies ---
+
+  app.get('/api/admin/telpat/ceremonies', adminAuthenticate, async (_req, res) => {
+    try {
+      const ceremonies = await loadCeremoniesSynced();
+      res.json({ ceremonies });
+    } catch (error) {
+      console.error('[Telpat] GET ceremonies failed', error);
+      res.status(500).json({ message: 'دریافت فهرست مراسم‌های زمان‌بندی‌شده ناموفق بود.' });
+    }
+  });
+
+  app.post('/api/admin/telpat/ceremonies', adminAuthenticate, async (req, res) => {
+    try {
+      const title = String(req.body?.title || '').trim().slice(0, 140);
+      const hostDisplayName = String(req.body?.hostDisplayName || '').trim().slice(0, 80);
+      const hostUsername = String(req.body?.hostUsername || '').trim().slice(0, 64) || undefined;
+      const occasion = String(req.body?.occasion || 'general').trim().slice(0, 60) || 'general';
+      const description = String(req.body?.description || '').trim().slice(0, 280) || undefined;
+      const scheduledAt = Number(req.body?.scheduledAt);
+
+      if (!title || !hostDisplayName || !Number.isFinite(scheduledAt) || scheduledAt <= 0) {
+        res.status(400).json({ message: 'عنوان مراسم، نام مداح/میزبان و زمان شروع معتبر الزامی است.' });
+        return;
+      }
+
+      const items = await loadCeremoniesSynced();
+      const record: ScheduledCeremonyRecord = {
+        id: crypto.randomUUID(),
+        title,
+        hostDisplayName,
+        hostUsername,
+        scheduledAt,
+        occasion,
+        description,
+        activeRoomId: null,
+        status: 'scheduled',
+        createdAt: Date.now(),
+        createdBy: getActorUsername(req),
+      };
+      items.push(record);
+      await store.saveAppDocument(CEREMONIES_DOC_ID, { items });
+      logActivity?.(req, 'Telpat Ceremony Scheduled', `${title} (${hostDisplayName})`);
+      res.json({ success: true, ceremony: record });
+    } catch (error) {
+      console.error('[Telpat] POST ceremony failed', error);
+      res.status(500).json({ message: 'ثبت مراسم زمان‌بندی‌شده با خطا مواجه شد.' });
+    }
+  });
+
+  app.post('/api/admin/telpat/ceremonies/:id/launch', adminAuthenticate, async (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const items = await loadCeremoniesSynced();
+      const idx = items.findIndex((c) => c.id === id);
+      if (idx === -1) {
+        res.status(404).json({ message: 'مراسم یافت نشد.' });
+        return;
+      }
+      const ceremony = items[idx];
+      const launched = await telpat.createScheduledCeremonyRoom({
+        ceremonyId: ceremony.id,
+        title: ceremony.title,
+        hostDisplayName: ceremony.hostDisplayName,
+        hostUsername: ceremony.hostUsername || getActorUsername(req),
+        occasion: ceremony.occasion,
+      });
+      if (!launched.ok || !launched.roomId) {
+        res.status(400).json({ message: launched.error || 'شروع مراسم ناموفق بود.' });
+        return;
+      }
+      ceremony.status = 'live';
+      ceremony.activeRoomId = launched.roomId;
+      await store.saveAppDocument(CEREMONIES_DOC_ID, { items });
+      logActivity?.(req, 'Telpat Ceremony Launched', `${ceremony.title} -> Room ${launched.roomId}`);
+      res.json({ success: true, ceremony, roomId: launched.roomId });
+    } catch (error) {
+      console.error('[Telpat] POST ceremony launch failed', error);
+      res.status(500).json({ message: 'راه‌اندازی مراسم با خطا مواجه شد.' });
+    }
+  });
+
+  app.delete('/api/admin/telpat/ceremonies/:id', adminAuthenticate, async (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const items = await loadCeremoniesSynced();
+      const next = items.filter((c) => c.id !== id);
+      await store.saveAppDocument(CEREMONIES_DOC_ID, { items: next });
+      logActivity?.(req, 'Telpat Ceremony Deleted', id);
+      res.json({ success: true });
+    } catch (error) {
+      console.error('[Telpat] DELETE ceremony failed', error);
+      res.status(500).json({ message: 'حذف مراسم با خطا مواجه شد.' });
     }
   });
 }

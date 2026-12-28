@@ -113,7 +113,7 @@ export default function App() {
     let interval = 0;
     let cap = 0;
 
-    const finish = (minWait = 400) => {
+    const finish = (minWait = 120) => {
       if (!active || finished) return;
       finished = true;
       window.clearInterval(interval);
@@ -128,7 +128,7 @@ export default function App() {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setLoadingProgress(100);
       setLoadingStage('حالت آفلاین — باز کردن پوسته ذخیره‌شده...');
-      finish(180);
+      finish(100);
       return () => {
         active = false;
       };
@@ -151,7 +151,7 @@ export default function App() {
       } catch {
         failedAttempts += 1;
         if (active) setLoadingStage('در حال بارگذاری پوسته برنامه...');
-        // Fail fast on network errors (offline / captive portal) instead of blocking for 8s.
+        // Fail fast on network errors (offline / captive portal) instead of blocking.
         return failedAttempts >= 2 || (typeof navigator !== 'undefined' && !navigator.onLine);
       }
     };
@@ -163,8 +163,8 @@ export default function App() {
       void fetchStatus().then((ready) => {
         if (ready) finish();
       });
-    }, 400);
-    cap = window.setTimeout(() => finish(), 6000);
+    }, 300);
+    cap = window.setTimeout(() => finish(), 3200);
 
     return () => {
       active = false;

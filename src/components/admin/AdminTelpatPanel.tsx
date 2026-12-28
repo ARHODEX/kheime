@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Ban,
+  CalendarClock,
   Crown,
   Lock,
   MessageSquare,
+  Play,
   Power,
   Radio,
   RefreshCw,
@@ -17,16 +19,21 @@ import {
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { OCCASION_DEFS } from '../../shared/occasions';
 import {
   clearTelpatQueue,
   closeSpotifyJamRoom,
+  createTelpatCeremony,
+  deleteTelpatCeremony,
   fetchSpotifyJamAudit,
   fetchSpotifyJamRooms,
   fetchTelpatAccessState,
+  fetchTelpatCeremonies,
   fetchTelpatMetrics,
   fetchTelpatPolicy,
   fetchTelpatRoomDetail,
   kickTelpatMember,
+  launchTelpatCeremony,
   notifySpotifyJamRoom,
   searchTelpatUsers,
   setSpotifyJamClosing,
@@ -42,6 +49,7 @@ import {
   type TelpatPolicyConfig,
   type TelpatRealMetrics,
   type TelpatRoomDetail,
+  type TelpatScheduledCeremonyDto,
   type TelpatShutdownPolicy,
   type TelpatUserSearchRow,
 } from '../../lib/adminTelpatJamApi';
@@ -57,7 +65,7 @@ import {
   adminSelectClass,
 } from './ui/AdminPrimitives';
 
-type SubTab = 'overview' | 'rooms' | 'access' | 'config' | 'audit';
+type SubTab = 'overview' | 'rooms' | 'ceremonies' | 'access' | 'config' | 'audit';
 
 const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
   active: { label: 'فعال', cls: 'text-emerald-300 bg-emerald-500/12 border-emerald-500/30' },
@@ -105,14 +113,23 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
   const [accessReason, setAccessReason] = useState('');
   const [manualUsername, setManualUsername] = useState('');
 
+  // Scheduled Ceremonies
+  const [ceremonies, setCeremonies] = useState<TelpatScheduledCeremonyDto[]>([]);
+  const [ceremonyTitle, setCeremonyTitle] = useState('');
+  const [ceremonyHost, setCeremonyHost] = useState('');
+  const [ceremonyOccasion, setCeremonyOccasion] = useState('monajat');
+  const [ceremonyDateTime, setCeremonyDateTime] = useState('');
+  const [ceremonyDesc, setCeremonyDesc] = useState('');
+
   const loadAll = useCallback(async () => {
     try {
-      const [roomsRes, metricsRes, policyRes, auditRes, accessRes] = await Promise.all([
+      const [roomsRes, metricsRes, policyRes, auditRes, accessRes, ceremoniesRes] = await Promise.all([
         fetchSpotifyJamRooms(),
         fetchTelpatMetrics(),
         fetchTelpatPolicy(),
         fetchSpotifyJamAudit(120),
         fetchTelpatAccessState(),
+        fetchTelpatCeremonies().catch(() => ({ ceremonies: [] as TelpatScheduledCeremonyDto[] })),
       ]);
       setRooms(roomsRes.rooms);
       setMetrics(metricsRes);
@@ -121,6 +138,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
       setMaxRoomsDraft(policyRes.telpatMaxOpenRooms);
       setAuditLogs(auditRes.auditLogs || []);
       setAccessAudit(accessRes.accessAudit || []);
+      setCeremonies(ceremoniesRes.ceremonies || []);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'دریافت اطلاعات محفل ناموفق بود.');
     } finally {
@@ -272,6 +290,7 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
   const navItems: Array<{ id: SubTab; label: string }> = [
     { id: 'overview', label: 'نمای کلی' },
     { id: 'rooms', label: `اتاق‌های زنده (${rooms.length})` },
+    { id: 'ceremonies', label: `مراسم‌های عمومی (${ceremonies.length})` },
     { id: 'access', label: 'دسترسی کاربران' },
     { id: 'config', label: 'تنظیمات و سیاست‌ها' },
     { id: 'audit', label: 'گزارش ممیزی' },
@@ -528,6 +547,196 @@ export function AdminTelpatPanel({ isOwner = false }: { isOwner?: boolean }) {
             </div>
           )}
         </AdminSection>
+      ) : null}
+
+      {subTab === 'ceremonies' ? (
+        <div className="space-y-4">
+          <AdminSection
+            title="زمان‌بندی مراسم عمومی محفل"
+            description="مراسم‌های زمان‌بندی‌شده در لابی محفل و صفحه اصلی با شمارش معکوس نمایش داده می‌شوند و با یک کلیک یا در زمان مقرر شروع می‌شوند."
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <label className="space-y-1.5">
+                <span className="text-[var(--kh-text-secondary)] font-medium">عنوان مراسم</span>
+                <input
+                  type="text"
+                  value={ceremonyTitle}
+                  onChange={(e) => setCeremonyTitle(e.target.value)}
+                  placeholder="مثلاً: مناجات شب جمعه هیئت"
+                  className={adminInputClass}
+                />
+              </label>
+              <label className="space-y-1.5">
+                <span className="text-[var(--kh-text-secondary)] font-medium">نام مداح یا میزبان</span>
+                <input
+                  type="text"
+                  value={ceremonyHost}
+                  onChange={(e) => setCeremonyHost(e.target.value)}
+                  placeholder="مثلاً: حاج میثم مطیعی"
+                  className={adminInputClass}
+                />
+              </label>
+              <label className="space-y-1.5">
+                <span className="text-[var(--kh-text-secondary)] font-medium">مناسبت</span>
+                <select
+                  value={ceremonyOccasion}
+                  onChange={(e) => setCeremonyOccasion(e.target.value)}
+                  className={`${adminSelectClass} w-full`}
+                >
+                  {OCCASION_DEFS.filter((o) => o.id !== 'all').map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                  <option value="general">عمومی هیئت</option>
+                </select>
+              </label>
+              <label className="space-y-1.5">
+                <span className="text-[var(--kh-text-secondary)] font-medium">زمان شروع</span>
+                <input
+                  type="datetime-local"
+                  value={ceremonyDateTime}
+                  onChange={(e) => setCeremonyDateTime(e.target.value)}
+                  className={`${adminInputClass} kh-ltr`}
+                />
+              </label>
+              <label className="space-y-1.5 sm:col-span-2 lg:col-span-3">
+                <span className="text-[var(--kh-text-secondary)] font-medium">توضیح کوتاه (اختیاری)</span>
+                <input
+                  type="text"
+                  value={ceremonyDesc}
+                  onChange={(e) => setCeremonyDesc(e.target.value)}
+                  placeholder="مثال: پخش هم‌زمان دعای کمیل و روضه شب جمعه"
+                  className={adminInputClass}
+                />
+              </label>
+              <div className="flex items-end">
+                <AdminButton
+                  variant="primary"
+                  disabled={busy === 'ceremony:create' || !ceremonyTitle.trim() || !ceremonyHost.trim() || !ceremonyDateTime}
+                  onClick={async () => {
+                    const ts = new Date(ceremonyDateTime).getTime();
+                    if (!Number.isFinite(ts) || ts <= 0) {
+                      toast.error('زمان شروع معتبر وارد کنید.');
+                      return;
+                    }
+                    setBusy('ceremony:create');
+                    try {
+                      await createTelpatCeremony({
+                        title: ceremonyTitle.trim(),
+                        hostDisplayName: ceremonyHost.trim(),
+                        occasion: ceremonyOccasion,
+                        scheduledAt: ts,
+                        description: ceremonyDesc.trim() || undefined,
+                      });
+                      setCeremonyTitle('');
+                      setCeremonyHost('');
+                      setCeremonyDesc('');
+                      setCeremonyDateTime('');
+                      toast.success('مراسم جدید زمان‌بندی شد.');
+                      await loadAll();
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : 'ثبت مراسم ناموفق بود.');
+                    } finally {
+                      setBusy(null);
+                    }
+                  }}
+                >
+                  <CalendarClock size={14} /> ثبت مراسم
+                </AdminButton>
+              </div>
+            </div>
+          </AdminSection>
+
+          <AdminSection title="فهرست مراسم‌های ثبت‌شده" noPadding>
+            {ceremonies.length === 0 ? (
+              <AdminEmptyState
+                icon={<CalendarClock size={32} />}
+                title="مراسم زمان‌بندی‌شده‌ای وجود ندارد"
+                description="از فرم بالا برای معرفی محفل‌ها و روضه‌های همگانی استفاده کنید."
+              />
+            ) : (
+              <div className="divide-y divide-[var(--kh-border-subtle)]">
+                {ceremonies.map((c) => {
+                  const occLabel = OCCASION_DEFS.find((o) => o.id === c.occasion)?.label || 'هیئت';
+                  return (
+                    <div
+                      key={c.id}
+                      className="px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-sm text-[var(--kh-text-primary)]">{c.title}</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                              c.status === 'live'
+                                ? 'text-emerald-300 bg-emerald-500/15 border-emerald-500/35'
+                                : c.status === 'ended'
+                                  ? 'text-zinc-400 bg-white/[0.04] border-[var(--kh-border-subtle)]'
+                                  : 'text-teal-300 bg-teal-500/15 border-teal-500/35'
+                            }`}
+                          >
+                            {c.status === 'live' ? 'در حال برگزاری' : c.status === 'ended' ? 'پایان‌یافته' : 'زمان‌بندی‌شده'}
+                          </span>
+                          <span className="text-[11px] text-[var(--kh-text-muted)]">{occLabel}</span>
+                          {c.activeRoomId ? (
+                            <span className="font-mono kh-ltr text-[11px] text-[var(--kh-accent)]">{c.activeRoomId}</span>
+                          ) : null}
+                        </div>
+                        <p className="text-[11px] text-[var(--kh-text-secondary)] kh-num">
+                          مداح/میزبان: {c.hostDisplayName} · شروع: {fmtDate(c.scheduledAt)}
+                          {c.description ? ` · ${c.description}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {c.status !== 'live' ? (
+                          <AdminButton
+                            size="sm"
+                            variant="primary"
+                            disabled={busy === `launch:${c.id}`}
+                            onClick={async () => {
+                              setBusy(`launch:${c.id}`);
+                              try {
+                                const res = await launchTelpatCeremony(c.id);
+                                toast.success(`مراسم با کد ${res.roomId} راه‌اندازی شد.`);
+                                await loadAll();
+                              } catch (err) {
+                                toast.error(err instanceof Error ? err.message : 'شروع مراسم ناموفق بود.');
+                              } finally {
+                                setBusy(null);
+                              }
+                            }}
+                          >
+                            <Play size={12} /> شروع فوری اتاق
+                          </AdminButton>
+                        ) : null}
+                        <AdminButton
+                          size="sm"
+                          variant="danger"
+                          disabled={busy === `del:${c.id}`}
+                          onClick={async () => {
+                            setBusy(`del:${c.id}`);
+                            try {
+                              await deleteTelpatCeremony(c.id);
+                              toast.success('مراسم حذف شد.');
+                              await loadAll();
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : 'حذف مراسم ناموفق بود.');
+                            } finally {
+                              setBusy(null);
+                            }
+                          }}
+                        >
+                          <Trash2 size={12} /> حذف
+                        </AdminButton>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </AdminSection>
+        </div>
       ) : null}
 
       {subTab === 'access' && policyDraft ? (

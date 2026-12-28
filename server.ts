@@ -118,6 +118,7 @@ import { registerAdminAiRoutes } from './lib/routes/registerAdminAiRoutes';
 import { registerAdminBilingualRoutes } from './lib/routes/registerAdminBilingualRoutes';
 import { applyBilingualAuditItems } from './lib/services/bilingualAuditService';
 import { KhimebanService } from './lib/services/khimebanService';
+import { registerBatchCatalogCompletionRoutes } from './lib/services/batchCatalogCompletion';
 import { registerAdminKhimebanRoutes } from './lib/routes/registerAdminKhimebanRoutes';
 import { bindGeminiSettingsStore } from './lib/services/geminiSettings';
 import {
@@ -5115,7 +5116,7 @@ async function startServer() {
                 Boolean(params.isAdmin) ||
                 (Boolean(params.viewerUsername) &&
                     String(params.viewerUsername).toLowerCase() === String(ownerRow.username || '').toLowerCase());
-            if (foundPl.isPublic === false && !isOwnerOrAdmin && !params.allowPrivateUnlisted) {
+            if (!foundPl.isPublic && !isOwnerOrAdmin && !params.allowPrivateUnlisted) {
                 return { status: 'forbidden' };
             }
 
@@ -6642,6 +6643,75 @@ async function startServer() {
         },
     });
 
+    registerBatchCatalogCompletionRoutes(app, {
+        store,
+        storageDir,
+        adminAuthenticate,
+        getMusicIndex: () => musicIndex,
+        loadMusicIndexCache,
+        saveMusicIndexCache,
+        loadLyricsDoc: loadLyricsDoc as any,
+        saveLyricsDoc: async (doc: any) => {
+            await store.saveAppDocument('lyrics', doc);
+            invalidateLyricsDocCache();
+        },
+        updateSingleLyricsMeta,
+        suggestTitleEn: (titleFa, artist) => khimeban.suggestTrackTitleEn(titleFa, artist),
+        fetchLrclibLyrics: async (track) => {
+            const settings = await loadLyricsSettingsDoc();
+            if (!settings.lyricsFetcherEnabled) return null;
+            const order: LrclibLookupMode[] =
+                settings.lyricsLrclibOrder?.length > 0 ? settings.lyricsLrclibOrder : ['get', 'search'];
+            for (const mode of order) {
+                const url = lrclibUrlForMode(mode, settings.lyricsProviderBaseUrl, track.title, track.artist, {
+                    albumName: track.album,
+                    durationSec: track.duration,
+                });
+                const { result } = await runLyricsProviderFetch({
+                    settings,
+                    trackName: track.title,
+                    artistName: track.artist,
+                    username: 'admin_batch',
+                    source: 'sync',
+                    providerUrl: url,
+                });
+                if (result.status !== 'timeout' && result.status !== 'error' && result.status !== 'parse_error') {
+                    const best = pickBestLrclibHit(normalizeLrclibResponse(result.parsedJson), {
+                        title: track.title,
+                        artist: track.artist,
+                        durationSec: track.duration,
+                    });
+                    if (best) {
+                        const syncRaw = String(best.syncedLyrics ?? '').trim();
+                        const plainRaw = String(best.plainLyrics ?? '').trim();
+                        const syncedLines = syncRaw ? parseLrcSyncedBody(syncRaw) : [];
+                        if (syncedLines.length > 0) {
+                            return {
+                                text: plainTextFromSynced(syncedLines),
+                                kind: 'synced',
+                                syncedLines,
+                                rawLrc: syncRaw,
+                                lrclibId: typeof best.id === 'number' ? best.id : null,
+                            };
+                        }
+                        if (plainRaw) {
+                            return {
+                                text: plainRaw,
+                                kind: 'plain',
+                                rawLrc: null,
+                                lrclibId: typeof best.id === 'number' ? best.id : null,
+                            };
+                        }
+                    }
+                }
+            }
+            return null;
+        },
+        logActivity: (req, action, details) => {
+            void logActivity(req, action, details);
+        },
+    });
+
     registerHomeExploreAdminRoutes(app, {
         store,
         adminAuthenticate,
@@ -6689,7 +6759,10 @@ async function startServer() {
 
     registerPlaylistShortLinkRoutes(app, { store, authenticate });
 
-    registerUnifiedMeiliSearchRoutes(app, store);
+    registerUnifiedMeiliSearchRoutes(app, store, {
+        getMusicIndex: () => musicIndex,
+        loadLyricsDoc: loadLyricsDoc as any,
+    });
 
     registerPreRegistrationRoutes(app, {
         store,
@@ -8831,6 +8904,7 @@ async function startServer() {
         playlists.push(newPlaylist);
         row.playlists = playlists;
         await store.saveUserRow(row);
+        invalidateCommunityPlaylistsCache();
         void bumpPlatformMetric(store, 'playlistsCreated', 1).catch(() => undefined);
         void bumpCampaignMetric(store, 'playlistsCreated', 1).catch(() => undefined);
         res.json({ success: true, playlist: newPlaylist });
@@ -8847,7 +8921,9 @@ async function startServer() {
         if (playlist) {
             if (!playlist.tracks.some((t: any) => t.path === track.path)) {
                 playlist.tracks.push(track);
+                playlist.updatedAt = Date.now();
                 await store.saveUserRow(row);
+                invalidateCommunityPlaylistsCache();
             }
             res.json({ success: true });
         } else {
@@ -8865,7 +8941,9 @@ async function startServer() {
         const playlist = playlists.find((p: any) => p.id === id);
         if (playlist) {
             playlist.tracks = playlist.tracks.filter((t: any) => t.path !== trackPath);
+            playlist.updatedAt = Date.now();
             await store.saveUserRow(row);
+            invalidateCommunityPlaylistsCache();
             res.json({ success: true });
         } else {
             res.status(404).json({ error: 'Playlist not found' });
@@ -8882,7 +8960,9 @@ async function startServer() {
         const playlist = playlists.find((p: any) => p.id === id);
         if (playlist) {
             playlist.isPublic = Boolean(isPublic);
+            playlist.updatedAt = Date.now();
             await store.saveUserRow(row);
+            invalidateCommunityPlaylistsCache();
             res.json({ success: true, playlist });
         } else {
             res.status(404).json({ error: 'Playlist not found' });
@@ -9200,11 +9280,7 @@ async function startServer() {
         const viewerIsAdmin = Boolean(
             req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole),
         );
-        const publicEnabled = isProfilePublic(profile, username);
         const isOwner = viewer === username;
-        if (!publicEnabled && !viewerIsAdmin && !isOwner) {
-            return res.status(404).json({ error: 'User not found' });
-        }
         const playlists = Array.isArray(row.playlists) ? (row.playlists as Record<string, unknown>[]) : [];
         const playlist = playlists.find(
             (p) => String(p.id || '') === playlistId || String(p.name || '') === playlistId,
@@ -9220,11 +9296,69 @@ async function startServer() {
                 name: playlist.name,
                 cover: playlist.cover ?? null,
                 owner: publicHandle,
+                ownerDisplayName: String(profile.displayName || publicHandle),
                 isPublic: Boolean(playlist.isPublic),
                 trackCount: tracks.length,
             },
             tracks,
         });
+    });
+
+    let communityPlaylistsCache: { items: any[]; at: number } | null = null;
+    function invalidateCommunityPlaylistsCache() {
+        communityPlaylistsCache = null;
+    }
+
+    app.get('/api/public/community-playlists', async (req, res) => {
+        const limit = Math.min(Math.max(Number(req.query.limit) || 16, 1), 40);
+        const now = Date.now();
+        if (communityPlaylistsCache && now - communityPlaylistsCache.at < 30_000) {
+            return res.json({ playlists: communityPlaylistsCache.items.slice(0, limit) });
+        }
+        try {
+            const usernames = await store.listUsernames();
+            const collected: any[] = [];
+            for (const username of usernames) {
+                if (username === 'khime-system') continue;
+                const row = await store.getUserRow(username).catch(() => null);
+                if (!row || !Array.isArray(row.playlists)) continue;
+                const profile = (row.profile || {}) as Record<string, unknown>;
+                const publicHandle = safePublicUsername(profile, row.username);
+                const ownerDisplayName = String(profile.displayName || publicHandle);
+                for (const rawPl of row.playlists as Record<string, any>[]) {
+                    if (!rawPl || rawPl.isPublic !== true) continue;
+                    const plTracks = Array.isArray(rawPl.tracks) ? rawPl.tracks : [];
+                    if (plTracks.length === 0) continue;
+                    const pid = String(rawPl.id || rawPl.name || '').trim();
+                    const pname = String(rawPl.name || '').trim();
+                    if (!pid || !pname) continue;
+                    const coverMosaic = plTracks
+                        .slice(0, 4)
+                        .map((t: any) => String(t?.path || '').trim())
+                        .filter(Boolean);
+                    collected.push({
+                        id: pid,
+                        name: pname,
+                        owner: publicHandle,
+                        ownerDisplayName,
+                        ownerPic: profile.profilePic ?? null,
+                        ownerColor: (profile.profileColor as string) || null,
+                        isPublic: true,
+                        trackCount: plTracks.length,
+                        cover: rawPl.cover ?? null,
+                        coverMosaic,
+                        tracks: plTracks.slice(0, 6),
+                        updatedAt: Number(rawPl.updatedAt || rawPl.createdAt || 0),
+                    });
+                }
+            }
+            collected.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+            communityPlaylistsCache = { items: collected, at: now };
+            res.json({ playlists: collected.slice(0, limit) });
+        } catch (err) {
+            console.error('[public/community-playlists]', err);
+            res.json({ playlists: [] });
+        }
     });
 
     // Public Playlist Cover Upload

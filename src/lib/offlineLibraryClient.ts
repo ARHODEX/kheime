@@ -63,14 +63,19 @@ export async function cacheTrackAudio(path: string): Promise<boolean> {
 export async function dropCachedTrack(path: string): Promise<void> {
   if (typeof caches === 'undefined') return;
   const cache = await caches.open(CACHE_NAME);
-  await cache.delete(trackStreamUrl(path));
+  await Promise.all([
+    cache.delete(trackStreamUrl(path, { quality: 'original' })),
+    cache.delete(trackStreamUrl(path, { quality: 'low' })),
+  ]);
 }
 
 /** Object URL for a previously cached track. Caller revokes it. */
 export async function offlineObjectUrl(path: string): Promise<string | null> {
   if (typeof caches === 'undefined') return null;
   const cache = await caches.open(CACHE_NAME);
-  const hit = await cache.match(trackStreamUrl(path));
+  const hit =
+    (await cache.match(trackStreamUrl(path, { quality: 'original' }))) ||
+    (await cache.match(trackStreamUrl(path, { quality: 'low' })));
   if (!hit) return null;
   const blob = await hit.blob();
   if (!blob.size) return null;

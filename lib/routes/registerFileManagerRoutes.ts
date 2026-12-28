@@ -21,6 +21,7 @@ import { UPLOADED_MUSICS_PLAYLIST_ID, isUploadedMusicsPlaylist } from '../../src
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { applyImageCdnCacheHeaders, applyStreamCacheHeaders } from '../utils/cdnImageCache';
 import { trackActiveMediaStream, type ActiveMediaStreamKind } from '../services/serverTelemetryService';
+import { isFfmpegAvailable } from '../media/ffmpegSetup';
 
 export interface FileManagerDeps {
     store: MontiboxDataStore;
@@ -477,7 +478,77 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         pipeWithGuard(fs.createReadStream(fullPath, { highWaterMark: 64 * 1024 }));
     };
 
-    app.get('/api/stream', (req, res) => {
+    const lowBitrateInFlight = new Map<string, Promise<string | null>>();
+    const getOrBuildLowBitrateAudioPath = async (fullPath: string): Promise<string | null> => {
+        if (!isFfmpegAvailable()) return null;
+        let stat: fs.Stats;
+        try {
+            stat = fs.statSync(fullPath);
+        } catch {
+            return null;
+        }
+        // Skip transcode if the file is already small (< 1.2 MB)
+        if (stat.size <= 1_200_000) return null;
+
+        const cacheDir = path.join(storageDir, '.khime-datasaver-cache');
+        const key = crypto
+            .createHash('sha1')
+            .update(`${fullPath}:${stat.size}:${Math.round(stat.mtimeMs)}`)
+            .digest('hex');
+        const destPath = path.join(cacheDir, `${key}.mp3`);
+
+        try {
+            if (fs.existsSync(destPath) && fs.statSync(destPath).size > 4096) {
+                return destPath;
+            }
+        } catch {
+            /* rebuild */
+        }
+
+        const existing = lowBitrateInFlight.get(key);
+        if (existing) return existing;
+
+        const job = (async (): Promise<string | null> => {
+            try {
+                fs.mkdirSync(cacheDir, { recursive: true });
+                const tmpPath = `${destPath}.${process.pid}.tmp.mp3`;
+                await new Promise<void>((resolve, reject) => {
+                    const timer = setTimeout(() => reject(new Error('ffmpeg_timeout')), 25_000);
+                    ffmpeg(fullPath)
+                        .noVideo()
+                        .audioCodec('libmp3lame')
+                        .audioBitrate('64k')
+                        .audioChannels(1)
+                        .audioFrequency(32000)
+                        .format('mp3')
+                        .on('end', () => {
+                            clearTimeout(timer);
+                            resolve();
+                        })
+                        .on('error', (err) => {
+                            clearTimeout(timer);
+                            reject(err);
+                        })
+                        .save(tmpPath);
+                });
+                if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 4096) {
+                    safeRenameSync(tmpPath, destPath);
+                    return destPath;
+                }
+                try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+                return null;
+            } catch {
+                return null;
+            } finally {
+                lowBitrateInFlight.delete(key);
+            }
+        })();
+
+        lowBitrateInFlight.set(key, job);
+        return job;
+    };
+
+    app.get('/api/stream', async (req, res) => {
         const fullPath = containInsideStorage(storageDir, req.query.file);
         if (!fullPath) {
             return res.status(400).send('Invalid file path');
@@ -495,6 +566,17 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
             res.setHeader('Set-Cookie', 'khime_gpb=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
         }
         applyStreamCacheHeaders(res);
+
+        const wantLowQuality = String(req.query.quality || '').toLowerCase() === 'low';
+        if (wantLowQuality && inferMediaKind(fullPath) === 'audio') {
+            const lowPath = await getOrBuildLowBitrateAudioPath(fullPath).catch(() => null);
+            if (lowPath && fs.existsSync(lowPath)) {
+                res.setHeader('X-Khime-Quality', 'low');
+                serveStorageFileStream(req, res, lowPath);
+                return;
+            }
+        }
+
         serveStorageFileStream(req, res, fullPath);
     });
 

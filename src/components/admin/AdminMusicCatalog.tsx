@@ -18,10 +18,12 @@ import {
   Search,
   Send,
   Sparkles,
+  Square,
   Tags,
   Trash2,
   UploadCloud,
   Users,
+  Wand2,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -36,16 +38,23 @@ import {
   fetchAdminPlaylistsInfo,
   fetchAllCatalogArtistNames,
   fetchArtistAlbums,
+  fetchBatchCatalogPreview,
+  fetchBatchCatalogStatus,
   fetchCatalogGenres,
   fetchCatalogSummary,
   patchCatalogTrack,
   publishCatalogToApp,
   renameCatalogGenre,
   searchCatalogTracks,
+  startBatchCatalogCompletion,
+  stopBatchCatalogCompletion,
   toggleTrackInPlaylist,
   uploadCatalogCover,
   uploadCatalogTrack,
   type AdminPlaylistInfo,
+  type BatchCatalogJobStatus,
+  type BatchCatalogPreview,
+  type BatchCatalogScopes,
   type CatalogGenreRow,
   type CatalogHealthFilter,
   type CatalogTrack,
@@ -1303,6 +1312,20 @@ export default function AdminMusicCatalog() {
   const [newFolderName, setNewFolderName] = useState('');
   const [reindexing, setReindexing] = useState(false);
 
+  // One-Click Batch Catalog Completion Studio
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchPreview, setBatchPreview] = useState<BatchCatalogPreview | null>(null);
+  const [batchPreviewLoading, setBatchPreviewLoading] = useState(false);
+  const [batchJob, setBatchJob] = useState<BatchCatalogJobStatus | null>(null);
+  const [batchScopes, setBatchScopes] = useState<BatchCatalogScopes>({
+    covers: true,
+    occasions: true,
+    titleEn: true,
+    lyrics: false,
+  });
+  const [batchActionBusy, setBatchActionBusy] = useState(false);
+  const prevBatchStatusRef = useRef<BatchCatalogJobStatus['status'] | null>(null);
+
   useEffect(() => {
     return () => {
       audioRef.current?.pause();
@@ -1423,6 +1446,84 @@ export default function AdminMusicCatalog() {
     await Promise.all([reloadSummary(), reloadGenres()]);
     await loadTracks(page);
   }, [reloadSummary, reloadGenres, loadTracks, page]);
+
+  const reloadBatchPreview = useCallback(async () => {
+    setBatchPreviewLoading(true);
+    try {
+      const data = await fetchBatchCatalogPreview();
+      setBatchPreview(data.preview);
+      setBatchJob(data.job);
+    } catch {
+      toast.error('دریافت گزارش نواقص کاتالوگ ناموفق بود');
+    } finally {
+      setBatchPreviewLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (batchOpen) {
+      void reloadBatchPreview();
+    }
+  }, [batchOpen, reloadBatchPreview]);
+
+  useEffect(() => {
+    if (batchJob?.status !== 'running') return;
+    const timer = window.setInterval(() => {
+      void fetchBatchCatalogStatus()
+        .then((res) => {
+          setBatchJob(res.job);
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [batchJob?.status]);
+
+  useEffect(() => {
+    const prev = prevBatchStatusRef.current;
+    const cur = batchJob?.status ?? null;
+    prevBatchStatusRef.current = cur;
+    if (prev === 'running' && cur && cur !== 'running') {
+      if (cur === 'completed') {
+        toast.success('تکمیل دسته‌ای کاتالوگ با موفقیت پایان یافت');
+      } else if (cur === 'cancelled') {
+        toast.info('تکمیل دسته‌ای متوقف شد');
+      } else if (cur === 'error') {
+        toast.error(batchJob?.errorMessage || 'خطا در تکمیل دسته‌ای کاتالوگ');
+      }
+      void reloadBatchPreview();
+      void refreshAll();
+    }
+  }, [batchJob?.status, batchJob?.errorMessage, reloadBatchPreview, refreshAll]);
+
+  const handleStartBatchCompletion = async () => {
+    if (!batchScopes.covers && !batchScopes.occasions && !batchScopes.titleEn && !batchScopes.lyrics) {
+      toast.error('حداقل یک مورد برای تکمیل انتخاب کنید');
+      return;
+    }
+    setBatchActionBusy(true);
+    try {
+      const res = await startBatchCatalogCompletion(batchScopes);
+      setBatchJob(res.job);
+      toast.success('تکمیل دسته‌ای کاتالوگ آغاز شد');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'شروع عملیات ناموفق بود');
+    } finally {
+      setBatchActionBusy(false);
+    }
+  };
+
+  const handleStopBatchCompletion = async () => {
+    setBatchActionBusy(true);
+    try {
+      const res = await stopBatchCatalogCompletion();
+      setBatchJob(res.job);
+      toast.info('درخواست توقف ثبت شد');
+    } catch {
+      toast.error('توقف عملیات ناموفق بود');
+    } finally {
+      setBatchActionBusy(false);
+    }
+  };
 
   const handleReindex = async () => {
     setReindexing(true);
@@ -1804,6 +1905,19 @@ export default function AdminMusicCatalog() {
 
           <button
             type="button"
+            onClick={() => setBatchOpen((cur) => !cur)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+              batchOpen || batchJob?.status === 'running'
+                ? 'bg-teal-500/20 border-teal-400/40 text-teal-100'
+                : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-slate-200'
+            }`}
+          >
+            <Wand2 size={14} className={batchJob?.status === 'running' ? 'animate-pulse text-teal-300' : 'text-teal-400'} />
+            {batchJob?.status === 'running' ? 'در حال تکمیل دسته‌ای…' : 'تکمیل دسته‌ای یک‌کلیکه'}
+          </button>
+
+          <button
+            type="button"
             disabled={publishing}
             onClick={async () => {
               setPublishing(true);
@@ -1826,6 +1940,174 @@ export default function AdminMusicCatalog() {
           </button>
         </div>
       </div>
+
+      {/* ── One-Click Batch Catalog Completion Studio ── */}
+      {batchOpen ? (
+        <section className="bg-[var(--adm-bg-surface)] border border-teal-500/25 rounded-[var(--kh-radius-lg)] p-4 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Wand2 size={16} className="text-teal-400 shrink-0" />
+                <h3 className="text-sm font-black text-white">استودیو تکمیل دسته‌ای کاتالوگ (غیرمخرب)</h3>
+              </div>
+              <p className="text-xs text-slate-400">
+                فقط موارد خالی را تکمیل می‌کند و به کاورها، عناوین و متن‌های موجود دست نمی‌زند.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={batchPreviewLoading || batchJob?.status === 'running'}
+                onClick={() => void reloadBatchPreview()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] text-xs font-bold text-slate-200 disabled:opacity-40 whitespace-nowrap"
+              >
+                <RefreshCw size={13} className={batchPreviewLoading ? 'animate-spin' : ''} />
+                اسکن مجدد
+              </button>
+              <button
+                type="button"
+                onClick={() => setBatchOpen(false)}
+                aria-label="بستن پنل تکمیل دسته‌ای"
+                className="w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-slate-300 flex items-center justify-center"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] cursor-pointer hover:border-teal-500/30">
+              <input
+                type="checkbox"
+                checked={batchScopes.covers}
+                disabled={batchJob?.status === 'running'}
+                onChange={(e) => setBatchScopes((s) => ({ ...s, covers: e.target.checked }))}
+                className="mt-1 accent-teal-500"
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-xs font-bold text-white">کاور از آلبوم/مداح</p>
+                <p className="text-[11px] text-slate-400 tabular-nums">
+                  {batchPreview ? `${batchPreview.missingCover.toLocaleString('fa-IR')} نوا بدون کاور` : '—'}
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] cursor-pointer hover:border-teal-500/30">
+              <input
+                type="checkbox"
+                checked={batchScopes.occasions}
+                disabled={batchJob?.status === 'running'}
+                onChange={(e) => setBatchScopes((s) => ({ ...s, occasions: e.target.checked }))}
+                className="mt-1 accent-teal-500"
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-xs font-bold text-white">برچسب مناسبت مذهبی</p>
+                <p className="text-[11px] text-slate-400 tabular-nums">
+                  {batchPreview
+                    ? `${batchPreview.fillableOccasions.toLocaleString('fa-IR')} قابل تشخیص از ${batchPreview.missingOccasions.toLocaleString('fa-IR')}`
+                    : '—'}
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] cursor-pointer hover:border-teal-500/30">
+              <input
+                type="checkbox"
+                checked={batchScopes.titleEn}
+                disabled={batchJob?.status === 'running'}
+                onChange={(e) => setBatchScopes((s) => ({ ...s, titleEn: e.target.checked }))}
+                className="mt-1 accent-teal-500"
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-xs font-bold text-white">عنوان انگلیسی (سئو)</p>
+                <p className="text-[11px] text-slate-400 tabular-nums">
+                  {batchPreview ? `${batchPreview.missingTitleEn.toLocaleString('fa-IR')} نوا بدون عنوان انگلیسی` : '—'}
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/[0.07] cursor-pointer hover:border-teal-500/30">
+              <input
+                type="checkbox"
+                checked={batchScopes.lyrics}
+                disabled={batchJob?.status === 'running'}
+                onChange={(e) => setBatchScopes((s) => ({ ...s, lyrics: e.target.checked }))}
+                className="mt-1 accent-teal-500"
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="text-xs font-bold text-white">جستجوی خودکار متن (LRCLIB)</p>
+                <p className="text-[11px] text-slate-400 tabular-nums">
+                  {batchPreview ? `${batchPreview.missingLyrics.toLocaleString('fa-IR')} نوا بدون متن` : '—'}
+                </p>
+              </div>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              {batchJob?.status === 'running' ? (
+                <button
+                  type="button"
+                  disabled={batchActionBusy}
+                  onClick={() => void handleStopBatchCompletion()}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-xs font-black text-rose-100 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Square size={13} />
+                  توقف عملیات
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={batchActionBusy || batchPreviewLoading}
+                  onClick={() => void handleStartBatchCompletion()}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-500 hover:bg-teal-400 text-xs font-black text-slate-950 disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Wand2 size={14} />
+                  شروع تکمیل یک‌کلیکه
+                </button>
+              )}
+            </div>
+
+            {batchJob && batchJob.status !== 'idle' ? (
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300 tabular-nums">
+                <span>
+                  پیشرفت: {batchJob.processed.toLocaleString('fa-IR')} از {batchJob.total.toLocaleString('fa-IR')}
+                </span>
+                <span className="text-teal-300">کاور: {batchJob.fixedCovers.toLocaleString('fa-IR')}</span>
+                <span className="text-amber-300">مناسبت: {batchJob.fixedOccasions.toLocaleString('fa-IR')}</span>
+                <span className="text-sky-300">عنوان انگلیسی: {batchJob.fixedTitleEn.toLocaleString('fa-IR')}</span>
+                <span className="text-emerald-300">متن: {batchJob.fixedLyrics.toLocaleString('fa-IR')}</span>
+              </div>
+            ) : null}
+          </div>
+
+          {batchJob && batchJob.total > 0 && batchJob.status !== 'idle' ? (
+            <div className="space-y-2">
+              <div className="w-full h-2 rounded-full bg-white/[0.06] overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    batchJob.status === 'error'
+                      ? 'bg-rose-500'
+                      : batchJob.status === 'cancelled'
+                        ? 'bg-amber-400'
+                        : 'bg-teal-400'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.round((batchJob.processed / Math.max(1, batchJob.total)) * 100))}%` }}
+                />
+              </div>
+              {batchJob.recentLogs?.length ? (
+                <div className="max-h-28 overflow-y-auto rounded-xl bg-black/30 border border-white/[0.06] p-2.5 space-y-1 text-[11px] text-slate-300">
+                  {batchJob.recentLogs.slice(0, 12).map((log, idx) => (
+                    <div key={`${log.at}-${idx}`} className="truncate">
+                      {log.text}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       {/* ── Mini Audio Audition Player Bar ── */}
       {playingTrack ? (

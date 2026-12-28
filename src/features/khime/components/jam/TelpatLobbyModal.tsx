@@ -12,8 +12,14 @@ import {
   Disc,
   Search,
   AlertCircle,
+  CalendarClock,
+  Sparkles,
 } from 'lucide-react';
-import type { TelpatCapacitySnapshot, TelpatPublicRoomSummary } from '../../../../lib/adminTelpatJamApi';
+import type {
+  TelpatCapacitySnapshot,
+  TelpatPublicRoomSummary,
+  TelpatScheduledCeremonyDto,
+} from '../../../../lib/adminTelpatJamApi';
 import type { TelpatConnectionState } from '../../../../lib/telpatClient';
 
 type TelpatLobbyModalProps = {
@@ -22,6 +28,7 @@ type TelpatLobbyModalProps = {
   isAuthenticated: boolean;
   onRequestAuth: () => void;
   rooms: TelpatPublicRoomSummary[];
+  ceremonies?: TelpatScheduledCeremonyDto[];
   discoveryEnabled: boolean;
   capacity: TelpatCapacitySnapshot | null;
   loading: boolean;
@@ -42,6 +49,7 @@ export function TelpatLobbyModal({
   isAuthenticated,
   onRequestAuth,
   rooms,
+  ceremonies = [],
   discoveryEnabled,
   capacity,
   loading,
@@ -58,6 +66,25 @@ export function TelpatLobbyModal({
   const [isPublic, setIsPublic] = useState(true);
   const [codeInput, setCodeInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+
+  const formatCountdown = (scheduledAt: number) => {
+    const diffMin = Math.max(0, Math.round((scheduledAt - Date.now()) / 60_000));
+    if (diffMin <= 1) return 'تا لحظاتی دیگر';
+    if (diffMin < 60) return `${diffMin.toLocaleString('fa-IR')} دقیقه دیگر`;
+    const hours = Math.floor(diffMin / 60);
+    const mins = diffMin % 60;
+    if (hours < 24) {
+      return mins > 0
+        ? `${hours.toLocaleString('fa-IR')} ساعت و ${mins.toLocaleString('fa-IR')} دقیقه دیگر`
+        : `${hours.toLocaleString('fa-IR')} ساعت دیگر`;
+    }
+    return new Date(scheduledAt).toLocaleString('fa-IR', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -290,6 +317,70 @@ export function TelpatLobbyModal({
             </form>
           </div>
 
+          {/* Scheduled Ceremonies Spotlight */}
+          {ceremonies.length > 0 ? (
+            <section className="space-y-2.5">
+              <div className="flex items-center gap-2">
+                <CalendarClock size={16} className="text-[var(--kh-accent)]" />
+                <h3 className="text-sm font-black text-[var(--kh-text-primary)]">مراسم‌ها و محفل‌های پیش‌رو</h3>
+              </div>
+              <div className="space-y-2">
+                {ceremonies.slice(0, 4).map((c) => {
+                  const isLive = c.status === 'live' && Boolean(c.activeRoomId);
+                  return (
+                    <div
+                      key={c.id}
+                      className="rounded-2xl border border-teal-400/25 bg-gradient-to-l from-teal-500/12 via-[var(--kh-bg-surface)] to-[var(--kh-bg-surface)] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-black text-[var(--kh-text-primary)] truncate">
+                            {c.title}
+                          </span>
+                          <span
+                            className={`text-[11px] font-bold px-2 py-0.5 rounded-md border ${
+                              isLive
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                : 'bg-[var(--kh-accent-soft)] text-[var(--kh-accent)] border-[var(--kh-border-accent)]'
+                            }`}
+                          >
+                            {isLive ? 'در حال برگزاری' : 'برنامه‌ریزی‌شده'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[var(--kh-text-muted)] tabular-nums">
+                          با نوای <strong className="text-[var(--kh-text-secondary)]">{c.hostDisplayName}</strong>
+                          {' · '}
+                          {isLive ? 'هم‌اکنون فعال' : formatCountdown(c.scheduledAt)}
+                        </p>
+                      </div>
+                      {isLive && c.activeRoomId ? (
+                        <button
+                          type="button"
+                          disabled={joiningId === c.activeRoomId}
+                          onClick={() => {
+                            if (!isAuthenticated) {
+                              onClose();
+                              onRequestAuth();
+                              return;
+                            }
+                            onJoin(c.activeRoomId!);
+                          }}
+                          className="min-h-[44px] px-4 rounded-xl bg-[var(--kh-accent)] text-[#061211] text-xs font-black shrink-0 whitespace-nowrap hover:opacity-90 cursor-pointer"
+                        >
+                          {joiningId === c.activeRoomId ? 'در حال ورود...' : 'ورود به مراسم'}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-bold text-[var(--kh-text-secondary)] shrink-0 tabular-nums">
+                          {new Date(c.scheduledAt).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
           {/* Public rooms */}
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -380,7 +471,7 @@ export function TelpatLobbyModal({
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-bold text-[var(--kh-text-primary)] truncate">
-                            اتاق {room.hostName}
+                            {room.ceremonyTitle ? room.ceremonyTitle : `اتاق ${room.hostName}`}
                           </span>
                           <span
                             dir="ltr"
@@ -397,6 +488,12 @@ export function TelpatLobbyModal({
                             <Users size={13} />
                             {room.membersCount.toLocaleString('fa-IR')} عضو
                           </span>
+                          {Number(room.salawatCount || 0) > 0 ? (
+                            <span className="inline-flex items-center gap-1 text-teal-300 tabular-nums">
+                              <Sparkles size={12} />
+                              {Number(room.salawatCount || 0).toLocaleString('fa-IR')} صلوات
+                            </span>
+                          ) : null}
                           <span className="truncate max-w-[20rem]">
                             {room.currentTrack
                               ? `در حال پخش: ${room.currentTrack}${room.currentArtist ? ` — ${room.currentArtist}` : ''}`

@@ -11,6 +11,7 @@ import {
   FileText,
   Flag,
   Heart,
+  Image as ImageIcon,
   ListMusic,
   MessageSquare,
   Music,
@@ -91,6 +92,7 @@ type Props = {
   onToggleLike: (track: Track) => void;
   onAddToQueue?: (track: Track) => void;
   onShare: (track: Track) => void;
+  onCreateStory?: (track: Track) => void;
   onReportTrack: (track: Track) => void;
   onOpenFeedback?: () => void;
   onOpenArtistUsername: (username: string) => void;
@@ -119,6 +121,7 @@ export function SharedTrackView({
   onToggleLike,
   onAddToQueue,
   onShare,
+  onCreateStory,
   onReportTrack,
   onOpenFeedback,
   onOpenArtistUsername,
@@ -440,6 +443,17 @@ export function SharedTrackView({
                     <Share2 size={16} />
                     <span>اشتراک‌گذاری</span>
                   </button>
+
+                  {onCreateStory ? (
+                    <button
+                      type="button"
+                      onClick={() => onCreateStory(track)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-400/35 text-teal-200 font-bold text-xs sm:text-sm px-4 py-2.5 transition-colors min-h-[44px] cursor-pointer"
+                    >
+                      <ImageIcon size={16} />
+                      <span>کارت استوری اینستاگرام</span>
+                    </button>
+                  ) : null}
 
                   {hasRealLyrics ? (
                     <a

@@ -91,14 +91,30 @@ export type TelpatController = {
   getAuditLogs: (limit?: number) => Promise<Record<string, any>[]>;
   getStorageMode: () => TelpatStorageMode;
   getStoreHealth: () => TelpatStoreHealth;
+  createScheduledCeremonyRoom: (opts: {
+    ceremonyId: string;
+    title: string;
+    hostDisplayName: string;
+    hostUsername?: string;
+    occasion?: string;
+  }) => Promise<{ ok: boolean; roomId?: string; error?: string }>;
   cleanupTimers: () => void;
 };
 
 const MAX_QUEUE_LENGTH = 100;
 const MAX_HISTORY_LENGTH = 50;
+const MAX_SUGGESTED_QUEUE_LENGTH = 40;
+const MAX_SUGGESTIONS_PER_USER = 2;
 const MAX_CONTROLLERS = 50;
 const MAX_TRACK_STR_LEN = 300;
 const MAX_PATH_LEN = 800;
+
+const REACTION_LABELS: Record<string, string> = {
+  yahussain: 'یا حسین (ع)',
+  salawat: 'اللهم صل علی محمد و آل محمد',
+  dua: 'التماس دعا',
+  yaabalfazl: 'یا ابوالفضل (ع)',
+};
 
 function trimStr(value: unknown, maxLen: number): string {
   return String(value ?? '').trim().slice(0, maxLen);
@@ -502,6 +518,9 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
     ...session,
     queue: [...(session.queue || [])],
     history: [...(session.history || [])],
+    suggestedQueue: [...(session.suggestedQueue || [])],
+    suggestionPolicy: session.suggestionPolicy === 'manual' ? 'manual' : 'auto',
+    salawatCount: Number(session.salawatCount || 0),
     members: (session.members || []).map((member: any) => ({ ...member })),
     playbackState: {
       ...session.playbackState,
@@ -533,6 +552,9 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
         isPlaying: Boolean(snapshot.playbackState.isPlaying),
         status: snapshot.status,
         isPublic: true,
+        salawatCount: Number(snapshot.salawatCount || 0),
+        ceremonyTitle: snapshot.ceremonyTitle || null,
+        ceremonyOccasion: snapshot.ceremonyOccasion || null,
       });
     }
     return list;
@@ -884,6 +906,80 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
       affectedRooms,
     });
     return { affectedRooms };
+  };
+
+  const createScheduledCeremonyRoom = async (opts: {
+    ceremonyId: string;
+    title: string;
+    hostDisplayName: string;
+    hostUsername?: string;
+    occasion?: string;
+  }): Promise<{ ok: boolean; roomId?: string; error?: string }> => {
+    return withCreateLock(async () => {
+      const sessions = await getAllJamSessions();
+      const existing = sessions.find(
+        (s) => s.status !== 'closed' && s.ceremonyId && s.ceremonyId === opts.ceremonyId,
+      );
+      if (existing) {
+        return { ok: true, roomId: existing.id };
+      }
+      const openRooms = sessions.filter((s) => s.status !== 'closed').length;
+      if (openRooms >= getTelpatMaxOpenRooms()) {
+        return { ok: false, error: 'ظرفیت اتاق‌های محفل پر است.' };
+      }
+      let jamId = generateJamCode();
+      while (await getJamSession(jamId)) {
+        jamId = generateJamCode();
+      }
+      const now = Date.now();
+      const hostUsername = trimStr(opts.hostUsername || 'admin', 64) || 'admin';
+      const hostName = trimStr(opts.hostDisplayName || 'هیئت خیمه', 80) || 'هیئت خیمه';
+      const session = {
+        id: jamId,
+        hostId: '',
+        hostUsername,
+        hostName,
+        members: [],
+        playbackState: {
+          track: null,
+          progress: 0,
+          isPlaying: false,
+          updatedAt: now,
+          updatedBy: hostUsername,
+        },
+        queue: [],
+        history: [],
+        suggestedQueue: [],
+        suggestionPolicy: 'auto',
+        salawatCount: 0,
+        ceremonyId: trimStr(opts.ceremonyId, 80),
+        ceremonyTitle: trimStr(opts.title, 140),
+        ceremonyOccasion: trimStr(opts.occasion || 'general', 60) || 'general',
+        isPublic: true,
+        locked: false,
+        status: 'active',
+        lastActivityAt: now,
+        closingReason: null,
+        closingAt: null,
+        lastChatAt: null,
+        createdAt: now,
+        updatedAt: now,
+        controlPolicy: 'everyone',
+        controllerUsernames: [hostUsername],
+      };
+      await saveJamSession(session);
+      await addPublicJam(jamId);
+      bumpRoomsCreatedToday();
+      await broadcastPublicJamList();
+      await emitSpotifyJamAdminUpdate();
+      await pushSpotifyJamAudit('spotify_jam.ceremony_launch', {
+        jamId,
+        ceremonyId: session.ceremonyId,
+        title: session.ceremonyTitle,
+        hostUsername,
+      });
+      return { ok: true, roomId: jamId };
+    });
   };
 
   const trackToHistory = (session: any, track: any) => {
@@ -1339,6 +1435,9 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
             },
             queue: [],
             history: [],
+            suggestedQueue: [],
+            suggestionPolicy: 'auto',
+            salawatCount: 0,
             isPublic: typeof data?.isPublic === 'boolean' ? data.isPublic : Boolean(policy.defaultIsPublic),
             locked: false,
             status: 'active',
@@ -1839,6 +1938,308 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
       ack?.({ ok: true, queueLength: session.queue.length });
     });
 
+    socket.on('jam:salawat_increment', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
+      if (!allowSocketEvent(socket.id, `salawat:${jamId}`, 350)) {
+        ack?.({ ok: false, error: 'کمی آهسته‌تر ذکر بفرستید.' });
+        return;
+      }
+      const session = await getJamSession(jamId);
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user || session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق در دسترس نیست.' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
+        return;
+      }
+      session.salawatCount = Math.max(0, Number(session.salawatCount || 0)) + 1;
+      session.lastActivityAt = Date.now();
+      session.updatedAt = session.lastActivityAt;
+      await saveJamSession(session);
+      io.to(roomName(jamId)).emit('jam:salawat_update', {
+        jamId,
+        salawatCount: session.salawatCount,
+        byDisplayName: user.displayName,
+      });
+      ack?.({ ok: true, salawatCount: session.salawatCount });
+    });
+
+    socket.on('jam:reaction', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
+      if (!allowSocketEvent(socket.id, `reaction:${jamId}`, 700)) {
+        ack?.({ ok: false, error: 'لطفاً چند لحظه بعد واکنش ارسال کنید.' });
+        return;
+      }
+      const kind = trimStr(data?.kind, 32);
+      const label = REACTION_LABELS[kind];
+      if (!label) {
+        ack?.({ ok: false, error: 'نوع واکنش نامعتبر است.' });
+        return;
+      }
+      const session = await getJamSession(jamId);
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user || session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق در دسترس نیست.' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
+        return;
+      }
+      io.to(roomName(jamId)).emit('jam:reaction_burst', {
+        id: crypto.randomUUID(),
+        jamId,
+        kind,
+        label,
+        displayName: user.displayName,
+        createdAt: Date.now(),
+      });
+      ack?.({ ok: true });
+    });
+
+    socket.on('jam:suggestion_policy:set', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
+      const policyVal = trimStr(data?.policy, 16);
+      const session = await getJamSession(jamId);
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user || session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق در دسترس نیست.' });
+        return;
+      }
+      if (user.username !== session.hostUsername && !user.isAdmin) {
+        ack?.({ ok: false, error: 'فقط میزبان می‌تواند شیوه پیشنهاد نوا را تغییر دهد.' });
+        return;
+      }
+      if (policyVal !== 'auto' && policyVal !== 'manual') {
+        ack?.({ ok: false, error: 'گزینه نامعتبر است.' });
+        return;
+      }
+      session.suggestionPolicy = policyVal;
+      session.updatedAt = Date.now();
+      await saveJamSession(session);
+      await emitJamSystemMessage(
+        session,
+        policyVal === 'auto'
+          ? 'پیشنهاد نوای شنوندگان به‌صورت خودکار (حداکثر ۲ نوا) به صف اضافه می‌شود.'
+          : 'پیشنهاد نوای شنوندگان با تأیید میزبان به صف اضافه می‌شود.',
+        {},
+        user.username,
+      );
+      await emitJamSession(jamId);
+      ack?.({ ok: true, suggestionPolicy: policyVal });
+    });
+
+    socket.on('jam:suggest_track', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
+      const session = await getJamSession(jamId);
+      const user = resolveVerifiedSocketUser(socket);
+      const sanitized = sanitizeTelpatTrack(data?.track);
+      if (!session || !user || !sanitized) {
+        ack?.({ ok: false, error: 'اطلاعات قطعه یا اتاق نامعتبر است.' });
+        return;
+      }
+      if (session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'اتاق در حال بسته شدن است.' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
+        return;
+      }
+      const policy = getPolicy();
+      const access = evaluateTelpatAccess(policy, user.username, 'mutate');
+      if (!access.allowed) {
+        ack?.({ ok: false, error: access.reason, code: access.code });
+        return;
+      }
+      if (!Array.isArray(session.suggestedQueue)) session.suggestedQueue = [];
+      if (!Array.isArray(session.queue)) session.queue = [];
+
+      const alreadyPlaying = session.playbackState?.track?.path === sanitized.path;
+      const inQueue = session.queue.some((t: any) => t.path === sanitized.path);
+      const inSuggested = session.suggestedQueue.some((s: any) => s.track?.path === sanitized.path);
+      if (alreadyPlaying || inQueue || inSuggested) {
+        ack?.({ ok: false, error: 'این نوا هم‌اکنون در صف یا فهرست پیشنهادها قرار دارد.' });
+        return;
+      }
+
+      const activeSuggestedByUser = session.suggestedQueue.filter(
+        (s: any) => normalizeTelpatUsername(s.suggestedByUsername) === normalizeTelpatUsername(user.username),
+      ).length;
+      const activeAutoQueuedByUser = session.queue.filter(
+        (t: any) => t.suggestedByUser && normalizeTelpatUsername(t.addedByUsername) === normalizeTelpatUsername(user.username),
+      ).length;
+      if (activeSuggestedByUser + activeAutoQueuedByUser >= MAX_SUGGESTIONS_PER_USER) {
+        ack?.({ ok: false, error: `هر شنونده همزمان حداکثر ${MAX_SUGGESTIONS_PER_USER} نوا می‌تواند پیشنهاد دهد.` });
+        return;
+      }
+
+      const maxQ = Math.min(MAX_QUEUE_LENGTH, policy.maxQueueSize || MAX_QUEUE_LENGTH);
+      const sPolicy = session.suggestionPolicy === 'manual' ? 'manual' : 'auto';
+      if (sPolicy === 'auto' && session.queue.length < maxQ) {
+        session.queue.push({
+          ...sanitized,
+          addedByUsername: user.username,
+          addedByDisplayName: user.displayName,
+          suggestedByUser: true,
+          addedAt: Date.now(),
+        });
+        session.updatedAt = Date.now();
+        session.lastActivityAt = session.updatedAt;
+        await saveJamSession(session);
+        await emitJamSystemMessage(
+          session,
+          `${user.displayName} «${sanitized.title || sanitized.name}» را به صف محفل افزود.`,
+          {},
+          user.username,
+        );
+        await emitJamSession(jamId);
+        ack?.({ ok: true, mode: 'auto' });
+        return;
+      }
+
+      if (session.suggestedQueue.length >= MAX_SUGGESTED_QUEUE_LENGTH) {
+        ack?.({ ok: false, error: 'فهرست پیشنهادهای این اتاق پر است.' });
+        return;
+      }
+
+      session.suggestedQueue.push({
+        id: crypto.randomUUID(),
+        track: sanitized,
+        suggestedByUsername: user.username,
+        suggestedByDisplayName: user.displayName,
+        votes: [user.username],
+        createdAt: Date.now(),
+      });
+      session.updatedAt = Date.now();
+      session.lastActivityAt = session.updatedAt;
+      await saveJamSession(session);
+      io.to(roomName(jamId)).emit('jam:suggestions_sync', {
+        jamId,
+        suggestedQueue: session.suggestedQueue,
+      });
+      await emitJamSession(jamId);
+      ack?.({ ok: true, mode: 'pending' });
+    });
+
+    socket.on('jam:vote_suggestion', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
+      const suggestionId = trimStr(data?.suggestionId, 80);
+      const session = await getJamSession(jamId);
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user || !suggestionId || session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'درخواست نامعتبر است.' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
+        return;
+      }
+      if (!Array.isArray(session.suggestedQueue)) session.suggestedQueue = [];
+      const item = session.suggestedQueue.find((s: any) => s.id === suggestionId);
+      if (!item) {
+        ack?.({ ok: false, error: 'پیشنهاد مورد نظر یافت نشد.' });
+        return;
+      }
+      const votes: string[] = Array.isArray(item.votes) ? [...item.votes] : [];
+      const idx = votes.indexOf(user.username);
+      if (idx === -1) votes.push(user.username);
+      else votes.splice(idx, 1);
+      item.votes = votes;
+      session.suggestedQueue.sort((a: any, b: any) => {
+        const diff = (b.votes?.length || 0) - (a.votes?.length || 0);
+        return diff !== 0 ? diff : (a.createdAt || 0) - (b.createdAt || 0);
+      });
+      session.updatedAt = Date.now();
+      await saveJamSession(session);
+      io.to(roomName(jamId)).emit('jam:suggestions_sync', {
+        jamId,
+        suggestedQueue: session.suggestedQueue,
+      });
+      await emitJamSession(jamId);
+      ack?.({ ok: true, votes: votes.length });
+    });
+
+    socket.on('jam:resolve_suggestion', async (data: any, ack?: (response: any) => void) => {
+      const jamId = trimStr(data?.jamId, 24).toUpperCase();
+      const suggestionId = trimStr(data?.suggestionId, 80);
+      const action = trimStr(data?.action, 16);
+      const session = await getJamSession(jamId);
+      const user = resolveVerifiedSocketUser(socket);
+      if (!session || !user || !suggestionId || session.status === 'closing' || session.status === 'closed') {
+        ack?.({ ok: false, error: 'درخواست نامعتبر است.' });
+        return;
+      }
+      if (!isSessionMember(session, socket.id, user.username)) {
+        ack?.({ ok: false, error: 'شما عضو این اتاق نیستید.' });
+        return;
+      }
+      if (!Array.isArray(session.suggestedQueue)) session.suggestedQueue = [];
+      const idx = session.suggestedQueue.findIndex((s: any) => s.id === suggestionId);
+      if (idx === -1) {
+        ack?.({ ok: false, error: 'پیشنهاد یافت نشد.' });
+        return;
+      }
+      const item = session.suggestedQueue[idx];
+      const isAuthor = normalizeTelpatUsername(item.suggestedByUsername) === normalizeTelpatUsername(user.username);
+      const canModerate = userCanControlJam(session, user.username) || user.username === session.hostUsername;
+
+      if (action === 'approve') {
+        if (!canModerate) {
+          ack?.({ ok: false, error: 'فقط میزبان می‌تواند پیشنهادها را به صف اضافه کند.' });
+          return;
+        }
+        const maxQ = Math.min(MAX_QUEUE_LENGTH, getPolicy().maxQueueSize || MAX_QUEUE_LENGTH);
+        if ((session.queue || []).length >= maxQ) {
+          ack?.({ ok: false, error: 'صف پخش اتاق پر است.' });
+          return;
+        }
+        session.suggestedQueue.splice(idx, 1);
+        session.queue.push({
+          ...item.track,
+          addedByUsername: item.suggestedByUsername,
+          addedByDisplayName: item.suggestedByDisplayName,
+          addedAt: Date.now(),
+        });
+        session.updatedAt = Date.now();
+        await saveJamSession(session);
+        await emitJamSystemMessage(
+          session,
+          `پیشنهاد «${item.track?.title || item.track?.name}» (${item.suggestedByDisplayName}) به صف محفل اضافه شد.`,
+          {},
+          user.username,
+        );
+        io.to(roomName(jamId)).emit('jam:suggestions_sync', {
+          jamId,
+          suggestedQueue: session.suggestedQueue,
+        });
+        await emitJamSession(jamId);
+        ack?.({ ok: true });
+        return;
+      }
+
+      if (action === 'reject') {
+        if (!canModerate && !isAuthor) {
+          ack?.({ ok: false, error: 'شما مجاز به حذف این پیشنهاد نیستید.' });
+          return;
+        }
+        session.suggestedQueue.splice(idx, 1);
+        session.updatedAt = Date.now();
+        await saveJamSession(session);
+        io.to(roomName(jamId)).emit('jam:suggestions_sync', {
+          jamId,
+          suggestedQueue: session.suggestedQueue,
+        });
+        await emitJamSession(jamId);
+        ack?.({ ok: true });
+        return;
+      }
+
+      ack?.({ ok: false, error: 'عملیات نامعتبر است.' });
+    });
+
     socket.on('jam:leave', async (dataOrAck?: any, maybeAck?: (response: any) => void) => {
       const ack = typeof dataOrAck === 'function' ? dataOrAck : maybeAck;
       await leaveJamSession(socket.id);
@@ -2109,6 +2510,7 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
     getAuditLogs: getJamAudit,
     getStorageMode: getTelpatStorageMode,
     getStoreHealth: getTelpatStoreHealth,
+    createScheduledCeremonyRoom,
     cleanupTimers,
   };
 }

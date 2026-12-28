@@ -1,12 +1,14 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   CloudDownload,
   Disc3,
   FileText,
+  Gauge,
   Heart,
   Loader2,
   Maximize2,
+  Moon,
   Music,
   PanelRight,
   Pause,
@@ -19,8 +21,17 @@ import {
   SkipForward,
   Volume2,
   VolumeX,
+  Wifi,
 } from 'lucide-react';
 import type { Track } from '../../../../features/khime/types';
+import type { DataSaverMode } from '../../../../lib/audioPreload';
+import {
+  PLAYBACK_SPEED_OPTIONS,
+  SLEEP_MINUTE_PRESETS,
+  formatCountdownFa,
+  type PlaybackSpeedOption,
+  type SleepTimerMode,
+} from '../../hooks/useSleepTimer';
 
 export interface DesktopPlayerBarProps {
   currentTrack: Track | null;
@@ -41,6 +52,11 @@ export interface DesktopPlayerBarProps {
   hidden?: boolean;
   volume: number;
   isMuted: boolean;
+  playbackRate: PlaybackSpeedOption;
+  sleepMode: SleepTimerMode;
+  sleepRemainingSec: number | null;
+  dataSaverMode: DataSaverMode;
+  dataSaverActive: boolean;
   seekBarSlot: React.ReactNode;
   onToggleNowPlaying: () => void;
   onArtistClick: (artist: string) => void;
@@ -56,6 +72,11 @@ export interface DesktopPlayerBarProps {
   onToggleQueue: () => void;
   onToggleMute: () => void;
   onVolumeChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onChangePlaybackRate: (rate: PlaybackSpeedOption) => void;
+  onStartSleepMinutes: (minutes: number) => void;
+  onStartSleepTrackEnd: () => void;
+  onCancelSleepTimer: () => void;
+  onChangeDataSaverMode: (mode: DataSaverMode) => void;
   onToggleMiniPlayer: () => void;
   onOpenFullscreen: () => void;
   onCoverError?: (e: React.SyntheticEvent<HTMLImageElement>) => void;
@@ -86,6 +107,11 @@ export const DesktopPlayerBar: React.FC<DesktopPlayerBarProps> = ({
   hidden = false,
   volume,
   isMuted,
+  playbackRate,
+  sleepMode,
+  sleepRemainingSec,
+  dataSaverMode,
+  dataSaverActive,
   seekBarSlot,
   onToggleNowPlaying,
   onArtistClick,
@@ -101,10 +127,29 @@ export const DesktopPlayerBar: React.FC<DesktopPlayerBarProps> = ({
   onToggleQueue,
   onToggleMute,
   onVolumeChange,
+  onChangePlaybackRate,
+  onStartSleepMinutes,
+  onStartSleepTrackEnd,
+  onCancelSleepTimer,
+  onChangeDataSaverMode,
   onToggleMiniPlayer,
   onOpenFullscreen,
   onCoverError,
 }) => {
+  const [openMenu, setOpenMenu] = useState<'sleep' | 'speed' | 'quality' | null>(null);
+  const menusRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menusRef.current && !menusRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [openMenu]);
+
   if (hidden) return null;
 
   return (
@@ -353,6 +398,172 @@ export const DesktopPlayerBar: React.FC<DesktopPlayerBarProps> = ({
             aria-valuemax={100}
             aria-valuenow={isMuted ? 0 : volume}
           />
+        </div>
+
+        {/* Speed & Sleep Timer Popovers */}
+        <div ref={menusRef} className="relative flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setOpenMenu((m) => (m === 'speed' ? null : 'speed'))}
+            title="سرعت پخش"
+            aria-label="سرعت پخش"
+            aria-expanded={openMenu === 'speed'}
+            className={`px-2 py-1.5 rounded-full text-xs font-bold tabular-nums transition-colors cursor-pointer hover:bg-white/10 inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+              playbackRate !== 1 ? 'text-teal-400' : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            <Gauge size={15} />
+            <span dir="ltr">{playbackRate}x</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOpenMenu((m) => (m === 'sleep' ? null : 'sleep'))}
+            title="تایمر خواب"
+            aria-label="تایمر خواب"
+            aria-expanded={openMenu === 'sleep'}
+            className={`px-2 py-1.5 rounded-full text-xs font-bold tabular-nums transition-colors cursor-pointer hover:bg-white/10 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              sleepMode !== 'off' ? 'text-teal-400 bg-teal-500/10' : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            <Moon size={16} />
+            {sleepMode === 'minutes' && sleepRemainingSec !== null ? (
+              <span dir="ltr" className="text-[11px] font-mono tabular-nums">
+                {formatCountdownFa(sleepRemainingSec)}
+              </span>
+            ) : sleepMode === 'track_end' ? (
+              <span className="text-[11px]">پایان نوا</span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setOpenMenu((m) => (m === 'quality' ? null : 'quality'))}
+            title={dataSaverActive ? 'صرفه‌جویی اینترنت فعال (۶۴kbps)' : 'کیفیت پخش و صرفه‌جویی اینترنت'}
+            aria-label="حالت صرفه‌جویی اینترنت"
+            aria-expanded={openMenu === 'quality'}
+            className={`px-2 py-1.5 rounded-full text-xs font-bold tabular-nums transition-colors cursor-pointer hover:bg-white/10 inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+              dataSaverActive ? 'text-teal-400 bg-teal-500/10' : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            <Wifi size={15} />
+            {dataSaverActive ? <span dir="ltr" className="text-[11px] font-mono">64k</span> : null}
+          </button>
+
+          {openMenu === 'speed' ? (
+            <div
+              dir="rtl"
+              className="absolute bottom-12 left-0 w-44 rounded-2xl bg-[#18181b] border border-white/10 shadow-2xl p-2 z-[90] space-y-1"
+            >
+              <p className="px-2.5 py-1 text-[11px] font-bold text-gray-400">سرعت پخش</p>
+              {PLAYBACK_SPEED_OPTIONS.map((rate) => (
+                <button
+                  key={rate}
+                  type="button"
+                  onClick={() => {
+                    onChangePlaybackRate(rate);
+                    setOpenMenu(null);
+                  }}
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                    playbackRate === rate
+                      ? 'bg-teal-500/15 text-teal-300'
+                      : 'text-gray-200 hover:bg-white/10'
+                  }`}
+                >
+                  <span>{rate === 1 ? 'عادی' : rate < 1 ? 'آهسته' : 'تند'}</span>
+                  <span dir="ltr" className="font-mono tabular-nums">
+                    {rate}x
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {openMenu === 'quality' ? (
+            <div
+              dir="rtl"
+              className="absolute bottom-12 left-0 w-60 rounded-2xl bg-[#18181b] border border-white/10 shadow-2xl p-2 z-[90] space-y-1"
+            >
+              <p className="px-2.5 py-1 text-[11px] font-bold text-gray-400">مصرف اینترنت و کیفیت صدا</p>
+              {([
+                { id: 'auto', label: 'خودکار', desc: 'کم‌حجم در اینترنت ضعیف' },
+                { id: 'on', label: 'صرفه‌جویی (۶۴kbps)', desc: 'کاهش تا ۸۰٪ مصرف حجم' },
+                { id: 'off', label: 'کیفیت اصلی', desc: 'پخش فایل بدون فشرده‌سازی' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    onChangeDataSaverMode(opt.id);
+                    setOpenMenu(null);
+                  }}
+                  className={`w-full text-right px-3 py-2 rounded-xl transition-colors cursor-pointer ${
+                    dataSaverMode === opt.id
+                      ? 'bg-teal-500/15 text-teal-300'
+                      : 'text-gray-200 hover:bg-white/10'
+                  }`}
+                >
+                  <p className="text-xs font-bold">{opt.label}</p>
+                  <p className="text-[10px] text-gray-400 mt-0.5">{opt.desc}</p>
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {openMenu === 'sleep' ? (
+            <div
+              dir="rtl"
+              className="absolute bottom-12 left-0 w-52 rounded-2xl bg-[#18181b] border border-white/10 shadow-2xl p-2 z-[90] space-y-1"
+            >
+              <div className="flex items-center justify-between px-2.5 py-1">
+                <p className="text-[11px] font-bold text-gray-400">تایمر خواب</p>
+                {sleepMode === 'minutes' && sleepRemainingSec !== null ? (
+                  <span dir="ltr" className="text-[11px] font-mono tabular-nums text-teal-300">
+                    {formatCountdownFa(sleepRemainingSec)}
+                  </span>
+                ) : null}
+              </div>
+              {SLEEP_MINUTE_PRESETS.map((min) => (
+                <button
+                  key={min}
+                  type="button"
+                  onClick={() => {
+                    onStartSleepMinutes(min);
+                    setOpenMenu(null);
+                  }}
+                  className="w-full text-right px-3 py-2 rounded-xl text-xs font-bold text-gray-200 hover:bg-white/10 cursor-pointer transition-colors tabular-nums"
+                >
+                  {min.toLocaleString('fa-IR')} دقیقه دیگر
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  onStartSleepTrackEnd();
+                  setOpenMenu(null);
+                }}
+                className={`w-full text-right px-3 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                  sleepMode === 'track_end'
+                    ? 'bg-teal-500/15 text-teal-300'
+                    : 'text-gray-200 hover:bg-white/10'
+                }`}
+              >
+                تا پایان همین نوا
+              </button>
+              {sleepMode !== 'off' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCancelSleepTimer();
+                    setOpenMenu(null);
+                  }}
+                  className="w-full text-right px-3 py-2 rounded-xl text-xs font-bold text-rose-300 hover:bg-rose-500/10 cursor-pointer transition-colors border-t border-white/5 mt-1 pt-2"
+                >
+                  لغو تایمر خواب
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         <button

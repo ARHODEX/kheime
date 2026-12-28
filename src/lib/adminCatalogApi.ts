@@ -352,3 +352,71 @@ export async function uploadCatalogCover(path: string, file: File) {
   }
   return data as { success: boolean; version: number; track: CatalogTrack; hasCover: boolean; coverBust?: number };
 }
+
+export type BatchCatalogScopes = {
+  covers: boolean;
+  occasions: boolean;
+  titleEn: boolean;
+  lyrics: boolean;
+};
+
+export type BatchCatalogPreview = {
+  totalTracks: number;
+  missingCover: number;
+  missingOccasions: number;
+  fillableOccasions: number;
+  missingTitleEn: number;
+  missingLyrics: number;
+};
+
+export type BatchCatalogJobStatus = {
+  status: 'idle' | 'running' | 'completed' | 'cancelled' | 'error';
+  processed: number;
+  total: number;
+  fixedCovers: number;
+  fixedOccasions: number;
+  fixedTitleEn: number;
+  fixedLyrics: number;
+  skippedCount: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  actor: string | null;
+  scopes: BatchCatalogScopes;
+  recentLogs: Array<{ at: number; kind: string; text: string }>;
+  errorMessage?: string | null;
+};
+
+export async function fetchBatchCatalogPreview() {
+  const res = await adminFetch('/api/admin/catalog/batch-complete/preview');
+  if (!res.ok) throw new Error('batch_preview_failed');
+  return res.json() as Promise<{ preview: BatchCatalogPreview; job: BatchCatalogJobStatus }>;
+}
+
+export async function fetchBatchCatalogStatus() {
+  const res = await adminFetch('/api/admin/catalog/batch-complete/status');
+  if (!res.ok) throw new Error('batch_status_failed');
+  return res.json() as Promise<{ job: BatchCatalogJobStatus }>;
+}
+
+export async function startBatchCatalogCompletion(scopes: BatchCatalogScopes) {
+  const res = await adminFetch('/api/admin/catalog/batch-complete/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scopes }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { message?: string }).message || 'شروع تکمیل دسته‌ای ناموفق بود');
+  }
+  return data as { ok: boolean; job: BatchCatalogJobStatus };
+}
+
+export async function stopBatchCatalogCompletion() {
+  const res = await adminFetch('/api/admin/catalog/batch-complete/stop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  if (!res.ok) throw new Error('batch_stop_failed');
+  return res.json() as Promise<{ ok: boolean; job: BatchCatalogJobStatus }>;
+}
+

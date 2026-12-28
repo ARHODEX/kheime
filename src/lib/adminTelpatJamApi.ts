@@ -50,6 +50,23 @@ export type TelpatPublicRoomSummary = {
   status?: string;
   isPublic: boolean;
   closingReason?: string | null;
+  salawatCount?: number;
+  ceremonyTitle?: string | null;
+  ceremonyOccasion?: string | null;
+};
+
+export type TelpatScheduledCeremonyDto = {
+  id: string;
+  title: string;
+  hostDisplayName: string;
+  hostUsername?: string;
+  scheduledAt: number;
+  occasion: string;
+  description?: string;
+  activeRoomId?: string | null;
+  status: 'scheduled' | 'live' | 'ended';
+  createdAt: number;
+  createdBy?: string;
 };
 
 export type TelpatStoreHealth = {
@@ -101,6 +118,7 @@ export async function fetchPublicTelpats() {
     ok: boolean;
     discoveryEnabled: boolean;
     rooms: TelpatPublicRoomSummary[];
+    ceremonies?: TelpatScheduledCeremonyDto[];
     capacity: TelpatCapacitySnapshot;
     activeRoomId?: string | null;
     activeRoomIsHost?: boolean;
@@ -403,4 +421,49 @@ export async function searchTelpatUsers(q: string) {
   });
   return parseJson<{ users: TelpatUserSearchRow[] }>(response);
 }
+
+export async function fetchTelpatCeremonies() {
+  const response = await fetch('/api/admin/telpat/ceremonies', {
+    credentials: 'include',
+    cache: 'no-store',
+    headers: JSON_HEADERS,
+  });
+  return parseJson<{ ceremonies: TelpatScheduledCeremonyDto[] }>(response);
+}
+
+export async function createTelpatCeremony(payload: {
+  title: string;
+  hostDisplayName: string;
+  hostUsername?: string;
+  scheduledAt: number;
+  occasion: string;
+  description?: string;
+}) {
+  const response = await fetch('/api/admin/telpat/ceremonies', {
+    method: 'POST',
+    credentials: 'include',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload),
+  });
+  return parseJson<{ success: boolean; ceremony: TelpatScheduledCeremonyDto }>(response);
+}
+
+export async function launchTelpatCeremony(id: string) {
+  const response = await fetch(`/api/admin/telpat/ceremonies/${encodeURIComponent(id)}/launch`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: JSON_HEADERS,
+  });
+  return parseJson<{ success: boolean; ceremony: TelpatScheduledCeremonyDto; roomId: string }>(response);
+}
+
+export async function deleteTelpatCeremony(id: string) {
+  const response = await fetch(`/api/admin/telpat/ceremonies/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    credentials: 'include',
+    headers: JSON_HEADERS,
+  });
+  return parseJson<{ success: boolean }>(response);
+}
+
 

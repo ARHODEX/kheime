@@ -20,6 +20,7 @@ export type Track = {
   hasLyrics?: boolean;
   lyricsKind?: 'synced' | 'plain' | null;
   genres?: string[];
+  occasions?: string[];
   addedByUsername?: string;
   addedByDisplayName?: string;
   addedAt?: number;
@@ -73,6 +74,40 @@ export type JamPlaybackState = {
   updatedBy?: string;
 };
 
+export type JamSuggestedTrack = {
+  id: string;
+  track: Track;
+  suggestedByUsername: string;
+  suggestedByDisplayName: string;
+  votes: string[];
+  createdAt: number;
+};
+
+export type JamReactionKind = 'yahussain' | 'salawat' | 'dua' | 'yaabalfazl';
+
+export type JamLiveReaction = {
+  id: string;
+  jamId: string;
+  kind: JamReactionKind;
+  label: string;
+  displayName: string;
+  createdAt: number;
+};
+
+export type TelpatScheduledCeremony = {
+  id: string;
+  title: string;
+  hostDisplayName: string;
+  hostUsername?: string;
+  scheduledAt: number;
+  occasion: string;
+  description?: string;
+  activeRoomId?: string | null;
+  status: 'scheduled' | 'live' | 'ended';
+  createdAt: number;
+  createdBy?: string;
+};
+
 export type JamSession = {
   id: string;
   hostId: string;
@@ -85,6 +120,12 @@ export type JamSession = {
   isPublic: boolean;
   controlPolicy?: 'everyone' | 'host' | 'invited';
   controllerUsernames?: string[];
+  salawatCount?: number;
+  suggestionPolicy?: 'auto' | 'manual';
+  suggestedQueue?: JamSuggestedTrack[];
+  ceremonyId?: string | null;
+  ceremonyTitle?: string | null;
+  ceremonyOccasion?: string | null;
 };
 
 export type JamChatMessage = {

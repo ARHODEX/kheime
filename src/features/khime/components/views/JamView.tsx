@@ -21,8 +21,21 @@ import {
   SkipBack,
   Trash2,
   WifiOff,
+  Sparkles,
+  HeartHandshake,
+  Plus,
+  Search,
+  ThumbsUp,
+  Check,
 } from 'lucide-react';
-import type { JamSession, JamChatMessage, KhimeUser } from '../../types';
+import type {
+  JamLiveReaction,
+  JamReactionKind,
+  JamSession,
+  JamChatMessage,
+  KhimeUser,
+  Track,
+} from '../../types';
 import type { TelpatConnectionState } from '../../../../lib/telpatClient';
 import { UserAvatar } from '../UserAvatar';
 import { JamControlPolicySwitcher } from '../jam/JamControlPolicySwitcher';
@@ -49,6 +62,14 @@ type JamViewProps = {
   emitJamSyncRoom: (mode: 'host' | 'slowest' | 'fastest') => void;
   emitJamControl: (command: 'play' | 'pause' | 'next' | 'prev') => void;
   emitRemoveFromQueue: (index: number) => void;
+  catalogTracks?: Track[];
+  liveReactions?: JamLiveReaction[];
+  onSendSalawat?: () => void;
+  onSendReaction?: (kind: JamReactionKind) => void;
+  onSuggestTrack?: (track: Track) => Promise<void> | void;
+  onVoteSuggestion?: (suggestionId: string) => void;
+  onResolveSuggestion?: (suggestionId: string, action: 'approve' | 'reject') => void;
+  onSetSuggestionPolicy?: (policy: 'auto' | 'manual') => void;
   jamMobileTab: 'now' | 'members' | 'queue';
   setJamMobileTab: (tab: 'now' | 'members' | 'queue') => void;
   jamChatMobileExpanded: boolean;
@@ -92,6 +113,14 @@ export default function JamView({
   emitJamSyncRoom,
   emitJamControl,
   emitRemoveFromQueue,
+  catalogTracks = [],
+  liveReactions = [],
+  onSendSalawat,
+  onSendReaction,
+  onSuggestTrack,
+  onVoteSuggestion,
+  onResolveSuggestion,
+  onSetSuggestionPolicy,
   jamMobileTab,
   setJamMobileTab,
   jamChatMobileExpanded,
@@ -113,6 +142,24 @@ export default function JamView({
   jamChatDragStartY,
 }: JamViewProps) {
   const isJamDrawerActive = isJamChatOpen;
+  const [suggestQuery, setSuggestQuery] = React.useState('');
+  const [salawatPulse, setSalawatPulse] = React.useState(false);
+
+  const suggestMatches = React.useMemo(() => {
+    const q = suggestQuery.trim().toLowerCase();
+    if (!q || catalogTracks.length === 0) return [];
+    const results: Track[] = [];
+    for (const t of catalogTracks) {
+      const title = (t.title || t.name || '').toLowerCase();
+      const artist = (t.artist || '').toLowerCase();
+      const album = (t.album || '').toLowerCase();
+      if (title.includes(q) || artist.includes(q) || album.includes(q)) {
+        results.push(t);
+        if (results.length >= 6) break;
+      }
+    }
+    return results;
+  }, [suggestQuery, catalogTracks]);
 
   useEffect(() => {
     if (!isJamChatOpen) return;
@@ -191,8 +238,10 @@ export default function JamView({
                 <Radio size={20} className="text-[var(--kh-accent)]" />
               </div>
               <div className="min-w-0">
-                <div className="flex items-center gap-2 mb-0.5">
-                  <span className="text-[11px] font-black text-[var(--kh-accent)]">محفل زنده</span>
+                <div className="flex items-center gap-2 mb-0.5 flex-wrap">
+                  <span className="text-[11px] font-black text-[var(--kh-accent)]">
+                    {jamSession.ceremonyTitle ? jamSession.ceremonyTitle : 'محفل زنده'}
+                  </span>
                   {isPlaying ? (
                     <span className="flex gap-0.5 items-end h-2.5" aria-hidden>
                       <span className="w-0.5 bg-[var(--kh-accent)] h-2 animate-pulse" />
@@ -514,6 +563,63 @@ export default function JamView({
                     </p>
                   </div>
                 )}
+
+                {/* Live Coordinated Salawat Counter & Respectful Reactions */}
+                <div className="mt-5 pt-4 border-t border-[var(--kh-border-subtle)] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSalawatPulse(true);
+                        window.setTimeout(() => setSalawatPulse(false), 260);
+                        onSendSalawat?.();
+                      }}
+                      className={`min-h-[44px] px-4 rounded-xl bg-gradient-to-l from-teal-500/20 to-emerald-500/15 hover:from-teal-500/30 hover:to-emerald-500/25 border border-[var(--kh-border-accent)] text-[var(--kh-text-primary)] inline-flex items-center gap-2.5 text-xs font-black transition-transform cursor-pointer whitespace-nowrap shrink-0 ${
+                        salawatPulse ? 'scale-[0.97]' : ''
+                      }`}
+                    >
+                      <Sparkles size={16} className="text-[var(--kh-accent)] shrink-0" />
+                      <span>ذکر صلوات جمعی</span>
+                      <span className="px-2 py-0.5 rounded-lg bg-[var(--kh-accent)] text-[#061211] font-black tabular-nums">
+                        {Number(jamSession.salawatCount || 0).toLocaleString('fa-IR')}
+                      </span>
+                    </button>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          { kind: 'yahussain', label: 'یا حسین (ع)' },
+                          { kind: 'dua', label: 'التماس دعا' },
+                          { kind: 'yaabalfazl', label: 'یا ابوالفضل (ع)' },
+                        ] as const
+                      ).map((r) => (
+                        <button
+                          key={r.kind}
+                          type="button"
+                          onClick={() => onSendReaction?.(r.kind)}
+                          className="min-h-[40px] px-3 rounded-xl bg-[var(--kh-bg-canvas)] hover:bg-[var(--kh-bg-hover)] border border-[var(--kh-border-subtle)] hover:border-[var(--kh-border-accent)] text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)] text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <HeartHandshake size={13} className="text-[var(--kh-accent)] shrink-0" />
+                          {r.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {liveReactions.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5" aria-live="polite">
+                      {liveReactions.slice(-5).map((burst) => (
+                        <span
+                          key={burst.id}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] text-[11px] font-bold text-[var(--kh-text-primary)] animate-fade-in"
+                        >
+                          <span className="text-[var(--kh-accent)]">{burst.label}</span>
+                          <span className="text-[var(--kh-text-muted)]">· {burst.displayName}</span>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
               </div>
             </div>
 
@@ -601,66 +707,223 @@ export default function JamView({
                 </div>
               </div>
 
-              {/* Queue */}
+              {/* Queue & Collaborative Suggestions */}
               <div
-                className={`bg-[var(--kh-bg-surface)] border border-[var(--kh-border-subtle)] rounded-2xl p-4 sm:p-5 ${
+                className={`bg-[var(--kh-bg-surface)] border border-[var(--kh-border-subtle)] rounded-2xl p-4 sm:p-5 space-y-4 ${
                   jamMobileTab === 'queue' ? 'block' : 'hidden'
                 } lg:block`}
               >
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-xs font-black text-[var(--kh-text-secondary)] flex items-center gap-2">
-                    <Layers size={14} className="text-[var(--kh-accent)]" /> صف پخش اتاق
-                  </h2>
-                  <span className="bg-[var(--kh-bg-elevated)] text-[var(--kh-text-primary)] px-2 py-0.5 rounded-md text-xs font-bold tabular-nums">
-                    {(jamSession.queue?.length || 0).toLocaleString('fa-IR')}
-                  </span>
-                </div>
-                {(jamSession.queue || []).length === 0 ? (
-                  <p className="text-xs text-[var(--kh-text-muted)]">صف پخش فعلاً خالی است.</p>
-                ) : (
-                  <div className="space-y-1.5 max-h-[55vh] overflow-y-auto custom-scrollbar pl-1">
-                    {(jamSession.queue || []).slice(0, 50).map((t, i) => (
-                      <div
-                        key={`${t.path}-${i}`}
-                        className="flex items-center gap-2.5 p-2 rounded-xl bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-subtle)]"
-                      >
-                        <div className="w-9 h-9 rounded-lg bg-[var(--kh-bg-elevated)] overflow-hidden shrink-0">
-                          <img
-                            src={`/api/cover?file=${encodeURIComponent(t.path)}`}
-                            alt=""
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                            onError={(e) => {
-                              e.currentTarget.style.display = 'none';
-                            }}
-                          />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-bold text-[var(--kh-text-primary)] truncate">
-                            {t.title || t.name}
-                          </p>
-                          <button
-                            type="button"
-                            className="text-[11px] text-[var(--kh-text-muted)] hover:text-[var(--kh-text-primary)] truncate max-w-full cursor-pointer"
-                            onClick={() => goToArtistIfKnown(t.artist || null)}
-                          >
-                            {t.artist || 'مداح نامشخص'}
-                          </button>
-                        </div>
-                        {canControl ? (
-                          <button
-                            type="button"
-                            onClick={() => emitRemoveFromQueue(i)}
-                            className="min-h-[38px] min-w-[38px] rounded-lg hover:bg-red-500/15 text-[var(--kh-text-muted)] hover:text-red-300 flex items-center justify-center shrink-0 cursor-pointer"
-                            aria-label={`حذف ${t.title || t.name} از صف`}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        ) : null}
-                      </div>
-                    ))}
+                <div>
+                  <div className="flex items-center justify-between mb-3">
+                    <h2 className="text-xs font-black text-[var(--kh-text-secondary)] flex items-center gap-2">
+                      <Layers size={14} className="text-[var(--kh-accent)]" /> صف پخش اتاق
+                    </h2>
+                    <span className="bg-[var(--kh-bg-elevated)] text-[var(--kh-text-primary)] px-2 py-0.5 rounded-md text-xs font-bold tabular-nums">
+                      {(jamSession.queue?.length || 0).toLocaleString('fa-IR')}
+                    </span>
                   </div>
-                )}
+                  {(jamSession.queue || []).length === 0 ? (
+                    <p className="text-xs text-[var(--kh-text-muted)]">صف پخش فعلاً خالی است.</p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-[40vh] overflow-y-auto custom-scrollbar pl-1">
+                      {(jamSession.queue || []).slice(0, 50).map((t, i) => (
+                        <div
+                          key={`${t.path}-${i}`}
+                          className="flex items-center gap-2.5 p-2 rounded-xl bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-subtle)]"
+                        >
+                          <div className="w-9 h-9 rounded-lg bg-[var(--kh-bg-elevated)] overflow-hidden shrink-0">
+                            <img
+                              src={`/api/cover?file=${encodeURIComponent(t.path)}`}
+                              alt=""
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                            />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-bold text-[var(--kh-text-primary)] truncate">
+                              {t.title || t.name}
+                            </p>
+                            <div className="flex items-center gap-2 text-[11px] text-[var(--kh-text-muted)]">
+                              <button
+                                type="button"
+                                className="hover:text-[var(--kh-text-primary)] truncate max-w-full cursor-pointer"
+                                onClick={() => goToArtistIfKnown(t.artist || null)}
+                              >
+                                {t.artist || 'مداح نامشخص'}
+                              </button>
+                              {t.addedByDisplayName ? (
+                                <span className="truncate opacity-75">· پیشنهاد {t.addedByDisplayName}</span>
+                              ) : null}
+                            </div>
+                          </div>
+                          {canControl ? (
+                            <button
+                              type="button"
+                              onClick={() => emitRemoveFromQueue(i)}
+                              className="min-h-[38px] min-w-[38px] rounded-lg hover:bg-red-500/15 text-[var(--kh-text-muted)] hover:text-red-300 flex items-center justify-center shrink-0 cursor-pointer"
+                              aria-label={`حذف ${t.title || t.name} از صف`}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Collaborative Track Suggestion Picker & Voting List */}
+                <div className="pt-3 border-t border-[var(--kh-border-subtle)] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-black text-[var(--kh-text-secondary)]">
+                      پیشنهاد نوای شنوندگان
+                    </h3>
+                    {isJamHost && onSetSuggestionPolicy ? (
+                      <div className="inline-flex rounded-lg bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-subtle)] p-0.5 text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => onSetSuggestionPolicy('auto')}
+                          className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
+                            (jamSession.suggestionPolicy || 'auto') === 'auto'
+                              ? 'bg-[var(--kh-accent)] text-[#061211]'
+                              : 'text-[var(--kh-text-muted)] hover:text-[var(--kh-text-primary)]'
+                          }`}
+                        >
+                          افزودن خودکار
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSetSuggestionPolicy('manual')}
+                          className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
+                            jamSession.suggestionPolicy === 'manual'
+                              ? 'bg-[var(--kh-accent)] text-[#061211]'
+                              : 'text-[var(--kh-text-muted)] hover:text-[var(--kh-text-primary)]'
+                          }`}
+                        >
+                          تأیید میزبان
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-[var(--kh-text-muted)]">
+                        {jamSession.suggestionPolicy === 'manual' ? 'با تأیید میزبان' : 'حداکثر ۲ نوا'}
+                      </span>
+                    )}
+                  </div>
+
+                  {onSuggestTrack ? (
+                    <div className="space-y-2">
+                      <div className="relative">
+                        <Search
+                          size={14}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--kh-text-muted)]"
+                          aria-hidden
+                        />
+                        <input
+                          type="search"
+                          value={suggestQuery}
+                          onChange={(e) => setSuggestQuery(e.target.value)}
+                          placeholder="جستجوی نوا یا مداح برای پیشنهاد..."
+                          className="w-full min-h-[40px] rounded-xl bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] pr-9 pl-3 text-xs text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] focus:border-[var(--kh-accent)] outline-none"
+                        />
+                      </div>
+
+                      {suggestMatches.length > 0 ? (
+                        <div className="rounded-xl border border-[var(--kh-border-accent)] bg-[var(--kh-bg-canvas)] divide-y divide-[var(--kh-border-subtle)] max-h-48 overflow-y-auto custom-scrollbar">
+                          {suggestMatches.map((track) => (
+                            <div
+                              key={track.path}
+                              className="px-2.5 py-2 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-[var(--kh-text-primary)] truncate">
+                                  {track.title || track.name}
+                                </p>
+                                <p className="text-[11px] text-[var(--kh-text-muted)] truncate">
+                                  {track.artist || 'مداح نامشخص'}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onSuggestTrack(track);
+                                  setSuggestQuery('');
+                                }}
+                                className="min-h-[34px] px-2.5 rounded-lg bg-[var(--kh-accent-soft)] hover:bg-[var(--kh-accent)] text-[var(--kh-accent)] hover:text-[#061211] border border-[var(--kh-border-accent)] text-[11px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap"
+                              >
+                                <Plus size={12} /> پیشنهاد
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {(jamSession.suggestedQueue || []).length > 0 ? (
+                    <div className="space-y-1.5 max-h-60 overflow-y-auto custom-scrollbar pl-1">
+                      {(jamSession.suggestedQueue || []).map((item) => {
+                        const myVote = Boolean(user?.username && item.votes.includes(user.username));
+                        const isMine = Boolean(user?.username && item.suggestedByUsername === user.username);
+                        return (
+                          <div
+                            key={item.id}
+                            className="p-2.5 rounded-xl bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-subtle)] flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-[var(--kh-text-primary)] truncate">
+                                {item.track.title || item.track.name}
+                              </p>
+                              <p className="text-[11px] text-[var(--kh-text-muted)] truncate">
+                                {item.track.artist || 'مداح نامشخص'} · {item.suggestedByDisplayName}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onVoteSuggestion?.(item.id)}
+                                className={`min-h-[34px] px-2 rounded-lg border text-[11px] font-bold inline-flex items-center gap-1 tabular-nums cursor-pointer ${
+                                  myVote
+                                    ? 'bg-[var(--kh-accent-soft)] border-[var(--kh-border-accent)] text-[var(--kh-accent)]'
+                                    : 'bg-[var(--kh-bg-surface)] border-[var(--kh-border-subtle)] text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)]'
+                                }`}
+                                aria-label="حمایت از این پیشنهاد"
+                              >
+                                <ThumbsUp size={12} />
+                                {item.votes.length.toLocaleString('fa-IR')}
+                              </button>
+                              {canControl ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onResolveSuggestion?.(item.id, 'approve')}
+                                  className="min-h-[34px] min-w-[34px] rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black border border-emerald-500/30 flex items-center justify-center cursor-pointer"
+                                  title="افزودن به صف"
+                                  aria-label="تأیید و افزودن به صف"
+                                >
+                                  <Check size={14} />
+                                </button>
+                              ) : null}
+                              {canControl || isMine ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onResolveSuggestion?.(item.id, 'reject')}
+                                  className="min-h-[34px] min-w-[34px] rounded-lg hover:bg-red-500/15 text-[var(--kh-text-muted)] hover:text-red-300 flex items-center justify-center cursor-pointer"
+                                  title="حذف پیشنهاد"
+                                  aria-label="حذف پیشنهاد"
+                                >
+                                  <X size={14} />
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
               </div>
             </div>
           </div>
