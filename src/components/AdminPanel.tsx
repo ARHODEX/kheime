@@ -72,6 +72,7 @@ import { AdminSeoPanel } from './admin/AdminSeoPanel';
 import { AdminTelpatPanel } from './admin/AdminTelpatPanel';
 import { AdminNotificationsPanel } from './admin/AdminNotificationsPanel';
 import { AdminTelegramBotPanel } from './admin/AdminTelegramBotPanel';
+import { AdminKhimebanPanel } from './admin/AdminKhimebanPanel';
 import { AdminGeminiAiPanel } from './admin/AdminGeminiAiPanel';
 import { AdminIntegrationsPanel } from './admin/AdminIntegrationsPanel';
 import { AdminDeepLinksSection } from './admin/AdminDeepLinksSection';
@@ -748,6 +749,7 @@ export default function AdminPanel() {
     | 'seo'
     | 'telpat'
     | 'telegram-bot'
+    | 'khimeban'
     | 'admins';
 
   const location = useLocation();
@@ -3103,6 +3105,8 @@ export default function AdminPanel() {
             <AdminBackupPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
           ) : activeTab === 'telegram-bot' ? (
             <AdminTelegramBotPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
+          ) : activeTab === 'khimeban' ? (
+            <AdminKhimebanPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
           ) : activeTab === 'user-reports' ? (
             <AdminUserReportsPanel adminFetch={adminFetch} />
           ) : activeTab === 'namayeh' ? (

@@ -260,20 +260,30 @@
   }
 }
 
-/* Skeleton shimmer (moved out of runtime head injection) */
+/* Skeleton shimmer — smooth Spotify-style wave */
 @keyframes khime-shimmer {
-  0% { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
+  0% { background-position: 180% 0; }
+  100% { background-position: -180% 0; }
 }
 .khime-skeleton {
-  background: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0.04) 25%,
-    rgba(255, 255, 255, 0.09) 50%,
-    rgba(255, 255, 255, 0.04) 75%
+  background-color: #161b1b;
+  background-image: linear-gradient(
+    105deg,
+    rgba(255, 255, 255, 0.025) 20%,
+    rgba(255, 255, 255, 0.075) 45%,
+    rgba(45, 212, 191, 0.05) 50%,
+    rgba(255, 255, 255, 0.075) 55%,
+    rgba(255, 255, 255, 0.025) 80%
   );
-  background-size: 200% 100%;
-  animation: khime-shimmer 1.6s ease-in-out infinite;
+  background-size: 240% 100%;
+  animation: khime-shimmer 1.75s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .khime-skeleton {
+    animation: none;
+    background-image: none;
+    background-color: rgba(255, 255, 255, 0.055);
+  }
 }
 
 @keyframes slide-up-fade {

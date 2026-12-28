@@ -47,32 +47,59 @@ export function PlaylistCardSkeleton() {
   );
 }
 
+export function ArtistCardSkeleton() {
+  return (
+    <div className="flex flex-col items-center gap-2.5 p-2" aria-hidden="true">
+      <Skeleton width="100%" height="0" className="aspect-square" rounded="full" style={{ paddingBottom: '100%', height: 'unset' }} />
+      <Skeleton height="12px" width="70%" rounded="sm" />
+      <Skeleton height="10px" width="42%" rounded="sm" />
+    </div>
+  );
+}
+
 export function HomePageSkeleton() {
   return (
     <div className="px-4 py-5 sm:p-6 space-y-8 pb-36" dir="rtl" role="status" aria-label="در حال بارگذاری">
-      <div className="space-y-3">
-        <Skeleton height="14px" width="28%" rounded="sm" />
-        <Skeleton height="28px" width="50%" rounded="md" />
-        <Skeleton height="12px" width="66%" rounded="sm" />
+      {/* Hero slider placeholder */}
+      <Skeleton height="184px" width="100%" rounded="lg" className="sm:h-[220px]" />
+
+      {/* Quick genres row */}
+      <div className="flex gap-2.5 overflow-hidden">
+        {Array.from({ length: 6 }).map((_, i) => (
+          <div key={i} className="shrink-0">
+            <Skeleton height="38px" width={i % 2 === 0 ? '96px' : '116px'} rounded="full" />
+          </div>
+        ))}
       </div>
+
+      {/* Top tracks row */}
       <div className="space-y-3">
-        <Skeleton height="16px" width="22%" rounded="sm" />
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <PlaylistCardSkeleton key={i} />
+        <Skeleton height="18px" width="160px" rounded="sm" />
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3.5">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} className={i === 4 ? 'hidden lg:block' : i >= 2 ? 'hidden sm:block' : ''}>
+              <PlaylistCardSkeleton />
+            </div>
           ))}
         </div>
       </div>
+
+      {/* Top artists row */}
       <div className="space-y-3">
-        <Skeleton height="16px" width="22%" rounded="sm" />
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <PlaylistCardSkeleton key={i} />
+        <Skeleton height="18px" width="150px" rounded="sm" />
+        <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-6 gap-3">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className={i === 5 ? 'hidden lg:block' : i >= 3 ? 'hidden sm:block' : ''}>
+              <ArtistCardSkeleton />
+            </div>
           ))}
         </div>
       </div>
-      <div className="space-y-1">
-        {Array.from({ length: 5 }).map((_, i) => (
+
+      {/* Recent tracks list */}
+      <div className="space-y-1.5">
+        <Skeleton height="18px" width="140px" rounded="sm" className="mb-2" />
+        {Array.from({ length: 4 }).map((_, i) => (
           <TrackRowSkeleton key={i} />
         ))}
       </div>

@@ -116,6 +116,8 @@ import { registerMahfelApiRoutes } from './lib/routes/registerMahfelApiRoutes';
 import { registerAdminIntegrationsRoutes } from './lib/routes/registerAdminIntegrationsRoutes';
 import { registerAdminAiRoutes } from './lib/routes/registerAdminAiRoutes';
 import { registerAdminBilingualRoutes } from './lib/routes/registerAdminBilingualRoutes';
+import { KhimebanService } from './lib/services/khimebanService';
+import { registerAdminKhimebanRoutes } from './lib/routes/registerAdminKhimebanRoutes';
 import { bindGeminiSettingsStore } from './lib/services/geminiSettings';
 import { applyImageCdnCacheHeaders, isCdnCacheableImagePath } from './lib/utils/cdnImageCache';
 import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoutes';
@@ -6300,12 +6302,27 @@ async function startServer() {
         },
     });
 
+    let khimebanRef: KhimebanService | null = null;
     const telegramBot = new TelegramBotService({
         store,
         storageDir,
         backupPlatform,
         getMusicIndex: () => musicIndex,
         indexSingleTrackFromFile,
+        getKhimebanDigest: async () => (khimebanRef ? khimebanRef.getQuickDigestText() : 'خیمه‌بان در حال راه‌اندازی است.'),
+        runKhimebanAudit: async (role) => {
+            if (!khimebanRef) return 'خیمه‌بان در حال راه‌اندازی است.';
+            const res = await khimebanRef.runAudit(role, true);
+            const lines = [
+                `🧠 <b>گزارش هوشمند خیمه‌بان</b>`,
+                '━━━━━━━━━━━━━━━━━━',
+                res.summary,
+            ];
+            for (const rec of res.recommendations.filter((r) => r.status === 'open').slice(0, 4)) {
+                lines.push(`\n• <b>${rec.title}</b>\n  ↳ ${rec.actionHint}`);
+            }
+            return lines.join('\n');
+        },
         onTrackIndexed: async (track, relPath) => {
             const existingIdx = musicIndex.findIndex((t) => t?.path === relPath);
             if (existingIdx >= 0) {
@@ -6352,6 +6369,31 @@ async function startServer() {
             void logActivity(req, action, details);
         },
     });
+
+    const detectSignupPlatform = (req: any): string => {
+        const raw = [
+            req.body?.appStore,
+            req.body?.store,
+            req.body?.source,
+            req.body?.platform,
+            req.headers?.['x-app-store'],
+            req.headers?.['x-client-platform'],
+            req.headers?.['x-khime-platform'],
+        ]
+            .map((v) => String(v || '').trim().toLowerCase())
+            .filter(Boolean)
+            .join(' ');
+        const ua = String(req.headers?.['user-agent'] || '').toLowerCase();
+        if (/bazaar|cafebazaar|کافه‌بازار|کافه بازار/.test(raw) || /cafebazaar/.test(ua)) return 'کافه‌بازار / Android';
+        if (/myket|مایکت/.test(raw) || /myket/.test(ua)) return 'مایکت / Android';
+        if (/pwa|standalone|installed/.test(raw)) return 'اپلیکیشن وب (PWA)';
+        if (/ios|iphone|ipad/.test(raw) || /iphone|ipad|ipod/.test(ua)) return 'iOS';
+        if (/android|apk/.test(raw) || /android/.test(ua)) return 'Android';
+        if (/macintosh|mac os/.test(ua)) return 'وب (macOS)';
+        if (/windows/.test(ua)) return 'وب (Windows)';
+        if (/linux/.test(ua)) return 'وب (Linux)';
+        return 'وب';
+    };
 
     registerAdminLyricsRoutes(app, {
         store,
@@ -6447,6 +6489,21 @@ async function startServer() {
         getMusicIndex: () => musicIndex,
         loadMusicIndexCache,
         saveMusicIndexCache,
+        logActivity: (req, action, details) => {
+            void logActivity(req, action, details);
+        },
+    });
+
+    const khimeban = new KhimebanService({
+        store,
+        getMusicIndex: () => musicIndex,
+        getActiveStreamsCount: () => io.engine?.clientsCount || 0,
+    });
+    khimebanRef = khimeban;
+    registerAdminKhimebanRoutes(app, {
+        khimeban,
+        adminAuthenticate,
+        ownerAuthenticate,
         logActivity: (req, action, details) => {
             void logActivity(req, action, details);
         },
@@ -7942,6 +7999,8 @@ async function startServer() {
                 console.error('[register-otp] artist merge check failed:', mergeErr);
             }
 
+            const signupPlatform = detectSignupPlatform(req);
+            row.profile = { ...(row.profile as Record<string, unknown>), signupPlatform };
             await store.saveUserRow(row);
             await registerPhoneIndex(store, mobile, row.username).catch(() => undefined);
 
@@ -7949,7 +8008,13 @@ async function startServer() {
             await clearVerifiedMobile(mobile);
             delete req.session.verifiedMobile;
             req.session.user = { username: row.username, displayName };
-            await logActivity(req, 'Register (OTP)', { username: row.username });
+            await logActivity(req, 'Register (OTP)', { username: row.username, platform: signupPlatform });
+            void telegramBot.notifyNewUserSignup({
+                username: publicHandle || row.username,
+                displayName,
+                platform: signupPlatform,
+                method: 'تلفن همراه (OTP)',
+            });
             void bumpPlatformMetric(store, 'registrations', 1).catch(() => undefined);
             void bumpCampaignMetric(store, 'registrations', 1).catch(() => undefined);
             const issued = await issueAccessToken(store, row.username);
@@ -8032,6 +8097,7 @@ async function startServer() {
         const hashedPassword = await bcrypt.hash(password, 10);
         const randomColor = profileColors[Math.floor(Math.random() * profileColors.length)];
 
+        const signupPlatform = detectSignupPlatform(req);
         const row = {
             username,
             profile: {
@@ -8042,6 +8108,7 @@ async function startServer() {
                 profileColor: randomColor,
                 createdAt: Date.now(),
                 referralCode: referralCode || null,
+                signupPlatform,
                 role: 'user',
             },
             playlists: [createUploadedMusicsPlaylist(username)] as any[],
@@ -8055,7 +8122,13 @@ async function startServer() {
         markUserActive(username);
 
         req.session.user = { username, displayName: username };
-        await logActivity(req, 'Register', { username });
+        await logActivity(req, 'Register', { username, platform: signupPlatform });
+        void telegramBot.notifyNewUserSignup({
+            username,
+            displayName: username,
+            platform: signupPlatform,
+            method: 'نام کاربری / رمز عبور',
+        });
         void bumpPlatformMetric(store, 'registrations', 1).catch(() => undefined);
             void bumpCampaignMetric(store, 'registrations', 1).catch(() => undefined);
         const issued = await issueAccessToken(store, username);

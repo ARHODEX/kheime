@@ -58,6 +58,7 @@ export type AdminTabId =
   | 'seo'
   | 'telpat'
   | 'telegram-bot'
+  | 'khimeban'
   | 'ai-settings'
   | 'integrations'
   | 'admins';
@@ -283,6 +284,14 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         description: 'بکاپ خودکار به کانال، آپلودر هوشمند موزیک با هشتگ و هشدار منابع سرور',
         icon: Bot,
         keywords: 'telegram bot backup uploader status cpu ram تلگرام ربات',
+      },
+      {
+        id: 'khimeban',
+        label: 'خیمه‌بان (دستیار AI)',
+        shortLabel: 'خیمه‌بان',
+        description: 'دستیار مستقل عملیات، سئو، رشد، CRM و دژبان امنیتی مبتنی بر داده‌های واقعی خیمه',
+        icon: Sparkles,
+        keywords: 'khimeban ai assistant devops seo crm security خیمه‌بان دستیار هوش مصنوعی دژبان امنیت',
       },
       {
         id: 'incidents',

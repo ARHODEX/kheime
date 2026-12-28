@@ -107,7 +107,7 @@ export function PwaInstallSheet() {
         dir="rtl"
         role="dialog"
         aria-modal="true"
-        aria-label="نصب برنامه خیمه"
+        aria-label="نصب خیمه"
       >
         {/* Close */}
         <button
@@ -123,14 +123,14 @@ export function PwaInstallSheet() {
         <div className="flex flex-col items-center text-center gap-3 mb-6 pt-2">
           <img src="/pwa-192.png" alt="خیمه" width={48} height={48} decoding="async" className="w-12 h-12 rounded-2xl ring-1 ring-[var(--kh-border-default)]" />
           <div>
-            <h2 className="text-lg font-black text-[var(--kh-text-primary)]">خیمه رو نصب کن</h2>
-            <p className="text-sm text-[var(--kh-text-secondary)] mt-1">دسترسی سریع‌تر، بدون مرورگر</p>
+            <h2 className="text-lg font-black text-[var(--kh-text-primary)]">نصب خیمه</h2>
+            <p className="text-sm text-[var(--kh-text-secondary)] mt-1">دسترسی سریع‌تر و پخش روان‌تر بدون مرورگر</p>
           </div>
         </div>
 
         {ios ? (
           <div className="space-y-3 text-sm text-[var(--kh-text-secondary)] bg-[var(--kh-bg-surface)] rounded-2xl p-4 border border-[var(--kh-border-subtle)]">
-            <p className="font-bold text-[var(--kh-text-primary)] mb-2">نحوه نصب روی iPhone:</p>
+            <p className="font-bold text-[var(--kh-text-primary)] mb-2">نحوه نصب روی آیفون و آیپد:</p>
             <div className="flex items-center gap-3">
               <span className="shrink-0 w-6 h-6 rounded-full bg-[var(--kh-accent-soft)] text-[var(--kh-accent)] text-xs font-black flex items-center justify-center kh-num">۱</span>
               <span>دکمه <Share size={14} className="inline mb-0.5" aria-hidden /> Share را در پایین مرورگر بزنید</span>
@@ -147,7 +147,7 @@ export function PwaInstallSheet() {
             className="w-full min-h-[48px] py-3 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] font-black text-base transition-colors flex items-center justify-center gap-2"
           >
             <Download size={20} aria-hidden />
-            نصب برنامه
+            نصب خیمه
           </button>
         )}
 

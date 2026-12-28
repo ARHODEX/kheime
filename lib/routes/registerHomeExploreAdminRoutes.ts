@@ -14,6 +14,8 @@ import {
   emptyHomeExploreCuration,
   loadHomeExploreCuration,
   normalizeCatalogArtistKey,
+  normalizeHomeSections,
+  normalizeNavVisibility,
   resolveCatalogArtistDisplay,
   saveHomeExploreCuration,
   type FeaturedArtistRef,
@@ -526,6 +528,48 @@ export async function buildBrowseInitExploreExtras(
       playCount,
     }));
 
+  const artistAlbumsMap = new Map<string, {
+    key: string;
+    album: string;
+    albumEn: string;
+    artist: string;
+    trackCount: number;
+    samplePath: string;
+    coverUrl: string | null;
+    latestTs: number;
+  }>();
+  for (const rawTrack of musicIndex as Array<Record<string, unknown>>) {
+    const alb = String(rawTrack?.album || '').trim();
+    const albEn = String(rawTrack?.albumEn || '').trim();
+    if (!alb && !albEn) continue;
+    const artist = String(rawTrack?.artist || '').trim() || 'مداح';
+    const key = `${artist.toLowerCase()}::${(alb || albEn).toLowerCase()}`;
+    const p = String(rawTrack?.path || '').trim();
+    const ts = trackReleaseTimestamp(rawTrack as MusicIndexTrack);
+    const prev = artistAlbumsMap.get(key);
+    if (prev) {
+      prev.trackCount += 1;
+      if (!prev.coverUrl && rawTrack?.hasCover && p) {
+        prev.coverUrl = `/api/cover?file=${encodeURIComponent(p)}`;
+      }
+      if (ts > prev.latestTs) prev.latestTs = ts;
+    } else {
+      artistAlbumsMap.set(key, {
+        key,
+        album: alb || albEn,
+        albumEn: albEn,
+        artist,
+        trackCount: 1,
+        samplePath: p,
+        coverUrl: rawTrack?.hasCover && p ? `/api/cover?file=${encodeURIComponent(p)}` : null,
+        latestTs: ts,
+      });
+    }
+  }
+  const artistAlbums = Array.from(artistAlbumsMap.values())
+    .sort((a, b) => b.latestTs - a.latestTs || b.trackCount - a.trackCount)
+    .slice(0, 24);
+
   void storageDir;
   void playlistsDir;
   void albumsDir;
@@ -535,6 +579,9 @@ export async function buildBrowseInitExploreExtras(
     featuredArtists,
     latestUploads,
     topTracks,
+    artistAlbums,
+    homeSections: curation.homeSections,
+    navVisibility: curation.navVisibility,
     /** @deprecated manual curation removed � use latestUploads */
     newReleases: [],
     curationUpdatedAt: curation.updatedAt,
@@ -543,6 +590,25 @@ export async function buildBrowseInitExploreExtras(
 
 export function registerHomeExploreAdminRoutes(app: Express, deps: Deps) {
   const { store, adminAuthenticate, getMusicIndex, storageDir, playlistsDir, albumsDir } = deps;
+
+  app.get('/api/public/layout-config', async (_req, res) => {
+    try {
+      const doc = await loadHomeExploreCuration(store);
+      res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+      res.json({
+        homeSections: doc.homeSections,
+        navVisibility: doc.navVisibility,
+        updatedAt: doc.updatedAt,
+      });
+    } catch {
+      const def = emptyHomeExploreCuration();
+      res.json({
+        homeSections: def.homeSections,
+        navVisibility: def.navVisibility,
+        updatedAt: 0,
+      });
+    }
+  });
 
   app.get('/api/admin/home-explore/curation', adminAuthenticate, async (_req, res) => {
     const doc = await loadHomeExploreCuration(store);
@@ -562,12 +628,21 @@ export function registerHomeExploreAdminRoutes(app: Express, deps: Deps) {
       body.catalogArtistAliases && typeof body.catalogArtistAliases === 'object'
         ? (body.catalogArtistAliases as Record<string, string>)
         : current.catalogArtistAliases;
+    const homeSections = Array.isArray(body.homeSections)
+      ? normalizeHomeSections(body.homeSections)
+      : current.homeSections;
+    const navVisibility =
+      body.navVisibility && typeof body.navVisibility === 'object'
+        ? normalizeNavVisibility(body.navVisibility)
+        : current.navVisibility;
 
     const saved = await saveHomeExploreCuration(store, {
       ...emptyHomeExploreCuration(),
       featuredArtists,
       newReleases,
       catalogArtistAliases,
+      homeSections,
+      navVisibility,
     });
     res.json({ success: true, curation: saved });
   });

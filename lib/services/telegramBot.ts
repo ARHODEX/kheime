@@ -420,6 +420,8 @@ export interface TelegramBotDeps {
   getMusicIndex: () => Array<Record<string, unknown>>;
   indexSingleTrackFromFile: (fullPath: string, relativePath: string) => Promise<Record<string, unknown>>;
   onTrackIndexed?: (track: Record<string, unknown>, relativePath: string, fullPath: string) => Promise<void> | void;
+  getKhimebanDigest?: () => Promise<string>;
+  runKhimebanAudit?: (role: string) => Promise<string>;
   usersMusicsDirName?: string;
   transport?: TelegramTransport;
 }
@@ -3353,6 +3355,22 @@ export class TelegramBotService {
       await this.sendServerStatus(token, chatId, lang, msgId);
       return;
     }
+    if (data === 'menu:analytics') {
+      await this.sendAnalyticsMenu(token, chatId, lang, msgId);
+      return;
+    }
+    if (data === 'menu:recent_users') {
+      await this.sendRecentUsersMenu(token, chatId, lang, msgId);
+      return;
+    }
+    if (data === 'menu:khimeban') {
+      await this.sendKhimebanMenu(token, chatId, lang, msgId);
+      return;
+    }
+    if (data === 'menu:khimeban_audit') {
+      await this.sendKhimebanMenu(token, chatId, lang, msgId, true);
+      return;
+    }
     if (data === 'menu:backup') {
       await this.sendBackupMenu(token, chatId, role, lang, msgId);
       return;
@@ -5194,39 +5212,50 @@ export class TelegramBotService {
         ? this.tr(lang, 'مالک', 'Owner')
         : this.tr(lang, 'ادمین', 'Admin');
 
+    const totalTracks = this.deps.getMusicIndex().length;
     const text = this.tr(
       lang,
-      `🎛 *داشبورد مدیریت خیمه* (${roleLabel})\n\n` +
-        `از دکمه‌های زیر برای مدیریت سریع سرور، بکاپ، پلی‌لیست‌ها و تنظیمات استفاده کنید.\n` +
-        `برای آپلود نوا، کافیست فایل صوتی را مستقیم ارسال کنید.`,
-      `🎛 *Khime Admin Dashboard* (${roleLabel})\n\n` +
-        `Use the buttons below to manage server health, backups, playlists, and settings.\n` +
-        `To upload a track, simply send any audio file directly.`,
+      `✨ *مرکز فرماندهی خیمه* (${roleLabel})\n` +
+        `━━━━━━━━━━━━━━━━━━\n` +
+        `🎵 کاتالوگ فعال: *${totalTracks.toLocaleString('fa-IR')}* نوا\n` +
+        `🟢 سیستم در حال پایش زنده و دریافت آپلودها است.\n\n` +
+        `از دکمه‌های شیشه‌ای زیر برای مانیتورینگ زنده، آنالیز کاربران، دستیار خیمه‌بان، بکاپ و مدیریت استفاده کنید.\n` +
+        `💡 _برای آپلود تکی یا گروهی نوا، فایل صوتی را همین‌جا ارسال یا فوروارد کنید._`,
+      `✨ *Khime Command Center* (${roleLabel})\n` +
+        `━━━━━━━━━━━━━━━━━━\n` +
+        `🎵 Active catalog: *${totalTracks}* tracks\n` +
+        `🟢 Live monitoring & uploader ready.\n\n` +
+        `Use the inline controls below for live health, analytics, KhimeBan AI, backups, and settings.`,
     );
 
     const reply_markup = {
       inline_keyboard: [
         [
-          { text: this.tr(lang, '🖥 وضعیت سرور', '🖥 Server Status'), callback_data: 'menu:status' },
-          { text: this.tr(lang, '📦 بکاپ', '📦 Backup'), callback_data: 'menu:backup' },
+          { text: this.tr(lang, '🖥 سلامت زنده سرور', '🖥 Live Health'), callback_data: 'menu:status' },
+          { text: this.tr(lang, '📊 آنالیز و رشد', '📊 Analytics'), callback_data: 'menu:analytics' },
+        ],
+        [
+          { text: this.tr(lang, '👥 کاربران جدید', '👥 New Users'), callback_data: 'menu:recent_users' },
+          { text: this.tr(lang, '🧠 خیمه‌بان (AI)', '🧠 KhimeBan AI'), callback_data: 'menu:khimeban' },
         ],
         [
           { text: this.tr(lang, '📦 آپلود گروهی', '📦 Batch Upload'), callback_data: 'menu:batch' },
+          { text: this.tr(lang, '📦 بکاپ و بازیابی', '📦 Backups'), callback_data: 'menu:backup' },
+        ],
+        [
           { text: this.tr(lang, '🌐 اسکن سایت', '🌐 Scan Site'), callback_data: 'menu:scan' },
+          { text: this.tr(lang, '📡 پایش کانال', '📡 Watch Channel'), callback_data: 'menu:watch' },
         ],
         [
           { text: this.tr(lang, '📂 پلی‌لیست‌ها', '📂 Playlists'), callback_data: 'menu:playlists' },
           { text: this.tr(lang, '🏷 سبک‌ها', '🏷 Genres'), callback_data: 'menu:genres' },
         ],
         [
-          { text: this.tr(lang, '📡 پایش کانال', '📡 Watch Channel'), callback_data: 'menu:watch' },
-          { text: this.tr(lang, '🎵 راهنمای آپلود', '🎵 Upload Guide'), callback_data: 'menu:upload' },
-        ],
-        [
           { text: this.tr(lang, '⚙️ تنظیمات', '⚙️ Settings'), callback_data: 'menu:settings' },
-          { text: this.tr(lang, '🌐 زبان: فارسی / EN', '🌐 Lang: EN / فارسی'), callback_data: 'menu:lang' },
+          { text: this.tr(lang, '🌐 فارسی / EN', '🌐 EN / فارسی'), callback_data: 'menu:lang' },
         ],
         [
+          { text: this.tr(lang, '🎵 راهنمای آپلود', '🎵 Upload Guide'), callback_data: 'menu:upload' },
           { text: this.tr(lang, '❓ راهنما', '❓ Help'), callback_data: 'menu:help' },
         ],
       ],
@@ -7446,43 +7475,348 @@ export class TelegramBotService {
     });
   }
 
+  private formatPercentBar(percent: number): string {
+    const safe = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+    const filled = Math.round(safe / 10);
+    return `${'▓'.repeat(filled)}${'░'.repeat(10 - filled)} ${safe}%`;
+  }
+
+  private async collectQuickUserStats(): Promise<{
+    totalUsers: number;
+    newLast1h: number;
+    newLast6h: number;
+    newLast24h: number;
+    newLast7d: number;
+    newLast30d: number;
+    totalPlays: number;
+    platforms: Array<{ name: string; count: number }>;
+    recentUsers: Array<{ username: string; displayName: string; platform: string; createdAt: number }>;
+    topUsers: Array<{ username: string; displayName: string; plays: number }>;
+  }> {
+    const now = Date.now();
+    const h1 = now - 3600_000;
+    const h6 = now - 6 * 3600_000;
+    const h24 = now - 24 * 3600_000;
+    const d7 = now - 7 * 86400_000;
+    const d30 = now - 30 * 86400_000;
+    const usernames = await this.deps.store.listUsernames().catch(() => [] as string[]);
+    let newLast1h = 0;
+    let newLast6h = 0;
+    let newLast24h = 0;
+    let newLast7d = 0;
+    let newLast30d = 0;
+    let totalPlays = 0;
+    const platMap = new Map<string, number>();
+    const recentUsers: Array<{ username: string; displayName: string; platform: string; createdAt: number }> = [];
+    const topUsers: Array<{ username: string; displayName: string; plays: number }> = [];
+
+    const limit = Math.min(usernames.length, 400);
+    for (let i = 0; i < limit; i += 1) {
+      const row = await this.deps.store.getUserRow(usernames[i]).catch(() => null);
+      if (!row) continue;
+      const prof = (row.profile || {}) as Record<string, unknown>;
+      const createdAt = Number(prof.createdAt || prof.joinedAt || (row as any).createdAt || 0);
+      const platform = String(prof.signupPlatform || prof.platform || 'وب').trim() || 'وب';
+      platMap.set(platform, (platMap.get(platform) || 0) + 1);
+      if (createdAt >= h1) newLast1h += 1;
+      if (createdAt >= h6) newLast6h += 1;
+      if (createdAt >= h24) newLast24h += 1;
+      if (createdAt >= d7) newLast7d += 1;
+      if (createdAt >= d30) newLast30d += 1;
+      const displayName = String(prof.displayName || prof.stageName || row.username).trim();
+      if (createdAt > 0) {
+        recentUsers.push({ username: row.username, displayName, platform, createdAt });
+      }
+      const playHistory = Array.isArray((row as any).listeningHistory)
+        ? (row as any).listeningHistory.length
+        : Array.isArray((row as any).playHistory)
+          ? (row as any).playHistory.length
+          : 0;
+      const statsPlays = Number((row as any).stats?.totalPlays || prof.totalPlays || 0);
+      const plays = Math.max(statsPlays, playHistory);
+      if (plays > 0) {
+        totalPlays += plays;
+        topUsers.push({ username: row.username, displayName, plays });
+      }
+    }
+    recentUsers.sort((a, b) => b.createdAt - a.createdAt);
+    topUsers.sort((a, b) => b.plays - a.plays);
+    return {
+      totalUsers: usernames.length,
+      newLast1h,
+      newLast6h,
+      newLast24h,
+      newLast7d,
+      newLast30d,
+      totalPlays,
+      platforms: Array.from(platMap.entries())
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 5),
+      recentUsers: recentUsers.slice(0, 10),
+      topUsers: topUsers.slice(0, 6),
+    };
+  }
+
+  public async notifyNewUserSignup(params: {
+    username: string;
+    displayName: string;
+    platform: string;
+    method?: string;
+    at?: number;
+  }): Promise<void> {
+    try {
+      const token = this.getEffectiveToken();
+      if (!token || !this.config.enabled) return;
+      const targets = new Set<string>();
+      for (const id of this.config.ownerIds || []) targets.add(String(id));
+      for (const id of this.config.adminIds || []) targets.add(String(id));
+      if (this.config.channelId && targets.size === 0) targets.add(String(this.config.channelId));
+      if (!targets.size) return;
+
+      const atStr = new Date(params.at || Date.now()).toLocaleString('fa-IR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        day: '2-digit',
+        month: 'short',
+      });
+      const text = [
+        '🎉 *ثبت‌نام کاربر جدید در خیمه*',
+        '━━━━━━━━━━━━━━━━━━',
+        `👤 نام: *${this.mdEscape(params.displayName || params.username)}*`,
+        `🆔 نام کاربری: \`@${this.mdEscape(params.username)}\``,
+        `📱 پلتفرم/منبع: *${this.mdEscape(params.platform || 'وب')}*`,
+        params.method ? `🔐 روش ورود: ${this.mdEscape(params.method)}` : null,
+        `🕒 زمان: ${this.mdEscape(atStr)}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const markup = {
+        inline_keyboard: [
+          [
+            { text: '👥 لیست کاربران جدید', callback_data: 'menu:recent_users' },
+            { text: '📊 آنالیز رشد', callback_data: 'menu:analytics' },
+          ],
+        ],
+      };
+
+      for (const chatId of targets) {
+        await this.transport
+          .callJson(token, 'sendMessage', {
+            chat_id: chatId,
+            text,
+            parse_mode: 'Markdown',
+            reply_markup: markup,
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Never break signup flow if Telegram alert fails
+    }
+  }
+
   private async sendServerStatus(
     token: string,
     chatId: string,
     lang: 'fa' | 'en',
     editMessageId?: number,
   ): Promise<void> {
-    const m = await this.getServerMetricsSnapshot();
+    const [m, uStats] = await Promise.all([
+      this.getServerMetricsSnapshot(),
+      this.collectQuickUserStats(),
+    ]);
+    const healthEmoji =
+      m.cpuPercent >= 85 || m.ramPercent >= 85 || m.diskPercent >= 88
+        ? '🔴'
+        : m.cpuPercent >= 65 || m.ramPercent >= 70 || m.diskPercent >= 75
+          ? '🟡'
+          : '🟢';
+    const stamp = new Date().toLocaleTimeString(lang === 'fa' ? 'fa-IR' : 'en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const tracksCount = this.deps.getMusicIndex().length;
+
     const lines = [
-      this.tr(lang, `🖥 *گزارش لحظه‌ای سرور* (${this.mdEscape(m.hostname)})`, `🖥 *Live Server Status* (${this.mdEscape(m.hostname)})`),
-      '',
-      this.tr(lang, `• سیستم‌عامل: ${this.mdEscape(m.platform)} (Node ${m.nodeVersion})`, `• OS: ${this.mdEscape(m.platform)} (Node ${m.nodeVersion})`),
-      `• CPU: *${m.cpuPercent}%*`,
-      lang === 'en'
-        ? `• RAM: *${m.ramPercent}%* (${formatBytesEn(m.ramUsedBytes)} / ${formatBytesEn(m.ramTotalBytes)})`
-        : `• RAM: *${m.ramPercent}%* (${formatBytesFa(m.ramUsedBytes)} / ${formatBytesFa(m.ramTotalBytes)})`,
-      lang === 'en'
-        ? `• Disk: *${m.diskPercent}%* (${formatBytesEn(m.diskUsedBytes)} / ${formatBytesEn(m.diskTotalBytes)})`
-        : `• دیسک: *${m.diskPercent}%* (${formatBytesFa(m.diskUsedBytes)} / ${formatBytesFa(m.diskTotalBytes)})`,
-      lang === 'en'
-        ? `• App RSS: ${formatBytesEn(m.processRssBytes)}`
-        : `• مصرف فرآیند برنامه: ${formatBytesFa(m.processRssBytes)}`,
-      lang === 'en'
-        ? `• Uptime: ${formatDurationEn(m.uptimeSeconds)}`
-        : `• آپتایم: ${formatDurationFa(m.uptimeSeconds)}`,
       this.tr(
         lang,
-        `• بکاپ خودکار: ${this.config.backupEnabled ? `هر ${this.config.backupIntervalHours} ساعت (${this.config.backupType})` : 'خاموش'}`,
-        `• Auto backup: ${this.config.backupEnabled ? `every ${this.config.backupIntervalHours}h (${this.config.backupType})` : 'Off'}`,
+        `${healthEmoji} *گزارش زنده سلامت سرور خیمه*\n\`${this.mdEscape(m.hostname)}\` · ${this.mdEscape(stamp)}`,
+        `${healthEmoji} *Khime Live Health Report*\n\`${this.mdEscape(m.hostname)}\` · ${this.mdEscape(stamp)}`,
+      ),
+      '━━━━━━━━━━━━━━━━━━',
+      `⚙️ *CPU:* \`${this.formatPercentBar(m.cpuPercent)}\``,
+      lang === 'en'
+        ? `🧠 *RAM:* \`${this.formatPercentBar(m.ramPercent)}\`\n    ↳ ${formatBytesEn(m.ramUsedBytes)} / ${formatBytesEn(m.ramTotalBytes)}`
+        : `🧠 *RAM:* \`${this.formatPercentBar(m.ramPercent)}\`\n    ↳ ${formatBytesFa(m.ramUsedBytes)} از ${formatBytesFa(m.ramTotalBytes)}`,
+      lang === 'en'
+        ? `💾 *Disk:* \`${this.formatPercentBar(m.diskPercent)}\`\n    ↳ ${formatBytesEn(m.diskUsedBytes)} / ${formatBytesEn(m.diskTotalBytes)}`
+        : `💾 *دیسک:* \`${this.formatPercentBar(m.diskPercent)}\`\n    ↳ ${formatBytesFa(m.diskUsedBytes)} از ${formatBytesFa(m.diskTotalBytes)}`,
+      '',
+      this.tr(
+        lang,
+        `📦 فرآیند برنامه: *${formatBytesFa(m.processRssBytes)}* · آپتایم: *${formatDurationFa(m.uptimeSeconds)}*`,
+        `📦 App RSS: *${formatBytesEn(m.processRssBytes)}* · Uptime: *${formatDurationEn(m.uptimeSeconds)}*`,
+      ),
+      this.tr(
+        lang,
+        `🎵 نواهای فعال: *${tracksCount.toLocaleString('fa-IR')}* · پخش ثبت‌شده: *${uStats.totalPlays.toLocaleString('fa-IR')}*`,
+        `🎵 Tracks: *${tracksCount}* · Tracked Plays: *${uStats.totalPlays}*`,
+      ),
+      this.tr(
+        lang,
+        `👥 کاربران جدید: ۶h (*${uStats.newLast6h}*) · ۲۴h (*${uStats.newLast24h}*) · ۷d (*${uStats.newLast7d}*)`,
+        `👥 New users: 6h (*${uStats.newLast6h}*) · 24h (*${uStats.newLast24h}*) · 7d (*${uStats.newLast7d}*)`,
+      ),
+      this.tr(
+        lang,
+        `🛡 بکاپ خودکار: ${this.config.backupEnabled ? `✅ هر ${this.config.backupIntervalHours} ساعت (${this.config.backupType})` : '⏸ خاموش'}`,
+        `🛡 Auto backup: ${this.config.backupEnabled ? `✅ every ${this.config.backupIntervalHours}h (${this.config.backupType})` : '⏸ Off'}`,
       ),
     ];
+
     await this.editOrSendMessage(token, chatId, editMessageId, {
       text: lines.join('\n'),
       parse_mode: 'Markdown',
       reply_markup: {
         inline_keyboard: [
-          [{ text: this.tr(lang, '🔄 بروزرسانی', '🔄 Refresh'), callback_data: 'menu:status' }],
+          [
+            { text: this.tr(lang, '🔄 بروزرسانی زنده', '🔄 Live Refresh'), callback_data: 'menu:status' },
+            { text: this.tr(lang, '📊 آنالیز کامل', '📊 Analytics'), callback_data: 'menu:analytics' },
+          ],
+          [
+            { text: this.tr(lang, '👥 کاربران جدید', '👥 New Users'), callback_data: 'menu:recent_users' },
+            { text: this.tr(lang, '🧠 خیمه‌بان', '🧠 KhimeBan'), callback_data: 'menu:khimeban' },
+          ],
           [{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }],
+        ],
+      },
+    });
+  }
+
+  private async sendAnalyticsMenu(
+    token: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    const u = await this.collectQuickUserStats();
+    const lines = [
+      this.tr(lang, '📊 *آنالیز رشد و کاربران خیمه*', '📊 *Khime Growth & Analytics*'),
+      '━━━━━━━━━━━━━━━━━━',
+      this.tr(lang, `• کل کاربران ثبت‌نام‌شده: *${u.totalUsers.toLocaleString('fa-IR')}*`, `• Total users: *${u.totalUsers}*`),
+      this.tr(lang, `• ساعت اخیر: *${u.newLast1h}* | ۶ ساعت: *${u.newLast6h}*`, `• 1h: *${u.newLast1h}* | 6h: *${u.newLast6h}*`),
+      this.tr(lang, `• ۲۴ ساعت اخیر: *${u.newLast24h}* | ۷ روز: *${u.newLast7d}* | ۳۰ روز: *${u.newLast30d}*`, `• 24h: *${u.newLast24h}* | 7d: *${u.newLast7d}* | 30d: *${u.newLast30d}*`),
+      this.tr(lang, `• مجموع پخش‌های ثبت‌شده: *${u.totalPlays.toLocaleString('fa-IR')}*`, `• Tracked plays: *${u.totalPlays}*`),
+    ];
+
+    if (u.platforms.length) {
+      lines.push('', this.tr(lang, '📱 *پلتفرم‌های ثبت‌نام:*', '📱 *Signup platforms:*'));
+      for (const p of u.platforms) {
+        lines.push(`  ↳ ${this.mdEscape(p.name)}: *${p.count}*`);
+      }
+    }
+
+    if (u.topUsers.length) {
+      lines.push('', this.tr(lang, '🏆 *فعال‌ترین شنوندگان:*', '🏆 *Top listeners:*'));
+      u.topUsers.forEach((tu, i) => {
+        lines.push(`  ${i + 1}. ${this.mdEscape(tu.displayName)} — *${tu.plays}* پخش`);
+      });
+    }
+
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text: lines.join('\n'),
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: this.tr(lang, '🔄 بروزرسانی', '🔄 Refresh'), callback_data: 'menu:analytics' },
+            { text: this.tr(lang, '👥 کاربران جدید', '👥 New Users'), callback_data: 'menu:recent_users' },
+          ],
+          [
+            { text: this.tr(lang, '🖥 سلامت سرور', '🖥 Health'), callback_data: 'menu:status' },
+            { text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' },
+          ],
+        ],
+      },
+    });
+  }
+
+  private async sendRecentUsersMenu(
+    token: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+  ): Promise<void> {
+    const u = await this.collectQuickUserStats();
+    const lines = [
+      this.tr(lang, '👥 *آخرین کاربران ثبت‌نام‌شده*', '👥 *Latest Registered Users*'),
+      '━━━━━━━━━━━━━━━━━━',
+    ];
+    if (!u.recentUsers.length) {
+      lines.push(this.tr(lang, 'هنوز کاربری با تاریخ ثبت‌نام یافت نشد.', 'No recent users found.'));
+    } else {
+      for (const ru of u.recentUsers.slice(0, 8)) {
+        const dt = new Date(ru.createdAt).toLocaleString(lang === 'fa' ? 'fa-IR' : 'en-US', {
+          month: 'short',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        lines.push(`• *${this.mdEscape(ru.displayName)}* (\`@${this.mdEscape(ru.username)}\`)\n  ↳ ${this.mdEscape(ru.platform)} · ${this.mdEscape(dt)}`);
+      }
+    }
+
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text: lines.join('\n'),
+      parse_mode: 'Markdown',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: this.tr(lang, '🔄 بروزرسانی', '🔄 Refresh'), callback_data: 'menu:recent_users' },
+            { text: this.tr(lang, '📊 آنالیز کامل', '📊 Analytics'), callback_data: 'menu:analytics' },
+          ],
+          [{ text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' }],
+        ],
+      },
+    });
+  }
+
+  private async sendKhimebanMenu(
+    token: string,
+    chatId: string,
+    lang: 'fa' | 'en',
+    editMessageId?: number,
+    runAudit = false,
+  ): Promise<void> {
+    let text = this.tr(
+      lang,
+      '🧠 <b>دستیار خیمه‌بان</b>\n━━━━━━━━━━━━━━━━━━\nسرویس خیمه‌بان در حال آماده‌سازی است.',
+      '🧠 <b>KhimeBan AI</b>\n━━━━━━━━━━━━━━━━━━\nInitializing...',
+    );
+    try {
+      if (runAudit && this.deps.runKhimebanAudit) {
+        text = await this.deps.runKhimebanAudit('overview');
+      } else if (this.deps.getKhimebanDigest) {
+        text = await this.deps.getKhimebanDigest();
+      }
+    } catch {
+      text = '⚠️ خیمه‌بان موقتاً در حالت محافظتی است؛ سرویس اصلی خیمه کاملاً پایدار است.';
+    }
+    await this.editOrSendMessage(token, chatId, editMessageId, {
+      text,
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: this.tr(lang, '🔄 خلاصه لحظه‌ای', '🔄 Quick Digest'), callback_data: 'menu:khimeban' },
+            { text: this.tr(lang, '✨ ممیزی هوشمند AI', '✨ Run AI Audit'), callback_data: 'menu:khimeban_audit' },
+          ],
+          [
+            { text: this.tr(lang, '🖥 سلامت سرور', '🖥 Health'), callback_data: 'menu:status' },
+            { text: this.tr(lang, '🔙 منوی اصلی', '🔙 Main Menu'), callback_data: 'menu:main' },
+          ],
         ],
       },
     });

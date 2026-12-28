@@ -169,9 +169,9 @@ export default function JamView({
     : null;
 
   return (
-    <div className="flex-1 overflow-y-auto custom-scrollbar" dir="rtl">
+    <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden custom-scrollbar" dir="rtl">
       <div className="relative bg-gradient-to-b from-teal-950/35 via-transparent to-transparent min-h-full pb-36">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 md:px-8 pt-4 sm:pt-6 space-y-4 sm:space-y-5">
+        <div className="w-full max-w-6xl mx-auto px-3 sm:px-5 md:px-6 pt-3 sm:pt-5 space-y-4 min-w-0">
           {/* Connection notice */}
           {connectionState !== 'connected' ? (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 flex items-center gap-2.5 text-xs font-bold text-amber-200">
@@ -185,10 +185,10 @@ export default function JamView({
           ) : null}
 
           {/* Room Header */}
-          <header className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between bg-[var(--kh-bg-surface)]/95 border border-[var(--kh-border-accent)] rounded-2xl p-3.5 sm:p-4 backdrop-blur-xl shadow-xl">
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] flex items-center justify-center shrink-0">
-                <Radio size={22} className="text-[var(--kh-accent)]" />
+          <header className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between bg-[var(--kh-bg-surface)]/95 border border-[var(--kh-border-accent)] rounded-2xl p-3 sm:p-4 backdrop-blur-xl shadow-xl min-w-0 overflow-hidden">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[var(--kh-accent-soft)] border border-[var(--kh-border-accent)] flex items-center justify-center shrink-0">
+                <Radio size={20} className="text-[var(--kh-accent)]" />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2 mb-0.5">
@@ -218,7 +218,7 @@ export default function JamView({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1 sm:gap-2 w-full lg:w-auto lg:shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full xl:w-auto xl:shrink-0 min-w-0">
               <button
                 type="button"
                 onClick={() => setIsAvailableTelpatOpen(true)}
@@ -420,13 +420,13 @@ export default function JamView({
           ) : null}
 
           {/* Main grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 min-w-0">
             {/* Now Playing */}
-            <div className={`lg:col-span-2 ${jamMobileTab === 'now' ? 'block' : 'hidden'} lg:block`}>
-              <div className="bg-[var(--kh-bg-surface)] border border-[var(--kh-border-subtle)] rounded-2xl p-4 sm:p-6 md:p-8 relative overflow-hidden">
+            <div className={`min-w-0 lg:col-span-2 ${jamMobileTab === 'now' ? 'block' : 'hidden'} lg:block`}>
+              <div className="bg-[var(--kh-bg-surface)] border border-[var(--kh-border-subtle)] rounded-2xl p-4 sm:p-5 md:p-6 relative overflow-hidden">
                 {currentTrack ? (
-                  <div className="flex flex-col md:flex-row items-center md:items-start gap-5 md:gap-7">
-                    <div className="w-44 h-44 sm:w-52 sm:h-52 bg-[var(--kh-bg-elevated)] border border-[var(--kh-border-subtle)] rounded-2xl overflow-hidden shadow-2xl shrink-0">
+                  <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-6 min-w-0">
+                    <div className="w-36 h-36 sm:w-44 sm:h-44 md:w-48 md:h-48 bg-[var(--kh-bg-elevated)] border border-[var(--kh-border-subtle)] rounded-2xl overflow-hidden shadow-xl shrink-0">
                       <img
                         src={`/api/cover?file=${encodeURIComponent(currentTrack.path)}`}
                         alt={currentTrack.title || currentTrack.name}
@@ -437,21 +437,21 @@ export default function JamView({
                         }}
                       />
                     </div>
-                    <div className="flex-1 text-center md:text-right min-w-0 space-y-3">
+                    <div className="w-full flex-1 text-center sm:text-right min-w-0 space-y-2.5">
                       <p className="text-xs font-black text-[var(--kh-accent)]">در حال پخش در اتاق</p>
-                      <h3 className="text-xl sm:text-2xl md:text-3xl font-black leading-snug text-[var(--kh-text-primary)] truncate">
+                      <h3 className="text-lg sm:text-xl md:text-2xl font-black leading-snug text-[var(--kh-text-primary)] break-words line-clamp-2">
                         {currentTrack.title || currentTrack.name}
                       </h3>
                       <button
                         type="button"
                         onClick={() => goToArtistIfKnown(currentTrack.artist || null)}
-                        className="text-sm sm:text-base text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)] hover:underline truncate max-w-full cursor-pointer"
+                        className="block w-full sm:w-auto text-sm text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)] hover:underline truncate cursor-pointer"
                       >
                         {currentTrack.artist || 'مداح نامشخص'}
                       </button>
 
                       {/* Inline playback controls */}
-                      <div className="flex items-center justify-center md:justify-start gap-2 pt-1">
+                      <div className="flex items-center justify-center sm:justify-start gap-2 pt-1">
                         <button
                           type="button"
                           disabled={!canControl}
@@ -518,7 +518,7 @@ export default function JamView({
             </div>
 
             {/* Right column */}
-            <div className="lg:col-span-1 space-y-4">
+            <div className="min-w-0 lg:col-span-1 space-y-4">
               {/* Mobile tabs */}
               <div className="lg:hidden sticky top-0 z-10 -mx-1 px-1 pt-1 pb-2 bg-[var(--kh-bg-canvas)]/95 backdrop-blur-sm">
                 <div className="flex items-center gap-1 bg-[var(--kh-bg-surface)] rounded-xl p-1 border border-[var(--kh-border-subtle)]">

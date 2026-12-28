@@ -90,6 +90,7 @@ export function registerAdminBilingualRoutes(app: Express, deps: AdminBilingualR
       const filter: ScanFilter = VALID_FILTERS.has(filterRaw) ? filterRaw : 'unscanned';
       const limit = Math.max(1, Math.min(15, Number(body.limit) || 10));
       const verifyExistingEnglish = body.verifyExistingEnglish !== false;
+      const forceRescan = Boolean(body.forceRescan);
 
       const result = await runBilingualAiScan({
         store,
@@ -98,12 +99,13 @@ export function registerAdminBilingualRoutes(app: Express, deps: AdminBilingualR
         filter,
         limit,
         verifyExistingEnglish,
+        forceRescan,
       });
 
       logActivity?.(
         req,
         'Bilingual AI Scan',
-        `scope=${scope} filter=${filter} scanned=${result.scannedCount} fake=${result.fakeFound}`,
+        `scope=${scope} filter=${filter} scanned=${result.scannedCount} skipped=${result.skippedAlreadyVerified} issues=${result.addedOrUpdated} ok=${result.verifiedOkCount} fake=${result.fakeFound}`,
       );
       res.json(result);
     } catch (err) {
@@ -131,6 +133,10 @@ export function registerAdminBilingualRoutes(app: Express, deps: AdminBilingualR
       }
       if (body.status && ['pending', 'approved', 'rejected', 'applied'].includes(String(body.status))) {
         item.status = String(body.status) as BilingualAuditStatus;
+        if (item.status === 'rejected' && item.sourceHash) {
+          if (!doc.verifiedHashes) doc.verifiedHashes = {};
+          doc.verifiedHashes[`${item.scope}:${item.targetKey}`] = item.sourceHash;
+        }
       }
       await saveBilingualAuditDoc(store, doc);
       res.json({ success: true, item });
@@ -186,6 +192,9 @@ export function registerAdminBilingualRoutes(app: Express, deps: AdminBilingualR
       const before = doc.items.length;
       if (mode === 'all') {
         doc.items = [];
+        if (req.query.resetVerified === '1') {
+          doc.verifiedHashes = {};
+        }
       } else {
         doc.items = doc.items.filter((i) => i.status === 'pending' || i.status === 'approved');
       }

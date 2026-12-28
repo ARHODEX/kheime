@@ -411,6 +411,37 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
   // ---------------------------------------------------------------------------
   type ScanMode = 'missing_only' | 'missing_and_plain' | 'all';
   type ScanResultStatus = 'synced' | 'plain' | 'not_found' | 'no_english_title' | 'skipped' | 'error';
+  type MatchLevel = 'strong' | 'partial' | 'mismatch';
+
+  type LyricsReviewQueueItem = {
+    id: string;
+    path: string;
+    key: string;
+    title: string;
+    titleEn: string;
+    artist: string;
+    existingKind: 'synced' | 'plain' | null;
+    matchedTitle: string;
+    matchedArtist: string;
+    artistConfidence: number;
+    titleConfidence: number;
+    matchLevel: MatchLevel;
+    mismatchWarning: string | null;
+    entry: StoredLyricsScanEntry;
+    previewSnippet: string;
+    createdAt: number;
+    createdBy: string;
+  };
+
+  type LyricsReviewQueueDoc = {
+    version: 1;
+    updatedAt: number;
+    items: LyricsReviewQueueItem[];
+  };
+
+  const LYRICS_REVIEW_QUEUE_DOC_ID = 'lyrics_review_queue';
+  const MAX_REVIEW_QUEUE = 500;
+
   type ScanResultItem = {
     path: string;
     title: string;
@@ -419,6 +450,10 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
     status: ScanResultStatus;
     matchedTitle?: string;
     matchedArtist?: string;
+    matchLevel?: MatchLevel;
+    artistConfidence?: number;
+    mismatchWarning?: string | null;
+    queuedForReview?: boolean;
     message?: string;
     timestamp: number;
   };
@@ -523,6 +558,146 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
     updatedAt: number;
   };
 
+  const HONORIFIC_RE = /^(haj|haji|hajj|karbalaei|karbalai|karbalaee|seyyed|seyed|sayyed|sayed|syed|ostad|sheikh|shaykh|mullah|mulla|ahang|madah|maddah|noheh|حاج|حاجی|کربلایی|سید|استاد|شیخ|ملا|مرحوم)$/i;
+
+  function normalizeMatchTokens(raw: string): string[] {
+    const cleaned = String(raw || '')
+      .toLowerCase()
+      .replace(/ي/g, 'ی')
+      .replace(/ك/g, 'ک')
+      .replace(/[\u200c\u200f]/g, ' ')
+      .replace(/[^a-z0-9\u0600-\u06ff\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return [];
+    return cleaned
+      .split(' ')
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2 && !HONORIFIC_RE.test(t));
+  }
+
+  function tokenOverlapScore(aRaw: string, bRaw: string): number {
+    const a = normalizeMatchTokens(aRaw);
+    const b = normalizeMatchTokens(bRaw);
+    if (!a.length || !b.length) return 0;
+    const aJoined = a.join(' ');
+    const bJoined = b.join(' ');
+    if (aJoined === bJoined) return 100;
+    if (aJoined.includes(bJoined) || bJoined.includes(aJoined)) return 88;
+    const bSet = new Set(b);
+    let hit = 0;
+    for (const tok of a) {
+      if (bSet.has(tok) || b.some((bt) => bt.length >= 4 && tok.length >= 4 && (bt.includes(tok) || tok.includes(bt)))) {
+        hit += 1;
+      }
+    }
+    const maxLen = Math.max(a.length, b.length);
+    const minLen = Math.min(a.length, b.length);
+    const jaccard = hit / Math.max(1, maxLen + minLen - hit);
+    const recall = hit / Math.max(1, minLen);
+    return Math.min(100, Math.round((jaccard * 0.55 + recall * 0.45) * 100));
+  }
+
+  function computeArtistTitleMatch(params: {
+    trackArtist: string;
+    trackTitleEn: string;
+    matchedArtist: string;
+    matchedTitle: string;
+  }): {
+    artistConfidence: number;
+    titleConfidence: number;
+    matchLevel: MatchLevel;
+    mismatchWarning: string | null;
+  } {
+    const { trackArtist, trackTitleEn, matchedArtist, matchedTitle } = params;
+    const titleConfidence = tokenOverlapScore(trackTitleEn, matchedTitle);
+    const hasArtistInfo = Boolean(trackArtist.trim()) && Boolean(matchedArtist.trim());
+    const trackArtistHasLatin = /[a-z]{2,}/i.test(trackArtist);
+    const matchedArtistHasLatin = /[a-z]{2,}/i.test(matchedArtist);
+    const trackArtistHasFa = PERSIAN_RE.test(trackArtist);
+    const matchedArtistHasFa = PERSIAN_RE.test(matchedArtist);
+    const crossScriptArtist =
+      (trackArtistHasFa && !trackArtistHasLatin && matchedArtistHasLatin && !matchedArtistHasFa) ||
+      (matchedArtistHasFa && !matchedArtistHasLatin && trackArtistHasLatin && !trackArtistHasFa);
+
+    let artistConfidence = 0;
+    if (!hasArtistInfo) {
+      artistConfidence = 0;
+    } else if (crossScriptArtist) {
+      // Cross-script comparison cannot reliably prove equality without transliteration — warn admin!
+      artistConfidence = 35;
+    } else {
+      artistConfidence = tokenOverlapScore(trackArtist, matchedArtist);
+    }
+
+    let matchLevel: MatchLevel = 'partial';
+    let mismatchWarning: string | null = null;
+
+    if (!hasArtistInfo) {
+      matchLevel = titleConfidence >= 75 ? 'partial' : 'mismatch';
+      mismatchWarning = 'نام مداح در کاتالوگ یا LRCLIB ثبت نشده؛ حتماً پیش از تأیید بررسی کنید.';
+    } else if (crossScriptArtist) {
+      matchLevel = 'partial';
+      mismatchWarning = `تطبیق مداح بین فارسی و لاتین (${trackArtist} ↔ ${matchedArtist}) نیازمند بررسی دستی است.`;
+    } else if (artistConfidence < 45) {
+      matchLevel = 'mismatch';
+      mismatchWarning = `هشدار عدم تطبیق مداح! ترک متعلق به «${trackArtist}» است ولی لیریکس برای «${matchedArtist}» پیدا شده.`;
+    } else if (artistConfidence >= 70 && titleConfidence >= 70) {
+      matchLevel = 'strong';
+      mismatchWarning = null;
+    } else if (titleConfidence < 40) {
+      matchLevel = 'mismatch';
+      mismatchWarning = `عنوان تطبیق‌یافته («${matchedTitle}») شباهت کمی با «${trackTitleEn}» دارد.`;
+    } else {
+      matchLevel = 'partial';
+      mismatchWarning = `تطبیق نسبی (${artistConfidence}% مداح / ${titleConfidence}% عنوان) — پیش از ذخیره بررسی شود.`;
+    }
+
+    return { artistConfidence, titleConfidence, matchLevel, mismatchWarning };
+  }
+
+  function makeQueueId(key: string): string {
+    return Buffer.from(key).toString('base64url').slice(0, 48);
+  }
+
+  function makePreviewSnippet(entry: StoredLyricsScanEntry): string {
+    const raw = String(entry.text || '').trim();
+    if (!raw) return '';
+    return raw.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 5).join('\n').slice(0, 320);
+  }
+
+  async function loadReviewQueue(): Promise<LyricsReviewQueueDoc> {
+    const raw = await store.loadAppDocument<Partial<LyricsReviewQueueDoc> | null>(LYRICS_REVIEW_QUEUE_DOC_ID);
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) {
+      return { version: 1, updatedAt: 0, items: [] };
+    }
+    return {
+      version: 1,
+      updatedAt: Number(raw.updatedAt || 0),
+      items: (raw.items as LyricsReviewQueueItem[]).slice(0, MAX_REVIEW_QUEUE),
+    };
+  }
+
+  async function saveReviewQueue(doc: LyricsReviewQueueDoc): Promise<void> {
+    doc.updatedAt = Date.now();
+    if (doc.items.length > MAX_REVIEW_QUEUE) {
+      doc.items = doc.items.slice(0, MAX_REVIEW_QUEUE);
+    }
+    await store.saveAppDocument(LYRICS_REVIEW_QUEUE_DOC_ID, doc);
+  }
+
+  function upsertReviewQueueItem(doc: LyricsReviewQueueDoc, item: LyricsReviewQueueItem): void {
+    const idx = doc.items.findIndex((x) => x.key === item.key || x.id === item.id);
+    if (idx >= 0) {
+      doc.items[idx] = item;
+    } else {
+      doc.items.unshift(item);
+    }
+    if (doc.items.length > MAX_REVIEW_QUEUE) {
+      doc.items.length = MAX_REVIEW_QUEUE;
+    }
+  }
+
   async function autoFetchBestLyricsForTrack(
     track: Record<string, unknown>,
     allowPlainFallback: boolean,
@@ -531,6 +706,10 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
     entry?: StoredLyricsScanEntry;
     matchedTitle?: string;
     matchedArtist?: string;
+    artistConfidence?: number;
+    titleConfidence?: number;
+    matchLevel?: MatchLevel;
+    mismatchWarning?: string | null;
     message?: string;
   }> {
     const titleEn = resolveEnglishTitleForLrclib(track);
@@ -605,6 +784,15 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
       };
     }
 
+    const matchedTitle = String(best.trackName || best.name || '').trim();
+    const matchedArtist = String(best.artistName || '').trim();
+    const matchInfo = computeArtistTitleMatch({
+      trackArtist: artist,
+      trackTitleEn: titleEn,
+      matchedArtist,
+      matchedTitle,
+    });
+
     const rawSynced = String(best.syncedLyrics ?? '').trim();
     const rawPlain = String(best.plainLyrics ?? '').trim();
     const parsedSynced = rawSynced ? parseLrcSyncedBody(rawSynced) : [];
@@ -612,8 +800,9 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
     if (parsedSynced.length >= 2) {
       return {
         status: 'synced',
-        matchedTitle: String(best.trackName || best.name || '').trim(),
-        matchedArtist: String(best.artistName || '').trim(),
+        matchedTitle,
+        matchedArtist,
+        ...matchInfo,
         entry: {
           text: plainTextFromSynced(parsedSynced),
           kind: 'synced',
@@ -624,15 +813,18 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
           updatedBy: scanJob.adminUser || 'admin',
           updatedAt: Date.now(),
         },
-        message: 'متن زمان‌دار (E) ذخیره شد.',
+        message: matchInfo.mismatchWarning
+          ? 'متن زمان‌دار (E) در صف تأیید ثبت شد — نیازمند بررسی تطبیق.'
+          : 'متن زمان‌دار (E) به صف تأیید اضافه شد.',
       };
     }
 
     if (allowPlainFallback && rawPlain) {
       return {
         status: 'plain',
-        matchedTitle: String(best.trackName || best.name || '').trim(),
-        matchedArtist: String(best.artistName || '').trim(),
+        matchedTitle,
+        matchedArtist,
+        ...matchInfo,
         entry: {
           text: rawPlain,
           kind: 'plain',
@@ -643,11 +835,13 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
           updatedBy: scanJob.adminUser || 'admin',
           updatedAt: Date.now(),
         },
-        message: 'متن ساده (T) ذخیره شد.',
+        message: matchInfo.mismatchWarning
+          ? 'متن ساده (T) در صف تأیید ثبت شد — نیازمند بررسی تطبیق.'
+          : 'متن ساده (T) به صف تأیید اضافه شد.',
       };
     }
 
-    return { status: 'not_found', message: 'نتیجه معتبری برای ذخیره یافت نشد.' };
+    return { status: 'not_found', message: 'نتیجه معتبری برای بررسی یافت نشد.' };
   }
 
   let activeScanToken = 0;
@@ -665,13 +859,13 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
     if (!doc.entries || typeof doc.entries !== 'object') {
       (doc as { entries: Record<string, LyricsBulkEntry> }).entries = {};
     }
-    let unsavedChanges = 0;
+    const reviewQueue = await loadReviewQueue();
+    let unsavedQueueChanges = 0;
 
-    const flushDoc = async () => {
-      if (unsavedChanges === 0) return;
-      await saveLyricsDoc(doc);
-      invalidateLyricsDocCache();
-      unsavedChanges = 0;
+    const flushQueue = async () => {
+      if (unsavedQueueChanges === 0) return;
+      await saveReviewQueue(reviewQueue);
+      unsavedQueueChanges = 0;
     };
 
     try {
@@ -705,21 +899,39 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
 
         if (token !== activeScanToken || isScanStopped()) break;
 
+        let queuedForReview = false;
         if ((result.status === 'synced' || result.status === 'plain') && result.entry) {
-          // If upgrading plain -> synced, never downgrade existing plain to another plain unnecessarily
-          const shouldWrite =
+          const shouldQueue =
             scanJob.mode !== 'missing_and_plain' ||
             existingKind !== 'plain' ||
             result.status === 'synced';
-          if (shouldWrite) {
+          if (shouldQueue) {
             result.entry.updatedBy = adminUser;
-            (doc.entries as Record<string, unknown>)[key] = result.entry;
-            onLyricsMetaChanged?.(rawPath, true, result.entry.kind);
-            unsavedChanges += 1;
+            upsertReviewQueueItem(reviewQueue, {
+              id: makeQueueId(key),
+              path: rawPath,
+              key,
+              title,
+              titleEn,
+              artist,
+              existingKind,
+              matchedTitle: result.matchedTitle || '',
+              matchedArtist: result.matchedArtist || '',
+              artistConfidence: result.artistConfidence ?? 0,
+              titleConfidence: result.titleConfidence ?? 0,
+              matchLevel: result.matchLevel || 'partial',
+              mismatchWarning: result.mismatchWarning ?? null,
+              entry: result.entry,
+              previewSnippet: makePreviewSnippet(result.entry),
+              createdAt: Date.now(),
+              createdBy: adminUser,
+            });
+            queuedForReview = true;
+            unsavedQueueChanges += 1;
             if (result.status === 'synced') scanJob.foundSynced += 1;
             else scanJob.foundPlain += 1;
-            if (unsavedChanges >= 5) {
-              await flushDoc();
+            if (unsavedQueueChanges >= 4) {
+              await flushQueue();
             }
           } else {
             result = { status: 'skipped', message: 'نسخه زمان‌دار جدیدتری یافت نشد' };
@@ -744,6 +956,10 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
           status: result.status,
           matchedTitle: result.matchedTitle,
           matchedArtist: result.matchedArtist,
+          matchLevel: result.matchLevel,
+          artistConfidence: result.artistConfidence,
+          mismatchWarning: result.mismatchWarning,
+          queuedForReview,
           message: result.message,
           timestamp: Date.now(),
         });
@@ -756,13 +972,13 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
         }
       }
 
-      await flushDoc();
+      await flushQueue();
       if (token === activeScanToken && scanJob.status !== 'stopped') {
         scanJob.status = 'completed';
       }
     } catch (err) {
       console.error('[admin/lyrics/bulk-scan]', err);
-      await flushDoc().catch(() => undefined);
+      await flushQueue().catch(() => undefined);
       if (token === activeScanToken) {
         scanJob.status = 'stopped';
       }
@@ -990,18 +1206,45 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
       const result = await autoFetchBestLyricsForTrack(track, allowPlainFallback);
       if ((result.status === 'synced' || result.status === 'plain') && result.entry) {
         const doc = await loadLyricsDoc();
-        result.entry.updatedBy = adminUsername(req);
-        (doc.entries as Record<string, unknown>)[key] = result.entry;
-        await saveLyricsDoc(doc);
-        invalidateLyricsDocCache();
-        onLyricsMetaChanged?.(rawPath, true, result.entry.kind);
+        const existingKind = resolveLyricsKind((doc.entries as Record<string, unknown>)[key] ?? (doc.entries as Record<string, unknown>)[rawPath]);
+        const user = adminUsername(req);
+        result.entry.updatedBy = user;
+        const queueDoc = await loadReviewQueue();
+        const queueItem: LyricsReviewQueueItem = {
+          id: makeQueueId(key),
+          path: rawPath,
+          key,
+          title: String(track.title || track.name || rawPath),
+          titleEn: resolveEnglishTitleForLrclib(track),
+          artist: String(track.artist || '').trim(),
+          existingKind,
+          matchedTitle: result.matchedTitle || '',
+          matchedArtist: result.matchedArtist || '',
+          artistConfidence: result.artistConfidence ?? 0,
+          titleConfidence: result.titleConfidence ?? 0,
+          matchLevel: result.matchLevel || 'partial',
+          mismatchWarning: result.mismatchWarning ?? null,
+          entry: result.entry,
+          previewSnippet: makePreviewSnippet(result.entry),
+          createdAt: Date.now(),
+          createdBy: user,
+        };
+        upsertReviewQueueItem(queueDoc, queueItem);
+        await saveReviewQueue(queueDoc);
         return res.json({
           success: true,
+          queuedForReview: true,
+          queueItemId: queueItem.id,
           status: result.status,
           lyricsKind: result.entry.kind,
           matchedTitle: result.matchedTitle,
           matchedArtist: result.matchedArtist,
-          message: result.message,
+          matchLevel: queueItem.matchLevel,
+          artistConfidence: queueItem.artistConfidence,
+          mismatchWarning: queueItem.mismatchWarning,
+          message: queueItem.mismatchWarning
+            ? `در صف تأیید ثبت شد (هشدار تطبیق مداح: ${queueItem.matchedArtist || 'نامشخص'})`
+            : 'در صف تأیید لیریکس ثبت شد — پس از بررسی تأیید کنید.',
         });
       }
 
@@ -1013,6 +1256,142 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
     } catch (err) {
       console.error('[admin/lyrics/auto-fetch-one]', err);
       return res.status(500).json({ error: 'auto_fetch_failed', message: 'خطا در دریافت خودکار لیریکس.' });
+    }
+  });
+
+  app.get('/api/admin/lyrics/review-queue', adminAuthenticate, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const queueDoc = await loadReviewQueue();
+      const items = [...queueDoc.items].sort((a, b) => b.createdAt - a.createdAt);
+      let strong = 0;
+      let partial = 0;
+      let mismatch = 0;
+      for (const it of items) {
+        if (it.matchLevel === 'strong') strong += 1;
+        else if (it.matchLevel === 'mismatch') mismatch += 1;
+        else partial += 1;
+      }
+      res.json({
+        items: items.map((it) => ({
+          id: it.id,
+          path: it.path,
+          key: it.key,
+          title: it.title,
+          titleEn: it.titleEn,
+          artist: it.artist,
+          existingKind: it.existingKind,
+          matchedTitle: it.matchedTitle,
+          matchedArtist: it.matchedArtist,
+          artistConfidence: it.artistConfidence,
+          titleConfidence: it.titleConfidence,
+          matchLevel: it.matchLevel,
+          mismatchWarning: it.mismatchWarning,
+          lyricsKind: it.entry.kind,
+          previewSnippet: it.previewSnippet,
+          createdAt: it.createdAt,
+          createdBy: it.createdBy,
+        })),
+        counts: {
+          total: items.length,
+          strong,
+          partial,
+          mismatch,
+        },
+        updatedAt: queueDoc.updatedAt,
+      });
+    } catch (err) {
+      console.error('[admin/lyrics/review-queue GET]', err);
+      res.status(500).json({ error: 'queue_load_failed', message: 'خطا در دریافت صف تأیید لیریکس.' });
+    }
+  });
+
+  app.post('/api/admin/lyrics/review-queue/approve', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const onlyStrong = Boolean(req.body?.onlyStrong);
+      const ids = Array.isArray(req.body?.ids)
+        ? new Set(req.body.ids.map((x: unknown) => String(x || '').trim()).filter(Boolean))
+        : null;
+
+      const queueDoc = await loadReviewQueue();
+      const targets = queueDoc.items.filter((it) => {
+        if (onlyStrong) return it.matchLevel === 'strong';
+        if (ids && ids.size > 0) return ids.has(it.id);
+        return false;
+      });
+
+      if (!targets.length) {
+        return res.status(400).json({ error: 'no_items_selected', message: 'هیچ موردی برای تأیید انتخاب نشده است.' });
+      }
+
+      const lyricsDoc = await loadLyricsDoc();
+      if (!lyricsDoc.entries || typeof lyricsDoc.entries !== 'object') {
+        (lyricsDoc as { entries: Record<string, LyricsBulkEntry> }).entries = {};
+      }
+      const user = adminUsername(req);
+      const approvedIds = new Set<string>();
+      for (const it of targets) {
+        const savedEntry: StoredLyricsScanEntry = {
+          ...it.entry,
+          updatedBy: user,
+          updatedAt: Date.now(),
+        };
+        (lyricsDoc.entries as Record<string, unknown>)[it.key] = savedEntry;
+        onLyricsMetaChanged?.(it.path, true, savedEntry.kind);
+        approvedIds.add(it.id);
+      }
+
+      await saveLyricsDoc(lyricsDoc);
+      invalidateLyricsDocCache();
+
+      queueDoc.items = queueDoc.items.filter((it) => !approvedIds.has(it.id));
+      await saveReviewQueue(queueDoc);
+
+      res.json({
+        success: true,
+        approvedCount: approvedIds.size,
+        remainingCount: queueDoc.items.length,
+      });
+    } catch (err) {
+      console.error('[admin/lyrics/review-queue/approve]', err);
+      res.status(500).json({ error: 'approve_failed', message: 'خطا در تأیید و ذخیره لیریکس.' });
+    }
+  });
+
+  app.delete('/api/admin/lyrics/review-queue/:id', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const id = String(req.params.id || '').trim();
+      const queueDoc = await loadReviewQueue();
+      const before = queueDoc.items.length;
+      queueDoc.items = queueDoc.items.filter((it) => it.id !== id);
+      if (queueDoc.items.length !== before) {
+        await saveReviewQueue(queueDoc);
+      }
+      res.json({ success: true, removed: before - queueDoc.items.length, remainingCount: queueDoc.items.length });
+    } catch (err) {
+      console.error('[admin/lyrics/review-queue/:id DELETE]', err);
+      res.status(500).json({ error: 'queue_delete_failed' });
+    }
+  });
+
+  app.delete('/api/admin/lyrics/review-queue', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const onlyMismatch = String(req.query.onlyMismatch || '') === '1';
+      const queueDoc = await loadReviewQueue();
+      const before = queueDoc.items.length;
+      if (onlyMismatch) {
+        queueDoc.items = queueDoc.items.filter((it) => it.matchLevel !== 'mismatch');
+      } else {
+        queueDoc.items = [];
+      }
+      await saveReviewQueue(queueDoc);
+      res.json({ success: true, removed: before - queueDoc.items.length, remainingCount: queueDoc.items.length });
+    } catch (err) {
+      console.error('[admin/lyrics/review-queue DELETE]', err);
+      res.status(500).json({ error: 'queue_clear_failed' });
     }
   });
 

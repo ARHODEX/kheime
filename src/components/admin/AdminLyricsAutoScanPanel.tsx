@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -14,6 +16,7 @@ import {
   Search,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { LyricsBadge } from '../khime/components/tracks/LyricsBadge';
@@ -78,6 +81,33 @@ type OverviewTrack = {
   updatedBy: string | null;
 };
 
+type ReviewQueueItem = {
+  id: string;
+  path: string;
+  key: string;
+  title: string;
+  titleEn: string;
+  artist: string;
+  existingKind: 'synced' | 'plain' | null;
+  matchedTitle: string;
+  matchedArtist: string;
+  artistConfidence: number;
+  titleConfidence: number;
+  matchLevel: 'strong' | 'partial' | 'mismatch';
+  mismatchWarning: string | null;
+  lyricsKind: 'synced' | 'plain';
+  previewSnippet: string;
+  createdAt: number;
+  createdBy: string;
+};
+
+type ReviewQueueCounts = {
+  total: number;
+  strong: number;
+  partial: number;
+  mismatch: number;
+};
+
 function adminFetch(input: string, init?: RequestInit) {
   return fetch(input, { ...init, credentials: 'include', cache: 'no-store' });
 }
@@ -107,7 +137,7 @@ const STATUS_META: Record<ScanResultStatus, { label: string; className: string }
 };
 
 export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChanged?: () => void }) {
-  const [subTab, setSubTab] = useState<'catalog' | 'results'>('catalog');
+  const [subTab, setSubTab] = useState<'review' | 'catalog' | 'results'>('review');
   const [mode, setMode] = useState<ScanMode>('missing_only');
   const [allowPlainFallback, setAllowPlainFallback] = useState(true);
 
@@ -120,6 +150,14 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
     withTitleEnCount: 0,
   });
   const [starting, setStarting] = useState(false);
+
+  // Review queue state (human approval before saving to permanent DB)
+  const [reviewItems, setReviewItems] = useState<ReviewQueueItem[]>([]);
+  const [reviewCounts, setReviewCounts] = useState<ReviewQueueCounts>({ total: 0, strong: 0, partial: 0, mismatch: 0 });
+  const [loadingReview, setLoadingReview] = useState(false);
+  const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
+  const [bulkApproving, setBulkApproving] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'strong' | 'partial' | 'mismatch'>('all');
 
   // Overview table state
   const [filter, setFilter] = useState<'all' | 'synced' | 'plain' | 'missing' | 'with_en'>('all');
@@ -173,6 +211,21 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
     }
   }, [filter, page, debouncedQuery]);
 
+  const loadReviewQueue = useCallback(async () => {
+    setLoadingReview(true);
+    try {
+      const res = await adminFetch('/api/admin/lyrics/review-queue');
+      if (!res.ok) return;
+      const data = await res.json();
+      setReviewItems(Array.isArray(data.items) ? data.items : []);
+      if (data.counts) setReviewCounts(data.counts);
+    } catch {
+      /* ignore */
+    } finally {
+      setLoadingReview(false);
+    }
+  }, []);
+
   const loadScanStatus = useCallback(async () => {
     try {
       const res = await adminFetch(`/api/admin/lyrics/scan-status?resultStatus=${encodeURIComponent(resultFilter)}`);
@@ -183,9 +236,11 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
         setJob(data.job as ScanJob);
         if (prevJobStatusRef.current === 'running' && (nextStatus === 'completed' || nextStatus === 'stopped')) {
           void loadOverview();
+          void loadReviewQueue();
           onCatalogChanged?.();
           if (nextStatus === 'completed') {
-            toast.success('اسکن خودکار لیریکس تمام شد.');
+            toast.success('اسکن تمام شد — نتایج برای بررسی به «صف تأیید لیریکس» ارسال شدند.');
+            setSubTab('review');
           }
         }
         prevJobStatusRef.current = nextStatus;
@@ -194,11 +249,15 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
     } catch {
       /* ignore */
     }
-  }, [resultFilter, loadOverview, onCatalogChanged]);
+  }, [resultFilter, loadOverview, loadReviewQueue, onCatalogChanged]);
 
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  useEffect(() => {
+    void loadReviewQueue();
+  }, [loadReviewQueue]);
 
   useEffect(() => {
     void loadScanStatus();
@@ -268,11 +327,15 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: row.path, allowPlainFallback }),
       });
-      const data = await res.json().catch(() => ({} as { success?: boolean; message?: string }));
+      const data = await res.json().catch(() => ({} as { success?: boolean; queuedForReview?: boolean; mismatchWarning?: string | null; message?: string }));
       if (data.success) {
-        toast.success(data.message || 'لیریکس ذخیره شد.');
-        await loadOverview();
-        onCatalogChanged?.();
+        if (data.mismatchWarning) {
+          toast.warning(data.message || 'در صف تأیید ثبت شد — تطبیق مداح را بررسی کنید.');
+        } else {
+          toast.success(data.message || 'به صف تأیید لیریکس اضافه شد.');
+        }
+        await loadReviewQueue();
+        setSubTab('review');
       } else {
         toast.message(data.message || 'متن مناسبی پیدا نشد.');
       }
@@ -280,6 +343,60 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
       toast.error('خطا در ارتباط با LRCLIB.');
     } finally {
       setFetchingPath(null);
+    }
+  };
+
+  const approveReviewItems = async (payload: { ids?: string[]; onlyStrong?: boolean }) => {
+    if (payload.onlyStrong) setBulkApproving(true);
+    else if (payload.ids?.[0]) setReviewBusyId(payload.ids[0]);
+    try {
+      const res = await adminFetch('/api/admin/lyrics/review-queue/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({} as { approvedCount?: number; message?: string }));
+      if (!res.ok) {
+        toast.error(data.message || 'خطا در تأیید و ذخیره.');
+        return;
+      }
+      toast.success(`${(data.approvedCount ?? 0).toLocaleString('fa-IR')} لیریکس تأیید و در دیتابیس ذخیره شد.`);
+      await Promise.all([loadReviewQueue(), loadOverview()]);
+      onCatalogChanged?.();
+    } catch {
+      toast.error('خطا در ارتباط با سرور.');
+    } finally {
+      setBulkApproving(false);
+      setReviewBusyId(null);
+    }
+  };
+
+  const rejectReviewItem = async (id: string) => {
+    setReviewBusyId(id);
+    try {
+      const res = await adminFetch(`/api/admin/lyrics/review-queue/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error('reject_failed');
+      toast.success('مورد از صف تأیید حذف شد.');
+      await loadReviewQueue();
+    } catch {
+      toast.error('خطا در حذف مورد.');
+    } finally {
+      setReviewBusyId(null);
+    }
+  };
+
+  const clearReviewQueue = async (onlyMismatch: boolean) => {
+    setBulkApproving(true);
+    try {
+      const res = await adminFetch(`/api/admin/lyrics/review-queue${onlyMismatch ? '?onlyMismatch=1' : ''}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({} as { removed?: number }));
+      if (!res.ok) throw new Error('clear_failed');
+      toast.success(`${(data.removed ?? 0).toLocaleString('fa-IR')} مورد حذف شد.`);
+      await loadReviewQueue();
+    } catch {
+      toast.error('خطا در پاک‌سازی صف.');
+    } finally {
+      setBulkApproving(false);
     }
   };
 
@@ -372,7 +489,7 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
               اسکن خودکار لیریکس همه نواها
             </h4>
             <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
-              برنامه به‌صورت خودکار با عنوان انگلیسی متادیتا در LRCLIB جستجو می‌کند، بهترین نسخه هماهنگ با زمان نوا را انتخاب و ذخیره می‌کند و در اولویت اول دنبال متن زمان‌دار (<strong className="text-teal-300">E</strong>) می‌گردد.
+              نتایج پیدا‌شده از LRCLIB <strong className="text-amber-300">بدون تأیید شما ذخیره نمی‌شوند</strong>؛ ابتدا تطبیق نام مداح و عنوان بررسی می‌شود و همه موارد به <strong className="text-white">صف تأیید لیریکس</strong> می‌روند تا با خیال راحت تأیید یا رد کنید.
             </p>
           </div>
 
@@ -526,9 +643,23 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
         ) : null}
       </section>
 
-      {/* Sub-navigation: Catalog Management vs Recent Scan Results */}
+      {/* Sub-navigation: Approval Queue vs Catalog Management vs Recent Scan Results */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
+          <button
+            type="button"
+            onClick={() => setSubTab('review')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+              subTab === 'review' ? 'bg-white/15 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            صف تأیید لیریکس
+            {reviewCounts.total > 0 ? (
+              <span className={`mr-1.5 tabular-nums ${reviewCounts.mismatch > 0 ? 'text-amber-300' : 'text-teal-300'}`}>
+                ({reviewCounts.total.toLocaleString('fa-IR')})
+              </span>
+            ) : null}
+          </button>
           <button
             type="button"
             onClick={() => setSubTab('catalog')}
@@ -558,6 +689,7 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
           type="button"
           onClick={() => {
             void loadOverview();
+            void loadReviewQueue();
             void loadScanStatus();
           }}
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-300 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
@@ -567,7 +699,191 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
         </button>
       </div>
 
-      {subTab === 'catalog' ? (
+      {subTab === 'review' ? (
+        <section className="rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] overflow-hidden">
+          <div className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/[0.06]">
+            <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-black/25 border border-white/[0.06]">
+              {([
+                { id: 'all', label: `همه (${reviewCounts.total.toLocaleString('fa-IR')})` },
+                { id: 'strong', label: `تطبیق قوی (${reviewCounts.strong.toLocaleString('fa-IR')})` },
+                { id: 'partial', label: `نیازمند بررسی (${reviewCounts.partial.toLocaleString('fa-IR')})` },
+                { id: 'mismatch', label: `عدم تطبیق مداح (${reviewCounts.mismatch.toLocaleString('fa-IR')})` },
+              ] as const).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setReviewFilter(f.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    reviewFilter === f.id ? 'bg-white/15 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {reviewCounts.strong > 0 ? (
+                <button
+                  type="button"
+                  disabled={bulkApproving}
+                  onClick={() => void approveReviewItems({ onlyStrong: true })}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Check size={13} />
+                  <span>تأیید فقط تطبیق‌های قوی ({reviewCounts.strong.toLocaleString('fa-IR')})</span>
+                </button>
+              ) : null}
+              {reviewCounts.mismatch > 0 ? (
+                <button
+                  type="button"
+                  disabled={bulkApproving}
+                  onClick={() => void clearReviewQueue(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Trash2 size={13} />
+                  <span>حذف موارد نامطابق</span>
+                </button>
+              ) : null}
+              {reviewCounts.total > 0 ? (
+                <button
+                  type="button"
+                  disabled={bulkApproving}
+                  onClick={() => void clearReviewQueue(false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  پاک‌سازی صف
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="divide-y divide-white/[0.05] max-h-[600px] overflow-y-auto custom-scrollbar">
+            {loadingReview && reviewItems.length === 0 ? (
+              <div className="py-14 text-center text-xs text-slate-400">
+                <Loader2 size={20} className="animate-spin mx-auto mb-2 text-teal-400" />
+                در حال بارگذاری صف تأیید…
+              </div>
+            ) : reviewItems.filter((it) => reviewFilter === 'all' || it.matchLevel === reviewFilter).length === 0 ? (
+              <div className="py-14 text-center text-xs text-slate-500">
+                موردی در صف تأیید نیست. با اجرای اسکن خودکار یا دکمه اسکن کنار هر نوا، پیشنهادها پیش از ذخیره اینجا نمایش داده می‌شوند.
+              </div>
+            ) : (
+              reviewItems
+                .filter((it) => reviewFilter === 'all' || it.matchLevel === reviewFilter)
+                .map((it) => {
+                  const busy = reviewBusyId === it.id || bulkApproving;
+                  const levelCls =
+                    it.matchLevel === 'strong'
+                      ? 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10'
+                      : it.matchLevel === 'mismatch'
+                        ? 'text-rose-300 border-rose-500/35 bg-rose-500/10'
+                        : 'text-amber-300 border-amber-500/30 bg-amber-500/10';
+                  const levelText =
+                    it.matchLevel === 'strong'
+                      ? 'تطبیق قوی'
+                      : it.matchLevel === 'mismatch'
+                        ? 'عدم تطبیق مداح'
+                        : 'نیازمند بررسی';
+
+                  return (
+                    <div
+                      key={it.id}
+                      className={`p-4 space-y-2.5 ${it.matchLevel === 'mismatch' ? 'bg-rose-500/[0.03]' : ''}`}
+                    >
+                      <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <LyricsBadge kind={it.lyricsKind} />
+                            <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${levelCls}`}>
+                              {levelText}
+                            </span>
+                            <span className="text-[11px] text-slate-400 tabular-nums">
+                              مداح: {it.artistConfidence}% · عنوان: {it.titleConfidence}%
+                            </span>
+                            {it.existingKind ? (
+                              <span className="text-[10px] text-sky-300 font-bold">
+                                جایگزین نسخه {it.existingKind === 'synced' ? 'زمان‌دار فعلی' : 'ساده فعلی'}
+                              </span>
+                            ) : null}
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1 text-xs">
+                            <div className="rounded-lg bg-black/25 border border-white/[0.06] px-3 py-2">
+                              <div className="text-[10px] text-slate-500">نوای خیمه</div>
+                              <div className="font-bold text-white truncate">{it.title}</div>
+                              <div className="text-[11px] text-slate-300 truncate">{it.artist || 'مداح نامشخص'}</div>
+                              {it.titleEn ? (
+                                <div className="text-[10px] text-slate-500 font-mono truncate" dir="ltr">{it.titleEn}</div>
+                              ) : null}
+                            </div>
+                            <div className="rounded-lg bg-black/25 border border-white/[0.06] px-3 py-2">
+                              <div className="text-[10px] text-slate-500">یافته‌شده در LRCLIB</div>
+                              <div className="font-bold text-teal-200 truncate" dir="ltr">{it.matchedTitle || '—'}</div>
+                              <div className={`text-[11px] truncate ${it.matchLevel === 'mismatch' ? 'text-rose-300 font-bold' : 'text-slate-300'}`} dir="ltr">
+                                {it.matchedArtist || '—'}
+                              </div>
+                            </div>
+                          </div>
+
+                          {it.mismatchWarning ? (
+                            <p className="flex items-center gap-1.5 text-[11px] text-amber-300 pt-0.5">
+                              <AlertTriangle size={13} className="shrink-0" />
+                              <span>{it.mismatchWarning}</span>
+                            </p>
+                          ) : null}
+
+                          {it.previewSnippet ? (
+                            <pre className="mt-1.5 rounded-lg bg-black/30 border border-white/[0.05] px-3 py-2 text-[11px] text-slate-300 whitespace-pre-wrap font-sans leading-relaxed max-h-28 overflow-y-auto">
+                              {it.previewSnippet}
+                            </pre>
+                          ) : null}
+                        </div>
+
+                        <div className="flex md:flex-col items-center md:items-end gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void approveReviewItems({ ids: [it.id] })}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            {reviewBusyId === it.id ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+                            <span>تأیید و ذخیره</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void rejectReviewItem(it.id)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-rose-500/20 text-slate-300 hover:text-rose-200 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <X size={13} />
+                            <span>رد و حذف</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openEditorForTrack({
+                                path: it.path,
+                                title: it.title,
+                                titleEn: it.titleEn,
+                                artist: it.artist,
+                                hasLyrics: Boolean(it.existingKind),
+                                lyricsKind: it.existingKind,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] text-slate-400 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            ویرایش دستی
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+            )}
+          </div>
+        </section>
+      ) : subTab === 'catalog' ? (
         <section className="rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] overflow-hidden">
           {/* Toolbar */}
           <div className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/[0.06]">

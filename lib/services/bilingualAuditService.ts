@@ -73,6 +73,7 @@ export interface BilingualAuditItem {
   status: BilingualAuditStatus;
   scannedAt: number;
   model: string;
+  sourceHash?: string;
   appliedAt?: number;
   appliedBy?: string;
 }
@@ -83,6 +84,7 @@ export interface BilingualAuditDoc {
   lastScanAt: number | null;
   lastScanScope: BilingualScope | null;
   lastScanModel: string | null;
+  verifiedHashes?: Record<string, string>;
   items: BilingualAuditItem[];
 }
 
@@ -94,6 +96,7 @@ export interface BilingualScopeSummary {
   missingFa: number;
   pendingIssues: number;
   fakeFlagged: number;
+  verifiedOk: number;
 }
 
 export const DEFAULT_UI_TEXT_ENTRIES: BilingualUiTextEntry[] = [
@@ -142,8 +145,29 @@ function emptyAuditDoc(): BilingualAuditDoc {
     lastScanAt: null,
     lastScanScope: null,
     lastScanModel: null,
+    verifiedHashes: {},
     items: [],
   };
+}
+
+function compositeCandidateKey(scope: BilingualScope, targetKey: string): string {
+  return `${scope}:${targetKey}`;
+}
+
+function computeCandidateHash(cand: {
+  scope: BilingualScope;
+  targetKey: string;
+  currentFa: string;
+  currentEn: string;
+  context?: string;
+}): string {
+  return crypto
+    .createHash('sha1')
+    .update(
+      `${cand.scope}|${cand.targetKey}|${cand.currentFa.trim()}|${cand.currentEn.trim()}|${String(cand.context || '').trim()}`,
+    )
+    .digest('hex')
+    .slice(0, 16);
 }
 
 export async function loadBilingualConfig(store: MontiboxDataStore): Promise<BilingualI18nConfig> {
@@ -236,13 +260,30 @@ export async function saveBilingualConfig(
 export async function loadBilingualAuditDoc(store: MontiboxDataStore): Promise<BilingualAuditDoc> {
   const raw = await store.loadAppDocument<Partial<BilingualAuditDoc> | null>(BILINGUAL_AUDIT_DOC_ID);
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.items)) return emptyAuditDoc();
+  const seen = new Set<string>();
+  const deduped: BilingualAuditItem[] = [];
+  for (const item of raw.items as BilingualAuditItem[]) {
+    if (!item || typeof item !== 'object' || !item.scope || !item.targetKey) continue;
+    const ck = compositeCandidateKey(item.scope, item.targetKey);
+    if (seen.has(ck)) continue;
+    seen.add(ck);
+    deduped.push(item);
+    if (deduped.length >= MAX_AUDIT_ITEMS) break;
+  }
+  const verifiedHashes: Record<string, string> = {};
+  if (raw.verifiedHashes && typeof raw.verifiedHashes === 'object') {
+    for (const [k, v] of Object.entries(raw.verifiedHashes as Record<string, unknown>)) {
+      if (typeof v === 'string' && v.trim()) verifiedHashes[k] = v.trim();
+    }
+  }
   return {
     version: 1,
     updatedAt: Number(raw.updatedAt || 0),
     lastScanAt: raw.lastScanAt ? Number(raw.lastScanAt) : null,
     lastScanScope: raw.lastScanScope || null,
     lastScanModel: raw.lastScanModel || null,
-    items: raw.items.slice(0, MAX_AUDIT_ITEMS) as BilingualAuditItem[],
+    verifiedHashes,
+    items: deduped,
   };
 }
 
@@ -251,8 +292,25 @@ export async function saveBilingualAuditDoc(
   doc: BilingualAuditDoc,
 ): Promise<void> {
   doc.updatedAt = Date.now();
-  if (doc.items.length > MAX_AUDIT_ITEMS) {
-    doc.items = doc.items.slice(0, MAX_AUDIT_ITEMS);
+  const seen = new Set<string>();
+  const clean: BilingualAuditItem[] = [];
+  for (const item of doc.items) {
+    if (!item || !item.scope || !item.targetKey) continue;
+    const ck = compositeCandidateKey(item.scope, item.targetKey);
+    if (seen.has(ck)) continue;
+    seen.add(ck);
+    clean.push(item);
+    if (clean.length >= MAX_AUDIT_ITEMS) break;
+  }
+  doc.items = clean;
+  if (!doc.verifiedHashes || typeof doc.verifiedHashes !== 'object') {
+    doc.verifiedHashes = {};
+  }
+  const vhKeys = Object.keys(doc.verifiedHashes);
+  if (vhKeys.length > 10000) {
+    for (const k of vhKeys.slice(0, vhKeys.length - 10000)) {
+      delete doc.verifiedHashes[k];
+    }
   }
   await store.saveAppDocument(BILINGUAL_AUDIT_DOC_ID, doc);
 }
@@ -408,6 +466,14 @@ export async function buildBilingualOverview(
       if (!hasEn) missingEn += 1;
       if (!hasFa) missingFa += 1;
     }
+    const verifiedHashes = audit.verifiedHashes || {};
+    let verifiedOk = 0;
+    for (const c of cands) {
+      const ck = compositeCandidateKey(scope, c.targetKey);
+      if (verifiedHashes[ck] && verifiedHashes[ck] === computeCandidateHash(c)) {
+        verifiedOk += 1;
+      }
+    }
     const pendingIssues = audit.items.filter(
       (i) => i.scope === scope && i.status === 'pending' && i.verdict !== 'ok',
     ).length;
@@ -422,6 +488,7 @@ export async function buildBilingualOverview(
       missingFa,
       pendingIssues,
       fakeFlagged,
+      verifiedOk,
     });
   }
 
@@ -458,17 +525,21 @@ export async function runBilingualAiScan(opts: {
   filter: ScanFilter;
   limit: number;
   verifyExistingEnglish: boolean;
+  forceRescan?: boolean;
 }): Promise<{
   ok: boolean;
   scannedCount: number;
   addedOrUpdated: number;
   fakeFound: number;
+  verifiedOkCount: number;
+  skippedAlreadyVerified: number;
+  remainingUnscanned: number;
   model: string;
   durationMs: number;
   items: BilingualAuditItem[];
   message?: string;
 }> {
-  const { store, musicIndex, scope, filter, verifyExistingEnglish } = opts;
+  const { store, musicIndex, scope, filter, verifyExistingEnglish, forceRescan = false } = opts;
   const limit = Math.max(1, Math.min(15, Math.floor(opts.limit || 10)));
 
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
@@ -490,9 +561,11 @@ export async function runBilingualAiScan(opts: {
     loadBilingualAuditDoc(store),
   ]);
 
-  const scannedKeys = new Set(
-    auditDoc.items.filter((i) => i.scope === scope).map((i) => i.targetKey),
-  );
+  const verifiedHashes = auditDoc.verifiedHashes || (auditDoc.verifiedHashes = {});
+  const existingByKey = new Map<string, BilingualAuditItem>();
+  for (const item of auditDoc.items) {
+    if (item.scope === scope) existingByKey.set(item.targetKey, item);
+  }
 
   let pool = candidates;
   if (filter === 'missing_en') {
@@ -501,16 +574,37 @@ export async function runBilingualAiScan(opts: {
     pool = candidates.filter((c) => !c.currentFa && c.currentEn);
   } else if (filter === 'has_en_check') {
     pool = candidates.filter((c) => c.currentEn);
-  } else if (filter === 'unscanned') {
-    pool = candidates.filter((c) => !scannedKeys.has(c.targetKey));
   }
 
-  // Prefer unscanned items first so repeated scans make forward progress
-  const ordered = [
-    ...pool.filter((c) => !scannedKeys.has(c.targetKey)),
-    ...pool.filter((c) => scannedKeys.has(c.targetKey)),
-  ];
-  const batch = ordered.slice(0, limit);
+  let skippedAlreadyVerified = 0;
+  const eligible = forceRescan && filter === 'all'
+    ? pool
+    : pool.filter((c) => {
+        const ck = compositeCandidateKey(scope, c.targetKey);
+        const hash = computeCandidateHash(c);
+        const alreadyVerified = verifiedHashes[ck] === hash;
+        const existing = existingByKey.get(c.targetKey);
+        const sameExisting =
+          existing &&
+          (existing.sourceHash === hash || (!existing.sourceHash && existing.currentFa === c.currentFa && existing.currentEn === c.currentEn));
+
+        if (alreadyVerified) {
+          skippedAlreadyVerified += 1;
+          return false;
+        }
+        if (sameExisting && (existing.verdict === 'ok' || existing.status === 'applied' || existing.status === 'rejected' || filter === 'unscanned')) {
+          skippedAlreadyVerified += 1;
+          return false;
+        }
+        if (sameExisting && existing.status === 'pending' && filter !== 'all') {
+          skippedAlreadyVerified += 1;
+          return false;
+        }
+        return true;
+      });
+
+  const batch = eligible.slice(0, limit);
+  const remainingUnscanned = Math.max(0, eligible.length - batch.length);
 
   if (batch.length === 0) {
     return {
@@ -518,10 +612,16 @@ export async function runBilingualAiScan(opts: {
       scannedCount: 0,
       addedOrUpdated: 0,
       fakeFound: 0,
+      verifiedOkCount: 0,
+      skippedAlreadyVerified,
+      remainingUnscanned: 0,
       model,
       durationMs: 0,
       items: [],
-      message: 'موردی با این فیلتر برای اسکن پیدا نشد.',
+      message:
+        skippedAlreadyVerified > 0
+          ? `تمام ${skippedAlreadyVerified.toLocaleString('fa-IR')} مورد این بخش قبلاً بررسی و تأیید شده‌اند (یا در صف بررسی هستند). مورد جدیدی باقی نمانده است.`
+          : 'موردی با این فیلتر برای اسکن پیدا نشد.',
     };
   }
 
@@ -623,6 +723,7 @@ export async function runBilingualAiScan(opts: {
     const now = Date.now();
     const newItems: BilingualAuditItem[] = [];
     let fakeFound = 0;
+    let verifiedOkCount = 0;
 
     batch.forEach((cand, idx) => {
       const r = byId.get(String(idx));
@@ -636,6 +737,25 @@ export async function runBilingualAiScan(opts: {
       const suggestedEn = String(r.suggestedEn ?? cand.currentEn ?? '').trim();
       const confidence = Math.max(0, Math.min(100, Math.round(Number(r.confidence) || 75)));
       const reason = String(r.reason || '').trim().slice(0, 200);
+      const sourceHash = computeCandidateHash(cand);
+      const ck = compositeCandidateKey(scope, cand.targetKey);
+
+      const faChanged = Boolean(suggestedFa && suggestedFa !== cand.currentFa.trim());
+      const enChanged = Boolean(suggestedEn && suggestedEn !== cand.currentEn.trim());
+
+      // Do not clutter review queue with already-valid/unchanged items
+      if ((verdict === 'ok' && !isFake) || (!isFake && !faChanged && !enChanged)) {
+        verifiedHashes[ck] = sourceHash;
+        verifiedOkCount += 1;
+        // Remove stale ok/pending entry for this exact item if any
+        const staleIdx = auditDoc.items.findIndex(
+          (x) => x.scope === scope && x.targetKey === cand.targetKey && x.status === 'pending',
+        );
+        if (staleIdx >= 0) {
+          auditDoc.items.splice(staleIdx, 1);
+        }
+        return;
+      }
 
       const idHash = crypto.createHash('sha1').update(`${scope}:${cand.targetKey}`).digest('hex').slice(0, 14);
       const item: BilingualAuditItem = {
@@ -651,13 +771,16 @@ export async function runBilingualAiScan(opts: {
         reason,
         suggestedFa,
         suggestedEn,
-        status: verdict === 'ok' ? 'approved' : 'pending',
+        status: 'pending',
         scannedAt: now,
         model,
+        sourceHash,
       };
       newItems.push(item);
 
-      const existingIdx = auditDoc.items.findIndex((x) => x.id === item.id);
+      const existingIdx = auditDoc.items.findIndex(
+        (x) => x.id === item.id || (x.scope === scope && x.targetKey === cand.targetKey),
+      );
       if (existingIdx >= 0) {
         auditDoc.items[existingIdx] = item;
       } else {
@@ -675,6 +798,9 @@ export async function runBilingualAiScan(opts: {
       scannedCount: batch.length,
       addedOrUpdated: newItems.length,
       fakeFound,
+      verifiedOkCount,
+      skippedAlreadyVerified,
+      remainingUnscanned,
       model,
       durationMs,
       items: newItems,
@@ -845,6 +971,16 @@ export async function applyBilingualAuditItems(opts: {
       if (nextEn) item.currentEn = nextEn;
       item.isExistingEnFake = false;
       item.verdict = 'ok';
+      const newHash = computeCandidateHash({
+        scope: item.scope,
+        targetKey: item.targetKey,
+        currentFa: item.currentFa,
+        currentEn: item.currentEn,
+        context: item.context,
+      });
+      item.sourceHash = newHash;
+      if (!auditDoc.verifiedHashes) auditDoc.verifiedHashes = {};
+      auditDoc.verifiedHashes[compositeCandidateKey(item.scope, item.targetKey)] = newHash;
       appliedCount += 1;
     } catch (err) {
       failedCount += 1;

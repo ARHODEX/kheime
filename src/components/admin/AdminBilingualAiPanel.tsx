@@ -65,6 +65,7 @@ interface ScopeSummary {
   missingFa: number;
   pendingIssues: number;
   fakeFlagged: number;
+  verifiedOk?: number;
 }
 
 interface OverviewPayload {
@@ -130,7 +131,15 @@ export function AdminBilingualAiPanel({ adminFetch, isOwner }: Props) {
   const [scanning, setScanning] = useState(false);
 
   const [viewScopeFilter, setViewScopeFilter] = useState<'all' | BilingualScope>('all');
-  const [viewVerdictFilter, setViewVerdictFilter] = useState<'all' | 'issues' | 'fake' | 'approved'>('all');
+  const [viewVerdictFilter, setViewVerdictFilter] = useState<'all' | 'issues' | 'fake' | 'approved'>('issues');
+  const [lastScanStats, setLastScanStats] = useState<{
+    scannedCount: number;
+    addedOrUpdated: number;
+    verifiedOkCount: number;
+    skippedAlreadyVerified: number;
+    remainingUnscanned: number;
+    fakeFound: number;
+  } | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [applying, setApplying] = useState(false);
   const [savingItemId, setSavingItemId] = useState<string | null>(null);
@@ -198,18 +207,33 @@ export function AdminBilingualAiPanel({ adminFetch, isOwner }: Props) {
         scannedCount?: number;
         addedOrUpdated?: number;
         fakeFound?: number;
+        verifiedOkCount?: number;
+        skippedAlreadyVerified?: number;
+        remainingUnscanned?: number;
         durationMs?: number;
         message?: string;
       };
       if (!res.ok || json.ok === false) {
         throw new Error(json.message || 'scan_failed');
       }
+      setLastScanStats({
+        scannedCount: Number(json.scannedCount ?? 0),
+        addedOrUpdated: Number(json.addedOrUpdated ?? 0),
+        verifiedOkCount: Number(json.verifiedOkCount ?? 0),
+        skippedAlreadyVerified: Number(json.skippedAlreadyVerified ?? 0),
+        remainingUnscanned: Number(json.remainingUnscanned ?? 0),
+        fakeFound: Number(json.fakeFound ?? 0),
+      });
       if ((json.scannedCount ?? 0) === 0) {
         toast.message(json.message || 'مورد جدیدی با این فیلتر برای اسکن پیدا نشد');
       } else {
-        const fakeNote = json.fakeFound ? ` (${fmtFa(json.fakeFound)} مورد انگلیسی فیک/نامطابق شناسایی شد)` : '';
-        toast.success(`اسکن ${fmtFa(json.scannedCount ?? 0)} مورد انجام شد${fakeNote}`);
+        const parts = [`${fmtFa(json.scannedCount ?? 0)} مورد جدید بررسی شد`];
+        if ((json.addedOrUpdated ?? 0) > 0) parts.push(`${fmtFa(json.addedOrUpdated ?? 0)} مورد نیازمند اصلاح`);
+        if ((json.verifiedOkCount ?? 0) > 0) parts.push(`${fmtFa(json.verifiedOkCount ?? 0)} مورد سالم (رد شد)`);
+        if ((json.fakeFound ?? 0) > 0) parts.push(`${fmtFa(json.fakeFound ?? 0)} انگلیسی فیک`);
+        toast.success(parts.join(' · '));
         setViewScopeFilter(scanScope);
+        setViewVerdictFilter('issues');
       }
       await loadOverview();
     } catch (err) {
@@ -389,10 +413,14 @@ export function AdminBilingualAiPanel({ adminFetch, isOwner }: Props) {
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+              <div className="grid grid-cols-4 gap-2 text-center text-[11px]">
                 <div className="rounded-xl bg-[var(--kh-bg-canvas)] border border-white/5 p-2">
                   <div className="font-black text-emerald-300 tabular-nums">{fmtFa(sum.withBoth)}</div>
                   <div className="text-slate-500 mt-0.5">دوزبانه</div>
+                </div>
+                <div className="rounded-xl bg-[var(--kh-bg-canvas)] border border-white/5 p-2">
+                  <div className="font-black text-teal-300 tabular-nums">{fmtFa(sum.verifiedOk ?? 0)}</div>
+                  <div className="text-slate-500 mt-0.5">تأییدشده</div>
                 </div>
                 <div className="rounded-xl bg-[var(--kh-bg-canvas)] border border-white/5 p-2">
                   <div className="font-black text-sky-300 tabular-nums">{fmtFa(sum.missingEn)}</div>
@@ -516,6 +544,15 @@ export function AdminBilingualAiPanel({ adminFetch, isOwner }: Props) {
               {scanning ? 'در حال اسکن با Gemini...' : 'شروع اسکن هوشمند'}
             </button>
           </div>
+          {lastScanStats ? (
+            <div className="rounded-xl border border-white/10 bg-black/25 px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-300 tabular-nums">
+              <span>جدید بررسی‌شده: <strong className="text-white">{fmtFa(lastScanStats.scannedCount)}</strong></span>
+              <span>نیازمند اصلاح: <strong className="text-amber-300">{fmtFa(lastScanStats.addedOrUpdated)}</strong></span>
+              <span>سالم (بدون تکرار): <strong className="text-emerald-300">{fmtFa(lastScanStats.verifiedOkCount)}</strong></span>
+              <span>ردشده قبلی/تکراری: <strong className="text-slate-400">{fmtFa(lastScanStats.skippedAlreadyVerified)}</strong></span>
+              <span>باقیمانده بررسی‌نشده: <strong className="text-sky-300">{fmtFa(lastScanStats.remainingUnscanned)}</strong></span>
+            </div>
+          ) : null}
         </div>
 
         <div className="rounded-2xl bg-[var(--kh-bg-elevated)] border border-white/10 p-5 flex flex-col justify-between gap-4">

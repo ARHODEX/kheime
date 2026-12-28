@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpDown,
@@ -18,6 +18,7 @@ import {
   PlusSquare,
   Search,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import type { Playlist, Track } from '../../../../features/khime/types';
@@ -26,8 +27,12 @@ import { UserAvatar } from '../../../../features/khime/components/UserAvatar';
 import { playlistLibrarySubtitle } from '../../../../lib/playlistLabels';
 import {
   endKhimeDrag,
+  getActiveKhimeDrag,
   readKhimeDragPayload,
   startKhimeDrag,
+  subscribeKhimeDrag,
+  type KhimeDragArtist,
+  type KhimeDragPayload,
 } from '../../../../lib/dragTrack';
 import type { PublicSiteLink } from '../SiteFooter';
 
@@ -79,6 +84,7 @@ export interface YourLibrarySidebarProps {
   onOpenMyPlaylist: (playlist: Playlist) => void;
   onOpenArtist: (artist: FollowedArtistItem) => void;
   onPlayTrack: (track: Track, queue?: Track[]) => void;
+  onFollowArtist?: (artist: KhimeDragArtist) => void;
 }
 
 const GUEST_DEFAULT_FOOTER_LABELS: Array<{ id: string; label: string }> = [
@@ -115,6 +121,7 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
   onOpenMyPlaylist,
   onOpenArtist,
   onPlayTrack,
+  onFollowArtist,
 }) => {
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -126,6 +133,27 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
   const [folderDraftName, setFolderDraftName] = useState('');
   const [openFolderId, setOpenFolderId] = useState<string | null>(null);
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  const [activeDrag, setActiveDrag] = useState<KhimeDragPayload | null>(() => getActiveKhimeDrag());
+
+  useEffect(() => {
+    const unsub = subscribeKhimeDrag((payload) => {
+      setActiveDrag(payload);
+      if (!payload) setDropTargetKey(null);
+    });
+    const onGlobalDragEnd = () => {
+      setActiveDrag(null);
+      setDropTargetKey(null);
+    };
+    window.addEventListener('dragend', onGlobalDragEnd);
+    window.addEventListener('drop', onGlobalDragEnd);
+    return () => {
+      unsub();
+      window.removeEventListener('dragend', onGlobalDragEnd);
+      window.removeEventListener('drop', onGlobalDragEnd);
+    };
+  }, []);
+
+  const dragType = activeDrag?.type ?? null;
 
   const openFolder = useMemo(
     () => folders.find((f) => f.id === openFolderId) || null,
@@ -218,8 +246,34 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
 
   // Guest Mode Sidebar
   if (!isAuthenticated) {
+    const isArtistDragGuest = dragType === 'artist';
     return (
-      <div className="bg-[#121212] rounded-xl flex-1 flex flex-col min-h-0 overflow-hidden" dir="rtl">
+      <div
+        onDragOver={(e) => {
+          if (isArtistDragGuest || dragType === 'track') {
+            e.preventDefault();
+            setDropTargetKey('guest-auth');
+          }
+        }}
+        onDragLeave={() => setDropTargetKey((k) => (k === 'guest-auth' ? null : k))}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDropTargetKey(null);
+          endKhimeDrag();
+          onRequestAuthForCreate();
+        }}
+        className="relative bg-[#121212] rounded-xl flex-1 flex flex-col min-h-0 overflow-hidden"
+        dir="rtl"
+      >
+        {dragType ? (
+          <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center bg-black/70 backdrop-blur-[4px] p-4 transition-opacity">
+            <div className={`w-full rounded-2xl border-2 border-dashed p-5 text-center space-y-2 ${dropTargetKey === 'guest-auth' ? 'border-teal-400 bg-teal-500/15' : 'border-white/25 bg-[#111717]/90'}`}>
+              <UserPlus size={26} className="mx-auto text-teal-300" />
+              <p className="text-xs font-black text-white">برای ذخیره در کتابخانه وارد شوید</p>
+              <p className="text-[11px] text-slate-300">رها کنید تا صفحه ورود باز شود</p>
+            </div>
+          </div>
+        ) : null}
         <div className="px-4 py-3.5 flex items-center justify-between text-gray-300 shrink-0 border-b border-white/[0.06]">
           <div className="flex items-center gap-2 text-white">
             <Library size={20} />
@@ -307,10 +361,69 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
         ? 'سازنده'
         : 'اخیراً اضافه‌شده';
 
+  const isDraggingArtist = dragType === 'artist';
+  const isDraggingTrack = dragType === 'track';
+  const isDraggingPlaylist = dragType === 'playlist';
+
   return (
-    <div className="bg-[#121212] rounded-xl flex-1 flex flex-col min-h-0 overflow-hidden" dir="rtl">
+    <div
+      className={`relative bg-[#121212] rounded-xl flex-1 flex flex-col min-h-0 overflow-hidden transition-shadow ${
+        dragType ? 'ring-1 ring-teal-400/35' : ''
+      }`}
+      dir="rtl"
+    >
+      {/* Artist Drag Spotlight Drop Zone */}
+      {isDraggingArtist ? (
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDropTargetKey('follow-artist');
+          }}
+          onDragLeave={() => setDropTargetKey((k) => (k === 'follow-artist' ? null : k))}
+          onDrop={(e) => {
+            e.preventDefault();
+            const payload = readKhimeDragPayload(e);
+            setDropTargetKey(null);
+            endKhimeDrag();
+            if (payload?.type === 'artist') {
+              onFollowArtist?.(payload.artist);
+            }
+          }}
+          className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-[#070a0a]/80 backdrop-blur-[5px] p-5 transition-all"
+        >
+          <div
+            className={`w-full rounded-2xl border-2 border-dashed p-6 text-center space-y-3 transition-all ${
+              dropTargetKey === 'follow-artist'
+                ? 'border-teal-400 bg-teal-500/20 scale-[1.02] shadow-[0_0_32px_rgba(20,184,166,0.28)]'
+                : 'border-teal-400/50 bg-[#121919]/90'
+            }`}
+          >
+            <div className="mx-auto w-14 h-14 rounded-full bg-teal-500/15 border border-teal-400/40 flex items-center justify-center overflow-hidden">
+              {activeDrag?.type === 'artist' && activeDrag.artist.image ? (
+                <img
+                  src={activeDrag.artist.image}
+                  alt=""
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <UserPlus size={24} className="text-teal-300" />
+              )}
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-black text-white">دنبال کردن هنرمند</p>
+              <p className="text-xs text-teal-200/90 truncate">
+                {activeDrag?.type === 'artist' ? activeDrag.artist.name : 'هنرمند'}
+              </p>
+              <p className="text-[11px] text-slate-400">
+                اینجا رها کنید تا به کتابخانه شما اضافه شود
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {/* Top Library Header */}
-      <div className="px-3.5 pt-3.5 pb-2 flex items-center justify-between gap-2 shrink-0 relative">
+      <div className={`px-3.5 pt-3.5 pb-2 flex items-center justify-between gap-2 shrink-0 relative transition-opacity ${isDraggingTrack || isDraggingPlaylist ? 'opacity-40 blur-[1px]' : ''}`}>
         <button
           type="button"
           onClick={() => setOpenFolderId(null)}
@@ -405,7 +518,7 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
       {/* Filter Pills */}
       {!openFolder ? (
         <>
-          <div className="px-3 pb-2 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shrink-0">
+          <div className={`px-3 pb-2 flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden shrink-0 transition-opacity ${isDraggingTrack || isDraggingPlaylist ? 'opacity-35 blur-[1px]' : ''}`}>
             {([
               { id: 'all', label: 'همه' },
               { id: 'playlists', label: 'پلی‌لیست‌ها' },
@@ -428,7 +541,7 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
           </div>
 
           {/* Search + Sort + Grid/List Controls */}
-          <div className="px-3 pb-2 flex items-center justify-between gap-2 shrink-0 border-b border-white/[0.06]">
+          <div className={`px-3 pb-2 flex items-center justify-between gap-2 shrink-0 border-b border-white/[0.06] transition-opacity ${isDraggingTrack || isDraggingPlaylist ? 'opacity-35 blur-[1px]' : ''}`}>
             {searchOpen || query ? (
               <div className="relative flex-1 min-w-0">
                 <Search
@@ -519,7 +632,18 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
       ) : null}
 
       {/* Scrollable Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 pt-2.5 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] custom-scrollbar">
+      <div className="relative flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2.5 pt-2.5 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] custom-scrollbar">
+        {/* Non-droppable dark blur scrim when dragging tracks or playlists */}
+        {(isDraggingTrack || isDraggingPlaylist) && !openFolder ? (
+          <div
+            aria-hidden
+            className="pointer-events-none sticky top-0 z-10 -mt-1 mb-2 rounded-lg border border-teal-400/30 bg-[#070b0b]/90 px-2.5 py-1.5 text-center text-[11px] font-bold text-teal-200 backdrop-blur-md shadow-lg"
+          >
+            {isDraggingTrack
+              ? 'روی یکی از پلی‌لیست‌ها یا پوشه‌های روشن رها کنید'
+              : 'روی یکی از پوشه‌های روشن رها کنید'}
+          </div>
+        ) : null}
         {openFolder ? (
           /* Inside a Folder — drop target for both tracks & playlists */
           <div
@@ -688,10 +812,12 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
                         else if (payload.type === 'playlist')
                           onDropPlaylistToFolder(folder.id, payload.playlistId);
                       }}
-                      className={`w-full flex items-center gap-2.5 py-1.5 px-2 rounded-lg text-start transition cursor-pointer ${
+                      className={`relative w-full flex items-center gap-2.5 py-1.5 px-2 rounded-lg text-start transition cursor-pointer ${
                         isDrop
-                          ? 'bg-teal-500/20 ring-2 ring-teal-400'
-                          : 'hover:bg-white/[0.06] text-gray-300'
+                          ? 'z-20 bg-teal-500/25 ring-2 ring-teal-400 shadow-[0_0_20px_rgba(20,184,166,0.25)]'
+                          : isDraggingTrack || isDraggingPlaylist
+                            ? 'z-20 bg-[#182121] ring-1 ring-teal-400/40 hover:bg-teal-500/15'
+                            : 'hover:bg-white/[0.06] text-gray-300'
                       }`}
                     >
                       <div className="w-10 h-10 rounded-lg bg-[#232828] border border-white/10 flex items-center justify-center shrink-0 text-amber-300">
@@ -728,10 +854,12 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
                       else if (payload.type === 'playlist')
                         onDropPlaylistToFolder(folder.id, payload.playlistId);
                     }}
-                    className={`rounded-xl p-2 text-start transition cursor-pointer flex flex-col ${
+                    className={`relative rounded-xl p-2 text-start transition cursor-pointer flex flex-col ${
                       isDrop
-                        ? 'bg-teal-500/20 ring-2 ring-teal-400'
-                        : 'hover:bg-white/[0.06]'
+                        ? 'z-20 bg-teal-500/25 ring-2 ring-teal-400 shadow-[0_0_20px_rgba(20,184,166,0.25)]'
+                        : isDraggingTrack || isDraggingPlaylist
+                          ? 'z-20 bg-[#182121] ring-1 ring-teal-400/40'
+                          : 'hover:bg-white/[0.06]'
                     }`}
                   >
                     <div className="w-full aspect-square rounded-xl bg-[#232828] border border-white/10 flex items-center justify-center mb-1.5 text-amber-300">
@@ -755,9 +883,11 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
                   type="button"
                   onClick={onOpenFavorites}
                   className={`w-full flex items-center gap-2.5 py-1.5 px-2 rounded-lg text-start transition cursor-pointer ${
-                    activeView === 'favorites'
-                      ? 'bg-white/10 text-white'
-                      : 'text-gray-300 hover:bg-white/[0.06]'
+                    isDraggingTrack || isDraggingPlaylist
+                      ? 'opacity-25 blur-[2px] grayscale pointer-events-none'
+                      : activeView === 'favorites'
+                        ? 'bg-white/10 text-white'
+                        : 'text-gray-300 hover:bg-white/[0.06]'
                   }`}
                 >
                   <div className="w-10 h-10 bg-gradient-to-br from-purple-700 to-blue-500 rounded-lg flex items-center justify-center shadow shrink-0">
@@ -825,12 +955,16 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
                       onClick={() =>
                         isMine ? onOpenMyPlaylist(playlist) : onOpenSavedPlaylist(playlist)
                       }
-                      className={`w-full flex items-center gap-2.5 py-1.5 px-2 rounded-lg text-start transition cursor-pointer ${
+                      className={`relative w-full flex items-center gap-2.5 py-1.5 px-2 rounded-lg text-start transition cursor-pointer ${
                         isDrop
-                          ? 'bg-teal-500/20 ring-2 ring-teal-400'
-                          : isActive
-                            ? 'bg-white/10 text-white'
-                            : 'text-gray-300 hover:bg-white/[0.06]'
+                          ? 'z-20 bg-teal-500/25 ring-2 ring-teal-400 shadow-[0_0_20px_rgba(20,184,166,0.25)]'
+                          : isDraggingTrack && canDropTrack
+                            ? 'z-20 bg-[#182121] ring-1 ring-teal-400/40 hover:bg-teal-500/15'
+                            : (isDraggingTrack && !canDropTrack) || isDraggingPlaylist
+                              ? 'opacity-25 blur-[2px] grayscale pointer-events-none'
+                              : isActive
+                                ? 'bg-white/10 text-white'
+                                : 'text-gray-300 hover:bg-white/[0.06]'
                       }`}
                     >
                       <div className="w-10 h-10 bg-[#282828] rounded-lg overflow-hidden shrink-0">
@@ -873,12 +1007,16 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
                     onClick={() =>
                       isMine ? onOpenMyPlaylist(playlist) : onOpenSavedPlaylist(playlist)
                     }
-                    className={`rounded-xl p-2 text-start transition cursor-pointer flex flex-col ${
+                    className={`relative rounded-xl p-2 text-start transition cursor-pointer flex flex-col ${
                       isDrop
-                        ? 'bg-teal-500/20 ring-2 ring-teal-400'
-                        : isActive
-                          ? 'bg-white/10'
-                          : 'hover:bg-white/[0.06]'
+                        ? 'z-20 bg-teal-500/25 ring-2 ring-teal-400 shadow-[0_0_20px_rgba(20,184,166,0.25)]'
+                        : isDraggingTrack && canDropTrack
+                          ? 'z-20 bg-[#182121] ring-1 ring-teal-400/40'
+                          : (isDraggingTrack && !canDropTrack) || isDraggingPlaylist
+                            ? 'opacity-25 blur-[2px] grayscale pointer-events-none'
+                            : isActive
+                              ? 'bg-white/10'
+                              : 'hover:bg-white/[0.06]'
                     }`}
                   >
                     <div className="w-full aspect-square bg-[#282828] rounded-xl overflow-hidden shadow mb-1.5">
@@ -895,13 +1033,18 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
             {/* Followed Artists (Circular!) */}
             {(filterType === 'all' || filterType === 'artists') &&
               filteredArtists.map((artist) => {
+                const dimArtist = isDraggingTrack || isDraggingPlaylist;
                 if (viewMode === 'list') {
                   return (
                     <button
                       key={`art-${artist.key}`}
                       type="button"
                       onClick={() => onOpenArtist(artist)}
-                      className="w-full flex items-center gap-2.5 py-1.5 px-2 rounded-lg text-start text-gray-300 hover:bg-white/[0.06] transition cursor-pointer"
+                      className={`w-full flex items-center gap-2.5 py-1.5 px-2 rounded-lg text-start text-gray-300 transition cursor-pointer ${
+                        dimArtist
+                          ? 'opacity-25 blur-[2px] grayscale pointer-events-none'
+                          : 'hover:bg-white/[0.06]'
+                      }`}
                     >
                       <div className="w-10 h-10 rounded-full overflow-hidden bg-[#232828] shrink-0">
                         {artist.profilePic ? (
@@ -928,7 +1071,11 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
                     key={`art-${artist.key}`}
                     type="button"
                     onClick={() => onOpenArtist(artist)}
-                    className="rounded-xl p-2 text-center hover:bg-white/[0.06] transition cursor-pointer flex flex-col items-center"
+                    className={`rounded-xl p-2 text-center transition cursor-pointer flex flex-col items-center ${
+                      dimArtist
+                        ? 'opacity-25 blur-[2px] grayscale pointer-events-none'
+                        : 'hover:bg-white/[0.06]'
+                    }`}
                   >
                     <div className="w-full aspect-square rounded-full overflow-hidden bg-[#232828] border border-white/10 mb-1.5">
                       {artist.profilePic ? (

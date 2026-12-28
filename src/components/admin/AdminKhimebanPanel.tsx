@@ -1,0 +1,546 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Activity,
+  Bot,
+  Check,
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+
+type KhimebanRole =
+  | 'overview'
+  | 'devops'
+  | 'content'
+  | 'seo'
+  | 'growth'
+  | 'analytics'
+  | 'crm'
+  | 'security';
+
+interface Recommendation {
+  id: string;
+  role: KhimebanRole;
+  severity: 'info' | 'low' | 'medium' | 'high' | 'critical';
+  title: string;
+  summary: string;
+  evidence: string[];
+  actionHint: string;
+  confidence: number;
+  status: 'open' | 'resolved' | 'dismissed';
+  updatedAt: number;
+  source: 'ai' | 'local_rule';
+}
+
+interface ChatMessage {
+  id: string;
+  sender: 'admin' | 'khimeban';
+  channel: 'admin_panel' | 'telegram';
+  text: string;
+  createdAt: number;
+  degraded?: boolean;
+  citations?: string[];
+}
+
+interface StatusPayload {
+  keyConfigured: boolean;
+  circuitOpen: boolean;
+  circuitRetryInSec: number;
+  config: {
+    enabled: boolean;
+    dailyCallLimit: number;
+    timeoutMs: number;
+    autoDigestHours: number;
+    securityAdvisoryOnly: true;
+  };
+  usage: {
+    dayKey: string;
+    callsToday: number;
+    totalCalls: number;
+    lastError: string | null;
+    consecutiveFailures: number;
+  };
+  lastAuditAt: number | null;
+  lastAuditRole: KhimebanRole | null;
+  recommendations: Recommendation[];
+  chatHistory: ChatMessage[];
+  rag: {
+    catalog: {
+      totalTracks: number;
+      uniqueArtists: number;
+      lyricsSynced: number;
+      lyricsPlain: number;
+      lyricsMissing: number;
+      lyricsQueuePending: number;
+      missingCover: number;
+      missingTitleEn: number;
+    };
+    bilingual: {
+      pendingIssues: number;
+      fakeEnFlagged: number;
+      verifiedOkCount: number;
+    };
+    users: {
+      total: number;
+      newLast24h: number;
+      newLast7d: number;
+      newLast30d: number;
+      totalPlaysTracked: number;
+      topPlatforms: Array<{ platform: string; count: number }>;
+    };
+    system: {
+      cpuPercent: number | null;
+      ramPercent: number | null;
+      diskPercent: number | null;
+      activeStreams: number;
+    };
+    security: {
+      status: 'clean' | 'watch' | 'alert';
+      notes: string[];
+      openUserReports: number;
+      failedLoginsRecent: number;
+    };
+  };
+  roles: Array<{ id: KhimebanRole; label: string }>;
+}
+
+const ROLE_LABELS: Record<KhimebanRole, string> = {
+  overview: 'همه‌جانبه',
+  devops: 'DevOps و سرور',
+  content: 'محتوا و کاتالوگ',
+  seo: 'سئو و کشف‌پذیری',
+  growth: 'رشد و مارکتینگ',
+  analytics: 'تحلیل رفتار کاربر',
+  crm: 'CRM و نگهداشت',
+  security: 'دژبان امنیتی',
+};
+
+const SEV_META: Record<Recommendation['severity'], { label: string; cls: string }> = {
+  critical: { label: 'بحرانی', cls: 'text-rose-300 border-rose-500/40 bg-rose-500/15' },
+  high: { label: 'بالا', cls: 'text-amber-300 border-amber-500/35 bg-amber-500/10' },
+  medium: { label: 'متوسط', cls: 'text-sky-300 border-sky-500/30 bg-sky-500/10' },
+  low: { label: 'کم', cls: 'text-teal-300 border-teal-500/30 bg-teal-500/10' },
+  info: { label: 'اطلاع', cls: 'text-slate-300 border-white/15 bg-white/5' },
+};
+
+function fmtFa(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(Number(n))) return '—';
+  return Number(n).toLocaleString('fa-IR');
+}
+
+export function AdminKhimebanPanel({
+  adminFetch,
+  isOwner,
+}: {
+  adminFetch: (url: string, init?: RequestInit) => Promise<Response>;
+  isOwner: boolean;
+}) {
+  const [data, setData] = useState<StatusPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [role, setRole] = useState<KhimebanRole>('overview');
+  const [auditing, setAuditing] = useState(false);
+  const [auditSummary, setAuditSummary] = useState<string>('');
+  const [recFilter, setRecFilter] = useState<'open' | 'all'>('open');
+  const [chatInput, setChatInput] = useState('');
+  const [sending, setSending] = useState(false);
+  const [savingCfg, setSavingCfg] = useState(false);
+
+  const loadStatus = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await adminFetch('/api/admin/khimeban/status');
+      const json = (await res.json()) as StatusPayload;
+      if (!res.ok) throw new Error('load_failed');
+      setData(json);
+    } catch {
+      toast.error('دریافت وضعیت خیمه‌بان ناموفق بود.');
+    } finally {
+      setLoading(false);
+    }
+  }, [adminFetch]);
+
+  useEffect(() => {
+    void loadStatus();
+  }, [loadStatus]);
+
+  const handleRunAudit = async (forceFresh = false) => {
+    setAuditing(true);
+    try {
+      const res = await adminFetch('/api/admin/khimeban/audit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role, forceFresh }),
+      });
+      const json = await res.json();
+      if (json.summary) setAuditSummary(json.summary);
+      if (json.degraded) {
+        toast.message(json.message || 'گزارش محلی خیمه‌بان بدون مصرف توکن تولید شد.');
+      } else {
+        toast.success(`ممیزی «${ROLE_LABELS[role]}» انجام شد.`);
+      }
+      await loadStatus();
+    } catch {
+      toast.error('خطا در اجرای ممیزی خیمه‌بان.');
+    } finally {
+      setAuditing(false);
+    }
+  };
+
+  const handleChatSend = async (customText?: string) => {
+    const q = (customText ?? chatInput).trim();
+    if (!q || sending) return;
+    setSending(true);
+    if (!customText) setChatInput('');
+    try {
+      const res = await adminFetch('/api/admin/khimeban/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: q, role }),
+      });
+      const json = await res.json();
+      if (json.degraded) toast.message('پاسخ بر اساس داده‌های لحظه‌ای داخلی (حالت کم‌مصرف/ایزوله)');
+      await loadStatus();
+    } catch {
+      toast.error('خطا در ارسال پیام به خیمه‌بان.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleRecStatus = async (id: string, status: 'open' | 'resolved' | 'dismissed') => {
+    try {
+      const res = await adminFetch(`/api/admin/khimeban/recommendations/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) throw new Error('patch_failed');
+      toast.success(status === 'resolved' ? 'به‌عنوان انجام‌شده ثبت شد.' : 'پیشنهاد رد شد.');
+      await loadStatus();
+    } catch {
+      toast.error('خطا در به‌روزرسانی پیشنهاد.');
+    }
+  };
+
+  const handleToggleEnabled = async (nextEnabled: boolean) => {
+    if (!isOwner) return;
+    setSavingCfg(true);
+    try {
+      const res = await adminFetch('/api/admin/khimeban/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      if (!res.ok) throw new Error('cfg_failed');
+      toast.success(nextEnabled ? 'خیمه‌بان فعال شد.' : 'خیمه‌بان موقتاً غیرفعال شد.');
+      await loadStatus();
+    } catch {
+      toast.error('خطا در ذخیره تنظیمات.');
+    } finally {
+      setSavingCfg(false);
+    }
+  };
+
+  if (loading && !data) {
+    return (
+      <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+        <Loader2 className="animate-spin text-teal-400" size={26} />
+        <p className="text-xs">در حال اتصال به هسته خیمه‌بان...</p>
+      </div>
+    );
+  }
+
+  const rag = data?.rag;
+  const recs = (data?.recommendations || []).filter((r) => recFilter === 'all' || r.status === 'open');
+  const openCount = (data?.recommendations || []).filter((r) => r.status === 'open').length;
+
+  return (
+    <div className="space-y-5" dir="rtl">
+      {/* Header */}
+      <div className="rounded-2xl bg-[var(--adm-bg-surface)] border border-white/[0.08] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1.5 max-w-3xl">
+          <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
+            <Bot size={20} className="text-teal-400" />
+            خیمه‌بان — دستیار مستقل عملیات، سئو، رشد و دژبان امنیتی
+          </h3>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            خیمه‌بان کاملاً ایزوله از هسته اصلی سایت اجرا می‌شود (با مدارشکن خودکار، سقف روزانه کم‌مصرف و کش کوتاه‌مدت) و پاسخ‌ها را
+            فقط بر اساس داده‌های واقعی خیمه (RAG) می‌سازد. بررسی امنیتی «دژبان» فقط-خواندنی و مشورتی است.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isOwner && data ? (
+            <button
+              type="button"
+              disabled={savingCfg}
+              onClick={() => void handleToggleEnabled(!data.config.enabled)}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                data.config.enabled
+                  ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200'
+                  : 'border-white/15 bg-white/5 text-slate-300'
+              }`}
+            >
+              {data.config.enabled ? 'فعال' : 'غیرفعال'}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => void loadStatus()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.05] hover:bg-white/[0.1] text-xs font-bold text-slate-200 cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
+            <span>بروزرسانی</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Real-time Grounded KPIs */}
+      {rag ? (
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+          {[
+            { label: 'کل نواها', value: fmtFa(rag.catalog.totalTracks), sub: `${fmtFa(rag.catalog.uniqueArtists)} مداح` },
+            { label: 'کاربران ۲۴h / کل', value: `${fmtFa(rag.users.newLast24h)} / ${fmtFa(rag.users.total)}`, sub: `۷ روز اخیر: ${fmtFa(rag.users.newLast7d)}` },
+            { label: 'CPU / RAM / Disk', value: `${rag.system.cpuPercent ?? '—'}% · ${rag.system.ramPercent ?? '—'}%`, sub: `دیسک: ${rag.system.diskPercent ?? '—'}%` },
+            { label: 'صف تأیید لیریکس', value: fmtFa(rag.catalog.lyricsQueuePending), sub: `زمان‌دار: ${fmtFa(rag.catalog.lyricsSynced)}` },
+            {
+              label: 'دژبان امنیتی',
+              value: rag.security.status === 'clean' ? 'آرام' : rag.security.status === 'watch' ? 'تحت پایش' : 'هشدار',
+              sub: `${fmtFa(rag.security.openUserReports)} گزارش باز`,
+            },
+            {
+              label: 'سهمیه امروز AI',
+              value: `${fmtFa(data?.usage.callsToday)} / ${fmtFa(data?.config.dailyCallLimit)}`,
+              sub: data?.circuitOpen ? `مدارشکن باز (${data.circuitRetryInSec}s)` : data?.keyConfigured ? 'متصل به سرور' : 'حالت محلی',
+            },
+          ].map((k) => (
+            <div key={k.label} className="rounded-xl border border-white/[0.08] bg-[var(--adm-bg-surface)] px-4 py-3">
+              <div className="text-[11px] text-slate-400">{k.label}</div>
+              <div className="mt-1 text-lg font-black text-white tabular-nums">{k.value}</div>
+              <div className="mt-0.5 text-[10px] text-slate-500 tabular-nums">{k.sub}</div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Audit Launcher */}
+      <section className="rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {Object.entries(ROLE_LABELS).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setRole(id as KhimebanRole)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  role === id ? 'bg-white/15 text-white' : 'text-slate-400 hover:text-white hover:bg-white/[0.05]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={auditing}
+            onClick={() => void handleRunAudit(true)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {auditing ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+            <span>اجرای ممیزی «{ROLE_LABELS[role]}»</span>
+          </button>
+        </div>
+
+        {auditSummary ? (
+          <div className="rounded-xl border border-teal-500/25 bg-teal-500/[0.06] px-4 py-3 text-xs text-teal-100 leading-relaxed">
+            {auditSummary}
+          </div>
+        ) : null}
+
+        {data?.usage.lastError && data.circuitOpen ? (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-4 py-2.5 text-xs text-amber-200 flex items-center gap-2">
+            <Activity size={14} className="shrink-0" />
+            <span>
+              مدارشکن حفاظتی فعال است؛ خیمه‌بان تا {data.circuitRetryInSec} ثانیه دیگر فقط از قوانین محلی استفاده می‌کند و هیچ فشاری به سایت نمی‌آورد.
+            </span>
+          </div>
+        ) : null}
+      </section>
+
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Recommendations */}
+        <section className="xl:col-span-7 rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] overflow-hidden flex flex-col">
+          <div className="px-5 py-3.5 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-sm font-black text-white flex items-center gap-2">
+              <ShieldCheck size={16} className="text-teal-400" />
+              پیشنهادها و هشدارها ({fmtFa(openCount)} باز)
+            </h4>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setRecFilter(recFilter === 'open' ? 'all' : 'open')}
+                className="text-[11px] font-bold text-slate-300 hover:text-white cursor-pointer"
+              >
+                {recFilter === 'open' ? 'نمایش همه' : 'فقط بازها'}
+              </button>
+              {isOwner ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await adminFetch('/api/admin/khimeban/recommendations?mode=resolved', { method: 'DELETE' });
+                    await loadStatus();
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400 hover:text-rose-300 cursor-pointer"
+                >
+                  <Trash2 size={12} /> پاک‌سازی حل‌شده‌ها
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="divide-y divide-white/[0.05] max-h-[540px] overflow-y-auto custom-scrollbar">
+            {recs.length === 0 ? (
+              <div className="py-14 text-center text-xs text-slate-500">
+                هنوز پیشنهادی ثبت نشده است. روی «اجرای ممیزی» بزنید تا خیمه‌بان وضعیت واقعی سایت را بررسی کند.
+              </div>
+            ) : (
+              recs.map((rec) => {
+                const sm = SEV_META[rec.severity];
+                return (
+                  <div key={rec.id} className={`p-4 space-y-2 ${rec.status !== 'open' ? 'opacity-55' : ''}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${sm.cls}`}>
+                          {sm.label}
+                        </span>
+                        <span className="text-[10px] font-bold text-slate-400">{ROLE_LABELS[rec.role]}</span>
+                        <span className="text-[10px] text-slate-500">
+                          {rec.source === 'ai' ? 'تحلیل AI' : 'قانون محلی'}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-slate-500 tabular-nums">اطمینان: {fmtFa(rec.confidence)}%</span>
+                    </div>
+                    <h5 className="text-sm font-bold text-white">{rec.title}</h5>
+                    <p className="text-xs text-slate-300 leading-relaxed">{rec.summary}</p>
+                    {rec.evidence?.length ? (
+                      <ul className="space-y-0.5 text-[11px] text-slate-400 list-disc pr-4">
+                        {rec.evidence.map((ev, i) => (
+                          <li key={i}>{ev}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-teal-300">{rec.actionHint}</span>
+                      {rec.status === 'open' ? (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleRecStatus(rec.id, 'resolved')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-bold cursor-pointer"
+                          >
+                            <Check size={12} /> انجام شد
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleRecStatus(rec.id, 'dismissed')}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 text-[11px] font-bold cursor-pointer"
+                          >
+                            <X size={12} /> رد
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                          <CheckCircle2 size={12} /> {rec.status === 'resolved' ? 'انجام‌شده' : 'ردشده'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* Grounded Interactive Chat */}
+        <section className="xl:col-span-5 rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] flex flex-col overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-white/[0.06]">
+            <h4 className="text-sm font-black text-white">گفت‌وگو با خیمه‌بان</h4>
+            <p className="text-[11px] text-slate-400 mt-0.5">پاسخ‌دهی مستند به آمار زنده خیمه (متصل به ربات تلگرام)</p>
+          </div>
+
+          <div className="flex-1 p-4 space-y-2.5 max-h-[400px] min-h-[280px] overflow-y-auto custom-scrollbar">
+            {(data?.chatHistory || []).length === 0 ? (
+              <div className="space-y-2 pt-6 text-center">
+                <p className="text-xs text-slate-500">یک سؤال عملیاتی بپرسید:</p>
+                <div className="flex flex-col gap-1.5 items-center">
+                  {[
+                    'الان بیشترین فشار سرور روی چیست؟',
+                    'رشد کاربران ۲۴ ساعت اخیر چطور بوده؟',
+                    'سه اولویت فوری محتوا و سئو خیمه چیست؟',
+                  ].map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => void handleChatSend(prompt)}
+                      className="px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.04] hover:bg-white/[0.09] text-xs text-slate-200 cursor-pointer"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              data?.chatHistory.map((m) => (
+                <div
+                  key={m.id}
+                  className={`rounded-xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                    m.sender === 'admin'
+                      ? 'bg-[var(--kh-accent)]/15 border border-[var(--kh-accent)]/30 text-white mr-8'
+                      : 'bg-black/30 border border-white/[0.06] text-slate-200 ml-4'
+                  }`}
+                >
+                  <div>{m.text}</div>
+                  {m.citations?.length ? (
+                    <div className="mt-1.5 text-[10px] text-slate-500 font-mono" dir="ltr">
+                      sources: {m.citations.join(', ')}
+                    </div>
+                  ) : null}
+                </div>
+              ))
+            )}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleChatSend();
+            }}
+            className="p-3 border-t border-white/[0.06] flex items-center gap-2"
+          >
+            <input
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              placeholder="سؤال از خیمه‌بان..."
+              className="flex-1 bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-teal-400/60"
+            />
+            <button
+              type="submit"
+              disabled={sending || !chatInput.trim()}
+              className="p-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] disabled:opacity-45 cursor-pointer"
+              aria-label="ارسال"
+            >
+              {sending ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
+            </button>
+          </form>
+        </section>
+      </div>
+    </div>
+  );
+}

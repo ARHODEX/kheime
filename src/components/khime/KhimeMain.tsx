@@ -175,7 +175,9 @@ import {
   decodeProfileId,
   isEncodedProfileId,
 } from '../../features/khime/utils/artistNavigation';
-import { fetchUserByUsername, resolveArtistAccount } from '../../lib/namayehApi';
+import { fetchUserByUsername, resolveArtistAccount, toggleArtistFollow } from '../../lib/namayehApi';
+import { ProfileFollowingSection } from './components/profile/ProfileFollowingSection';
+import type { KhimeDragArtist } from '../../lib/dragTrack';
 import { UserAvatar } from '../../features/khime/components/UserAvatar';
 import { AppLoadingSplash } from '../AppLoadingSplash';
 import { publishPlaybackClock } from '../../shared/playbackClock';
@@ -292,6 +294,66 @@ function writeCachedUser(profile: User | null) {
 const BROWSE_CACHE_KEY = 'khime_browse_cache';
 const BROWSE_CACHE_TTL = 5 * 60 * 1000;
 
+type HomeSectionKind =
+  | 'promo_slides'
+  | 'genres'
+  | 'top_tracks'
+  | 'top_artists'
+  | 'new_releases'
+  | 'top_collections'
+  | 'artist_albums'
+  | 'my_playlists'
+  | 'custom_genre'
+  | 'custom_artist';
+
+type HomeSectionConfig = {
+  id: string;
+  kind: HomeSectionKind;
+  title: string;
+  visible: boolean;
+  customValue?: string;
+};
+
+type NavVisibilityConfig = {
+  home: boolean;
+  search: boolean;
+  stats: boolean;
+  explore: boolean;
+  namayeh: boolean;
+  mahfel: boolean;
+};
+
+type ArtistAlbumCardItem = {
+  key: string;
+  album: string;
+  albumEn?: string;
+  artist: string;
+  trackCount: number;
+  samplePath: string;
+  coverUrl: string | null;
+  latestTs?: number;
+};
+
+const DEFAULT_HOME_SECTIONS: HomeSectionConfig[] = [
+  { id: 'promo_slides', kind: 'promo_slides', title: 'اسلایدر پیشنهاد ویژه', visible: true },
+  { id: 'genres', kind: 'genres', title: 'سبک‌ها', visible: true },
+  { id: 'top_tracks', kind: 'top_tracks', title: 'برترین نواها', visible: true },
+  { id: 'top_artists', kind: 'top_artists', title: 'برترین هنرمندان', visible: true },
+  { id: 'new_releases', kind: 'new_releases', title: 'انتشارات جدید', visible: true },
+  { id: 'top_collections', kind: 'top_collections', title: 'برترین گلچین‌ها', visible: true },
+  { id: 'artist_albums', kind: 'artist_albums', title: 'آلبوم‌های مداحان', visible: true },
+  { id: 'my_playlists', kind: 'my_playlists', title: 'پلی‌لیست‌های من', visible: true },
+];
+
+const DEFAULT_NAV_VISIBILITY: NavVisibilityConfig = {
+  home: true,
+  search: true,
+  stats: true,
+  explore: true,
+  namayeh: false,
+  mahfel: true,
+};
+
 type BrowseCache = {
   ts: number;
   genres: { name: string; count: number; latestCoverPath?: string | null; coverMosaic?: string[] }[];
@@ -299,6 +361,9 @@ type BrowseCache = {
   featuredArtists: { name: string; displayName: string; count: number; image: string | null; username?: string | null; verified?: boolean }[];
   latestUploadsPreview: Track[];
   topTracks?: Track[];
+  artistAlbums?: ArtistAlbumCardItem[];
+  homeSections?: HomeSectionConfig[];
+  navVisibility?: NavVisibilityConfig;
   latestUploadsPlaylistMeta: { id: string; name: string; owner: string; trackCount: number } | null;
 };
 
@@ -361,7 +426,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authFormError, setAuthFormError] = useState<string | null>(null);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
-  const [view, setView] = useState<'home' | 'playlist' | 'user' | 'favorites' | 'admin' | 'search' | 'stats' | 'genre' | 'artist' | 'category' | 'genres_list' | 'public_library' | 'trust' | 'namayeh' | 'artist_profile' | 'track' | 'jam'>(isAdminRoute ? 'admin' : 'home');
+  const [view, setView] = useState<'home' | 'playlist' | 'user' | 'favorites' | 'admin' | 'search' | 'stats' | 'genre' | 'artist' | 'category' | 'genres_list' | 'public_library' | 'trust' | 'namayeh' | 'artist_profile' | 'track' | 'jam' | 'profile'>(isAdminRoute ? 'admin' : 'home');
   // --- Telpat (real-time collaborative listening room) ---
   const telpatSocketRef = useRef<ReturnType<typeof createTelpatSocket> | null>(null);
   const [telpatConnState, setTelpatConnState] = useState<TelpatConnectionState>('disconnected');
@@ -618,6 +683,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [allArtistsTotal, setAllArtistsTotal] = useState(0);
   const [latestUploadsPreview, setLatestUploadsPreview] = useState<Track[]>([]);
   const [topTracks, setTopTracks] = useState<Track[]>([]);
+  const [artistAlbums, setArtistAlbums] = useState<ArtistAlbumCardItem[]>([]);
+  const [homeSections, setHomeSections] = useState<HomeSectionConfig[]>(DEFAULT_HOME_SECTIONS);
+  const [navVisibility, setNavVisibility] = useState<NavVisibilityConfig>(DEFAULT_NAV_VISIBILITY);
   const [latestUploadsPlaylistMeta, setLatestUploadsPlaylistMeta] = useState<{
     id: string;
     name: string;
@@ -1327,6 +1395,21 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const loadDiscoveryData = async (forceRefresh = false) => {
     try {
       // Populate state from localStorage cache immediately (stale-while-revalidate)
+      const applyLayoutFromPayload = (payload: any) => {
+        if (Array.isArray(payload?.artistAlbums)) {
+          setArtistAlbums(payload.artistAlbums);
+        }
+        if (Array.isArray(payload?.homeSections) && payload.homeSections.length > 0) {
+          setHomeSections(payload.homeSections);
+        }
+        if (payload?.navVisibility && typeof payload.navVisibility === 'object') {
+          setNavVisibility({
+            ...DEFAULT_NAV_VISIBILITY,
+            ...payload.navVisibility,
+          });
+        }
+      };
+
       if (!forceRefresh) {
         if (browserCache.has('explore:init:v8')) {
           const cached = browserCache.get('explore:init:v8');
@@ -1336,10 +1419,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           setLatestUploadsPreview(cached.latestUploads?.preview || []);
           setTopTracks(cached.topTracks || cached.latestUploads?.preview || []);
           setLatestUploadsPlaylistMeta(cached.latestUploads?.playlist || null);
+          applyLayoutFromPayload(cached);
           setBrowseReady(true);
-          // Revalidate in the background too — otherwise featured/popular artists keep showing
-          // a stale photo within the session after a profile photo is changed in the panel
-          // (the rest of the artist lists fetch fresh, so only this section looked wrong).
           void (async () => {
             try {
               const res = await fetch('/api/browse/init');
@@ -1351,6 +1432,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               setLatestUploadsPreview(fresh.latestUploads?.preview || []);
               setTopTracks(fresh.topTracks || fresh.latestUploads?.preview || []);
               setLatestUploadsPlaylistMeta(fresh.latestUploads?.playlist || null);
+              applyLayoutFromPayload(fresh);
               browserCache.set('explore:init:v8', fresh);
               writeBrowseCache({
                 genres: fresh.genres || [],
@@ -1358,6 +1440,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 featuredArtists: fresh.featuredArtists || [],
                 latestUploadsPreview: fresh.latestUploads?.preview || [],
                 topTracks: fresh.topTracks || fresh.latestUploads?.preview || [],
+                artistAlbums: fresh.artistAlbums || [],
+                homeSections: fresh.homeSections,
+                navVisibility: fresh.navVisibility,
                 latestUploadsPlaylistMeta: fresh.latestUploads?.playlist || null,
               });
             } catch {}
@@ -1372,8 +1457,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           setLatestUploadsPreview(lsCache.latestUploadsPreview);
           setTopTracks(lsCache.topTracks || lsCache.latestUploadsPreview || []);
           setLatestUploadsPlaylistMeta(lsCache.latestUploadsPlaylistMeta);
+          applyLayoutFromPayload(lsCache);
           setBrowseReady(true);
-          // Revalidate in background — don't await, don't block
           void (async () => {
             try {
               const res = await fetch('/api/browse/init');
@@ -1385,6 +1470,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               setLatestUploadsPreview(fresh.latestUploads?.preview || []);
               setTopTracks(fresh.topTracks || fresh.latestUploads?.preview || []);
               setLatestUploadsPlaylistMeta(fresh.latestUploads?.playlist || null);
+              applyLayoutFromPayload(fresh);
               browserCache.set('explore:init:v8', fresh);
               writeBrowseCache({
                 genres: fresh.genres || [],
@@ -1392,6 +1478,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 featuredArtists: fresh.featuredArtists || [],
                 latestUploadsPreview: fresh.latestUploads?.preview || [],
                 topTracks: fresh.topTracks || fresh.latestUploads?.preview || [],
+                artistAlbums: fresh.artistAlbums || [],
+                homeSections: fresh.homeSections,
+                navVisibility: fresh.navVisibility,
                 latestUploadsPlaylistMeta: fresh.latestUploads?.playlist || null,
               });
             } catch {}
@@ -1408,6 +1497,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       setLatestUploadsPreview(data.latestUploads?.preview || []);
       setTopTracks(data.topTracks || data.latestUploads?.preview || []);
       setLatestUploadsPlaylistMeta(data.latestUploads?.playlist || null);
+      applyLayoutFromPayload(data);
       browserCache.set('explore:init:v8', data);
       writeBrowseCache({
         genres: data.genres || [],
@@ -1415,6 +1505,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         featuredArtists: data.featuredArtists || [],
         latestUploadsPreview: data.latestUploads?.preview || [],
         topTracks: data.topTracks || data.latestUploads?.preview || [],
+        artistAlbums: data.artistAlbums || [],
+        homeSections: data.homeSections,
+        navVisibility: data.navVisibility,
         latestUploadsPlaylistMeta: data.latestUploads?.playlist || null,
       });
       setBrowseReady(true);
@@ -1422,6 +1515,63 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       console.error('Load browse init failed:', err);
     }
   };
+
+  useEffect(() => {
+    const ac = new AbortController();
+    fetch('/api/public/layout-config', { signal: ac.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        if (!cfg || ac.signal.aborted) return;
+        if (Array.isArray(cfg.homeSections) && cfg.homeSections.length > 0) {
+          setHomeSections(cfg.homeSections);
+        }
+        if (cfg.navVisibility && typeof cfg.navVisibility === 'object') {
+          setNavVisibility({
+            ...DEFAULT_NAV_VISIBILITY,
+            ...cfg.navVisibility,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => ac.abort();
+  }, []);
+
+  const handleFollowArtistFromDrag = useCallback(
+    async (artist: KhimeDragArtist) => {
+      if (!requireAuth('برای دنبال کردن هنرمند وارد حساب خود شوید.')) return;
+      try {
+        let username = (artist.username || '').trim();
+        if (!username) {
+          const hit = await resolveArtistAccount(artist.name);
+          username = hit?.username?.trim() || '';
+        }
+        if (!username) {
+          toast.info(`صفحه کاربری «${artist.name}» برای دنبال کردن هنوز متصل نشده است.`);
+          return;
+        }
+        await toggleArtistFollow(username, true);
+        setLibraryFollowedArtists((prev) => {
+          const exists = prev.some((p) => (p.username || '').toLowerCase() === username.toLowerCase());
+          if (exists) return prev;
+          return [
+            {
+              key: username,
+              username,
+              name: artist.name,
+              displayName: artist.name,
+              profilePic: artist.image || null,
+              verified: Boolean(artist.verified),
+            },
+            ...prev,
+          ];
+        });
+        toast.success(`«${artist.name}» به هنرمندان دنبال‌شده شما اضافه شد.`);
+      } catch {
+        toast.error('دنبال کردن هنرمند انجام نشد.');
+      }
+    },
+    [toast],
+  );
 
   const openExplore = useCallback(
     (section: 'all' | 'genres' | 'artists' | 'playlists' = 'all') => {
@@ -1988,6 +2138,14 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       setView('genres_list');
     } else if (path === '/public-library') {
       navigate('/');
+    } else if (path === '/profile') {
+      if (!user) {
+        toast.message('برای مشاهده پروفایل وارد حساب خود شوید.');
+        setIsAuthModalOpen(true);
+        navigate('/', { replace: true });
+        return;
+      }
+      setView('profile');
     } else if (path === '/trust') {
       setView('trust');
     } else if (path === '/namayeh' || path === '/reels') {
@@ -6259,39 +6417,45 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               <BarChart2 size={22} />
               <span className="font-bold text-sm">آمار و تحلیل</span>
             </div>
-            <div 
-              onClick={() => { openExplore('all'); setIsMobileMenuOpen(false); }}
-              className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'text-white' : 'text-gray-400 hover:text-white'}`}
-            >
-              <Compass size={22} />
-              <span className="font-bold text-sm">کاوش</span>
-            </div>
+            {navVisibility.explore ? (
+              <div 
+                onClick={() => { openExplore('all'); setIsMobileMenuOpen(false); }}
+                className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'text-white' : 'text-gray-400 hover:text-white'}`}
+              >
+                <Compass size={22} />
+                <span className="font-bold text-sm">کاوش</span>
+              </div>
+            ) : null}
 
-            <div
-              onClick={() => { setView('namayeh'); navigate('/namayeh'); setIsMobileMenuOpen(false); }}
-              className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${view === 'namayeh' ? 'text-teal-400' : 'text-gray-400 hover:text-white'}`}
-            >
-              <Clapperboard size={22} />
-              <span className="font-bold text-sm">نمایه‌ها</span>
-            </div>
-            <div
-              onClick={() => {
-                if (jamSession) {
-                  setView('jam');
-                  navigate('/telpat');
-                } else {
-                  setIsAvailableTelpatOpen(true);
-                }
-                setIsMobileMenuOpen(false);
-              }}
-              className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${view === 'jam' ? 'text-[var(--kh-accent)]' : 'text-gray-400 hover:text-white'}`}
-            >
-              <Radio size={22} />
-              <span className="font-bold text-sm flex-1">محفل</span>
-              {jamSession ? (
-                <span className="w-2 h-2 rounded-full bg-[var(--kh-accent)]" aria-label="اتاق فعال" />
-              ) : null}
-            </div>
+            {navVisibility.namayeh ? (
+              <div
+                onClick={() => { setView('namayeh'); navigate('/namayeh'); setIsMobileMenuOpen(false); }}
+                className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${view === 'namayeh' ? 'text-teal-400' : 'text-gray-400 hover:text-white'}`}
+              >
+                <Clapperboard size={22} />
+                <span className="font-bold text-sm">نمایه‌ها</span>
+              </div>
+            ) : null}
+            {navVisibility.mahfel ? (
+              <div
+                onClick={() => {
+                  if (jamSession) {
+                    setView('jam');
+                    navigate('/telpat');
+                  } else {
+                    setIsAvailableTelpatOpen(true);
+                  }
+                  setIsMobileMenuOpen(false);
+                }}
+                className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${view === 'jam' ? 'text-[var(--kh-accent)]' : 'text-gray-400 hover:text-white'}`}
+              >
+                <Radio size={22} />
+                <span className="font-bold text-sm flex-1">محفل</span>
+                {jamSession ? (
+                  <span className="w-2 h-2 rounded-full bg-[var(--kh-accent)]" aria-label="اتاق فعال" />
+                ) : null}
+              </div>
+            ) : null}
             {donateLink ? (
               <div
                 onClick={() => {
@@ -6356,6 +6520,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             setIsMobileMenuOpen(false);
           }}
           onPlayTrack={(tr, q) => void playTrack(tr, q)}
+          onFollowArtist={(artist) => void handleFollowArtistFromDrag(artist)}
         />
       </aside>
 
@@ -6432,21 +6597,25 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           <Search size={20} />
           <span className="text-[10px] font-bold">جستجو</span>
         </button>
-        <button 
-          onClick={() => { openExplore('all'); setIsMobileMenuOpen(false); }}
-          className={`flex flex-col items-center gap-1 transition-colors ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'text-white' : 'text-gray-400'}`}
-        >
-          <Compass size={20} />
-          <span className="text-[10px] font-bold">کاوش</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => { setView('namayeh'); navigate('/namayeh'); setIsMobileMenuOpen(false); }}
-          className={`flex flex-col items-center gap-1 transition-colors ${view === 'namayeh' ? 'text-teal-400' : 'text-gray-400'}`}
-        >
-          <Clapperboard size={20} />
-          <span className="text-[10px] font-bold">نمایه‌ها</span>
-        </button>
+        {navVisibility.explore ? (
+          <button 
+            onClick={() => { openExplore('all'); setIsMobileMenuOpen(false); }}
+            className={`flex flex-col items-center gap-1 transition-colors ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'text-white' : 'text-gray-400'}`}
+          >
+            <Compass size={20} />
+            <span className="text-[10px] font-bold">کاوش</span>
+          </button>
+        ) : null}
+        {navVisibility.namayeh ? (
+          <button
+            type="button"
+            onClick={() => { setView('namayeh'); navigate('/namayeh'); setIsMobileMenuOpen(false); }}
+            className={`flex flex-col items-center gap-1 transition-colors ${view === 'namayeh' ? 'text-teal-400' : 'text-gray-400'}`}
+          >
+            <Clapperboard size={20} />
+            <span className="text-[10px] font-bold">نمایه‌ها</span>
+          </button>
+        ) : null}
         <button 
           onClick={() => setIsMobileMenuOpen(true)}
           className={`flex flex-col items-center gap-1 transition-colors ${isMobileMenuOpen ? 'text-white' : 'text-gray-400'}`}
@@ -6579,7 +6748,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-white text-xs font-bold px-3.5 py-2 transition cursor-pointer me-4"
                 >
                   <Smartphone size={15} className="text-teal-300 shrink-0" />
-                  <span>نصب برنامه</span>
+                  <span>نصب خیمه</span>
                 </button>
 
                 <div className="flex items-center gap-2.5">
@@ -6775,34 +6944,44 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.16 }}
                 dir="rtl"
-                className="fixed z-[91] top-[calc(env(safe-area-inset-top,0px)+3.75rem)] inset-x-3 sm:inset-x-auto sm:right-6 sm:left-auto sm:w-80 mb-4 bg-[#181818] rounded-2xl shadow-2xl border border-white/10 overflow-hidden max-h-[80vh] overflow-y-auto custom-scrollbar"
+                className="fixed z-[91] top-[calc(env(safe-area-inset-top,0px)+3.75rem)] inset-x-3 sm:inset-x-auto sm:left-6 sm:right-auto sm:w-80 mb-4 bg-[#181818] rounded-2xl shadow-2xl border border-white/10 overflow-hidden max-h-[80vh] overflow-y-auto custom-scrollbar"
               >
                 {/* Identity card */}
-                <div className="mx-3 mt-3 mb-2 px-3 py-3 rounded-xl border border-white/10 bg-gradient-to-r from-teal-500/10 to-transparent flex items-center gap-3 text-right">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsAppMenuOpen(false);
+                    setView('profile');
+                    navigate('/profile');
+                  }}
+                  className="w-[calc(100%-1.5rem)] mx-3 mt-3 mb-2 px-3 py-3 rounded-xl border border-white/10 bg-gradient-to-r from-teal-500/10 to-transparent hover:bg-white/[0.06] transition flex items-center gap-3 text-right cursor-pointer"
+                >
                   <UserAvatar
                     profilePic={user.profilePic}
                     profileColor={user.profileColor}
-                    className="w-12 h-12"
+                    className="w-12 h-12 shrink-0"
                     iconClassName="w-[44%] h-[44%]"
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-black truncate">{user.displayName}</p>
+                    <p className="text-sm font-black text-white truncate">{user.displayName}</p>
+                    <p className="text-[11px] text-teal-300/90 mt-0.5">مشاهده و ویرایش پروفایل</p>
                   </div>
-                </div>
+                </button>
 
                 {/* Navigation */}
                 <div className="py-1">
                   <p className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-[0.25em] font-black text-gray-500">کاوش</p>
                   {([
-                    { icon: <Home size={16} />,       label: 'خانه',           onClick: () => { setView('home'); navigate('/'); } },
-                    { icon: <Search size={16} />,     label: 'جستجو',         onClick: () => { setView('search'); navigate('/search'); } },
-                    { icon: <Clapperboard size={16} />, label: 'نمایه‌ها',    onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
-                    { icon: <Radio size={16} />,        label: 'محفل (هم‌شنوی)', onClick: () => { if (jamSession) { setView('jam'); navigate('/telpat'); } else { setIsAvailableTelpatOpen(true); } } },
-                  ]).map((item) => (
+                    { show: navVisibility.home, icon: <Home size={16} />,       label: 'خانه',           onClick: () => { setView('home'); navigate('/'); } },
+                    { show: navVisibility.search, icon: <Search size={16} />,     label: 'جستجو',         onClick: () => { setView('search'); navigate('/search'); } },
+                    { show: navVisibility.namayeh, icon: <Clapperboard size={16} />, label: 'نمایه‌ها',    onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
+                    { show: navVisibility.mahfel, icon: <Radio size={16} />,        label: 'محفل (هم‌شنوی)', onClick: () => { if (jamSession) { setView('jam'); navigate('/telpat'); } else { setIsAvailableTelpatOpen(true); } } },
+                  ].filter((it) => it.show)).map((item) => (
                 <button 
                       key={item.label}
                       onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); item.onClick(); }}
-                      className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white"
+                      className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white cursor-pointer"
                     >
                       <span className="text-gray-300">{item.icon}</span> {item.label}
                     </button>
@@ -6810,8 +6989,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
                   <p className="px-4 pt-4 pb-1 text-[10px] uppercase tracking-[0.25em] font-black text-gray-500">حساب</p>
                   <button
-                    onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); setIsProfileModalOpen(true); }}
-                    className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setIsAppMenuOpen(false);
+                      setView('profile');
+                      navigate('/profile');
+                    }}
+                    className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white cursor-pointer"
                   >
                     <UserIcon size={16} /> پروفایل
                   </button>
@@ -7002,187 +7186,322 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   })()
                 : null}
 
-              {/* Row 1: برترین نواها */}
-              {(topTracks.length > 0 || latestUploadsPreview.length > 0) ? (
-                <HomeCarouselRow
-                  id="home-top-tracks"
-                  title="برترین نواها"
-                  onShowAll={() => void openLatestUploadsPlaylist()}
-                >
-                  {(topTracks.length > 0 ? topTracks : latestUploadsPreview).map((track, idx, list) => {
-                    const coverUrl = track.hasCover && track.path
-                      ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=320`
-                      : null;
-                    const title = (track.title || track.name || 'بدون عنوان').trim();
-                    const artist = (track.artist || 'نامشخص').trim();
-                    const isCurrent = Boolean(currentTrack?.path && track.path && currentTrack.path === track.path);
-                    return (
-                      <TopTrackCard
-                        key={`top-track-${track.path || idx}`}
-                        title={title}
-                        artist={artist}
-                        coverUrl={coverUrl}
-                        track={track as Track}
-                        isCurrent={isCurrent}
-                        isPlaying={isPlaying}
-                        onClick={() => void playTrack(track as Track, list as Track[])}
-                      />
-                    );
+              {/* Dynamic Admin-Ordered Home Sections */}
+              <div className="space-y-8 sm:space-y-10">
+                {homeSections
+                  .filter((sec) => sec.visible)
+                  .map((sec) => {
+                    if (sec.kind === 'promo_slides') {
+                      return (
+                        <div key={sec.id} className="max-w-[1200px] mx-auto w-full">
+                          <ForYouPromoSlider
+                            forYouLoading={forYouLoading}
+                            forYou={forYou}
+                            preferredGenres={preferredGenres}
+                            showGenreEdit={forYou?.type === 'preferences'}
+                            onOpenPlaylist={(pl) => openSuggestionPlaylist(pl as DailyPlaylist)}
+                            onRetry={() => void loadForYouPlaylist()}
+                            onEditGenres={() => {
+                              if (requireAuth('برای شخصی‌سازی سبک‌ها وارد شوید.')) {
+                                setIsGenrePickerOpen(true);
+                              }
+                            }}
+                            onNavigateInternal={handlePromoRedirect}
+                          />
+                        </div>
+                      );
+                    }
+
+                    if (sec.kind === 'genres') {
+                      if (genres.length === 0) return null;
+                      return (
+                        <HomeCarouselRow
+                          key={sec.id}
+                          id="home-genres"
+                          title={sec.title || 'سبک‌ها'}
+                          onShowAll={() => {
+                            setActiveExploreSection('genres');
+                            setView('genres_list');
+                          }}
+                        >
+                          {genres.map((genre) => (
+                            <div
+                              key={`home-genre-${genre.name}`}
+                              role="listitem"
+                              className="snap-start shrink-0 w-[166px] sm:w-[196px] md:w-[216px]"
+                            >
+                              <UnifiedGenreCard
+                                name={genre.name}
+                                count={genre.count}
+                                coverPath={genre.latestCoverPath || genre.coverMosaic?.[0] || null}
+                                variant="tilted"
+                                compact
+                                onClick={() => {
+                                  returnViewRef.current = 'home';
+                                  navigate(`/genre/${encodeURIComponent(genre.name)}`);
+                                }}
+                              />
+                            </div>
+                          ))}
+                        </HomeCarouselRow>
+                      );
+                    }
+
+                    if (sec.kind === 'top_tracks') {
+                      if (topTracks.length === 0 && latestUploadsPreview.length === 0) return null;
+                      return (
+                        <HomeCarouselRow
+                          key={sec.id}
+                          id="home-top-tracks"
+                          title={sec.title || 'برترین نواها'}
+                          onShowAll={() => void openLatestUploadsPlaylist()}
+                        >
+                          {(topTracks.length > 0 ? topTracks : latestUploadsPreview).map((track, idx, list) => {
+                            const coverUrl = track.hasCover && track.path
+                              ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=320`
+                              : null;
+                            const title = (track.title || track.name || 'بدون عنوان').trim();
+                            const artist = (track.artist || 'نامشخص').trim();
+                            const isCurrent = Boolean(currentTrack?.path && track.path && currentTrack.path === track.path);
+                            return (
+                              <TopTrackCard
+                                key={`top-track-${track.path || idx}`}
+                                title={title}
+                                artist={artist}
+                                coverUrl={coverUrl}
+                                track={track as Track}
+                                isCurrent={isCurrent}
+                                isPlaying={isPlaying}
+                                onClick={() => void playTrack(track as Track, list as Track[])}
+                              />
+                            );
+                          })}
+                        </HomeCarouselRow>
+                      );
+                    }
+
+                    if (sec.kind === 'top_artists') {
+                      if (featuredArtists.length === 0) return null;
+                      return (
+                        <HomeCarouselRow
+                          key={sec.id}
+                          id="home-top-artists"
+                          title={sec.title || 'برترین هنرمندان'}
+                          onShowAll={() => {
+                            setActiveExploreSection('artists');
+                            setView('genres_list');
+                            void loadAllCatalogArtists('');
+                          }}
+                        >
+                          {featuredArtists.map((artist) => (
+                            <TopArtistCard
+                              key={`home-artist-${artist.username || artist.name}`}
+                              name={artist.displayName || artist.name}
+                              username={artist.username ?? null}
+                              imageUrl={artist.image}
+                              verified={Boolean(artist.verified)}
+                              onClick={() => {
+                                returnViewRef.current = 'home';
+                                const u = (artist.username || '').trim();
+                                if (u) {
+                                  openArtistProfile(u);
+                                  return;
+                                }
+                                goToArtistIfKnown(artist.name, artist.username || undefined);
+                              }}
+                            />
+                          ))}
+                        </HomeCarouselRow>
+                      );
+                    }
+
+                    if (sec.kind === 'new_releases') {
+                      if (latestUploadsPreview.length === 0) return null;
+                      return (
+                        <NewReleasesHorizontalSection
+                          key={sec.id}
+                          tracks={latestUploadsPreview}
+                          currentTrackPath={currentTrack?.path}
+                          isPlaying={isPlaying}
+                          isBuffering={isBuffering}
+                          likedPaths={likedPathsSet}
+                          onPlay={(track, queueList) => void playTrack(track as Track, queueList as Track[])}
+                          onOpenArtist={(name) => goToArtistIfKnown(name, null)}
+                          onToggleLike={(track) => void toggleFavorite(track as Track)}
+                          onAddToQueue={(track) => addToQueue(track as Track)}
+                          onShare={(track) => shareTrack(track as Track)}
+                          onOpenAll={() => void openLatestUploadsPlaylist()}
+                        />
+                      );
+                    }
+
+                    if (sec.kind === 'top_collections') {
+                      if (dailySuggestions.length === 0) return null;
+                      return (
+                        <HomeCarouselRow
+                          key={sec.id}
+                          id="home-top-collections"
+                          title={sec.title || 'برترین گلچین‌ها'}
+                          onShowAll={() => void openDailyAllModal()}
+                        >
+                          {dailySuggestions.map((pl) => (
+                            <div
+                              key={pl.id}
+                              role="listitem"
+                              className="snap-start shrink-0 w-[160px] sm:w-[184px] md:w-[200px]"
+                            >
+                              <UnifiedPlaylistCard
+                                title={suggestionDisplayName(pl.kind, pl.name)}
+                                subtitle={`${suggestionDisplayDescription(pl.kind, pl.description, pl.genre ? [pl.genre] : undefined) || 'گلچین روزانه'} • ${formatNoheCount(pl.trackCount ?? pl.tracks?.length ?? 0)}`}
+                                onClick={() => openSuggestionPlaylist(pl)}
+                                media={<CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />}
+                              />
+                            </div>
+                          ))}
+                        </HomeCarouselRow>
+                      );
+                    }
+
+                    if (sec.kind === 'artist_albums') {
+                      if (artistAlbums.length === 0) return null;
+                      return (
+                        <HomeCarouselRow
+                          key={sec.id}
+                          id="home-artist-albums"
+                          title={sec.title || 'آلبوم‌های مداحان'}
+                        >
+                          {artistAlbums.map((alb) => (
+                            <div
+                              key={alb.key}
+                              role="listitem"
+                              className="snap-start shrink-0 w-[160px] sm:w-[184px] md:w-[200px]"
+                            >
+                              <UnifiedPlaylistCard
+                                title={alb.album}
+                                subtitle={`${alb.artist} • ${formatNoheCount(alb.trackCount)}`}
+                                onClick={() => {
+                                  returnViewRef.current = 'home';
+                                  navigate(`/playlist/public-album/${encodeURIComponent(alb.album)}`);
+                                }}
+                                media={
+                                  alb.coverUrl ? (
+                                    <img
+                                      src={alb.coverUrl}
+                                      alt={alb.album}
+                                      loading="lazy"
+                                      decoding="async"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  ) : (
+                                    <div className="flex h-full w-full items-center justify-center bg-[#182020] text-slate-500">
+                                      <Music size={28} />
+                                    </div>
+                                  )
+                                }
+                              />
+                            </div>
+                          ))}
+                        </HomeCarouselRow>
+                      );
+                    }
+
+                    if (sec.kind === 'my_playlists') {
+                      if (!user) return null;
+                      return (
+                        <div key={sec.id} className="space-y-8">
+                          {favorites.length > 0 ? (
+                            <HomeLikedSongsGrid
+                              tracks={favorites}
+                              currentTrackPath={currentTrack?.path}
+                              isPlaying={isPlaying}
+                              isBuffering={isBuffering}
+                              onPlay={(track, queueList) => void playTrack(track as Track, queueList as Track[])}
+                              onOpenArtist={(name) => goToArtistIfKnown(name, null)}
+                              onToggleLike={(track) => void toggleFavorite(track as Track)}
+                              onAddToQueue={(track) => addToQueue(track as Track)}
+                              onOpenAll={() => {
+                                setView('favorites');
+                                navigate('/favorites');
+                              }}
+                            />
+                          ) : null}
+
+                          <HomeMyPlaylistsSection
+                            playlists={privateLibraryPlaylists}
+                            onOpenPlaylist={(pl) => {
+                              openSavedLibraryPlaylist(pl);
+                              navigate(`/playlist/${pl.owner || user?.username}/${pl.id || pl.name}`);
+                            }}
+                            onCreatePlaylist={createPlaylist}
+                          />
+                        </div>
+                      );
+                    }
+
+                    if (sec.kind === 'custom_genre' && sec.customValue) {
+                      const val = sec.customValue.trim();
+                      const matchTracks = (topTracks.length > 0 ? topTracks : latestUploadsPreview).filter((t) =>
+                        Array.isArray(t.genres) && t.genres.some((g) => String(g || '').toLowerCase().includes(val.toLowerCase())),
+                      );
+                      if (matchTracks.length === 0) return null;
+                      return (
+                        <HomeCarouselRow
+                          key={sec.id}
+                          id={`home-custom-genre-${sec.id}`}
+                          title={sec.title || val}
+                          onShowAll={() => {
+                            returnViewRef.current = 'home';
+                            navigate(`/genre/${encodeURIComponent(val)}`);
+                          }}
+                        >
+                          {matchTracks.map((track, idx, list) => (
+                            <TopTrackCard
+                              key={`${sec.id}-${track.path || idx}`}
+                              title={(track.title || track.name || 'بدون عنوان').trim()}
+                              artist={(track.artist || 'نامشخص').trim()}
+                              coverUrl={track.hasCover && track.path ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=320` : null}
+                              track={track as Track}
+                              isCurrent={Boolean(currentTrack?.path && track.path === currentTrack.path)}
+                              isPlaying={isPlaying}
+                              onClick={() => void playTrack(track as Track, list as Track[])}
+                            />
+                          ))}
+                        </HomeCarouselRow>
+                      );
+                    }
+
+                    if (sec.kind === 'custom_artist' && sec.customValue) {
+                      const val = sec.customValue.trim();
+                      const matchTracks = (topTracks.length > 0 ? topTracks : latestUploadsPreview).filter((t) =>
+                        String(t.artist || '').toLowerCase().includes(val.toLowerCase()),
+                      );
+                      if (matchTracks.length === 0) return null;
+                      return (
+                        <HomeCarouselRow
+                          key={sec.id}
+                          id={`home-custom-artist-${sec.id}`}
+                          title={sec.title || val}
+                          onShowAll={() => goToArtistIfKnown(val, null)}
+                        >
+                          {matchTracks.map((track, idx, list) => (
+                            <TopTrackCard
+                              key={`${sec.id}-${track.path || idx}`}
+                              title={(track.title || track.name || 'بدون عنوان').trim()}
+                              artist={(track.artist || 'نامشخص').trim()}
+                              coverUrl={track.hasCover && track.path ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=320` : null}
+                              track={track as Track}
+                              isCurrent={Boolean(currentTrack?.path && track.path === currentTrack.path)}
+                              isPlaying={isPlaying}
+                              onClick={() => void playTrack(track as Track, list as Track[])}
+                            />
+                          ))}
+                        </HomeCarouselRow>
+                      );
+                    }
+
+                    return null;
                   })}
-                </HomeCarouselRow>
-              ) : null}
-
-              {/* Row 2: برترین هنرمندان (minimum 20px top spacing) */}
-              {featuredArtists.length > 0 ? (
-                <HomeCarouselRow
-                  id="home-top-artists"
-                  title="برترین هنرمندان"
-                  className="mt-6 sm:mt-8"
-                  onShowAll={() => {
-                    setActiveExploreSection('artists');
-                    setView('genres_list');
-                    void loadAllCatalogArtists('');
-                  }}
-                >
-                  {featuredArtists.map((artist) => (
-                    <TopArtistCard
-                      key={`home-artist-${artist.username || artist.name}`}
-                      name={artist.displayName || artist.name}
-                      imageUrl={artist.image}
-                      verified={Boolean(artist.verified)}
-                      onClick={() => {
-                        returnViewRef.current = 'home';
-                        const u = (artist.username || '').trim();
-                        if (u) {
-                          openArtistProfile(u);
-                          return;
-                        }
-                        goToArtistIfKnown(artist.name, artist.username || undefined);
-                      }}
-                    />
-                  ))}
-                </HomeCarouselRow>
-              ) : null}
-
-              {/* Row 3: برترین گلچین‌ها */}
-              {dailySuggestions.length > 0 ? (
-                <HomeCarouselRow
-                  id="home-top-collections"
-                  title="برترین گلچین‌ها"
-                  className="mt-6 sm:mt-8"
-                  onShowAll={() => void openDailyAllModal()}
-                >
-                  {dailySuggestions.map((pl) => (
-                    <div
-                      key={pl.id}
-                      role="listitem"
-                      className="snap-start shrink-0 w-[160px] sm:w-[184px] md:w-[200px]"
-                    >
-                      <UnifiedPlaylistCard
-                        title={suggestionDisplayName(pl.kind, pl.name)}
-                        subtitle={`${suggestionDisplayDescription(pl.kind, pl.description, pl.genre ? [pl.genre] : undefined) || 'گلچین روزانه'} • ${formatNoheCount(pl.trackCount ?? pl.tracks?.length ?? 0)}`}
-                        onClick={() => openSuggestionPlaylist(pl)}
-                        media={<CoverMosaic paths={pl.coverMosaic} fallbackCover={pl.coverPath ? `/api/cover?file=${encodeURIComponent(pl.coverPath)}` : null} />}
-                      />
-                    </div>
-                  ))}
-                </HomeCarouselRow>
-              ) : null}
-
-              {/* Row 4: سبک‌ها */}
-              {genres.length > 0 ? (
-                <HomeCarouselRow
-                  id="home-genres"
-                  title="سبک‌ها"
-                  className="mt-6 sm:mt-8"
-                  onShowAll={() => {
-                    setActiveExploreSection('genres');
-                    setView('genres_list');
-                  }}
-                >
-                  {genres.map((genre) => (
-                    <div
-                      key={`home-genre-${genre.name}`}
-                      role="listitem"
-                      className="snap-start shrink-0 w-[166px] sm:w-[196px] md:w-[216px]"
-                    >
-                      <UnifiedGenreCard
-                        name={genre.name}
-                        count={genre.count}
-                        coverPath={genre.latestCoverPath || genre.coverMosaic?.[0] || null}
-                        variant="tilted"
-                        compact
-                        onClick={() => {
-                          returnViewRef.current = 'home';
-                          navigate(`/genre/${encodeURIComponent(genre.name)}`);
-                        }}
-                      />
-                    </div>
-                  ))}
-                </HomeCarouselRow>
-              ) : null}
-
-              {/* Logged-in personal modules preserved cleanly below core discovery rows */}
-              {user ? (
-                <div className="mt-8 sm:mt-12 space-y-9 sm:space-y-12">
-                  <NewReleasesHorizontalSection
-                    tracks={latestUploadsPreview}
-                    currentTrackPath={currentTrack?.path}
-                    isPlaying={isPlaying}
-                    isBuffering={isBuffering}
-                    likedPaths={likedPathsSet}
-                    onPlay={(track, queueList) => void playTrack(track as Track, queueList as Track[])}
-                    onOpenArtist={(name) => goToArtistIfKnown(name, null)}
-                    onToggleLike={(track) => void toggleFavorite(track as Track)}
-                    onAddToQueue={(track) => addToQueue(track as Track)}
-                    onShare={(track) => shareTrack(track as Track)}
-                    onOpenAll={() => void openLatestUploadsPlaylist()}
-                  />
-
-                  <div className="max-w-[1200px] mx-auto w-full">
-                    <ForYouPromoSlider
-                      forYouLoading={forYouLoading}
-                      forYou={forYou}
-                      preferredGenres={preferredGenres}
-                      showGenreEdit={forYou?.type === 'preferences'}
-                      onOpenPlaylist={(pl) => openSuggestionPlaylist(pl as DailyPlaylist)}
-                      onRetry={() => void loadForYouPlaylist()}
-                      onEditGenres={() => {
-                        if (requireAuth('برای شخصی‌سازی سبک‌ها وارد شوید.')) {
-                          setIsGenrePickerOpen(true);
-                        }
-                      }}
-                      onNavigateInternal={handlePromoRedirect}
-                    />
-                  </div>
-
-                  {favorites.length > 0 ? (
-                    <HomeLikedSongsGrid
-                      tracks={favorites}
-                      currentTrackPath={currentTrack?.path}
-                      isPlaying={isPlaying}
-                      isBuffering={isBuffering}
-                      onPlay={(track, queueList) => void playTrack(track as Track, queueList as Track[])}
-                      onOpenArtist={(name) => goToArtistIfKnown(name, null)}
-                      onToggleLike={(track) => void toggleFavorite(track as Track)}
-                      onAddToQueue={(track) => addToQueue(track as Track)}
-                      onOpenAll={() => {
-                        setView('favorites');
-                        navigate('/favorites');
-                      }}
-                    />
-                  ) : null}
-
-                  <HomeMyPlaylistsSection
-                    playlists={privateLibraryPlaylists}
-                    onOpenPlaylist={(pl) => {
-                      openSavedLibraryPlaylist(pl);
-                      navigate(`/playlist/${pl.owner || user?.username}/${pl.id || pl.name}`);
-                    }}
-                    onCreatePlaylist={createPlaylist}
-                  />
-                </div>
-              ) : null}
+              </div>
 
               <SiteFooter links={siteLinks} />
             </div>
@@ -7293,6 +7612,110 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 navigate(h ? `/artist/${encodeURIComponent(h)}` : `/creator/${encodeProfileId(newUname)}`, { replace: true });
               }}
             />
+            </div>
+          ) : view === 'profile' && user ? (
+            <div className="flex-1 overflow-y-auto custom-scrollbar pb-36 px-4 sm:px-6 md:px-8 pt-5 sm:pt-7 max-w-4xl mx-auto w-full space-y-6" dir="rtl">
+              <div className="flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setView('home');
+                    navigate('/');
+                  }}
+                  className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/[0.09] px-3.5 py-2 text-xs font-bold text-slate-200 transition cursor-pointer"
+                >
+                  <ArrowLeft size={16} />
+                  <span>بازگشت به خانه</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsProfileModalOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-teal-500 hover:bg-teal-400 px-4 py-2 text-xs font-black text-[#041311] transition cursor-pointer"
+                >
+                  <Pencil size={14} />
+                  <span>ویرایش پروفایل</span>
+                </button>
+              </div>
+
+              {/* Hero Profile Header */}
+              <div className="rounded-3xl border border-white/[0.09] bg-gradient-to-br from-teal-950/40 via-[#121717] to-[#0f1313] p-5 sm:p-7 flex flex-col sm:flex-row items-center sm:items-start gap-5">
+                <UserAvatar
+                  profilePic={user.profilePic}
+                  profileColor={user.profileColor}
+                  className="w-24 h-24 sm:w-28 sm:h-28 rounded-full border-2 border-teal-400/35 shadow-xl shrink-0"
+                  iconClassName="w-[44%] h-[44%]"
+                />
+                <div className="flex-1 min-w-0 text-center sm:text-right space-y-2">
+                  <h1 className="text-xl sm:text-2xl font-black text-white truncate">{user.displayName}</h1>
+                  <p className="text-xs text-slate-400 font-mono" dir="ltr">@{user.username}</p>
+                  {user.bio ? (
+                    <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-xl">{user.bio}</p>
+                  ) : null}
+                  <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs">
+                    <span className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-200 tabular-nums">
+                      {favorites.length.toLocaleString('fa-IR')} پسندیده
+                    </span>
+                    <span className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-slate-200 tabular-nums">
+                      {privateLibraryPlaylists.length.toLocaleString('fa-IR')} پلی‌لیست
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quick Account Actions */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <button
+                  type="button"
+                  onClick={() => { setView('stats'); navigate('/stats'); }}
+                  className="rounded-2xl border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] p-4 flex flex-col items-start gap-2 text-start transition cursor-pointer"
+                >
+                  <BarChart2 size={18} className="text-teal-300" />
+                  <span className="text-xs font-black text-white">آمار و تحلیل</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsFeedbackOpen(true)}
+                  className="rounded-2xl border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] p-4 flex flex-col items-start gap-2 text-start transition cursor-pointer"
+                >
+                  <MessageCircle size={18} className="text-sky-300" />
+                  <span className="text-xs font-black text-white">ارسال بازخورد</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsSupportOpen(true)}
+                  className="rounded-2xl border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] p-4 flex flex-col items-start gap-2 text-start transition cursor-pointer"
+                >
+                  <HelpCircle size={18} className="text-amber-300" />
+                  <span className="text-xs font-black text-white">پشتیبانی و تماس</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleLogout()}
+                  className="rounded-2xl border border-red-500/20 bg-red-500/[0.07] hover:bg-red-500/15 p-4 flex flex-col items-start gap-2 text-start transition cursor-pointer"
+                >
+                  <LogOut size={18} className="text-red-300" />
+                  <span className="text-xs font-black text-red-200">خروج از حساب</span>
+                </button>
+              </div>
+
+              {/* Followed Artists */}
+              <div className="rounded-2xl border border-white/[0.08] bg-[#121717] p-4 sm:p-5">
+                <ProfileFollowingSection
+                  onOpenArtist={(username) => openArtistProfile(username)}
+                />
+              </div>
+
+              {/* User Playlists */}
+              {privateLibraryPlaylists.length > 0 ? (
+                <HomeMyPlaylistsSection
+                  playlists={privateLibraryPlaylists}
+                  onOpenPlaylist={(pl) => {
+                    openSavedLibraryPlaylist(pl);
+                    navigate(`/playlist/${pl.owner || user?.username}/${pl.id || pl.name}`);
+                  }}
+                  onCreatePlaylist={createPlaylist}
+                />
+              ) : null}
             </div>
           ) : view === 'trust' ? (
             <div className="pb-32 px-4 sm:px-6 md:px-8 pt-6 sm:pt-8 max-w-3xl mx-auto animate-in fade-in duration-200">
@@ -7800,13 +8223,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     <h2 className="text-lg sm:text-xl font-black text-white mb-4 sm:mb-5">گشت و گذار</h2>
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
                       {([
-                        { label: 'سبک‌ها', desc: 'مرور موضوعی نواها', icon: <Music size={22} />, color: 'from-purple-600/90 to-indigo-800', onClick: () => { setActiveExploreSection('genres'); setView('genres_list'); } },
-                        { label: 'هنرمندان', desc: 'مداحان و ذاکرین', icon: <Users size={22} />, color: 'from-blue-600/90 to-cyan-800', onClick: () => { setActiveExploreSection('artists'); setView('genres_list'); void loadAllCatalogArtists(''); } },
-                        { label: 'نمایه‌ها', desc: 'محتوای تصویری و کوتاه', icon: <Clapperboard size={22} />, color: 'from-teal-600/90 to-emerald-800', onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
+                        { show: true, label: 'سبک‌ها', desc: 'مرور موضوعی نواها', icon: <Music size={22} />, color: 'from-purple-600/90 to-indigo-800', onClick: () => { setActiveExploreSection('genres'); setView('genres_list'); } },
+                        { show: true, label: 'هنرمندان', desc: 'مداحان و ذاکرین', icon: <Users size={22} />, color: 'from-blue-600/90 to-cyan-800', onClick: () => { setActiveExploreSection('artists'); setView('genres_list'); void loadAllCatalogArtists(''); } },
+                        { show: navVisibility.namayeh, label: 'نمایه‌ها', desc: 'محتوای تصویری و کوتاه', icon: <Clapperboard size={22} />, color: 'from-teal-600/90 to-emerald-800', onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
                         ...(user
-                          ? [{ label: 'پسندیده‌ها', desc: 'نواهای نشان‌شده شما', icon: <Heart size={22} />, color: 'from-rose-600/90 to-orange-800', onClick: () => { setView('favorites'); navigate('/favorites'); } }]
+                          ? [{ show: true, label: 'پسندیده‌ها', desc: 'نواهای نشان‌شده شما', icon: <Heart size={22} />, color: 'from-rose-600/90 to-orange-800', onClick: () => { setView('favorites'); navigate('/favorites'); } }]
                           : []),
-                      ] as const).map((card) => (
+                      ].filter((c) => c.show)).map((card) => (
                         <button
                           key={card.label}
                           type="button"
@@ -8719,6 +9142,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         <NowPlayingPanel
           track={currentTrack}
           artists={trackArtistsList(currentTrack)}
+          album={currentTrack.album}
+          queueTracks={queue}
           audioRef={audioRef}
           isFavorite={favorites.some((f) => f.path === currentTrack.path)}
           isSavedToAnyPlaylist={
@@ -8740,6 +9165,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             setIsNowPlayingOpen(false);
             setIsFullscreenPlayerOpen(true);
           }}
+          onShareTrack={(tr) => shareTrack(tr)}
+          onPlayQueueTrack={(tr) => void playTrack(tr, queue)}
           onSeekLine={seekToTime}
           onCoverError={applyCoverImageFallback}
         />
