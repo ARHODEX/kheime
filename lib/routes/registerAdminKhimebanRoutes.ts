@@ -110,4 +110,153 @@ export function registerAdminKhimebanRoutes(app: Express, deps: AdminKhimebanRou
       res.status(500).json({ message: 'خطا در پاک‌سازی پیشنهادها.' });
     }
   });
+
+  // ─── Autonomous Actions & Downloadable Markdown Reports ───────────────────
+
+  app.post('/api/admin/khimeban/actions/generate', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const role = String(req.body?.role || 'overview') as KhimebanRole;
+      const actions = await khimeban.generateActionProposals(role);
+      logActivity?.(req, 'KhimeBan Actions Generated', `role=${role} count=${actions.length}`);
+      res.json({ ok: true, actions });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'خطا در بررسی پیشنهادهای اجرایی.' });
+    }
+  });
+
+  app.post('/api/admin/khimeban/actions/:id/decide', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!/^[a-z0-9_]+$/i.test(id)) {
+        res.status(400).json({ ok: false, message: 'شناسه اقدام نامعتبر است.' });
+        return;
+      }
+      const decision = String(req.body?.decision || '');
+      if (decision !== 'approve' && decision !== 'manual' && decision !== 'reject') {
+        res.status(400).json({ ok: false, message: 'تصمیم نامعتبر است.' });
+        return;
+      }
+      const actor = String((req as any).session?.user?.username || 'owner');
+      const result = await khimeban.decideAction(id, decision, actor);
+      logActivity?.(req, 'KhimeBan Action Decision', `id=${id} decision=${decision} ok=${result.ok}`);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'خطا در ثبت تصمیم اقدام.' });
+    }
+  });
+
+  app.get('/api/admin/khimeban/actions/:id/report.md', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!/^[a-z0-9_]+$/i.test(id)) {
+        res.status(400).json({ message: 'شناسه اقدام نامعتبر است.' });
+        return;
+      }
+      const md = await khimeban.getActionReportMarkdown(id);
+      if (!md) {
+        res.status(404).json({ message: 'گزارش اقدام یافت نشد.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="khimeban-action-${id}.md"`);
+      res.send(md);
+    } catch {
+      res.status(500).json({ message: 'تولید فایل گزارش مارک‌داون ناموفق بود.' });
+    }
+  });
+
+  app.get('/api/admin/khimeban/report.md', adminAuthenticate, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const md = await khimeban.getFullMarkdownReport();
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="khimeban-overview-${stamp}.md"`);
+      res.send(md);
+    } catch {
+      res.status(500).json({ message: 'تولید گزارش جامع مارک‌داون ناموفق بود.' });
+    }
+  });
+
+  // ─── Weekly Report & Content Calendar ─────────────────────────────────────
+
+  app.post('/api/admin/khimeban/weekly-report', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const weeklyReport = await khimeban.buildWeeklyReport();
+      logActivity?.(req, 'KhimeBan Weekly Report Refreshed', `7d=${weeklyReport.current7dSignups}`);
+      res.json({ ok: true, weeklyReport });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'تولید گزارش هفتگی ناموفق بود.' });
+    }
+  });
+
+  // ─── Media Cache Split (Images Edge vs Audio Stream Origin) ───────────────
+
+  app.get('/api/admin/khimeban/cache-policy', adminAuthenticate, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const policy = await khimeban.getMediaCachePolicy();
+      res.json({ ok: true, policy });
+    } catch {
+      res.status(500).json({ ok: false, message: 'دریافت سیاست کش رسانه ناموفق بود.' });
+    }
+  });
+
+  app.put('/api/admin/khimeban/cache-policy', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const policy = await khimeban.updateMediaCachePolicy({
+        splitEnabled: body.splitEnabled,
+        imageBrowserMaxAgeSec: body.imageBrowserMaxAgeSec,
+        imageEdgeMaxAgeSec: body.imageEdgeMaxAgeSec,
+        thumbnailEdgeMaxAgeSec: body.thumbnailEdgeMaxAgeSec,
+        swrSec: body.swrSec,
+        streamCacheMode: body.streamCacheMode,
+        streamRangeEnabled: body.streamRangeEnabled,
+        sendCdnHeaders: body.sendCdnHeaders,
+      });
+      logActivity?.(req, 'Media Cache Split Updated', JSON.stringify(policy));
+      res.json({ ok: true, policy });
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'ذخیره سیاست کش رسانه ناموفق بود.' });
+    }
+  });
+
+  // ─── Artist Support Staging (STRICTLY NON-PRODUCTION / ADMIN DRAFT ONLY) ──
+
+  app.get('/api/admin/khimeban/artist-support-staging', adminAuthenticate, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const staging = await khimeban.getArtistSupportStaging();
+      res.json({ ok: true, staging });
+    } catch {
+      res.status(500).json({ ok: false, message: 'دریافت پیش‌نویس حمایت از مداحان ناموفق بود.' });
+    }
+  });
+
+  app.put('/api/admin/khimeban/artist-support-staging', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      // Security: Always lock productionEnabled=false in staging phase
+      const staging = await khimeban.updateArtistSupportStaging({
+        adFreePolicyNote: body.adFreePolicyNote,
+        eligibilityCriteria: body.eligibilityCriteria,
+        platformFeePercentDraft: body.platformFeePercentDraft,
+        packages: body.packages,
+        checklist: body.checklist,
+        productionEnabled: false,
+        stage: 'draft_admin_only',
+      });
+      logActivity?.(req, 'Artist Support Staging Updated', 'stage=draft_admin_only productionEnabled=false');
+      res.json({ ok: true, staging });
+    } catch (err) {
+      res.status(400).json({ ok: false, message: err instanceof Error ? err.message : 'ذخیره پیش‌نویس حمایت از مداحان ناموفق بود.' });
+    }
+  });
 }

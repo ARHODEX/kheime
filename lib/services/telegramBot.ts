@@ -422,6 +422,11 @@ export interface TelegramBotDeps {
   onTrackIndexed?: (track: Record<string, unknown>, relativePath: string, fullPath: string) => Promise<void> | void;
   getKhimebanDigest?: () => Promise<string>;
   runKhimebanAudit?: (role: string) => Promise<string>;
+  decideKhimebanAction?: (
+    actionId: string,
+    decision: 'approve' | 'manual' | 'reject',
+    actor: string,
+  ) => Promise<{ ok: boolean; text: string }>;
   usersMusicsDirName?: string;
   transport?: TelegramTransport;
 }
@@ -3369,6 +3374,32 @@ export class TelegramBotService {
     }
     if (data === 'menu:khimeban_audit') {
       await this.sendKhimebanMenu(token, chatId, lang, msgId, true);
+      return;
+    }
+    if (data.startsWith('kb_act:')) {
+      const parts = data.split(':');
+      const decision = parts[1];
+      const actionId = parts[2] || '';
+      if ((decision === 'approve' || decision === 'manual' || decision === 'reject') && /^[a-z0-9_]+$/i.test(actionId)) {
+        if (role !== 'owner' && decision === 'approve') {
+          await this.editOrSendMessage(token, chatId, msgId, {
+            text: this.tr(lang, '⚠️ تأیید و اجرای تغییرات خودکار فقط در اختیار مالک سیستم است.', '⚠️ Only the Owner can approve auto-execution.'),
+          });
+          return;
+        }
+        const outcome = this.deps.decideKhimebanAction
+          ? await this.deps.decideKhimebanAction(actionId, decision, actor)
+          : { ok: false, text: 'سرویس اقدام خیمه‌بان متصل نیست.' };
+        await this.editOrSendMessage(token, chatId, msgId, {
+          text: outcome.text,
+          parse_mode: 'HTML',
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: this.tr(lang, '🧠 خلاصه خیمه‌بان', '🧠 KhimeBan'), callback_data: 'menu:khimeban' }],
+            ],
+          },
+        });
+      }
       return;
     }
     if (data === 'menu:backup') {
@@ -7820,6 +7851,81 @@ export class TelegramBotService {
         ],
       },
     });
+  }
+
+  private escHtml(raw: string): string {
+    return String(raw || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  public async notifyKhimebanHighSensitivityAction(proposal: {
+    id: string;
+    title: string;
+    summary: string;
+    sensitivity: string;
+    canAutoExecute: boolean;
+    diffLines: Array<{ field: string; before: string; after: string }>;
+  }): Promise<boolean> {
+    try {
+      const token = this.getEffectiveToken();
+      if (!token || !this.config.enabled) return false;
+      const targets = new Set<string>();
+      for (const id of this.config.ownerIds || []) targets.add(String(id));
+      if (targets.size === 0) {
+        for (const id of this.config.adminIds || []) targets.add(String(id));
+      }
+      if (!targets.size) return false;
+
+      const sevBadge = proposal.sensitivity === 'critical' ? '🚨 بحرانی' : '⚠️ حساسیت بالا';
+      const diffText = (proposal.diffLines || [])
+        .slice(0, 6)
+        .map((d) => `• <b>${this.escHtml(d.field)}</b>\n   قبل: <code>${this.escHtml(d.before)}</code>\n   بعد: <code>${this.escHtml(d.after)}</code>`)
+        .join('\n');
+
+      const text = [
+        `🧠 <b>پیشنهاد حساس خیمه‌بان</b> (${sevBadge})`,
+        '━━━━━━━━━━━━━━━━━━',
+        `<b>${this.escHtml(proposal.title)}</b>`,
+        this.escHtml(proposal.summary),
+        '',
+        diffText ? `📋 <b>مقایسه قبل و بعد:</b>\n${diffText}` : '',
+        '',
+        proposal.canAutoExecute
+          ? 'آیا خیمه‌بان این تغییر را اعمال کند و گزارش Markdown بسازد؟'
+          : 'این مورد صرفاً مشورتی است و باید توسط مالک بررسی شود.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+      if (proposal.canAutoExecute) {
+        rows.push([{ text: '✅ تأیید و اجرا توسط خیمه‌بان', callback_data: `kb_act:approve:${proposal.id}` }]);
+      }
+      rows.push([
+        { text: '👤 خودم انجام می‌دم', callback_data: `kb_act:manual:${proposal.id}` },
+        { text: '❌ رد', callback_data: `kb_act:reject:${proposal.id}` },
+      ]);
+
+      let delivered = false;
+      for (const chatId of targets) {
+        try {
+          await this.transport.callJson(token, 'sendMessage', {
+            chat_id: chatId,
+            text,
+            parse_mode: 'HTML',
+            reply_markup: { inline_keyboard: rows },
+          });
+          delivered = true;
+        } catch {
+          // Continue notifying remaining owners
+        }
+      }
+      return delivered;
+    } catch {
+      return false;
+    }
   }
 
   private async sendSettingsMenu(

@@ -7,6 +7,33 @@ import {
   recordGeminiTranslationUsage,
 } from './geminiSettings';
 import { collectServerTelemetrySnapshot } from './serverTelemetryService';
+import {
+  buildActionId,
+  buildActionReportMarkdown,
+  buildContentCalendar,
+  buildFullOverviewMarkdown,
+  loadArtistSupportStaging,
+  saveArtistSupportStaging,
+  type ArtistSupportStagingDoc,
+  type KhimebanActionDiffLine,
+  type KhimebanActionProposal,
+  type KhimebanAnomaly,
+  type KhimebanWeeklyReport,
+} from './khimebanEvolution';
+import {
+  DEFAULT_SEO_SETTINGS,
+  SEO_SETTINGS_DOC_ID,
+  invalidateSeoSettingsCache,
+  loadSeoSettings,
+} from './seoService';
+import {
+  MEDIA_CACHE_POLICY_DOC_ID,
+  applyRuntimeMediaCachePolicy,
+  getRuntimeMediaCachePolicy,
+  normalizeMediaCachePolicy,
+  type MediaCachePolicy,
+} from '../utils/cdnImageCache';
+import { loadHomeExploreCuration, saveHomeExploreCuration } from './homeExploreCuration';
 
 export const KHIMEBAN_STATE_DOC_ID = 'khimeban_state';
 
@@ -76,6 +103,8 @@ export interface KhimebanStateDoc {
   usage: KhimebanUsage;
   recommendations: KhimebanRecommendation[];
   chatHistory: KhimebanChatMessage[];
+  actions: KhimebanActionProposal[];
+  lastWeeklyReport: KhimebanWeeklyReport | null;
 }
 
 export interface KhimebanRagContext {
@@ -102,6 +131,7 @@ export interface KhimebanRagContext {
     newLast6h: number;
     newLast24h: number;
     newLast7d: number;
+    previous7dSignups: number;
     newLast30d: number;
     totalPlaysTracked: number;
     topPlatforms: Array<{ platform: string; count: number }>;
@@ -150,10 +180,13 @@ export type KhimebanDeps = {
   getRecentIncidents?: () => Array<{ type?: string; message?: string; timestamp?: number }>;
   getRecentActivityLogs?: () => Array<{ action?: string; details?: string; timestamp?: number }>;
   getActiveStreamsCount?: () => number;
+  onHighSensitivityProposal?: (proposal: KhimebanActionProposal) => Promise<boolean | void> | void;
+  applyBilingualSafeItems?: (items: Array<{ id: string; titleEn: string }>) => Promise<number>;
 };
 
 const MAX_RECS = 80;
 const MAX_CHAT = 60;
+const MAX_ACTIONS = 60;
 const AUDIT_CACHE_TTL_MS = 5 * 60 * 1000;
 
 function todayKey(): string {
@@ -184,6 +217,8 @@ function defaultState(): KhimebanStateDoc {
     },
     recommendations: [],
     chatHistory: [],
+    actions: [],
+    lastWeeklyReport: null,
   };
 }
 
@@ -280,6 +315,8 @@ export class KhimebanService {
         usage,
         recommendations: Array.isArray(raw.recommendations) ? raw.recommendations.slice(0, MAX_RECS) : [],
         chatHistory: Array.isArray(raw.chatHistory) ? raw.chatHistory.slice(-MAX_CHAT) : [],
+        actions: Array.isArray(raw.actions) ? raw.actions.slice(0, MAX_ACTIONS) : [],
+        lastWeeklyReport: raw.lastWeeklyReport && typeof raw.lastWeeklyReport === 'object' ? raw.lastWeeklyReport : null,
       };
       this.stateCache = state;
       return state;
@@ -297,6 +334,9 @@ export class KhimebanService {
     }
     if (state.chatHistory.length > MAX_CHAT) {
       state.chatHistory = state.chatHistory.slice(-MAX_CHAT);
+    }
+    if (state.actions.length > MAX_ACTIONS) {
+      state.actions = state.actions.slice(0, MAX_ACTIONS);
     }
     this.stateCache = state;
     await this.deps.store.saveAppDocument(KHIMEBAN_STATE_DOC_ID, state).catch(() => undefined);
@@ -356,11 +396,13 @@ export class KhimebanService {
     const h6 = now - 6 * 3600_000;
     const h24 = now - 24 * 3600_000;
     const d7 = now - 7 * 86400_000;
+    const d14 = now - 14 * 86400_000;
     const d30 = now - 30 * 86400_000;
     let newLast1h = 0;
     let newLast6h = 0;
     let newLast24h = 0;
     let newLast7d = 0;
+    let previous7dSignups = 0;
     let newLast30d = 0;
     let totalPlaysTracked = 0;
     const platformMap = new Map<string, number>();
@@ -379,6 +421,7 @@ export class KhimebanService {
       if (createdAt >= h6) newLast6h += 1;
       if (createdAt >= h24) newLast24h += 1;
       if (createdAt >= d7) newLast7d += 1;
+      else if (createdAt >= d14 && createdAt < d7) previous7dSignups += 1;
       if (createdAt >= d30) newLast30d += 1;
       const displayName = String(prof.displayName || prof.stageName || row.username).trim().slice(0, 48);
       if (createdAt > 0) {
@@ -476,6 +519,7 @@ export class KhimebanService {
         newLast6h,
         newLast24h,
         newLast7d,
+        previous7dSignups,
         newLast30d,
         totalPlaysTracked,
         topPlatforms: Array.from(platformMap.entries())
@@ -517,9 +561,9 @@ export class KhimebanService {
       },
       seo: {
         configured: Boolean(seoDoc && typeof seoDoc === 'object'),
-        hasTitle: Boolean(seoDoc?.siteTitle || seoDoc?.title),
-        hasDescription: Boolean(seoDoc?.description || seoDoc?.metaDescription),
-        hasCanonical: Boolean(seoDoc?.canonicalUrl || seoDoc?.siteUrl),
+        hasTitle: Boolean(seoDoc?.defaultTitle || seoDoc?.siteTitle || seoDoc?.title),
+        hasDescription: Boolean(seoDoc?.defaultDescription || seoDoc?.description || seoDoc?.metaDescription),
+        hasCanonical: Boolean(seoDoc?.siteUrl || seoDoc?.canonicalUrl),
       },
       nav: {
         namayehVisible: curationDoc?.navVisibility?.namayeh === true,
@@ -753,10 +797,21 @@ export class KhimebanService {
   }
 
   async getStatusPayload() {
-    const [state, rag] = await Promise.all([this.loadState(), this.buildRagContext()]);
+    const [state, rag, cachePolicy, supportStaging] = await Promise.all([
+      this.loadState(),
+      this.buildRagContext(),
+      this.getMediaCachePolicy(),
+      this.getArtistSupportStaging(),
+    ]);
+    let weeklyReport = state.lastWeeklyReport;
+    if (!weeklyReport || Date.now() - weeklyReport.generatedAt > 6 * 3600_000) {
+      weeklyReport = await this.buildWeeklyReport(rag);
+    }
     const now = Date.now();
     const circuitOpen = Boolean(state.usage.circuitOpenUntil && state.usage.circuitOpenUntil > now);
     const keyConfigured = Boolean(String(process.env.GEMINI_API_KEY || '').trim());
+    const pendingActionsCount = state.actions.filter((a) => a.status === 'pending').length;
+    const executedActionsCount = state.actions.filter((a) => a.status === 'approved_executed').length;
     return {
       keyConfigured,
       circuitOpen,
@@ -766,6 +821,12 @@ export class KhimebanService {
       lastAuditAt: state.lastAuditAt,
       lastAuditRole: state.lastAuditRole,
       recommendations: state.recommendations,
+      actions: state.actions,
+      pendingActionsCount,
+      executedActionsCount,
+      weeklyReport,
+      mediaCachePolicy: cachePolicy,
+      artistSupportStaging: supportStaging,
       chatHistory: state.chatHistory.slice(-40),
       rag,
       roles: Object.entries(ROLE_LABELS_FA).map(([id, label]) => ({ id, label })),
@@ -821,6 +882,7 @@ export class KhimebanService {
       state.lastAuditAt = Date.now();
       state.lastAuditRole = role;
       await this.saveState(state);
+      await this.generateActionProposals(role).catch(() => []);
       return {
         ok: true,
         degraded: true,
@@ -910,6 +972,7 @@ export class KhimebanService {
       state.lastAuditAt = now;
       state.lastAuditRole = role;
       await this.saveState(state);
+      await this.generateActionProposals(role).catch(() => []);
 
       const summary = sanitizeText(parsed.summary, 420) || `ممیزی ${ROLE_LABELS_FA[role]} با موفقیت انجام شد.`;
       this.auditCache.set(cacheKey, { at: now, recs: mergedIncoming, summary });
@@ -926,6 +989,7 @@ export class KhimebanService {
       state.lastAuditAt = Date.now();
       state.lastAuditRole = role;
       await this.saveState(state);
+      await this.generateActionProposals(role).catch(() => []);
       return {
         ok: true,
         degraded: true,
@@ -1116,7 +1180,578 @@ export class KhimebanService {
         lines.push(`• ${r.title}`);
       }
     }
+    const pendingActions = state.actions.filter((a) => a.status === 'pending').length;
+    if (pendingActions > 0) {
+      lines.push(`⚡ اقدام‌های خودکار منتظر تأیید: <b>${pendingActions.toLocaleString('fa-IR')}</b>`);
+    }
     lines.push('', `🔋 سهمیه امروز: <b>${state.usage.callsToday}/${state.config.dailyCallLimit}</b>`);
     return lines.join('\n');
+  }
+
+  // ─── Anomaly Detection, Weekly Report & Content Calendar ──────────────────
+
+  detectAnomalies(rag: KhimebanRagContext): KhimebanAnomaly[] {
+    const anomalies: KhimebanAnomaly[] = [];
+    const { current, prev } = { current: rag.users.newLast7d, prev: rag.users.previous7dSignups };
+    if (prev >= 3) {
+      const deltaPct = Math.round(((current - prev) / prev) * 100);
+      if (deltaPct <= -40) {
+        anomalies.push({
+          id: 'anom_signup_drop',
+          category: 'traffic',
+          severity: deltaPct <= -65 ? 'high' : 'medium',
+          title: 'افت محسوس ثبت‌نام هفتگی',
+          detail: `ثبت‌نام‌ها نسبت به ۷ روز قبل ${Math.abs(deltaPct)}% کاهش داشته است.`,
+          metric: `${current} در برابر ${prev} (${deltaPct}%)`,
+        });
+      } else if (deltaPct >= 80) {
+        anomalies.push({
+          id: 'anom_signup_spike',
+          category: 'traffic',
+          severity: 'info',
+          title: 'جهش قابل‌توجه رشد کاربران',
+          detail: `ثبت‌نام‌های هفته جاری ${deltaPct}% بیشتر از هفته قبل است — پایداری کش و استریم را پایش کنید.`,
+          metric: `${current} در برابر ${prev} (+${deltaPct}%)`,
+        });
+      }
+    }
+
+    if ((rag.system.cpuPercent ?? 0) >= 85 || (rag.system.ramPercent ?? 0) >= 85 || (rag.system.diskPercent ?? 0) >= 85) {
+      const maxRes = Math.max(rag.system.cpuPercent ?? 0, rag.system.ramPercent ?? 0, rag.system.diskPercent ?? 0);
+      anomalies.push({
+        id: 'anom_server_pressure',
+        category: 'server',
+        severity: maxRes >= 92 ? 'critical' : 'high',
+        title: 'فشار منابع سرور بالای آستانه ایمن',
+        detail: 'مصرف CPU، RAM یا دیسک به محدوده هشدار رسیده است.',
+        metric: `CPU ${rag.system.cpuPercent ?? '—'}% · RAM ${rag.system.ramPercent ?? '—'}% · Disk ${rag.system.diskPercent ?? '—'}%`,
+      });
+    }
+
+    if (rag.security.failedLoginsRecent >= 10) {
+      anomalies.push({
+        id: 'anom_failed_logins',
+        category: 'security',
+        severity: rag.security.failedLoginsRecent >= 20 ? 'critical' : 'high',
+        title: 'افزایش خطاهای ورود / محدودیت نرخ',
+        detail: 'تلاش‌های ناموفق ورود یا محدودشده در لاگ‌های اخیر افزایش یافته‌اند (فقط-خواندنی).',
+        metric: `${rag.security.failedLoginsRecent} مورد`,
+      });
+    }
+
+    if (rag.bilingual.fakeEnFlagged > 0) {
+      anomalies.push({
+        id: 'anom_fake_en',
+        category: 'metadata',
+        severity: 'low',
+        title: 'عنوان انگلیسی نامطابق یا فیک شناسایی‌شده',
+        detail: 'اصلاح این موارد دقت جستجو، لیریکس‌یابی و سئوی دوزبانه را بالا می‌برد.',
+        metric: `${rag.bilingual.fakeEnFlagged} مورد`,
+      });
+    }
+
+    if (rag.catalog.totalTracks > 0 && rag.catalog.missingCover / rag.catalog.totalTracks >= 0.2) {
+      const pct = Math.round((rag.catalog.missingCover / rag.catalog.totalTracks) * 100);
+      anomalies.push({
+        id: 'anom_missing_covers',
+        category: 'metadata',
+        severity: 'medium',
+        title: 'نرخ بالای نواهای فاقد کاور',
+        detail: 'کاور مناسب باعث بهبود تجربه بصری و اشتراک‌گذاری شبکه‌های اجتماعی می‌شود.',
+        metric: `${rag.catalog.missingCover} نوا (${pct}%)`,
+      });
+    }
+
+    if (rag.catalog.lyricsQueuePending >= 20) {
+      anomalies.push({
+        id: 'anom_lyrics_queue',
+        category: 'metadata',
+        severity: 'low',
+        title: 'انباشت صف تأیید لیریکس',
+        detail: 'نتایج اسکن خودکار در صف بررسی منتظر تأیید یا پاک‌سازی نامطابق‌ها هستند.',
+        metric: `${rag.catalog.lyricsQueuePending} مورد`,
+      });
+    }
+
+    return anomalies;
+  }
+
+  async buildWeeklyReport(providedRag?: KhimebanRagContext): Promise<KhimebanWeeklyReport> {
+    const rag = providedRag || (await this.buildRagContext());
+    const state = await this.loadState();
+    const now = Date.now();
+    const cur = rag.users.newLast7d;
+    const prev = rag.users.previous7dSignups;
+    const signupDeltaPercent = prev > 0 ? Math.round(((cur - prev) / prev) * 100) : null;
+    const lyricsCovered = rag.catalog.lyricsSynced + rag.catalog.lyricsPlain;
+    const lyricsCoveragePercent = rag.catalog.totalTracks > 0
+      ? Math.round((lyricsCovered / rag.catalog.totalTracks) * 100)
+      : 0;
+    const anomalies = this.detectAnomalies(rag);
+    const contentCalendar = buildContentCalendar(now);
+
+    const highlights: string[] = [
+      `ثبت‌نام ۷ روز اخیر: ${cur.toLocaleString('fa-IR')} کاربر${signupDeltaPercent == null ? '' : ` (${signupDeltaPercent > 0 ? '+' : ''}${signupDeltaPercent}% نسبت به هفته قبل)`}`,
+      `پوشش متن (لیریکس): ${lyricsCoveragePercent}% (${rag.catalog.lyricsSynced.toLocaleString('fa-IR')} زمان‌دار و ${rag.catalog.lyricsPlain.toLocaleString('fa-IR')} ساده)`,
+      `منبع اصلی ثبت‌نام‌ها: ${rag.users.topPlatforms[0]?.platform || 'وب'}`,
+    ];
+
+    const periodLabel = '۷ روز اخیر در مقایسه با ۷ روز قبل از آن';
+    const [cachePolicy, supportStaging] = await Promise.all([
+      this.getMediaCachePolicy(),
+      this.getArtistSupportStaging(),
+    ]);
+
+    const draft: KhimebanWeeklyReport = {
+      generatedAt: now,
+      periodLabel,
+      current7dSignups: cur,
+      previous7dSignups: prev,
+      signupDeltaPercent,
+      newLast24h: rag.users.newLast24h,
+      totalUsers: rag.users.total,
+      totalPlaysTracked: rag.users.totalPlaysTracked,
+      totalTracks: rag.catalog.totalTracks,
+      uniqueArtists: rag.catalog.uniqueArtists,
+      lyricsCoveragePercent,
+      bilingualPendingIssues: rag.bilingual.pendingIssues,
+      topPlatforms: rag.users.topPlatforms,
+      highlights,
+      anomalies,
+      contentCalendar,
+      markdown: '',
+    };
+
+    draft.markdown = buildFullOverviewMarkdown({
+      weekly: draft,
+      actions: state.actions,
+      cachePolicy,
+      supportStaging,
+    });
+
+    state.lastWeeklyReport = draft;
+    await this.saveState(state);
+    return draft;
+  }
+
+  // ─── Autonomous Action Proposals (Before / After + Safe Execution) ────────
+
+  async generateActionProposals(focusRole: KhimebanRole = 'overview'): Promise<KhimebanActionProposal[]> {
+    const state = await this.loadState();
+    const [rag, seo, cachePolicy, lyricsQueue, bilingualDoc, curation] = await Promise.all([
+      this.buildRagContext(),
+      loadSeoSettings(this.deps.store),
+      this.getMediaCachePolicy(),
+      this.deps.store.loadAppDocument<any>('lyrics_review_queue').catch(() => null),
+      this.deps.store.loadAppDocument<any>('bilingual_ai_audit').catch(() => null),
+      loadHomeExploreCuration(this.deps.store).catch(() => null),
+    ]);
+
+    const now = Date.now();
+    const existingById = new Map<string, KhimebanActionProposal>();
+    for (const a of state.actions) existingById.set(a.id, a);
+
+    const candidates: KhimebanActionProposal[] = [];
+    const newlyHighSensitive: KhimebanActionProposal[] = [];
+
+    const pushCandidate = (p: Omit<KhimebanActionProposal, 'createdAt' | 'updatedAt' | 'status' | 'reportMarkdown'>) => {
+      if (focusRole !== 'overview' && p.role !== focusRole && p.sensitivity !== 'critical') return;
+      const prev = existingById.get(p.id);
+      if (prev && prev.status !== 'pending') return; // Never overwrite user's decided actions
+      const action: KhimebanActionProposal = {
+        ...p,
+        status: 'pending',
+        createdAt: prev?.createdAt || now,
+        updatedAt: now,
+        telegramNotifiedAt: prev?.telegramNotifiedAt || null,
+        reportMarkdown: prev?.reportMarkdown || null,
+      };
+      candidates.push(action);
+      if (!prev && (action.sensitivity === 'high' || action.sensitivity === 'critical')) {
+        newlyHighSensitive.push(action);
+      }
+    };
+
+    // 1. SEO Settings safe patch
+    const seoBefore: Record<string, unknown> = {};
+    const seoAfter: Record<string, unknown> = {};
+    const seoDiff: KhimebanActionDiffLine[] = [];
+    if (!String(seo.defaultTitle || '').trim()) {
+      seoBefore.defaultTitle = '(خالی)';
+      seoAfter.defaultTitle = DEFAULT_SEO_SETTINGS.defaultTitle;
+      seoDiff.push({ field: 'عنوان پیش‌فرض سئو', before: '(خالی)', after: DEFAULT_SEO_SETTINGS.defaultTitle });
+    }
+    if (!String(seo.defaultDescription || '').trim()) {
+      seoBefore.defaultDescription = '(خالی)';
+      seoAfter.defaultDescription = DEFAULT_SEO_SETTINGS.defaultDescription;
+      seoDiff.push({ field: 'توضیحات متا', before: '(خالی)', after: DEFAULT_SEO_SETTINGS.defaultDescription });
+    }
+    if (!String(seo.defaultKeywords || '').trim()) {
+      seoBefore.defaultKeywords = '(خالی)';
+      seoAfter.defaultKeywords = DEFAULT_SEO_SETTINGS.defaultKeywords;
+      seoDiff.push({ field: 'کلمات کلیدی', before: '(خالی)', after: DEFAULT_SEO_SETTINGS.defaultKeywords });
+    }
+    if (!seo.indexLyricsInSitemap) {
+      seoBefore.indexLyricsInSitemap = false;
+      seoAfter.indexLyricsInSitemap = true;
+      seoDiff.push({ field: 'ایندکس متن نواها در Sitemap', before: 'غیرفعال', after: 'فعال' });
+    }
+    if (seoDiff.length > 0) {
+      pushCandidate({
+        id: buildActionId('seo_settings_patch', seoDiff.map((d) => d.field).join('|')),
+        role: 'seo',
+        kind: 'seo_settings_patch',
+        sensitivity: 'low',
+        title: 'تکمیل خودکار تنظیمات پایه سئو',
+        summary: 'خیمه‌بان می‌تواند فیلدهای خالی سئو و ایندکس متن نواها در سایت‌مپ را با مقادیر استاندارد خیمه تکمیل کند.',
+        canAutoExecute: true,
+        beforeState: seoBefore,
+        afterState: seoAfter,
+        diffLines: seoDiff,
+      });
+    }
+
+    // 2. Media Cache Split optimization (ParsPack image edge vs origin audio stream)
+    const cacheNeedsFix = !cachePolicy.splitEnabled || !cachePolicy.sendCdnHeaders || cachePolicy.imageEdgeMaxAgeSec < 86400;
+    if (cacheNeedsFix) {
+      const before = {
+        splitEnabled: cachePolicy.splitEnabled,
+        sendCdnHeaders: cachePolicy.sendCdnHeaders,
+        imageEdgeMaxAgeSec: cachePolicy.imageEdgeMaxAgeSec,
+        thumbnailEdgeMaxAgeSec: cachePolicy.thumbnailEdgeMaxAgeSec,
+        streamCacheMode: cachePolicy.streamCacheMode,
+      };
+      const after = {
+        splitEnabled: true,
+        sendCdnHeaders: true,
+        imageEdgeMaxAgeSec: Math.max(86400, cachePolicy.imageEdgeMaxAgeSec),
+        thumbnailEdgeMaxAgeSec: Math.max(604800, cachePolicy.thumbnailEdgeMaxAgeSec),
+        streamCacheMode: 'private_no_store' as const,
+      };
+      pushCandidate({
+        id: buildActionId('media_cache_policy_patch', `${before.splitEnabled}_${before.sendCdnHeaders}_${before.imageEdgeMaxAgeSec}`),
+        role: 'devops',
+        kind: 'media_cache_policy_patch',
+        sensitivity: 'high',
+        title: 'بهینه‌سازی تفکیک کش تصویر و استریم صوت',
+        summary: 'کاورها و تصاویر روی لبه CDN (پارس‌پک) کش می‌شوند و استریم صوت /api/stream به‌صورت Range-safe مستقیم از مبدأ سرو می‌شود.',
+        canAutoExecute: true,
+        beforeState: before,
+        afterState: after,
+        diffLines: [
+          { field: 'تفکیک کش تصویر/استریم', before: String(before.splitEnabled), after: 'true' },
+          { field: 'هدرهای CDN-Cache-Control', before: String(before.sendCdnHeaders), after: 'true' },
+          { field: 'TTL لبه تصاویر (ثانیه)', before: String(before.imageEdgeMaxAgeSec), after: String(after.imageEdgeMaxAgeSec) },
+          { field: 'حالت استریم صوت', before: before.streamCacheMode, after: 'private_no_store' },
+        ],
+      });
+    }
+
+    // 3. Clear mismatch items from lyrics review queue
+    const qItems: any[] = Array.isArray(lyricsQueue?.items) ? lyricsQueue.items : [];
+    const mismatchCount = qItems.filter((it) => it?.matchLevel === 'mismatch').length;
+    if (mismatchCount > 0) {
+      pushCandidate({
+        id: buildActionId('lyrics_clear_mismatches', String(mismatchCount)),
+        role: 'content',
+        kind: 'lyrics_clear_mismatches',
+        sensitivity: 'medium',
+        title: `پاک‌سازی ${mismatchCount.toLocaleString('fa-IR')} مورد نامطابق از صف تأیید لیریکس`,
+        summary: 'موارد با سطح تطبیق mismatch (مداح یا عنوان ناهمخوان) از صف بررسی حذف می‌شوند تا فقط نتایج معتبر باقی بمانند.',
+        canAutoExecute: true,
+        beforeState: { queueTotal: qItems.length, mismatchCount },
+        afterState: { queueTotal: qItems.length - mismatchCount, mismatchCount: 0 },
+        diffLines: [
+          { field: 'موارد mismatch در صف', before: `${mismatchCount} مورد`, after: '۰ مورد' },
+          { field: 'کل اقلام باقی‌مانده در صف', before: `${qItems.length} مورد`, after: `${qItems.length - mismatchCount} مورد` },
+        ],
+      });
+    }
+
+    // 4. Apply high-confidence safe bilingual EN suggestions
+    const bItems: any[] = Array.isArray(bilingualDoc?.items) ? bilingualDoc.items : [];
+    const safeBilingual = bItems.filter(
+      (it) =>
+        it?.status === 'pending' &&
+        !it?.isExistingEnFake &&
+        Number(it?.confidence || 0) >= 90 &&
+        String(it?.suggestedEn || '').trim() &&
+        it?.kind === 'track',
+    );
+    if (safeBilingual.length > 0 && this.deps.applyBilingualSafeItems) {
+      const sample = safeBilingual.slice(0, 3).map((i) => i.suggestedEn).join('، ');
+      pushCandidate({
+        id: buildActionId('bilingual_apply_verified_safe', String(safeBilingual.length)),
+        role: 'content',
+        kind: 'bilingual_apply_verified_safe',
+        sensitivity: 'medium',
+        title: `اعمال ${safeBilingual.length.toLocaleString('fa-IR')} عنوان انگلیسی با اطمینان بالا (≥۹۰٪)`,
+        summary: `پیشنهادهای غیرفیک و مطمئن ممیزی دوزبانه به‌صورت خودکار روی کاتالوگ اعمال می‌شوند (نمونه: ${sample}).`,
+        canAutoExecute: true,
+        beforeState: { pendingSafeCount: safeBilingual.length },
+        afterState: { pendingSafeCount: 0, appliedCount: safeBilingual.length },
+        diffLines: [
+          { field: 'پیشنهادهای مطمئن منتظر', before: `${safeBilingual.length} نوا`, after: 'اعمال‌شده روی کاتالوگ' },
+        ],
+      });
+    }
+
+    // 5. Home layout optimization (ensure artist_albums visible & promo_slides first)
+    if (curation && Array.isArray(curation.homeSections)) {
+      const sections = curation.homeSections;
+      const artistAlbums = sections.find((s) => s.kind === 'artist_albums');
+      const promoIdx = sections.findIndex((s) => s.kind === 'promo_slides');
+      if ((artistAlbums && !artistAlbums.visible) || promoIdx > 0) {
+        const beforeSummary = `promo_slides@${promoIdx}, artist_albums=${artistAlbums?.visible ? 'on' : 'off'}`;
+        pushCandidate({
+          id: buildActionId('home_layout_optimize', beforeSummary),
+          role: 'growth',
+          kind: 'home_layout_optimize',
+          sensitivity: 'medium',
+          title: 'بهینه‌سازی چیدمان بخش‌های صفحه خانه',
+          summary: 'اسلایدر ویژه در صدر صفحه خانه قرار می‌گیرد و بخش آلبوم‌های مداحان فعال می‌شود تا کشف آلبوم‌ها افزایش یابد.',
+          canAutoExecute: true,
+          beforeState: { promoIndex: promoIdx, artistAlbumsVisible: Boolean(artistAlbums?.visible) },
+          afterState: { promoIndex: 0, artistAlbumsVisible: true },
+          diffLines: [
+            { field: 'جایگاه اسلایدر ویژه', before: `ردیف ${promoIdx + 1}`, after: 'ردیف ۱' },
+            { field: 'نمایش آلبوم‌های مداحان', before: artistAlbums?.visible ? 'فعال' : 'مخفی', after: 'فعال' },
+          ],
+        });
+      }
+    }
+
+    // 6. Advisory-only Security / High Server Load alert (NEVER mutates security/code)
+    if (rag.security.status === 'alert') {
+      pushCandidate({
+        id: buildActionId('advisory_manual', `sec_${rag.security.failedLoginsRecent}_${rag.security.openUserReports}`),
+        role: 'security',
+        kind: 'advisory_manual',
+        sensitivity: 'critical',
+        title: 'هشدار امنیتی دژبان (نیازمند بررسی انسانی)',
+        summary: 'دژبان امنیتی فقط-خواندنی است و هیچ تغییری خودکار اعمال نمی‌کند. لطفاً لاگ ورودها و گزارش‌های باز را بررسی کنید.',
+        canAutoExecute: false,
+        beforeState: { status: rag.security.status, failedLoginsRecent: rag.security.failedLoginsRecent, openUserReports: rag.security.openUserReports },
+        afterState: { recommendedAction: 'بررسی دستی لاگ فعالیت و محدودیت نرخ' },
+        diffLines: [
+          { field: 'وضعیت دژبان', before: 'هشدار (alert)', after: 'بررسی و تأیید ادمین' },
+          { field: 'خطاهای ورود اخیر', before: String(rag.security.failedLoginsRecent), after: 'پایش در پنل سرور' },
+        ],
+      });
+    }
+
+    if ((rag.system.diskPercent ?? 0) >= 88 || (rag.system.ramPercent ?? 0) >= 88) {
+      pushCandidate({
+        id: buildActionId('advisory_manual', `srv_${rag.system.ramPercent}_${rag.system.diskPercent}`),
+        role: 'devops',
+        kind: 'advisory_manual',
+        sensitivity: 'high',
+        title: 'مصرف بحرانی منابع سرور (پاک‌سازی دستی توصیه می‌شود)',
+        summary: 'برای جلوگیری از کندی استریم، فایل‌های موقت، بکاپ‌های قدیمی یا سرویس‌های پرمصرف را بررسی کنید.',
+        canAutoExecute: false,
+        beforeState: { ramPercent: rag.system.ramPercent, diskPercent: rag.system.diskPercent },
+        afterState: { target: 'RAM و Disk زیر ۸۰٪' },
+        diffLines: [
+          { field: 'مصرف RAM', before: `${rag.system.ramPercent ?? '—'}%`, after: '< 80%' },
+          { field: 'مصرف Disk', before: `${rag.system.diskPercent ?? '—'}%`, after: '< 80%' },
+        ],
+      });
+    }
+
+    // Merge cleanly keeping decided history
+    for (const c of candidates) {
+      existingById.set(c.id, c);
+    }
+    state.actions = Array.from(existingById.values())
+      .sort((a, b) => {
+        if (a.status === 'pending' && b.status !== 'pending') return -1;
+        if (a.status !== 'pending' && b.status === 'pending') return 1;
+        const sevOrder = { critical: 4, high: 3, medium: 2, low: 1 };
+        return (sevOrder[b.sensitivity] - sevOrder[a.sensitivity]) || (b.updatedAt - a.updatedAt);
+      })
+      .slice(0, MAX_ACTIONS);
+
+    // Notify Telegram for newly created high/critical proposals
+    if (this.deps.onHighSensitivityProposal && newlyHighSensitive.length > 0) {
+      for (const prop of newlyHighSensitive.slice(0, 3)) {
+        try {
+          const sent = await this.deps.onHighSensitivityProposal(prop);
+          if (sent !== false) {
+            const stored = state.actions.find((a) => a.id === prop.id);
+            if (stored) stored.telegramNotifiedAt = Date.now();
+          }
+        } catch {
+          // Never break audit if Telegram notification fails
+        }
+      }
+    }
+
+    await this.saveState(state);
+    return state.actions;
+  }
+
+  async decideAction(
+    id: string,
+    decision: 'approve' | 'manual' | 'reject',
+    actor: string,
+  ): Promise<{ ok: boolean; action?: KhimebanActionProposal; message: string }> {
+    const state = await this.loadState();
+    const action = state.actions.find((a) => a.id === id);
+    if (!action) {
+      return { ok: false, message: 'اقدام موردنظر یافت نشد.' };
+    }
+    if (action.status !== 'pending') {
+      return { ok: false, action, message: 'این اقدام قبلاً تعیین‌تکلیف شده است.' };
+    }
+
+    const now = Date.now();
+    action.updatedAt = now;
+    action.executedAt = now;
+    action.executedBy = actor || 'admin';
+
+    if (decision === 'reject') {
+      action.status = 'rejected';
+      action.executionResult = 'این تغییر توسط ادمین رد شد و هیچ تغییری روی دیتابیس اعمال نگردید.';
+      action.reportMarkdown = buildActionReportMarkdown(action);
+      await this.saveState(state);
+      return { ok: true, action, message: 'اقدام رد شد و گزارش مارک‌داون آماده است.' };
+    }
+
+    if (decision === 'manual' || !action.canAutoExecute) {
+      action.status = 'manual_owner';
+      action.executionResult = !action.canAutoExecute
+        ? 'این مورد صرفاً مشورتی/امنیتی است و جهت انجام دستی به ادمین ارجاع داده شد.'
+        : 'ادمین اعلام کرد این تغییر را شخصاً انجام می‌دهد؛ هیچ تغییر خودکاری اعمال نشد.';
+      action.reportMarkdown = buildActionReportMarkdown(action);
+      await this.saveState(state);
+      return { ok: true, action, message: 'به فهرست انجام دستی ادمین منتقل شد.' };
+    }
+
+    // Execute allowlisted safe mutations only
+    try {
+      let resultText = '';
+      if (action.kind === 'seo_settings_patch') {
+        const current = await loadSeoSettings(this.deps.store);
+        const nextDoc = {
+          ...current,
+          ...action.afterState,
+          updatedAt: now,
+        };
+        await this.deps.store.saveAppDocument(SEO_SETTINGS_DOC_ID, nextDoc);
+        invalidateSeoSettingsCache();
+        resultText = 'تنظیمات سئو با موفقیت در دیتابیس ذخیره شد و کش سئو پاک‌سازی گردید.';
+      } else if (action.kind === 'media_cache_policy_patch') {
+        const updated = await this.updateMediaCachePolicy(action.afterState as Partial<MediaCachePolicy>);
+        resultText = `سیاست تفکیک کش تصویر و استریم اعمال شد (imageEdge=${updated.imageEdgeMaxAgeSec}s, stream=${updated.streamCacheMode}).`;
+      } else if (action.kind === 'lyrics_clear_mismatches') {
+        const qDoc = (await this.deps.store.loadAppDocument<any>('lyrics_review_queue').catch(() => null)) || { version: 1, items: [] };
+        const items: any[] = Array.isArray(qDoc.items) ? qDoc.items : [];
+        const beforeLen = items.length;
+        qDoc.items = items.filter((it) => it?.matchLevel !== 'mismatch');
+        qDoc.updatedAt = now;
+        await this.deps.store.saveAppDocument('lyrics_review_queue', qDoc);
+        const removed = beforeLen - qDoc.items.length;
+        resultText = `${removed.toLocaleString('fa-IR')} مورد نامطابق (mismatch) از صف تأیید لیریکس حذف شد.`;
+      } else if (action.kind === 'bilingual_apply_verified_safe') {
+        if (!this.deps.applyBilingualSafeItems) {
+          throw new Error('هندلر اعمال خودکار دوزبانه متصل نیست.');
+        }
+        const bDoc = await this.deps.store.loadAppDocument<any>('bilingual_ai_audit').catch(() => null);
+        const bItems: any[] = Array.isArray(bDoc?.items) ? bDoc.items : [];
+        const safeItems = bItems
+          .filter((it) => it?.status === 'pending' && !it?.isExistingEnFake && Number(it?.confidence || 0) >= 90 && String(it?.suggestedEn || '').trim() && it?.kind === 'track')
+          .map((it) => ({ id: String(it.id), titleEn: String(it.suggestedEn).trim() }));
+        const appliedCount = await this.deps.applyBilingualSafeItems(safeItems);
+        resultText = `${appliedCount.toLocaleString('fa-IR')} عنوان انگلیسی مطمئن روی کاتالوگ اعمال شد.`;
+      } else if (action.kind === 'home_layout_optimize') {
+        const curation = await loadHomeExploreCuration(this.deps.store);
+        const nextSections = [...curation.homeSections];
+        const promoIdx = nextSections.findIndex((s) => s.kind === 'promo_slides');
+        if (promoIdx > 0) {
+          const [promo] = nextSections.splice(promoIdx, 1);
+          nextSections.unshift(promo);
+        }
+        const updatedSections = nextSections.map((s) =>
+          s.kind === 'artist_albums' ? { ...s, visible: true } : s,
+        );
+        await saveHomeExploreCuration(this.deps.store, {
+          ...curation,
+          homeSections: updatedSections,
+          updatedAt: now,
+        });
+        resultText = 'چیدمان بخش‌های صفحه خانه بهینه‌سازی شد (اسلایدر ویژه در صدر و آلبوم‌های مداحان فعال).';
+      } else {
+        throw new Error(`نوع اقدام پشتیبانی نمی‌شود: ${action.kind}`);
+      }
+
+      action.status = 'approved_executed';
+      action.executionResult = resultText;
+      action.reportMarkdown = buildActionReportMarkdown(action);
+      await this.saveState(state);
+      return { ok: true, action, message: resultText };
+    } catch (err) {
+      action.status = 'failed';
+      action.executionResult = `خطا در اجرا: ${err instanceof Error ? err.message : String(err)}`;
+      action.reportMarkdown = buildActionReportMarkdown(action);
+      await this.saveState(state);
+      return { ok: false, action, message: action.executionResult };
+    }
+  }
+
+  async getActionById(id: string): Promise<KhimebanActionProposal | null> {
+    const state = await this.loadState();
+    return state.actions.find((a) => a.id === id) || null;
+  }
+
+  async getActionReportMarkdown(id: string): Promise<string | null> {
+    const action = await this.getActionById(id);
+    if (!action) return null;
+    return action.reportMarkdown || buildActionReportMarkdown(action);
+  }
+
+  async getFullMarkdownReport(): Promise<string> {
+    const [state, weekly, cachePolicy, supportStaging] = await Promise.all([
+      this.loadState(),
+      this.buildWeeklyReport(),
+      this.getMediaCachePolicy(),
+      this.getArtistSupportStaging(),
+    ]);
+    return buildFullOverviewMarkdown({
+      weekly,
+      actions: state.actions,
+      cachePolicy,
+      supportStaging,
+    });
+  }
+
+  // ─── Media Cache Split Policy (Images vs Audio Stream) ────────────────────
+
+  async getMediaCachePolicy(): Promise<MediaCachePolicy> {
+    const saved = await this.deps.store.loadAppDocument<Partial<MediaCachePolicy> | null>(MEDIA_CACHE_POLICY_DOC_ID).catch(() => null);
+    if (saved) {
+      return applyRuntimeMediaCachePolicy(saved);
+    }
+    return getRuntimeMediaCachePolicy();
+  }
+
+  async updateMediaCachePolicy(patch: Partial<MediaCachePolicy>): Promise<MediaCachePolicy> {
+    const current = await this.getMediaCachePolicy();
+    const next = normalizeMediaCachePolicy({
+      ...current,
+      ...patch,
+      updatedAt: Date.now(),
+    });
+    await this.deps.store.saveAppDocument(MEDIA_CACHE_POLICY_DOC_ID, next);
+    return applyRuntimeMediaCachePolicy(next);
+  }
+
+  // ─── Artist Support Staging (STRICTLY NON-PRODUCTION) ─────────────────────
+
+  async getArtistSupportStaging(): Promise<ArtistSupportStagingDoc> {
+    return loadArtistSupportStaging(this.deps.store);
+  }
+
+  async updateArtistSupportStaging(patch: Partial<ArtistSupportStagingDoc>): Promise<ArtistSupportStagingDoc> {
+    return saveArtistSupportStaging(this.deps.store, patch);
   }
 }

@@ -116,10 +116,16 @@ import { registerMahfelApiRoutes } from './lib/routes/registerMahfelApiRoutes';
 import { registerAdminIntegrationsRoutes } from './lib/routes/registerAdminIntegrationsRoutes';
 import { registerAdminAiRoutes } from './lib/routes/registerAdminAiRoutes';
 import { registerAdminBilingualRoutes } from './lib/routes/registerAdminBilingualRoutes';
+import { applyBilingualAuditItems } from './lib/services/bilingualAuditService';
 import { KhimebanService } from './lib/services/khimebanService';
 import { registerAdminKhimebanRoutes } from './lib/routes/registerAdminKhimebanRoutes';
 import { bindGeminiSettingsStore } from './lib/services/geminiSettings';
-import { applyImageCdnCacheHeaders, isCdnCacheableImagePath } from './lib/utils/cdnImageCache';
+import {
+    MEDIA_CACHE_POLICY_DOC_ID,
+    applyImageCdnCacheHeaders,
+    applyRuntimeMediaCachePolicy,
+    isCdnCacheableImagePath,
+} from './lib/utils/cdnImageCache';
 import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoutes';
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { registerPlaylistPlayRoutes } from './lib/routes/registerPlaylistPlayRoutes';
@@ -6323,6 +6329,16 @@ async function startServer() {
             }
             return lines.join('\n');
         },
+        decideKhimebanAction: async (actionId, decision, actor) => {
+            if (!khimebanRef) return { ok: false, text: 'خیمه‌بان در حال راه‌اندازی است.' };
+            const res = await khimebanRef.decideAction(actionId, decision, actor);
+            const icon = res.ok ? '✅' : '⚠️';
+            const title = res.action?.title ? `\n<b>${res.action.title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</b>` : '';
+            return {
+                ok: res.ok,
+                text: `${icon} <b>تصمیم ثبت شد</b>${title}\n${res.message.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}`,
+            };
+        },
         onTrackIndexed: async (track, relPath) => {
             const existingIdx = musicIndex.findIndex((t) => t?.path === relPath);
             if (existingIdx >= 0) {
@@ -6494,10 +6510,30 @@ async function startServer() {
         },
     });
 
+    void store.loadAppDocument<any>(MEDIA_CACHE_POLICY_DOC_ID)
+        .then((saved) => {
+            if (saved && typeof saved === 'object') {
+                applyRuntimeMediaCachePolicy(saved);
+            }
+        })
+        .catch(() => undefined);
+
     const khimeban = new KhimebanService({
         store,
         getMusicIndex: () => musicIndex,
         getActiveStreamsCount: () => io.engine?.clientsCount || 0,
+        onHighSensitivityProposal: (proposal) => telegramBot.notifyKhimebanHighSensitivityAction(proposal),
+        applyBilingualSafeItems: async (items) => {
+            const res = await applyBilingualAuditItems({
+                store,
+                itemIds: items.map((i) => i.id),
+                actor: 'khimeban_auto',
+                musicIndex,
+                loadMusicIndexCache,
+                saveMusicIndexCache,
+            });
+            return res.appliedCount;
+        },
     });
     khimebanRef = khimeban;
     registerAdminKhimebanRoutes(app, {

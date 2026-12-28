@@ -19,7 +19,7 @@ import { collectAudioPathsUnder } from '../services/trackReferences';
 import { purgeDeletedTracksFromSystem } from '../services/trackCatalogCleanup';
 import { UPLOADED_MUSICS_PLAYLIST_ID, isUploadedMusicsPlaylist } from '../../src/shared/uploadedPlaylist';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
-import { applyImageCdnCacheHeaders } from '../utils/cdnImageCache';
+import { applyImageCdnCacheHeaders, applyStreamCacheHeaders } from '../utils/cdnImageCache';
 import { trackActiveMediaStream, type ActiveMediaStreamKind } from '../services/serverTelemetryService';
 
 export interface FileManagerDeps {
@@ -494,6 +494,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         if (typeof req.headers.cookie === 'string' && req.headers.cookie.includes('khime_gpb=')) {
             res.setHeader('Set-Cookie', 'khime_gpb=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
         }
+        applyStreamCacheHeaders(res);
         serveStorageFileStream(req, res, fullPath);
     });
 
