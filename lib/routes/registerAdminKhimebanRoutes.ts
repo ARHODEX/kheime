@@ -117,11 +117,23 @@ export function registerAdminKhimebanRoutes(app: Express, deps: AdminKhimebanRou
     res.setHeader('Cache-Control', 'private, no-store');
     try {
       const role = String(req.body?.role || 'overview') as KhimebanRole;
-      const actions = await khimeban.generateActionProposals(role);
-      logActivity?.(req, 'KhimeBan Actions Generated', `role=${role} count=${actions.length}`);
-      res.json({ ok: true, actions });
+      const result = await khimeban.generateActionProposalsDetailed(role, { useAi: true });
+      logActivity?.(req, 'KhimeBan Actions Generated', `role=${role} count=${result.actions.length} aiUsed=${result.aiUsed}`);
+      res.json({ ok: true, ...result });
     } catch (err) {
       res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'خطا در بررسی پیشنهادهای اجرایی.' });
+    }
+  });
+
+  app.post('/api/admin/khimeban/full-review', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const role = String(req.body?.role || 'overview') as KhimebanRole;
+      const result = await khimeban.runFullAiReview(role);
+      logActivity?.(req, 'KhimeBan Full AI Review', `role=${role} degraded=${result.audit.degraded}`);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'اجرای بررسی کامل هوشمند ناموفق بود.' });
     }
   });
 

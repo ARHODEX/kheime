@@ -172,6 +172,12 @@ export interface KhimebanActionProposal {
   executionResult?: string | null;
   reportMarkdown?: string | null;
   telegramNotifiedAt?: number | null;
+  /** Explainable AI fields: why this change is proposed, impact, risk, and real evidence */
+  rationale?: string;
+  expectedImpact?: string;
+  riskNote?: string;
+  evidence?: string[];
+  source?: 'ai' | 'local_rule';
 }
 
 export interface KhimebanAnomaly {
@@ -241,6 +247,15 @@ export function buildActionReportMarkdown(proposal: KhimebanActionProposal): str
     '',
     '## شرح تغییر',
     proposal.summary,
+    ...(proposal.source
+      ? ['', `- **منبع تحلیل:** ${proposal.source === 'ai' ? 'هوش مصنوعی (Gemini AI)' : 'بررسی قاعده‌محور داخلی'}`]
+      : []),
+    ...(proposal.rationale ? ['', '## دلیل و منطق پیشنهاد (چرا این تغییر لازم است؟)', proposal.rationale] : []),
+    ...(proposal.expectedImpact ? ['', '## تأثیر مورد انتظار', proposal.expectedImpact] : []),
+    ...(proposal.riskNote ? ['', '## ریسک و قابلیت بازگشت', proposal.riskNote] : []),
+    ...(proposal.evidence && proposal.evidence.length > 0
+      ? ['', '## شواهد و داده‌های واقعی', ...proposal.evidence.map((ev) => `- ${ev}`)]
+      : []),
     '',
     '## مقایسه قبل و بعد (Before / After)',
     '| بخش | مقدار قبلی (Before) | مقدار جدید (After) |',
@@ -378,7 +393,10 @@ export function buildFullOverviewMarkdown(params: {
     lines.push('- هیچ اقدام معلقی وجود ندارد.');
   } else {
     for (const act of pending) {
-      lines.push(`- **[${act.sensitivity}] ${act.title}** (\`${act.id}\`) — ${act.summary}`);
+      const srcLabel = act.source === 'ai' ? 'AI' : 'قاعده محلی';
+      lines.push(`- **[${act.sensitivity} | ${srcLabel}] ${act.title}** (\`${act.id}\`) — ${act.summary}`);
+      if (act.rationale) lines.push(`  - دلیل پیشنهاد: ${act.rationale}`);
+      if (act.expectedImpact) lines.push(`  - اثر مورد انتظار: ${act.expectedImpact}`);
       for (const d of act.diffLines) {
         lines.push(`  - ${d.field}: \`${d.before}\` ← \`${d.after}\``);
       }

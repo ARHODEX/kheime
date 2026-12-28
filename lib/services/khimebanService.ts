@@ -671,6 +671,50 @@ export class KhimebanService {
       );
     }
 
+    const lyricsCovered = rag.catalog.lyricsSynced + rag.catalog.lyricsPlain;
+    const lyricsPct = rag.catalog.totalTracks > 0 ? Math.round((lyricsCovered / rag.catalog.totalTracks) * 100) : 0;
+    if (rag.catalog.totalTracks > 0 && lyricsPct < 65) {
+      push(
+        'content',
+        lyricsPct < 30 ? 'high' : 'medium',
+        `پوشش متن نواها ${lyricsPct.toLocaleString('fa-IR')}٪ است`,
+        `از ${rag.catalog.totalTracks.toLocaleString('fa-IR')} نوا، ${rag.catalog.lyricsMissing.toLocaleString('fa-IR')} نوا هنوز متن ندارند که روی ماندگاری کاربر و سئو اثر مستقیم می‌گذارد.`,
+        [
+          `متن زمان‌دار: ${rag.catalog.lyricsSynced.toLocaleString('fa-IR')}`,
+          `متن ساده: ${rag.catalog.lyricsPlain.toLocaleString('fa-IR')}`,
+          `فاقد متن: ${rag.catalog.lyricsMissing.toLocaleString('fa-IR')}`,
+        ],
+        'از بخش «شعر و متن ← دریافت گروهی لیریکس» نواهای محبوب فاقد متن را اسکن کنید.',
+      );
+    }
+
+    if (rag.users.previous7dSignups >= 3 && rag.users.newLast7d < rag.users.previous7dSignups) {
+      const dropPct = Math.round(((rag.users.previous7dSignups - rag.users.newLast7d) / rag.users.previous7dSignups) * 100);
+      push(
+        'growth',
+        dropPct >= 40 ? 'high' : 'medium',
+        `افت ${dropPct.toLocaleString('fa-IR')}٪ ثبت‌نام در مقایسه با هفته قبل`,
+        'ثبت‌نام ۷ روز اخیر نسبت به هفته قبل کمتر شده است؛ بررسی محتوای تازه صفحه اول و منبع ترافیک توصیه می‌شود.',
+        [
+          `۷ روز اخیر: ${rag.users.newLast7d.toLocaleString('fa-IR')} کاربر`,
+          `هفته قبل: ${rag.users.previous7dSignups.toLocaleString('fa-IR')} کاربر`,
+          `منبع اصلی: ${rag.users.topPlatforms[0]?.platform || 'وب'}`,
+        ],
+        'گلچین مناسبتی هفته و اشتراک‌گذاری لینک‌های کوتاه را فعال‌تر کنید.',
+      );
+    }
+
+    if (rag.users.total > 0 && rag.users.totalPlaysTracked === 0) {
+      push(
+        'analytics',
+        'low',
+        'تکمیل پایش آمار پخش کاربران',
+        'هنوز آمار پخش معناداری در پروفایل کاربران ثبت نشده یا کاربران جدید هنوز به مرحله شنیدن مداوم نرسیده‌اند.',
+        [`کل کاربران: ${rag.users.total.toLocaleString('fa-IR')}`, `ثبت‌نام ۲۴ ساعت اخیر: ${rag.users.newLast24h.toLocaleString('fa-IR')}`],
+        'پخش اولیه در صفحه خانه و پیشنهادهای روزانه را بررسی کنید تا کاربران تازه سریع‌تر به اولین پخش برسند.',
+      );
+    }
+
     return out;
   }
 
@@ -812,8 +856,26 @@ export class KhimebanService {
     const keyConfigured = Boolean(String(process.env.GEMINI_API_KEY || '').trim());
     const pendingActionsCount = state.actions.filter((a) => a.status === 'pending').length;
     const executedActionsCount = state.actions.filter((a) => a.status === 'approved_executed').length;
+    const aiActionsCount = state.actions.filter((a) => a.source === 'ai').length;
+    const aiEngineStatus: 'ready' | 'missing_key' | 'circuit_open' | 'disabled' = !state.config.enabled
+      ? 'disabled'
+      : !keyConfigured
+        ? 'missing_key'
+        : circuitOpen
+          ? 'circuit_open'
+          : 'ready';
+    const aiEngineMessage =
+      aiEngineStatus === 'ready'
+        ? 'هوش مصنوعی Gemini آماده بررسی، استدلال و ارائه پیشنهادهای قابل‌توضیح است.'
+        : aiEngineStatus === 'missing_key'
+          ? 'کلید GEMINI_API_KEY روی سرور تنظیم نشده است — فعلاً بررسی قاعده‌محور داخلی فعال است.'
+          : aiEngineStatus === 'disabled'
+            ? 'خیمه‌بان در تنظیمات غیرفعال است.'
+            : `مدارشکن حفاظتی فعال است (تلاش مجدد تا ${Math.ceil(((state.usage.circuitOpenUntil || now) - now) / 1000)} ثانیه دیگر).`;
     return {
       keyConfigured,
+      aiEngineStatus,
+      aiEngineMessage,
       circuitOpen,
       circuitRetryInSec: circuitOpen && state.usage.circuitOpenUntil ? Math.ceil((state.usage.circuitOpenUntil - now) / 1000) : 0,
       config: state.config,
@@ -824,6 +886,7 @@ export class KhimebanService {
       actions: state.actions,
       pendingActionsCount,
       executedActionsCount,
+      aiActionsCount,
       weeklyReport,
       mediaCachePolicy: cachePolicy,
       artistSupportStaging: supportStaging,
@@ -1334,9 +1397,24 @@ export class KhimebanService {
     return draft;
   }
 
-  // ─── Autonomous Action Proposals (Before / After + Safe Execution) ────────
+  // ─── Autonomous Action Proposals (AI-Analyzed Before / After + Explainable) ──
 
   async generateActionProposals(focusRole: KhimebanRole = 'overview'): Promise<KhimebanActionProposal[]> {
+    const res = await this.generateActionProposalsDetailed(focusRole, { useAi: true });
+    return res.actions;
+  }
+
+  async generateActionProposalsDetailed(
+    focusRole: KhimebanRole = 'overview',
+    options: { useAi?: boolean } = {},
+  ): Promise<{
+    actions: KhimebanActionProposal[];
+    aiUsed: boolean;
+    degraded: boolean;
+    message: string;
+    addedOrUpdated: number;
+  }> {
+    const useAi = options.useAi !== false;
     const state = await this.loadState();
     const [rag, seo, cachePolicy, lyricsQueue, bilingualDoc, curation] = await Promise.all([
       this.buildRagContext(),
@@ -1365,6 +1443,7 @@ export class KhimebanService {
         updatedAt: now,
         telegramNotifiedAt: prev?.telegramNotifiedAt || null,
         reportMarkdown: prev?.reportMarkdown || null,
+        source: p.source || 'local_rule',
       };
       candidates.push(action);
       if (!prev && (action.sensitivity === 'high' || action.sensitivity === 'critical')) {
@@ -1404,6 +1483,15 @@ export class KhimebanService {
         sensitivity: 'low',
         title: 'تکمیل خودکار تنظیمات پایه سئو',
         summary: 'خیمه‌بان می‌تواند فیلدهای خالی سئو و ایندکس متن نواها در سایت‌مپ را با مقادیر استاندارد خیمه تکمیل کند.',
+        rationale: 'بدون عنوان/توضیحات متا و ایندکس متن نواها، موتورهای جستجو بخش بزرگی از محتوای مذهبی و اشعار خیمه را به‌درستی نمایش نمی‌دهند.',
+        expectedImpact: 'افزایش نرخ کلیک (CTR) در نتایج جستجو و ایندکس شدن صفحات شعر و نوا در گوگل.',
+        riskNote: 'ریسک بسیار پایین؛ مقادیر قبلی در گزارش Markdown ذخیره می‌شوند و هر زمان قابل بازگردانی هستند.',
+        evidence: [
+          `عنوان سئو: ${rag.seo.hasTitle ? 'تنظیم‌شده' : 'خالی'}`,
+          `توضیحات متا: ${rag.seo.hasDescription ? 'تنظیم‌شده' : 'خالی'}`,
+          `تعداد نواهای دارای متن: ${(rag.catalog.lyricsSynced + rag.catalog.lyricsPlain).toLocaleString('fa-IR')}`,
+        ],
+        source: 'local_rule',
         canAutoExecute: true,
         beforeState: seoBefore,
         afterState: seoAfter,
@@ -1435,6 +1523,15 @@ export class KhimebanService {
         sensitivity: 'high',
         title: 'بهینه‌سازی تفکیک کش تصویر و استریم صوت',
         summary: 'کاورها و تصاویر روی لبه CDN (پارس‌پک) کش می‌شوند و استریم صوت /api/stream به‌صورت Range-safe مستقیم از مبدأ سرو می‌شود.',
+        rationale: 'جداسازی کش کاورها از استریم صوت باعث می‌شود ترافیک تصاویر روی CDN بماند و استریم Range دچار اختلال یا پر شدن کش موقت نشود.',
+        expectedImpact: 'کاهش بار سرور مبدأ در بارگذاری کاورها و ثبات بیشتر هنگام پخش و جلو/عقب بردن نواها.',
+        riskNote: 'تغییر فقط هدرهای کش را تنظیم می‌کند و روی فایل‌های صوتی یا دیتابیس اثری ندارد.',
+        evidence: [
+          `وضعیت تفکیک فعلی: ${before.splitEnabled ? 'فعال' : 'غیرفعال'}`,
+          `TTL فعلی تصاویر در لبه CDN: ${before.imageEdgeMaxAgeSec}s`,
+          `حالت فعلی استریم: ${before.streamCacheMode}`,
+        ],
+        source: 'local_rule',
         canAutoExecute: true,
         beforeState: before,
         afterState: after,
@@ -1458,6 +1555,14 @@ export class KhimebanService {
         sensitivity: 'medium',
         title: `پاک‌سازی ${mismatchCount.toLocaleString('fa-IR')} مورد نامطابق از صف تأیید لیریکس`,
         summary: 'موارد با سطح تطبیق mismatch (مداح یا عنوان ناهمخوان) از صف بررسی حذف می‌شوند تا فقط نتایج معتبر باقی بمانند.',
+        rationale: 'نگه‌داشتن نتایج نامطابق در صف باعث اتلاف وقت ادمین و خطر انتشار اشتباه شعر یک نوا روی نوای دیگر می‌شود.',
+        expectedImpact: 'صف بررسی تمیزتر، تأیید سریع‌تر متن‌های صحیح و جلوگیری از خطای محتوایی.',
+        riskNote: 'تنها اقلام با برچسب mismatch از صف موقت حذف می‌شوند و متن‌های ذخیره‌شده اصلی دست‌نخورده می‌مانند.',
+        evidence: [
+          `موارد mismatch: ${mismatchCount.toLocaleString('fa-IR')}`,
+          `کل صف بررسی: ${qItems.length.toLocaleString('fa-IR')}`,
+        ],
+        source: 'local_rule',
         canAutoExecute: true,
         beforeState: { queueTotal: qItems.length, mismatchCount },
         afterState: { queueTotal: qItems.length - mismatchCount, mismatchCount: 0 },
@@ -1487,6 +1592,14 @@ export class KhimebanService {
         sensitivity: 'medium',
         title: `اعمال ${safeBilingual.length.toLocaleString('fa-IR')} عنوان انگلیسی با اطمینان بالا (≥۹۰٪)`,
         summary: `پیشنهادهای غیرفیک و مطمئن ممیزی دوزبانه به‌صورت خودکار روی کاتالوگ اعمال می‌شوند (نمونه: ${sample}).`,
+        rationale: 'تکمیل عنوان انگلیسی معتبر به جستجوی دوزبانه، یافتن دقیق‌تر لیریکس و بهبود سئو کمک مستقیم می‌کند.',
+        expectedImpact: `تکمیل سریع‌تر ${safeBilingual.length.toLocaleString('fa-IR')} نوا بدون نیاز به بررسی دستی موردبه‌مورد.`,
+        riskNote: 'فقط موارد با اطمینان ≥۹۰٪ و غیرفیک انتخاب می‌شوند؛ عنوان فارسی نواها تغییر نمی‌کند.',
+        evidence: [
+          `موارد مطمئن منتظر: ${safeBilingual.length.toLocaleString('fa-IR')}`,
+          `نمونه: ${sample}`,
+        ],
+        source: 'local_rule',
         canAutoExecute: true,
         beforeState: { pendingSafeCount: safeBilingual.length },
         afterState: { pendingSafeCount: 0, appliedCount: safeBilingual.length },
@@ -1510,6 +1623,14 @@ export class KhimebanService {
           sensitivity: 'medium',
           title: 'بهینه‌سازی چیدمان بخش‌های صفحه خانه',
           summary: 'اسلایدر ویژه در صدر صفحه خانه قرار می‌گیرد و بخش آلبوم‌های مداحان فعال می‌شود تا کشف آلبوم‌ها افزایش یابد.',
+          rationale: 'قرار گرفتن اسلایدر ویژه در ابتدای صفحه اول و دیده‌شدن آلبوم‌های مداحان، نرخ کشف و زمان شنیدن در هر بازدید را افزایش می‌دهد.',
+          expectedImpact: 'افزایش بازدید آلبوم‌های کامل و بهبود دسترسی کاربران جدید به گلچین‌های منتخب.',
+          riskNote: 'فقط ترتیب نمایش بخش‌ها تغییر می‌کند و هیچ محتوایی حذف نمی‌شود.',
+          evidence: [
+            `جایگاه فعلی اسلایدر ویژه: ردیف ${promoIdx + 1}`,
+            `نمایش آلبوم‌های مداحان: ${artistAlbums?.visible ? 'فعال' : 'مخفی'}`,
+          ],
+          source: 'local_rule',
           canAutoExecute: true,
           beforeState: { promoIndex: promoIdx, artistAlbumsVisible: Boolean(artistAlbums?.visible) },
           afterState: { promoIndex: 0, artistAlbumsVisible: true },
@@ -1530,6 +1651,11 @@ export class KhimebanService {
         sensitivity: 'critical',
         title: 'هشدار امنیتی دژبان (نیازمند بررسی انسانی)',
         summary: 'دژبان امنیتی فقط-خواندنی است و هیچ تغییری خودکار اعمال نمی‌کند. لطفاً لاگ ورودها و گزارش‌های باز را بررسی کنید.',
+        rationale: 'افزایش خطاهای احراز هویت یا گزارش‌های باز ممکن است نشانه تلاش نامتعارف یا خطای تجربه کاربری در ورود باشد.',
+        expectedImpact: 'پیشگیری از سوءاستفاده احتمالی و رفع سریع‌تر مشکلات ورود کاربران واقعی.',
+        riskNote: 'این مورد فقط مشورتی است؛ هیچ IP مسدود یا حسابی تغییر داده نمی‌شود.',
+        evidence: rag.security.notes,
+        source: 'local_rule',
         canAutoExecute: false,
         beforeState: { status: rag.security.status, failedLoginsRecent: rag.security.failedLoginsRecent, openUserReports: rag.security.openUserReports },
         afterState: { recommendedAction: 'بررسی دستی لاگ فعالیت و محدودیت نرخ' },
@@ -1548,6 +1674,15 @@ export class KhimebanService {
         sensitivity: 'high',
         title: 'مصرف بحرانی منابع سرور (پاک‌سازی دستی توصیه می‌شود)',
         summary: 'برای جلوگیری از کندی استریم، فایل‌های موقت، بکاپ‌های قدیمی یا سرویس‌های پرمصرف را بررسی کنید.',
+        rationale: 'نزدیک شدن مصرف RAM یا دیسک به سقف ظرفیت، خطر خطای آپلود و وقفه در پخش هم‌زمان نواها را بالا می‌برد.',
+        expectedImpact: 'بازگشت حاشیه ایمن سرور و پایداری پخش در ساعات اوج مصرف.',
+        riskNote: 'فقط مشورتی است و هیچ فایلی بدون تأیید شما حذف نمی‌شود.',
+        evidence: [
+          `RAM: ${rag.system.ramPercent ?? '—'}%`,
+          `Disk: ${rag.system.diskPercent ?? '—'}%`,
+          `CPU: ${rag.system.cpuPercent ?? '—'}%`,
+        ],
+        source: 'local_rule',
         canAutoExecute: false,
         beforeState: { ramPercent: rag.system.ramPercent, diskPercent: rag.system.diskPercent },
         afterState: { target: 'RAM و Disk زیر ۸۰٪' },
@@ -1558,6 +1693,325 @@ export class KhimebanService {
       });
     }
 
+    // 7. Always evaluate baseline real-data opportunities when key operational gaps exist
+    const lyricsCovered = rag.catalog.lyricsSynced + rag.catalog.lyricsPlain;
+    const lyricsPct = rag.catalog.totalTracks > 0 ? Math.round((lyricsCovered / rag.catalog.totalTracks) * 100) : 0;
+    if (rag.catalog.totalTracks > 0 && rag.catalog.lyricsMissing > 0 && lyricsPct < 80) {
+      pushCandidate({
+        id: buildActionId('advisory_manual', `lyrics_gap_${Math.floor(lyricsPct / 10)}`),
+        role: 'content',
+        kind: 'advisory_manual',
+        sensitivity: lyricsPct < 40 ? 'high' : 'medium',
+        title: `ارتقای پوشش متن (لیریکس) از ${lyricsPct.toLocaleString('fa-IR')}٪ به بالای ۸۰٪`,
+        summary: `در حال حاضر ${rag.catalog.lyricsMissing.toLocaleString('fa-IR')} نوا فاقد متن هستند؛ اولویت‌دهی به نواهای پربازدید، ماندگاری شنونده و سئو را به‌طور محسوسی تقویت می‌کند.`,
+        rationale: 'وجود متن هم‌زمان یا ساده در حین پخش باعث افزایش زمان حضور کاربر در اپلیکیشن و ایجاد صفحات قابل ایندکس در گوگل می‌شود.',
+        expectedImpact: `کاهش تدریجی نواهای بدون متن و رشد نرخ تعامل با پلیر تمام‌صفحه.`,
+        riskNote: 'پیشنهاد اجرایی بدون ریسک؛ از طریق بخش «شعر و متن ← دریافت گروهی لیریکس» قابل اجرا است.',
+        evidence: [
+          `نواهای کل: ${rag.catalog.totalTracks.toLocaleString('fa-IR')}`,
+          `زمان‌دار: ${rag.catalog.lyricsSynced.toLocaleString('fa-IR')} | ساده: ${rag.catalog.lyricsPlain.toLocaleString('fa-IR')}`,
+          `فاقد متن: ${rag.catalog.lyricsMissing.toLocaleString('fa-IR')}`,
+        ],
+        source: 'local_rule',
+        canAutoExecute: false,
+        beforeState: { lyricsCoveragePercent: lyricsPct, lyricsMissing: rag.catalog.lyricsMissing },
+        afterState: { targetCoveragePercent: Math.min(95, Math.max(80, lyricsPct + 25)) },
+        diffLines: [
+          { field: 'پوشش متن نواها', before: `${lyricsPct}%`, after: `${Math.min(95, Math.max(80, lyricsPct + 25))}%` },
+          { field: 'نواهای فاقد متن', before: `${rag.catalog.lyricsMissing.toLocaleString('fa-IR')} نوا`, after: 'اسکن اولویت‌دار در صف تأیید' },
+        ],
+      });
+    }
+
+    if (rag.catalog.missingTitleEn > 0 || rag.catalog.missingCover > 0) {
+      pushCandidate({
+        id: buildActionId('advisory_manual', `meta_gap_${Math.floor((rag.catalog.missingTitleEn + rag.catalog.missingCover) / 10)}`),
+        role: 'content',
+        kind: 'advisory_manual',
+        sensitivity: 'low',
+        title: 'تکمیل عنوان انگلیسی و کاورهای ناقص کاتالوگ',
+        summary: `${rag.catalog.missingTitleEn.toLocaleString('fa-IR')} نوا بدون عنوان انگلیسی و ${rag.catalog.missingCover.toLocaleString('fa-IR')} نوا بدون کاور هستند.`,
+        rationale: 'کاور و عنوان دوزبانه دقیق ظاهر صفحه خانه و مینی‌پلیر موبایل را حرفه‌ای‌تر می‌کند و دقت جستجو و کشف لیریکس را بالا می‌برد.',
+        expectedImpact: 'بهبود کیفیت بصری کاتالوگ، نرخ اشتراک‌گذاری لینک‌ها و سئوی دوزبانه.',
+        riskNote: 'این اقدام به صورت پیشنهادی ثبت شده و تغییری بدون بررسی شما در کتابخانه ایجاد نمی‌کند.',
+        evidence: [
+          `فاقد عنوان انگلیسی: ${rag.catalog.missingTitleEn.toLocaleString('fa-IR')}`,
+          `فاقد کاور: ${rag.catalog.missingCover.toLocaleString('fa-IR')}`,
+        ],
+        source: 'local_rule',
+        canAutoExecute: false,
+        beforeState: { missingTitleEn: rag.catalog.missingTitleEn, missingCover: rag.catalog.missingCover },
+        afterState: { missingTitleEn: 0, missingCover: 0 },
+        diffLines: [
+          { field: 'نواهای فاقد عنوان انگلیسی', before: `${rag.catalog.missingTitleEn.toLocaleString('fa-IR')} نوا`, after: '۰ (تکمیل دوزبانه)' },
+          { field: 'نواهای فاقد کاور', before: `${rag.catalog.missingCover.toLocaleString('fa-IR')} نوا`, after: '۰ (کاور اختصاصی/مداح)' },
+        ],
+      });
+    }
+
+    // 8. Real Gemini AI Analysis: Enrich existing proposals + Generate new explainable AI proposals
+    let aiUsed = false;
+    let degraded = false;
+    let message = '';
+
+    if (useAi) {
+      const guard = this.checkCallAllowed(state);
+      if (!guard.ok) {
+        degraded = true;
+        message = 'reason' in guard ? guard.reason : 'هوش مصنوعی در دسترس نیست.';
+      } else {
+        try {
+          const parsed = await this.callGeminiJson<{
+            executiveSummary?: string;
+            enrichments?: Array<{
+              id?: string;
+              rationale?: string;
+              expectedImpact?: string;
+              riskNote?: string;
+              evidence?: string[];
+            }>;
+            seoOptimization?: {
+              shouldPropose?: boolean;
+              title?: string;
+              summary?: string;
+              rationale?: string;
+              expectedImpact?: string;
+              riskNote?: string;
+              evidence?: string[];
+              proposedDefaultTitle?: string;
+              proposedDefaultDescription?: string;
+              proposedDefaultKeywords?: string;
+            };
+            proposals?: Array<{
+              role?: string;
+              sensitivity?: string;
+              title?: string;
+              summary?: string;
+              rationale?: string;
+              expectedImpact?: string;
+              riskNote?: string;
+              evidence?: string[];
+              diffLines?: Array<{ field?: string; before?: string; after?: string }>;
+            }>;
+          }>(
+            state,
+            guard.apiKey,
+            {
+              task: 'explainable_improvement_proposals',
+              focusRole,
+              focusRoleLabel: ROLE_LABELS_FA[focusRole],
+              ragSnapshot: rag,
+              currentSeo: {
+                defaultTitle: seo.defaultTitle || '',
+                defaultDescription: seo.defaultDescription || '',
+                defaultKeywords: seo.defaultKeywords || '',
+                indexLyricsInSitemap: Boolean(seo.indexLyricsInSitemap),
+              },
+              currentCachePolicy: {
+                splitEnabled: cachePolicy.splitEnabled,
+                imageEdgeMaxAgeSec: cachePolicy.imageEdgeMaxAgeSec,
+                thumbnailEdgeMaxAgeSec: cachePolicy.thumbnailEdgeMaxAgeSec,
+                streamCacheMode: cachePolicy.streamCacheMode,
+              },
+              existingCandidates: candidates.map((c) => ({
+                id: c.id,
+                title: c.title,
+                summary: c.summary,
+                diffLines: c.diffLines,
+              })),
+              instructions:
+                'Examine the real Khime snapshot carefully. (1) For each existingCandidate, write sharper Persian rationale (WHY change it), expectedImpact, riskNote, and exact evidence. ' +
+                '(2) Optionally propose ONE concrete SEO rewrite in seoOptimization (with shouldPropose=true only if you can genuinely improve title/description/keywords grounded in the real catalog). ' +
+                '(3) Produce 3 to 5 concrete, explainable operational/product/content/growth/devops improvement proposals in proposals[]. Each proposal MUST have real before/after diffLines, clear Persian rationale, expectedImpact, riskNote, and evidence strictly grounded in ragSnapshot. NEVER invent fake metrics.',
+            },
+            {
+              type: 'object',
+              properties: {
+                executiveSummary: { type: 'string' },
+                enrichments: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      id: { type: 'string' },
+                      rationale: { type: 'string' },
+                      expectedImpact: { type: 'string' },
+                      riskNote: { type: 'string' },
+                      evidence: { type: 'array', items: { type: 'string' } },
+                    },
+                    required: ['id', 'rationale', 'expectedImpact', 'riskNote', 'evidence'],
+                  },
+                },
+                seoOptimization: {
+                  type: 'object',
+                  properties: {
+                    shouldPropose: { type: 'boolean' },
+                    title: { type: 'string' },
+                    summary: { type: 'string' },
+                    rationale: { type: 'string' },
+                    expectedImpact: { type: 'string' },
+                    riskNote: { type: 'string' },
+                    evidence: { type: 'array', items: { type: 'string' } },
+                    proposedDefaultTitle: { type: 'string' },
+                    proposedDefaultDescription: { type: 'string' },
+                    proposedDefaultKeywords: { type: 'string' },
+                  },
+                  required: ['shouldPropose'],
+                },
+                proposals: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      role: { type: 'string', enum: Array.from(VALID_ROLES) },
+                      sensitivity: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+                      title: { type: 'string' },
+                      summary: { type: 'string' },
+                      rationale: { type: 'string' },
+                      expectedImpact: { type: 'string' },
+                      riskNote: { type: 'string' },
+                      evidence: { type: 'array', items: { type: 'string' } },
+                      diffLines: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            field: { type: 'string' },
+                            before: { type: 'string' },
+                            after: { type: 'string' },
+                          },
+                          required: ['field', 'before', 'after'],
+                        },
+                      },
+                    },
+                    required: ['role', 'sensitivity', 'title', 'summary', 'rationale', 'expectedImpact', 'riskNote', 'evidence', 'diffLines'],
+                  },
+                },
+              },
+              required: ['executiveSummary', 'enrichments', 'proposals'],
+            },
+            `actions_${focusRole}`,
+          );
+
+          aiUsed = true;
+          message = sanitizeText(parsed.executiveSummary, 320) || 'تحلیل هوشمند و پیشنهادهای قابل‌توضیح توسط Gemini AI تولید شد.';
+
+          // Apply AI explainability enrichments to deterministic candidates
+          const enrichMap = new Map<string, NonNullable<typeof parsed.enrichments>[number]>();
+          for (const en of Array.isArray(parsed.enrichments) ? parsed.enrichments : []) {
+            if (en?.id) enrichMap.set(String(en.id), en);
+          }
+          for (const cand of candidates) {
+            const en = enrichMap.get(cand.id);
+            if (!en) continue;
+            if (en.rationale) cand.rationale = sanitizeText(en.rationale, 500);
+            if (en.expectedImpact) cand.expectedImpact = sanitizeText(en.expectedImpact, 320);
+            if (en.riskNote) cand.riskNote = sanitizeText(en.riskNote, 260);
+            if (Array.isArray(en.evidence) && en.evidence.length > 0) {
+              cand.evidence = en.evidence.slice(0, 4).map((x) => sanitizeText(x, 160));
+            }
+            cand.source = 'ai';
+          }
+
+          // Optional concrete AI-proposed SEO rewrite (auto-executable after owner approval!)
+          const seoOpt = parsed.seoOptimization;
+          if (seoOpt?.shouldPropose) {
+            const nextTitle = sanitizeText(seoOpt.proposedDefaultTitle, 110);
+            const nextDesc = sanitizeText(seoOpt.proposedDefaultDescription, 220);
+            const nextKw = sanitizeText(seoOpt.proposedDefaultKeywords, 280);
+            const curTitle = String(seo.defaultTitle || '').trim();
+            const curDesc = String(seo.defaultDescription || '').trim();
+            const curKw = String(seo.defaultKeywords || '').trim();
+
+            const optBefore: Record<string, unknown> = {};
+            const optAfter: Record<string, unknown> = {};
+            const optDiff: KhimebanActionDiffLine[] = [];
+            if (nextTitle && nextTitle !== curTitle) {
+              optBefore.defaultTitle = curTitle;
+              optAfter.defaultTitle = nextTitle;
+              optDiff.push({ field: 'عنوان پیش‌فرض سئو', before: curTitle || '(خالی)', after: nextTitle });
+            }
+            if (nextDesc && nextDesc !== curDesc) {
+              optBefore.defaultDescription = curDesc;
+              optAfter.defaultDescription = nextDesc;
+              optDiff.push({ field: 'توضیحات متا', before: curDesc || '(خالی)', after: nextDesc });
+            }
+            if (nextKw && nextKw !== curKw) {
+              optBefore.defaultKeywords = curKw;
+              optAfter.defaultKeywords = nextKw;
+              optDiff.push({ field: 'کلمات کلیدی سئو', before: curKw || '(خالی)', after: nextKw });
+            }
+            if (optDiff.length > 0 && seoDiff.length === 0) {
+              pushCandidate({
+                id: buildActionId('seo_settings_patch', `ai_${nextTitle}_${nextDesc}`.slice(0, 80)),
+                role: 'seo',
+                kind: 'seo_settings_patch',
+                sensitivity: 'low',
+                title: sanitizeText(seoOpt.title, 120) || 'بهینه‌سازی هوشمند متادیتای سئو بر اساس کاتالوگ واقعی',
+                summary: sanitizeText(seoOpt.summary, 300) || 'پیشنهاد بازنویسی عنوان، توضیحات متا و کلمات کلیدی توسط هوش مصنوعی برای جذب جستجوهای هدفمندتر.',
+                rationale: sanitizeText(seoOpt.rationale, 500),
+                expectedImpact: sanitizeText(seoOpt.expectedImpact, 320),
+                riskNote: sanitizeText(seoOpt.riskNote, 260) || 'قابل بازگردانی از طریق Rollback JSON داخل گزارش Markdown.',
+                evidence: (Array.isArray(seoOpt.evidence) ? seoOpt.evidence : []).slice(0, 4).map((x) => sanitizeText(x, 160)),
+                source: 'ai',
+                canAutoExecute: true,
+                beforeState: optBefore,
+                afterState: optAfter,
+                diffLines: optDiff,
+              });
+            }
+          }
+
+          // Brand-new AI explainable advisory proposals
+          const aiProposals = Array.isArray(parsed.proposals) ? parsed.proposals.slice(0, 5) : [];
+          for (const pr of aiProposals) {
+            const title = sanitizeText(pr.title, 120);
+            if (!title) continue;
+            const prRole: KhimebanRole = VALID_ROLES.has(pr.role as KhimebanRole) ? (pr.role as KhimebanRole) : focusRole;
+            const prSens: KhimebanActionProposal['sensitivity'] =
+              pr.sensitivity === 'critical' || pr.sensitivity === 'high' || pr.sensitivity === 'medium' || pr.sensitivity === 'low'
+                ? pr.sensitivity
+                : 'medium';
+            const diffLines: KhimebanActionDiffLine[] = (Array.isArray(pr.diffLines) ? pr.diffLines : [])
+              .slice(0, 4)
+              .map((d) => ({
+                field: sanitizeText(d.field, 70) || 'مورد',
+                before: sanitizeText(d.before, 160) || 'وضعیت فعلی',
+                after: sanitizeText(d.after, 160) || 'وضعیت پیشنهادی',
+              }));
+            pushCandidate({
+              id: buildActionId('advisory_manual', `ai_${prRole}_${title}`),
+              role: prRole,
+              kind: 'advisory_manual',
+              sensitivity: prSens,
+              title,
+              summary: sanitizeText(pr.summary, 320) || 'پیشنهاد بهبود تولیدشده توسط هوش مصنوعی بر اساس آمار زنده خیمه.',
+              rationale: sanitizeText(pr.rationale, 500),
+              expectedImpact: sanitizeText(pr.expectedImpact, 320),
+              riskNote: sanitizeText(pr.riskNote, 260) || 'این پیشنهاد مشورتی است و پیش از اعمال دستی شما هیچ تغییری ایجاد نمی‌کند.',
+              evidence: (Array.isArray(pr.evidence) ? pr.evidence : []).slice(0, 4).map((x) => sanitizeText(x, 160)),
+              source: 'ai',
+              canAutoExecute: false,
+              beforeState: { summary: diffLines.map((d) => `${d.field}: ${d.before}`) },
+              afterState: { summary: diffLines.map((d) => `${d.field}: ${d.after}`) },
+              diffLines: diffLines.length
+                ? diffLines
+                : [{ field: 'وضعیت', before: 'وضعیت فعلی در آمار زنده', after: title }],
+            });
+          }
+        } catch (err) {
+          degraded = true;
+          message = err instanceof Error ? `خطا در پاسخ هوش مصنوعی (${err.message.slice(0, 120)}) — فعلاً بررسی قاعده‌محور داخلی ثبت شد.` : 'پاسخ هوش مصنوعی موقتاً در دسترس نیست.';
+        }
+      }
+    }
+
+    if (!message) {
+      message = candidates.length > 0
+        ? `${candidates.length.toLocaleString('fa-IR')} پیشنهاد با بررسی قبل و بعد و دلیل توضیح‌پذیر شناسایی شد.`
+        : 'در بررسی فعلی مورد بحرانی یا نقصی یافت نشد.';
+    }
+
     // Merge cleanly keeping decided history
     for (const c of candidates) {
       existingById.set(c.id, c);
@@ -1566,8 +2020,13 @@ export class KhimebanService {
       .sort((a, b) => {
         if (a.status === 'pending' && b.status !== 'pending') return -1;
         if (a.status !== 'pending' && b.status === 'pending') return 1;
+        const srcBoost = (x: KhimebanActionProposal) => (x.source === 'ai' ? 1 : 0);
         const sevOrder = { critical: 4, high: 3, medium: 2, low: 1 };
-        return (sevOrder[b.sensitivity] - sevOrder[a.sensitivity]) || (b.updatedAt - a.updatedAt);
+        return (
+          (sevOrder[b.sensitivity] - sevOrder[a.sensitivity]) ||
+          (srcBoost(b) - srcBoost(a)) ||
+          (b.updatedAt - a.updatedAt)
+        );
       })
       .slice(0, MAX_ACTIONS);
 
@@ -1587,7 +2046,25 @@ export class KhimebanService {
     }
 
     await this.saveState(state);
-    return state.actions;
+    return {
+      actions: state.actions,
+      aiUsed,
+      degraded,
+      message,
+      addedOrUpdated: candidates.length,
+    };
+  }
+
+  async runFullAiReview(focusRole: KhimebanRole = 'overview') {
+    const audit = await this.runAudit(focusRole, true);
+    const weekly = await this.buildWeeklyReport();
+    const status = await this.getStatusPayload();
+    return {
+      ok: true,
+      audit,
+      weekly,
+      status,
+    };
   }
 
   async decideAction(

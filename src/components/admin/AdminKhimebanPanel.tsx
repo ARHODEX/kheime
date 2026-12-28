@@ -74,6 +74,11 @@ interface ActionProposal {
   executedBy?: string | null;
   executionResult?: string | null;
   telegramNotifiedAt?: number | null;
+  rationale?: string;
+  expectedImpact?: string;
+  riskNote?: string;
+  evidence?: string[];
+  source?: 'ai' | 'local_rule';
 }
 
 interface AnomalyItem {
@@ -157,6 +162,8 @@ interface ChatMessage {
 
 interface StatusPayload {
   keyConfigured: boolean;
+  aiEngineStatus?: 'ready' | 'missing_key' | 'circuit_open' | 'disabled';
+  aiEngineMessage?: string;
   circuitOpen: boolean;
   circuitRetryInSec: number;
   config: {
@@ -179,6 +186,7 @@ interface StatusPayload {
   actions: ActionProposal[];
   pendingActionsCount: number;
   executedActionsCount: number;
+  aiActionsCount?: number;
   weeklyReport: WeeklyReport | null;
   mediaCachePolicy: MediaCachePolicy;
   artistSupportStaging: ArtistSupportStagingDoc;
@@ -286,6 +294,9 @@ export function AdminKhimebanPanel({
   const [sending, setSending] = useState(false);
   const [savingCfg, setSavingCfg] = useState(false);
   const [generatingActions, setGeneratingActions] = useState(false);
+  const [fullReviewing, setFullReviewing] = useState(false);
+  const [actionsFilter, setActionsFilter] = useState<'all' | 'pending' | 'decided'>('all');
+  const [aiActionsBanner, setAiActionsBanner] = useState<{ text: string; aiUsed: boolean } | null>(null);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [refreshingWeekly, setRefreshingWeekly] = useState(false);
 
@@ -350,12 +361,54 @@ export function AdminKhimebanPanel({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.message || 'gen_failed');
-      toast.success('پیشنهادهای اجرایی با مقایسه قبل و بعد به‌روز شدند.');
+      setAiActionsBanner({
+        text: json?.message || 'پیشنهادهای اجرایی با بررسی قبل و بعد به‌روز شدند.',
+        aiUsed: Boolean(json?.aiUsed),
+      });
+      if (json?.aiUsed) {
+        toast.success('تحلیل هوشمند و پیشنهادهای قابل‌توضیح توسط Gemini AI به‌روز شدند.');
+      } else if (json?.degraded) {
+        toast.message(json?.message || 'بررسی قاعده‌محور داخلی انجام شد.');
+      } else {
+        toast.success('پیشنهادهای اجرایی با مقایسه قبل و بعد به‌روز شدند.');
+      }
       await loadStatus();
     } catch {
       toast.error('به‌روزرسانی پیشنهادهای اجرایی ناموفق بود.');
     } finally {
       setGeneratingActions(false);
+    }
+  };
+
+  const handleFullAiReview = async () => {
+    setFullReviewing(true);
+    try {
+      const res = await adminFetch('/api/admin/khimeban/full-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: 'overview' }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.ok) throw new Error(json?.message || 'full_review_failed');
+      if (json.status) {
+        setData(json.status);
+        if (json.status.mediaCachePolicy) setCacheDraft(json.status.mediaCachePolicy);
+        if (json.status.artistSupportStaging) setSupportDraft(json.status.artistSupportStaging);
+      }
+      if (json.audit?.summary) setAuditSummary(json.audit.summary);
+      setAiActionsBanner({
+        text: json.audit?.summary || 'بررسی کامل هوشمند روی همه بخش‌ها انجام شد.',
+        aiUsed: !json.audit?.degraded,
+      });
+      if (json.audit?.degraded) {
+        toast.message(json.audit?.message || 'بررسی کامل بر اساس داده‌های داخلی انجام شد.');
+      } else {
+        toast.success('بررسی کامل هوشمند روی نمای کلی، اقدام‌ها، ممیزی و گزارش هفتگی انجام شد.');
+      }
+    } catch {
+      toast.error('اجرای بررسی کامل هوشمند ناموفق بود.');
+    } finally {
+      setFullReviewing(false);
     }
   };
 
@@ -562,18 +615,27 @@ export function AdminKhimebanPanel({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
+            disabled={fullReviewing}
+            onClick={() => void handleFullAiReview()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            {fullReviewing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+            <span>{fullReviewing ? 'در حال بررسی هوشمند...' : 'بررسی کامل هوشمند'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => void handleDownloadFullReport()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 bg-white/[0.05] hover:bg-white/[0.1] text-slate-200 text-xs font-bold cursor-pointer whitespace-nowrap"
           >
             <Download size={13} />
-            <span>دانلود گزارش جامع (.md)</span>
+            <span>گزارش جامع (.md)</span>
           </button>
           {isOwner && data ? (
             <button
               type="button"
               disabled={savingCfg}
               onClick={() => void handleToggleEnabled(!data.config.enabled)}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+              className={`px-3 py-2 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
                 data.config.enabled
                   ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200'
                   : 'border-white/15 bg-white/5 text-slate-300'
@@ -585,13 +647,30 @@ export function AdminKhimebanPanel({
           <button
             type="button"
             onClick={() => void loadStatus()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.05] hover:bg-white/[0.1] text-xs font-bold text-slate-200 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 bg-white/[0.05] hover:bg-white/[0.1] text-xs font-bold text-slate-200 cursor-pointer whitespace-nowrap"
           >
             <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
             <span>بروزرسانی</span>
           </button>
         </div>
       </div>
+
+      {data?.aiEngineMessage ? (
+        <div
+          className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+            data.aiEngineStatus === 'ready'
+              ? 'border-teal-500/25 bg-teal-500/[0.06] text-teal-100'
+              : 'border-amber-500/30 bg-amber-500/[0.08] text-amber-100'
+          }`}
+        >
+          <span>{data.aiEngineMessage}</span>
+          <span className="text-[11px] opacity-80 tabular-nums">
+            سهمیه امروز: {fmtFa(data.usage.callsToday)}/{fmtFa(data.config.dailyCallLimit)}
+            {' · '}
+            پیشنهادهای AI: {fmtFa(data.aiActionsCount || 0)}
+          </span>
+        </div>
+      ) : null}
 
       {/* Navigation Tabs */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-white/[0.08] pb-2">
@@ -682,21 +761,40 @@ export function AdminKhimebanPanel({
               </div>
 
               {pendingActions.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4">
-                  در حال حاضر اقدام معلقی وجود ندارد. روی «بررسی خودکار» بزنید تا خیمه‌بان سئو، کش رسانه، صف لیریکس و چیدمان خانه را بررسی کند.
-                </p>
+                <div className="rounded-xl border border-dashed border-white/10 bg-black/20 p-5 text-center space-y-3">
+                  <p className="text-xs text-slate-400">
+                    هنوز پیشنهادی در صف اقدام نیست. یک بار روی بررسی کامل هوشمند بزنید تا هوش مصنوعی سئو، کش رسانه، لیریکس، رشد و وضعیت سرور را بررسی و با دلیل توضیح‌پذیر پیشنهاد دهد.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={fullReviewing}
+                    onClick={() => void handleFullAiReview()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50 cursor-pointer"
+                  >
+                    {fullReviewing ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                    <span>شروع بررسی هوشمند اکنون</span>
+                  </button>
+                </div>
               ) : (
                 <div className="space-y-2.5">
-                  {pendingActions.slice(0, 3).map((act) => (
+                  {pendingActions.slice(0, 4).map((act) => (
                     <div key={act.id} className="rounded-xl border border-white/[0.08] bg-black/25 p-3.5 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-bold text-white">{act.title}</span>
-                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${SEV_META[act.sensitivity].cls}`}>
-                          {SEV_META[act.sensitivity].label}
+                        <span className="text-[11px] text-slate-400">
+                          {act.source === 'ai' ? 'تحلیل AI' : 'قاعده داخلی'}
+                          {' · '}
+                          حساسیت {SEV_META[act.sensitivity].label}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-400">{act.summary}</p>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[11px] text-slate-300 leading-relaxed">{act.summary}</p>
+                      {act.rationale ? (
+                        <p className="text-[11px] text-teal-200/90 leading-relaxed">
+                          <span className="font-bold text-teal-300">دلیل پیشنهاد: </span>
+                          {act.rationale}
+                        </p>
+                      ) : null}
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         {act.canAutoExecute ? (
                           <button
                             type="button"
@@ -712,7 +810,7 @@ export function AdminKhimebanPanel({
                           onClick={() => setTab('actions')}
                           className="text-[11px] font-bold text-slate-300 hover:text-white cursor-pointer"
                         >
-                          بررسی قبل و بعد
+                          مشاهده دلیل و مقایسه قبل/بعد
                         </button>
                       </div>
                     </div>
@@ -766,49 +864,101 @@ export function AdminKhimebanPanel({
         </div>
       ) : null}
 
-      {/* ─── TAB: AUTONOMOUS ACTIONS (Before / After + .md download) ──────── */}
-      {tab === 'actions' ? (
+      {/* ─── TAB: AUTONOMOUS ACTIONS (Explainable AI + Before / After + .md) ─ */}
+      {tab === 'actions' ? (() => {
+        const filteredActions = actions.filter((a) => {
+          if (actionsFilter === 'pending') return a.status === 'pending';
+          if (actionsFilter === 'decided') return a.status !== 'pending';
+          return true;
+        });
+        return (
         <div className="space-y-4">
           <div className="rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] p-4 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h4 className="text-sm font-black text-white">پیشنهادهای اجرایی خیمه‌بان (Before / After)</h4>
+              <h4 className="text-sm font-black text-white">پیشنهادهای اجرایی و توضیح‌پذیر خیمه‌بان</h4>
               <p className="text-xs text-slate-400 mt-0.5">
-                پیش از هر تغییر، مقایسه دقیق قبل و بعد نمایش داده می‌شود. پس از تأیید یا رد، گزارش کامل Markdown (.md) همراه با Rollback JSON قابل دانلود است.
+                برای هر پیشنهاد، دلیل انتخاب، تأثیر مورد انتظار، شواهد واقعی، ریسک بازگشت و مقایسه دقیق قبل و بعد نمایش داده می‌شود. پس از تصمیم، گزارش Markdown قابل دانلود است.
               </p>
             </div>
-            <button
-              type="button"
-              disabled={generatingActions}
-              onClick={() => void handleGenerateActions()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50 cursor-pointer"
-            >
-              {generatingActions ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-              <span>شناسایی خودکار بهبودها</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-black/30 border border-white/[0.07]">
+                {([
+                  { id: 'all', label: `همه (${fmtFa(actions.length)})` },
+                  { id: 'pending', label: `منتظر تأیید (${fmtFa(pendingActions.length)})` },
+                  { id: 'decided', label: `تعیین‌تکلیف‌شده (${fmtFa(actions.length - pendingActions.length)})` },
+                ] as const).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setActionsFilter(f.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                      actionsFilter === f.id ? 'bg-white/15 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={generatingActions}
+                onClick={() => void handleGenerateActions()}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50 cursor-pointer"
+              >
+                {generatingActions ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                <span>تحلیل هوشمند و تولید پیشنهاد</span>
+              </button>
+            </div>
           </div>
 
-          {actions.length === 0 ? (
-            <div className="rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] py-14 text-center text-xs text-slate-400">
-              هنوز اقدامی تولید نشده است. روی «شناسایی خودکار بهبودها» بزنید.
+          {aiActionsBanner ? (
+            <div className={`rounded-xl border px-4 py-3 text-xs leading-relaxed ${aiActionsBanner.aiUsed ? 'border-teal-500/30 bg-teal-500/[0.07] text-teal-100' : 'border-amber-500/30 bg-amber-500/[0.08] text-amber-100'}`}>
+              <span className="font-black ml-1.5">
+                {aiActionsBanner.aiUsed ? 'جمع‌بندی هوش مصنوعی:' : 'وضعیت تحلیل:'}
+              </span>
+              {aiActionsBanner.text}
+            </div>
+          ) : null}
+
+          {filteredActions.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-white/10 bg-[var(--adm-bg-surface)] py-14 px-6 text-center space-y-3">
+              <p className="text-xs text-slate-400">
+                {actions.length === 0
+                  ? 'هنوز پیشنهادی در این بخش ثبت نشده است. روی «تحلیل هوشمند و تولید پیشنهاد» بزنید تا هوش مصنوعی کل وضعیت خیمه را بررسی کند و با دلیل توضیح‌پذیر پیشنهاد بیاورد.'
+                  : 'موردی با فیلتر انتخاب‌شده وجود ندارد.'}
+              </p>
+              {actions.length === 0 ? (
+                <button
+                  type="button"
+                  disabled={generatingActions}
+                  onClick={() => void handleGenerateActions()}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50 cursor-pointer"
+                >
+                  {generatingActions ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                  <span>شروع تحلیل هوشمند</span>
+                </button>
+              ) : null}
             </div>
           ) : (
             <div className="space-y-4">
-              {actions.map((act) => {
+              {filteredActions.map((act) => {
                 const stMeta = ACTION_STATUS_META[act.status];
-                const svMeta = SEV_META[act.sensitivity];
                 return (
-                  <div key={act.id} className="rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] p-5 space-y-3">
+                  <div key={act.id} className="rounded-2xl border border-white/[0.08] bg-[var(--adm-bg-surface)] p-5 space-y-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${svMeta.cls}`}>
-                          حساسیت: {svMeta.label}
-                        </span>
-                        <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${stMeta.cls}`}>
-                          {stMeta.label}
-                        </span>
-                        <span className="text-[11px] text-slate-400">{ROLE_LABELS[act.role]}</span>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400">
+                        <span className="font-bold text-slate-200">{ROLE_LABELS[act.role]}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{act.source === 'ai' ? 'تحلیل هوش مصنوعی' : 'قاعده داخلی'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>حساسیت {SEV_META[act.sensitivity].label}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-bold text-slate-200">{stMeta.label}</span>
                         {act.telegramNotifiedAt ? (
-                          <span className="text-[10px] text-sky-300">ارسال‌شده به تلگرام ✓</span>
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-sky-300">ارسال‌شده به تلگرام</span>
+                          </>
                         ) : null}
                       </div>
                       <button
@@ -824,6 +974,40 @@ export function AdminKhimebanPanel({
                       <h5 className="text-sm font-black text-white">{act.title}</h5>
                       <p className="text-xs text-slate-300 mt-1 leading-relaxed">{act.summary}</p>
                     </div>
+
+                    {/* Explainable AI Breakdown */}
+                    {(act.rationale || act.expectedImpact || act.riskNote || (act.evidence && act.evidence.length > 0)) ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-xl border border-white/[0.06] bg-black/20 p-3.5 text-xs">
+                        {act.rationale ? (
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-bold text-teal-300">چرا این تغییر پیشنهاد می‌شود؟</div>
+                            <p className="text-slate-300 leading-relaxed">{act.rationale}</p>
+                          </div>
+                        ) : null}
+                        {act.expectedImpact ? (
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-bold text-emerald-300">تأثیر مورد انتظار</div>
+                            <p className="text-slate-300 leading-relaxed">{act.expectedImpact}</p>
+                          </div>
+                        ) : null}
+                        {act.evidence && act.evidence.length > 0 ? (
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-bold text-sky-300">شواهد و داده‌های واقعی</div>
+                            <ul className="list-disc pr-4 text-[11px] text-slate-300 space-y-0.5">
+                              {act.evidence.map((ev, i) => (
+                                <li key={i}>{ev}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+                        {act.riskNote ? (
+                          <div className="space-y-1">
+                            <div className="text-[11px] font-bold text-amber-300">ریسک و قابلیت بازگشت</div>
+                            <p className="text-[11px] text-slate-300 leading-relaxed">{act.riskNote}</p>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {/* Before / After Diff Table */}
                     <div className="overflow-x-auto rounded-xl border border-white/[0.08] bg-black/25">
@@ -867,7 +1051,7 @@ export function AdminKhimebanPanel({
                           </button>
                         ) : (
                           <span className="text-[11px] text-amber-200 px-2">
-                            فقط مشورتی (برای امنیت تغییری خودکار اعمال نمی‌شود)
+                            پیشنهاد مشورتی (تغییر فقط با اقدام دستی شما انجام می‌شود)
                           </span>
                         )}
                         <button
@@ -897,7 +1081,8 @@ export function AdminKhimebanPanel({
             </div>
           )}
         </div>
-      ) : null}
+        );
+      })() : null}
 
       {/* ─── TAB: WEEKLY REPORT & CONTENT CALENDAR ─────────────────────────── */}
       {tab === 'weekly' && weekly ? (
