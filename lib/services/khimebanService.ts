@@ -65,6 +65,14 @@ export type KhimebanRole =
 export type KhimebanSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';
 export type KhimebanRecStatus = 'open' | 'resolved' | 'dismissed';
 
+export type KhimebanRecExecKind =
+  | 'seo_auto_configure'
+  | 'catalog_fix_missing_meta'
+  | 'lyrics_clear_mismatches'
+  | 'bilingual_apply_safe'
+  | 'home_layout_optimize'
+  | 'media_cache_optimize';
+
 export interface KhimebanRecommendation {
   id: string;
   role: KhimebanRole;
@@ -78,6 +86,12 @@ export interface KhimebanRecommendation {
   createdAt: number;
   updatedAt: number;
   source: 'ai' | 'local_rule';
+  topic?: string;
+  canAutoExecute?: boolean;
+  execKind?: KhimebanRecExecKind | null;
+  executionNote?: string | null;
+  executedAt?: number | null;
+  executedBy?: string | null;
 }
 
 export interface KhimebanChatMessage {
@@ -197,6 +211,14 @@ export type KhimebanDeps = {
   getActiveStreamsCount?: () => number;
   onHighSensitivityProposal?: (proposal: KhimebanActionProposal) => Promise<boolean | void> | void;
   applyBilingualSafeItems?: (items: Array<{ id: string; titleEn: string }>) => Promise<number>;
+  fixMissingTrackMetadata?: (helpers: {
+    suggestTitleEn: (titleFa: string, artist: string) => Promise<string>;
+  }) => Promise<{
+    fixedTitleEn: Array<{ path: string; title: string; titleEn: string }>;
+    fixedCovers: Array<{ path: string; title: string; sourceCover: string }>;
+    stillMissingCover: Array<{ path: string; title: string; artist: string }>;
+  }>;
+  getPublicSiteUrl?: () => string;
 };
 
 const MAX_RECS = 80;
@@ -448,8 +470,19 @@ export class KhimebanService {
           recentUsers.push({ username: row.username, displayName, platform, createdAt });
         }
         const statsObj = (row as any).stats || {};
+        let historyPlays = 0;
+        const listeningHistory = (row as any).listeningHistory;
+        if (Array.isArray(listeningHistory)) {
+          for (const entry of listeningHistory) {
+            historyPlays += Number(entry?.playCount) || 1;
+          }
+        }
         const playHistoryCount = Array.isArray((row as any).playHistory) ? (row as any).playHistory.length : 0;
-        const plays = Math.max(Number(statsObj.totalPlays || prof.totalPlays || 0), playHistoryCount);
+        const plays = Math.max(
+          historyPlays,
+          Number(statsObj.totalPlays || prof.totalPlays || 0),
+          playHistoryCount,
+        );
         if (plays > 0) {
           totalPlaysTracked += plays;
           topUsers.push({ username: row.username, displayName, plays });
@@ -656,20 +689,30 @@ export class KhimebanService {
         'content',
         'low',
         'تکمیل متادیتای انگلیسی و کاور نواها',
-        'تکمیل عنوان انگلیسی باعث کشف دقیق‌تر لیریکس و بهبود سئوی دوزبانه می‌شود.',
+        `تکمیل عنوان انگلیسی (${rag.catalog.missingTitleEn.toLocaleString('fa-IR')} مورد) و کاور (${rag.catalog.missingCover.toLocaleString('fa-IR')} مورد) باعث کشف دقیق‌تر لیریکس و ظاهر کامل‌تر کاتالوگ می‌شود.`,
         [`فاقد عنوان انگلیسی: ${rag.catalog.missingTitleEn}`, `فاقد کاور: ${rag.catalog.missingCover}`],
-        'در بخش دوزبانه‌سازی و کتابخانه نواها، عنوان‌های ناقص را تکمیل کنید.',
+        'با کلیک روی «اجرا توسط خیمه‌بان»، عنوان انگلیسی ساخته و کاور جایگزین از همان مداح/آلبوم اعمال می‌شود.',
       );
     }
 
-    if (!rag.seo.hasDescription || !rag.seo.hasCanonical) {
+    if (!rag.seo.hasTitle || !rag.seo.hasDescription || !rag.seo.hasCanonical) {
+      const missingParts: string[] = [];
+      if (!rag.seo.hasTitle) missingParts.push('عنوان سئو');
+      if (!rag.seo.hasDescription) missingParts.push('توضیحات متا');
+      if (!rag.seo.hasCanonical) missingParts.push('آدرس دامنه اصلی (canonical)');
       push(
         'seo',
         'medium',
-        'نقص اطلاعات پایه سئو',
-        'توضیحات متا یا آدرس canonical در تنظیمات سئو کامل نیست.',
-        [`عنوان سئو: ${rag.seo.hasTitle ? 'دارد' : 'ناقص'}`, `توضیحات: ${rag.seo.hasDescription ? 'دارد' : 'ناقص'}`],
-        'از تب «سئو و گوگل» توضیحات و دامنه اصلی سایت را تکمیل کنید.',
+        missingParts.length === 1 && !rag.seo.hasCanonical
+          ? 'تکمیل آدرس دامنه اصلی (canonical) در سئو'
+          : 'نقص اطلاعات پایه سئو',
+        `موارد ناقص فعلی: ${missingParts.join('، ')}.`,
+        [
+          `عنوان سئو: ${rag.seo.hasTitle ? 'تنظیم‌شده' : 'ناقص'}`,
+          `توضیحات متا: ${rag.seo.hasDescription ? 'تنظیم‌شده' : 'ناقص'}`,
+          `canonical: ${rag.seo.hasCanonical ? 'تنظیم‌شده' : 'خالی'}`,
+        ],
+        'خیمه‌بان می‌تواند با یک کلیک این موارد و ایندکس متن نواها در Sitemap را تکمیل کند.',
       );
     }
 
@@ -896,6 +939,11 @@ export class KhimebanService {
           : aiEngineStatus === 'disabled'
             ? 'خیمه‌بان در تنظیمات غیرفعال است.'
             : `مدارشکن حفاظتی فعال است (تلاش مجدد تا ${Math.ceil(((state.usage.circuitOpenUntil || now) - now) / 1000)} ثانیه دیگر).`;
+    const cleanedChanged = this.pruneAndDedupeRecommendations(state, rag);
+    if (cleanedChanged) {
+      await this.saveState(state);
+    }
+    const annotatedRecs = state.recommendations.map((r) => this.annotateRecommendation(r));
     return {
       keyConfigured,
       aiEngineStatus,
@@ -906,7 +954,7 @@ export class KhimebanService {
       usage: state.usage,
       lastAuditAt: state.lastAuditAt,
       lastAuditRole: state.lastAuditRole,
-      recommendations: state.recommendations,
+      recommendations: annotatedRecs,
       actions: state.actions,
       pendingActionsCount,
       executedActionsCount,
@@ -1000,7 +1048,12 @@ export class KhimebanService {
           focusRole: role,
           focusRoleLabel: ROLE_LABELS_FA[role],
           ragSnapshot: rag,
-          note: 'Generate up to 5 crisp, highest-impact recommendations grounded strictly in ragSnapshot.',
+          alreadyCoveredTopics: localRecs.map((l) => l.title),
+          note:
+            'Generate up to 4 crisp, NON-DUPLICATE, highest-impact recommendations grounded strictly in ragSnapshot. ' +
+            'CRITICAL RULES: (1) confidence MUST be an integer between 60 and 99 (NEVER a decimal like 0.9 or 1). ' +
+            '(2) Do NOT repeat topics already listed in alreadyCoveredTopics (especially missingTitleEn/missingCover, SEO base setup, lyrics coverage, play tracking). ' +
+            '(3) Do NOT claim seo.configured is false when ragSnapshot.seo.hasTitle and ragSnapshot.seo.hasDescription are true.',
         },
         {
           type: 'object',
@@ -1038,7 +1091,7 @@ export class KhimebanService {
             : 'info';
           const title = sanitizeText(r.title, 120) || 'پیشنهاد بهینه‌سازی';
           const id = 'ai_' + crypto.createHash('sha1').update(`${rRole}:${title}`).digest('hex').slice(0, 12);
-          return {
+          return this.annotateRecommendation({
             id,
             role: rRole,
             severity: sev,
@@ -1046,16 +1099,17 @@ export class KhimebanService {
             summary: sanitizeText(r.summary, 320),
             evidence: (Array.isArray(r.evidence) ? r.evidence : []).slice(0, 4).map((e) => sanitizeText(e, 140)),
             actionHint: sanitizeText(r.actionHint, 260),
-            confidence: Math.max(0, Math.min(100, Math.round(Number(r.confidence) || 75))),
+            confidence: this.normalizeConfidence(r.confidence),
             status: 'open',
             createdAt: now,
             updatedAt: now,
             source: 'ai',
-          };
+          });
         });
 
-      const mergedIncoming = [...aiRecs, ...localRecs];
+      const mergedIncoming = [...localRecs.map((l) => this.annotateRecommendation(l)), ...aiRecs];
       this.mergeRecommendations(state, mergedIncoming);
+      this.pruneAndDedupeRecommendations(state, rag);
       state.lastAuditAt = now;
       state.lastAuditRole = role;
       await this.saveState(state);
@@ -1106,6 +1160,358 @@ export class KhimebanService {
         return (order[b.severity] - order[a.severity]) || (b.updatedAt - a.updatedAt);
       })
       .slice(0, MAX_RECS);
+  }
+
+  private normalizeConfidence(raw: unknown): number {
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) return 80;
+    if (num <= 1) return Math.max(50, Math.min(99, Math.round(num * 100)));
+    return Math.max(10, Math.min(99, Math.round(num)));
+  }
+
+  private classifyRecTopic(rec: Pick<KhimebanRecommendation, 'role' | 'title' | 'summary' | 'evidence'>): string | null {
+    const blob = `${rec.title || ''} ${rec.summary || ''} ${(rec.evidence || []).join(' ')}`.toLowerCase();
+    if (/missingtitleen|missingcover|عنوان انگلیسی.*کاور|کاور.*عنوان انگلیسی|فاقد عنوان انگلیسی|فاقد کاور|متادیتای ناقص کاتالوگ|نقص‌های متادیتای|متادیتای کاتالوگ|ابرداده کاتالوگ|اطلاعات مفقود کاتالوگ/.test(blob)) {
+      return 'missing_meta';
+    }
+    if (/seo\.configured|hastitle|hasdescription|hascanonical|پیکربندی.*سئو|نقص اطلاعات پایه سئو|تنظیمات سئو|آدرس دامنه اصلی \(canonical\)/.test(blob)) {
+      return 'seo_base';
+    }
+    if (/صف تأیید لیریکس|lyricsqueuepending|mismatch/.test(blob)) {
+      return 'lyrics_queue';
+    }
+    if (/فیک|fakeenflagged|عنوان انگلیسی نامطابق/.test(blob)) {
+      return 'bilingual_fake_en';
+    }
+    if (/پایش آمار پخش|totalplaystracked/.test(blob)) {
+      return 'play_tracking';
+    }
+    if (/روند جذب کاربر|topplatforms:\s*وب|بستر وب/.test(blob)) {
+      return 'web_growth';
+    }
+    if (/پوشش متن نواها|ارتقای پوشش/.test(blob)) {
+      return 'lyrics_gap';
+    }
+    if (/چیدمان|صفحه خانه|promo_slides/.test(blob)) {
+      return 'home_layout';
+    }
+    if (/تفکیک کش|cdn-cache-control/.test(blob)) {
+      return 'media_cache';
+    }
+    return null;
+  }
+
+  private execKindForTopic(topic: string | null): KhimebanRecExecKind | null {
+    switch (topic) {
+      case 'seo_base':
+        return 'seo_auto_configure';
+      case 'missing_meta':
+        return 'catalog_fix_missing_meta';
+      case 'lyrics_queue':
+        return 'lyrics_clear_mismatches';
+      case 'bilingual_fake_en':
+        return 'bilingual_apply_safe';
+      case 'home_layout':
+        return 'home_layout_optimize';
+      case 'media_cache':
+        return 'media_cache_optimize';
+      default:
+        return null;
+    }
+  }
+
+  private annotateRecommendation(rec: KhimebanRecommendation): KhimebanRecommendation {
+    const topic = rec.topic || this.classifyRecTopic(rec) || undefined;
+    const execKind = this.execKindForTopic(topic || null);
+    const canAutoExecute = Boolean(
+      execKind && (execKind !== 'bilingual_apply_safe' || this.deps.applyBilingualSafeItems),
+    );
+    const confidence = rec.source === 'ai' && rec.confidence <= 1 ? 85 : rec.confidence;
+    return {
+      ...rec,
+      confidence,
+      topic,
+      execKind,
+      canAutoExecute,
+    };
+  }
+
+  private pruneAndDedupeRecommendations(state: KhimebanStateDoc, rag: KhimebanRagContext): boolean {
+    const beforeStr = JSON.stringify(state.recommendations);
+    const order: Record<KhimebanSeverity, number> = { critical: 5, high: 4, medium: 3, low: 2, info: 1 };
+
+    const kept: KhimebanRecommendation[] = [];
+    const seenOpenTopics = new Set<string>();
+    const seenOpenTitles = new Set<string>();
+
+    // Sort open first, local_rule (real metrics) preferred over duplicate AI wording, then severity & recency
+    const sorted = state.recommendations
+      .map((r) => this.annotateRecommendation(r))
+      .sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'open' ? -1 : 1;
+        if (a.source !== b.source) return a.source === 'local_rule' ? -1 : 1;
+        return (order[b.severity] - order[a.severity]) || (b.updatedAt - a.updatedAt);
+      });
+
+    for (const r of sorted) {
+      if (r.status === 'open') {
+        const blob = `${r.title} ${r.summary} ${(r.evidence || []).join(' ')}`;
+        // Drop stale false-positive SEO alerts when title+description ARE configured (and canonical isn't falsely described)
+        if (
+          r.topic === 'seo_base' &&
+          rag.seo.hasTitle &&
+          rag.seo.hasDescription &&
+          (/seo\.configured:\s*false|hastitle:\s*false|hasdescription:\s*false|عنوان سئو:\s*ناقص|توضیحات:\s*ناقص/i.test(blob) || rag.seo.hasCanonical)
+        ) {
+          continue;
+        }
+        // Drop stale missing_meta alert once fixed
+        if (r.topic === 'missing_meta' && rag.catalog.missingTitleEn === 0 && rag.catalog.missingCover === 0) {
+          continue;
+        }
+        // Drop stale play_tracking alert when real listeningHistory plays exist
+        if (r.topic === 'play_tracking' && rag.users.totalPlaysTracked > 0) {
+          continue;
+        }
+        // Dedupe open items by canonical topic so user never sees 6 copies of missingTitleEn:1
+        if (r.topic) {
+          if (seenOpenTopics.has(r.topic)) continue;
+          seenOpenTopics.add(r.topic);
+        }
+        const normTitle = r.title.toLowerCase().replace(/[\s‌،,.!؟?\-—_:()]+/g, '');
+        if (seenOpenTitles.has(normTitle)) continue;
+        seenOpenTitles.add(normTitle);
+      }
+      kept.push(r);
+    }
+
+    state.recommendations = kept
+      .sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'open' ? -1 : 1;
+        return (order[b.severity] - order[a.severity]) || (b.updatedAt - a.updatedAt);
+      })
+      .slice(0, MAX_RECS);
+
+    return JSON.stringify(state.recommendations) !== beforeStr;
+  }
+
+  private transliteratePersianToEnglish(input: string): string {
+    const map: Record<string, string> = {
+      'ا': 'a', 'آ': 'a', 'أ': 'a', 'إ': 'e', 'ب': 'b', 'پ': 'p', 'ت': 't', 'ث': 's',
+      'ج': 'j', 'چ': 'ch', 'ح': 'h', 'خ': 'kh', 'د': 'd', 'ذ': 'z', 'ر': 'r', 'ز': 'z',
+      'ژ': 'zh', 'س': 's', 'ش': 'sh', 'ص': 's', 'ض': 'z', 'ط': 't', 'ظ': 'z', 'ع': 'a',
+      'غ': 'gh', 'ف': 'f', 'ق': 'gh', 'ک': 'k', 'ك': 'k', 'گ': 'g', 'ل': 'l', 'م': 'm',
+      'ن': 'n', 'و': 'o', 'ه': 'h', 'ة': 'h', 'ی': 'i', 'ي': 'i', 'ئ': 'y', 'ء': '',
+      '‌': ' ',
+    };
+    const raw = String(input || '')
+      .split('')
+      .map((ch) => (map[ch] !== undefined ? map[ch] : ch))
+      .join('')
+      .replace(/[^\x20-\x7E]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!raw) return 'Khime Track';
+    return raw.replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 90);
+  }
+
+  private async suggestTitleEnWithAiOrFallback(titleFa: string, artist: string): Promise<string> {
+    const fallback = this.transliteratePersianToEnglish(titleFa);
+    const state = await this.loadState();
+    const guard = this.checkCallAllowed(state);
+    if (!guard.ok) return fallback;
+    try {
+      const parsed = await this.callGeminiJson<{ titleEn?: string }>(
+        state,
+        guard.apiKey,
+        {
+          task: 'transliterate_persian_track_title',
+          titleFa,
+          artist,
+          note: 'Return a natural, clean English transliteration (Finglish, Title Case, no Persian letters, no extra punctuation) of this Persian Shia religious track title.',
+        },
+        {
+          type: 'object',
+          properties: { titleEn: { type: 'string' } },
+          required: ['titleEn'],
+        },
+        'title_en_fix',
+      );
+      const out = String(parsed.titleEn || '').replace(/[^\x20-\x7E]+/g, '').trim();
+      return out.length >= 2 ? out.slice(0, 100) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  async executeRecommendation(
+    id: string,
+    actor: string,
+  ): Promise<{ ok: boolean; recommendation?: KhimebanRecommendation; message: string; skipped?: boolean }> {
+    const state = await this.loadState();
+    const idx = state.recommendations.findIndex((r) => r.id === id);
+    if (idx === -1) return { ok: false, message: 'پیشنهاد یافت نشد.' };
+    const rec = this.annotateRecommendation(state.recommendations[idx]);
+    state.recommendations[idx] = rec;
+
+    if (rec.status !== 'open') {
+      return { ok: true, skipped: true, recommendation: rec, message: 'این مورد قبلاً تعیین‌تکلیف شده است.' };
+    }
+    if (!rec.canAutoExecute || !rec.execKind) {
+      return { ok: false, skipped: true, recommendation: rec, message: 'این مورد صرفاً تحلیلی/مشورتی است و تغییر خودکار ندارد.' };
+    }
+
+    const now = Date.now();
+    let resultNote = '';
+    try {
+      if (rec.execKind === 'seo_auto_configure') {
+        const current = await loadSeoSettings(this.deps.store);
+        const rawUrl = String(this.deps.getPublicSiteUrl?.() || process.env.APP_URL || '').trim().replace(/\/+$/, '');
+        const nextDoc = {
+          ...current,
+          defaultTitle: String(current.defaultTitle || '').trim() || DEFAULT_SEO_SETTINGS.defaultTitle,
+          defaultDescription: String(current.defaultDescription || '').trim() || DEFAULT_SEO_SETTINGS.defaultDescription,
+          defaultKeywords: String(current.defaultKeywords || '').trim() || DEFAULT_SEO_SETTINGS.defaultKeywords,
+          siteUrl: String(current.siteUrl || '').trim() || rawUrl,
+          indexLyricsInSitemap: true,
+          indexTracksInSitemap: true,
+          indexArtistsInSitemap: true,
+          updatedAt: now,
+        };
+        await this.deps.store.saveAppDocument(SEO_SETTINGS_DOC_ID, nextDoc);
+        invalidateSeoSettingsCache();
+        resultNote = `تنظیمات سئو ذخیره شد (عنوان: فعال، توضیحات: فعال، سایت‌مپ متن/نوا/مداح: فعال${nextDoc.siteUrl ? `، canonical: ${nextDoc.siteUrl}` : ''}).`;
+      } else if (rec.execKind === 'catalog_fix_missing_meta') {
+        if (!this.deps.fixMissingTrackMetadata) {
+          throw new Error('ابزار اصلاح خودکار متادیتای کاتالوگ متصل نیست.');
+        }
+        const fixRes = await this.deps.fixMissingTrackMetadata({
+          suggestTitleEn: (t, a) => this.suggestTitleEnWithAiOrFallback(t, a),
+        });
+        const parts: string[] = [];
+        if (fixRes.fixedTitleEn.length > 0) {
+          const sample = fixRes.fixedTitleEn.map((x) => `«${x.title}» ← «${x.titleEn}»`).join('، ');
+          parts.push(`عنوان انگلیسی برای ${fixRes.fixedTitleEn.length.toLocaleString('fa-IR')} نوا ثبت شد (${sample})`);
+        }
+        if (fixRes.fixedCovers.length > 0) {
+          const sample = fixRes.fixedCovers.map((x) => `«${x.title}»`).join('، ');
+          parts.push(`کاور جایگزین از همان مداح/آلبوم برای ${fixRes.fixedCovers.length.toLocaleString('fa-IR')} نوا اعمال شد (${sample})`);
+        }
+        if (fixRes.stillMissingCover.length > 0) {
+          const sample = fixRes.stillMissingCover.map((x) => `«${x.title}» (${x.artist || 'نامشخص'})`).join('، ');
+          parts.push(`برای ${fixRes.stillMissingCover.length.toLocaleString('fa-IR')} نوا کاور مرجعی پیدا نشد — نیاز به آپلود دستی تصویر: ${sample}`);
+        }
+        resultNote = parts.length > 0 ? parts.join(' | ') : 'همه نواها دارای عنوان انگلیسی و کاور هستند.';
+      } else if (rec.execKind === 'lyrics_clear_mismatches') {
+        const qDoc = (await this.deps.store.loadAppDocument<any>('lyrics_review_queue').catch(() => null)) || { version: 1, items: [] };
+        const items: any[] = Array.isArray(qDoc.items) ? qDoc.items : [];
+        const beforeLen = items.length;
+        qDoc.items = items.filter((it) => it?.matchLevel !== 'mismatch');
+        qDoc.updatedAt = now;
+        await this.deps.store.saveAppDocument('lyrics_review_queue', qDoc);
+        resultNote = `${(beforeLen - qDoc.items.length).toLocaleString('fa-IR')} مورد نامطابق (mismatch) از صف تأیید لیریکس پاک شد.`;
+      } else if (rec.execKind === 'bilingual_apply_safe') {
+        if (!this.deps.applyBilingualSafeItems) {
+          throw new Error('ابزار اعمال خودکار دوزبانه متصل نیست.');
+        }
+        const bDoc = await this.deps.store.loadAppDocument<any>('bilingual_ai_audit').catch(() => null);
+        const bItems: any[] = Array.isArray(bDoc?.items) ? bDoc.items : [];
+        const safeItems = bItems
+          .filter((it) => it?.status === 'pending' && !it?.isExistingEnFake && Number(it?.confidence || 0) >= 90 && String(it?.suggestedEn || '').trim() && it?.kind === 'track')
+          .map((it) => ({ id: String(it.id), titleEn: String(it.suggestedEn).trim() }));
+        const applied = await this.deps.applyBilingualSafeItems(safeItems);
+        resultNote = `${applied.toLocaleString('fa-IR')} عنوان انگلیسی مطمئن روی کاتالوگ اعمال شد.`;
+      } else if (rec.execKind === 'home_layout_optimize') {
+        const curation = await loadHomeExploreCuration(this.deps.store);
+        const nextSections = [...curation.homeSections];
+        const promoIdx = nextSections.findIndex((s) => s.kind === 'promo_slides');
+        if (promoIdx > 0) {
+          const [promo] = nextSections.splice(promoIdx, 1);
+          nextSections.unshift(promo);
+        }
+        const updatedSections = nextSections.map((s) =>
+          s.kind === 'artist_albums' ? { ...s, visible: true } : s,
+        );
+        await saveHomeExploreCuration(this.deps.store, {
+          ...curation,
+          homeSections: updatedSections,
+          updatedAt: now,
+        });
+        resultNote = 'چیدمان صفحه خانه بهینه شد (اسلایدر ویژه در صدر و بخش آلبوم‌ها فعال).';
+      } else if (rec.execKind === 'media_cache_optimize') {
+        const current = await this.getMediaCachePolicy();
+        const updated = await this.updateMediaCachePolicy({
+          ...current,
+          splitEnabled: true,
+          sendCdnHeaders: true,
+          imageEdgeMaxAgeSec: Math.max(86400, current.imageEdgeMaxAgeSec),
+          thumbnailEdgeMaxAgeSec: Math.max(604800, current.thumbnailEdgeMaxAgeSec),
+          streamCacheMode: 'private_no_store',
+        });
+        resultNote = `تفکیک کش تصویر و استریم صوت فعال شد (Edge: ${updated.imageEdgeMaxAgeSec}s).`;
+      }
+
+      rec.status = 'resolved';
+      rec.executionNote = resultNote;
+      rec.executedAt = now;
+      rec.executedBy = actor || 'khimeban_agent';
+      rec.updatedAt = now;
+      state.recommendations[idx] = rec;
+
+      const ragAfter = await this.buildRagContext();
+      this.pruneAndDedupeRecommendations(state, ragAfter);
+      await this.saveState(state);
+
+      return { ok: true, recommendation: rec, message: resultNote };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, recommendation: rec, message: `اجرای خودکار ناموفق بود: ${msg}` };
+    }
+  }
+
+  async executeAllPendingRecommendations(actor: string): Promise<{
+    ok: boolean;
+    executedCount: number;
+    failedCount: number;
+    results: Array<{ id: string; title: string; ok: boolean; message: string }>;
+    message: string;
+  }> {
+    const state = await this.loadState();
+    const rag = await this.buildRagContext();
+    this.pruneAndDedupeRecommendations(state, rag);
+    await this.saveState(state);
+
+    const targets = state.recommendations
+      .map((r) => this.annotateRecommendation(r))
+      .filter((r) => r.status === 'open' && r.canAutoExecute);
+
+    if (targets.length === 0) {
+      return {
+        ok: true,
+        executedCount: 0,
+        failedCount: 0,
+        results: [],
+        message: 'همه موارد قابل‌اجرای خودکار قبلاً انجام شده‌اند.',
+      };
+    }
+
+    let executedCount = 0;
+    let failedCount = 0;
+    const results: Array<{ id: string; title: string; ok: boolean; message: string }> = [];
+    for (const target of targets) {
+      const res = await this.executeRecommendation(target.id, actor);
+      if (res.ok && !res.skipped) executedCount += 1;
+      else if (!res.ok) failedCount += 1;
+      results.push({ id: target.id, title: target.title, ok: res.ok, message: res.message });
+    }
+
+    return {
+      ok: failedCount === 0,
+      executedCount,
+      failedCount,
+      results,
+      message: `خیمه‌بان ${executedCount.toLocaleString('fa-IR')} مورد را به‌صورت خودکار انجام داد${failedCount > 0 ? ` (${failedCount.toLocaleString('fa-IR')} مورد نیازمند بررسی)` : ''}.`,
+    };
   }
 
   async updateRecommendationStatus(id: string, status: KhimebanRecStatus): Promise<KhimebanRecommendation | null> {

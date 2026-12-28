@@ -100,6 +100,35 @@ export function registerAdminKhimebanRoutes(app: Express, deps: AdminKhimebanRou
     }
   });
 
+  app.post('/api/admin/khimeban/recommendations/execute-all', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const actor = String((req as any).session?.user?.username || 'owner');
+      const result = await khimeban.executeAllPendingRecommendations(actor);
+      logActivity?.(req, 'KhimeBan Execute All Recommendations', `executed=${result.executedCount} failed=${result.failedCount}`);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'اجرای گروهی پیشنهادها ناموفق بود.' });
+    }
+  });
+
+  app.post('/api/admin/khimeban/recommendations/:id/execute', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const id = String(req.params.id || '').trim();
+      if (!/^[a-z0-9_]+$/i.test(id)) {
+        res.status(400).json({ ok: false, message: 'شناسه پیشنهاد نامعتبر است.' });
+        return;
+      }
+      const actor = String((req as any).session?.user?.username || 'owner');
+      const result = await khimeban.executeRecommendation(id, actor);
+      logActivity?.(req, 'KhimeBan Execute Recommendation', `id=${id} ok=${result.ok}`);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : 'اجرای خودکار پیشنهاد ناموفق بود.' });
+    }
+  });
+
   app.delete('/api/admin/khimeban/recommendations', ownerAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     try {

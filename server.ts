@@ -225,7 +225,7 @@ import {
     waitForPhoneUsernameMigration,
 } from './lib/services/usernameService';
 import { playbackLeaseActive, sanitizePlaybackSession, type UserPlaybackSession } from './lib/services/userPlaybackSession';
-import { applyOverrideToTrack, loadMetadataOverrides, loadCatalogVersion } from './lib/services/musicMetadataOverrides';
+import { applyOverrideToTrack, loadMetadataOverrides, loadCatalogVersion, setTrackOverride } from './lib/services/musicMetadataOverrides';
 import {
     UPLOADED_MUSICS_PLAYLIST_ID,
     appendTrackToUploadedPlaylist,
@@ -6522,6 +6522,7 @@ async function startServer() {
         store,
         getMusicIndex: () => musicIndex,
         getActiveStreamsCount: () => io.engine?.clientsCount || 0,
+        getPublicSiteUrl: () => String(process.env.APP_URL || process.env.PUBLIC_URL || '').trim().replace(/\/+$/, ''),
         onHighSensitivityProposal: (proposal) => telegramBot.notifyKhimebanHighSensitivityAction(proposal),
         applyBilingualSafeItems: async (items) => {
             const res = await applyBilingualAuditItems({
@@ -6533,6 +6534,102 @@ async function startServer() {
                 saveMusicIndexCache,
             });
             return res.appliedCount;
+        },
+        fixMissingTrackMetadata: async ({ suggestTitleEn }) => {
+            const fixedTitleEn: Array<{ path: string; title: string; titleEn: string }> = [];
+            const fixedCovers: Array<{ path: string; title: string; sourceCover: string }> = [];
+            const stillMissingCover: Array<{ path: string; title: string; artist: string }> = [];
+
+            const cache = await loadMusicIndexCache();
+            let cacheDirty = false;
+            const findSidecarCover = (relPath: string): string | null => {
+                try {
+                    const abs = path.join(storageDir, relPath);
+                    const dir = path.dirname(abs);
+                    const base = path.basename(abs, path.extname(abs));
+                    const candidates = [
+                        path.join(dir, `${base}.cover.webp`),
+                        path.join(dir, `${base}.cover.jpg`),
+                        path.join(dir, `${base}.cover.png`),
+                        path.join(dir, 'cover.webp'),
+                        path.join(dir, 'cover.jpg'),
+                        path.join(dir, 'cover.png'),
+                    ];
+                    for (const c of candidates) {
+                        if (fs.existsSync(c)) return c;
+                    }
+                } catch {
+                    // ignore
+                }
+                return null;
+            };
+
+            for (let i = 0; i < musicIndex.length; i += 1) {
+                const t = musicIndex[i];
+                if (!t || !t.path) continue;
+                const rel = String(t.path);
+                const titleFa = String(t.title || t.name || '').trim();
+                const artist = String(t.artist || '').trim();
+                const album = String(t.album || '').trim();
+
+                const isMissingEn = !String(t.titleEn || '').trim() && !/^[a-z0-9\s\-_.'()]+$/i.test(titleFa);
+                if (isMissingEn) {
+                    const suggested = await suggestTitleEn(titleFa, artist);
+                    if (suggested) {
+                        await setTrackOverride(store, rel, { titleEn: suggested });
+                        const updatedTrack = applyOverrideToTrack(t, { titleEn: suggested });
+                        musicIndex[i] = updatedTrack;
+                        if (cache.tracks[rel]?.track) {
+                            cache.tracks[rel].track = updatedTrack;
+                            cacheDirty = true;
+                        }
+                        fixedTitleEn.push({ path: rel, title: titleFa, titleEn: suggested });
+                    }
+                }
+
+                if (!t.hasCover) {
+                    // Look for a sibling track with a cover file (same album first, then same artist)
+                    const sameAlbum = album
+                        ? musicIndex.find((x) => x?.path && x.path !== rel && x.hasCover && String(x.album || '').trim().toLowerCase() === album.toLowerCase() && String(x.artist || '').trim().toLowerCase() === artist.toLowerCase())
+                        : null;
+                    const sameArtist = artist
+                        ? musicIndex.find((x) => x?.path && x.path !== rel && x.hasCover && String(x.artist || '').trim().toLowerCase() === artist.toLowerCase())
+                        : null;
+                    const donor = sameAlbum || sameArtist;
+                    const donorFile = donor ? findSidecarCover(String(donor.path)) : null;
+
+                    if (donorFile) {
+                        try {
+                            const targetAbs = path.join(storageDir, rel);
+                            const targetDir = path.dirname(targetAbs);
+                            const targetBase = path.basename(targetAbs, path.extname(targetAbs));
+                            const ext = path.extname(donorFile).toLowerCase() || '.webp';
+                            const sidecarTarget = path.join(targetDir, `${targetBase}.cover${ext === '.jpeg' ? '.jpg' : ext}`);
+                            fs.copyFileSync(donorFile, sidecarTarget);
+                            const coverBust = Date.now();
+                            await setTrackOverride(store, rel, { hasCover: true, coverBust });
+                            const updatedTrack = applyOverrideToTrack(musicIndex[i], { hasCover: true, coverBust });
+                            musicIndex[i] = updatedTrack;
+                            if (cache.tracks[rel]?.track) {
+                                cache.tracks[rel].track = updatedTrack;
+                                cacheDirty = true;
+                            }
+                            fixedCovers.push({ path: rel, title: titleFa, sourceCover: String(donor!.path) });
+                        } catch {
+                            stillMissingCover.push({ path: rel, title: titleFa, artist });
+                        }
+                    } else {
+                        stillMissingCover.push({ path: rel, title: titleFa, artist });
+                    }
+                }
+            }
+
+            if (cacheDirty) {
+                cache.updatedAt = Date.now();
+                saveMusicIndexCache(cache);
+            }
+
+            return { fixedTitleEn, fixedCovers, stillMissingCover };
         },
     });
     khimebanRef = khimeban;
