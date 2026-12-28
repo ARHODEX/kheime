@@ -135,6 +135,8 @@ import { DesktopPlayerBar } from './components/player/DesktopPlayerBar';
 import { NowPlayingPanel } from './components/player/NowPlayingPanel';
 import { FloatingMiniPlayer } from './components/player/FloatingMiniPlayer';
 import { FullscreenPlayerOverlay } from './components/player/FullscreenPlayerOverlay';
+import { MobileMiniPlayer } from './components/player/MobileMiniPlayer';
+import { MobileExpandedPlayer } from './components/player/MobileExpandedPlayer';
 import { AddToPlaylistModal } from './components/player/AddToPlaylistModal';
 import {
   YourLibrarySidebar,
@@ -6582,51 +6584,58 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         />
       </div>
 
-      <nav className={`md:hidden fixed bottom-0 left-0 right-0 bg-black/90 backdrop-blur-lg border-t border-white/10 flex justify-around items-center z-[70] px-1 pt-1 h-[calc(4rem+env(safe-area-inset-bottom,0px))] pb-[env(safe-area-inset-bottom,0px)]${immersiveNamayeh ? ' hidden' : ''}`}>
-        <button 
+      <nav
+        aria-label="ناوبری موبایل"
+        className={`md:hidden fixed bottom-0 left-0 right-0 z-[70] flex justify-around items-end px-2 pt-3 h-[calc(4.15rem+env(safe-area-inset-bottom,0px))] pb-[calc(0.35rem+env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-black via-black/95 to-black/75 backdrop-blur-md${immersiveNamayeh ? ' hidden' : ''}`}
+      >
+        <button
+          type="button"
           onClick={() => { setView('home'); navigate('/'); setIsMobileMenuOpen(false); }}
-          className={`flex flex-col items-center gap-1 transition-colors ${view === 'home' ? 'text-white' : 'text-gray-400'}`}
+          className={`flex min-w-[3.5rem] min-h-[2.75rem] flex-col items-center justify-center gap-1 transition-colors active:scale-95 ${view === 'home' ? 'text-white' : 'text-white/55'}`}
         >
-          <Home size={20} />
-          <span className="text-[10px] font-bold">خانه</span>
+          <Home size={22} strokeWidth={view === 'home' ? 2.4 : 1.8} />
+          <span className={`text-[10.5px] leading-none ${view === 'home' ? 'font-bold' : 'font-medium'}`}>خانه</span>
         </button>
-        <button 
+        <button
+          type="button"
           onClick={() => { setView('search'); navigate('/search'); setIsMobileMenuOpen(false); window.setTimeout(() => searchInputRef.current?.focus(), 60); }}
-          className={`flex flex-col items-center gap-1 transition-colors ${view === 'search' ? 'text-white' : 'text-gray-400'}`}
+          className={`flex min-w-[3.5rem] min-h-[2.75rem] flex-col items-center justify-center gap-1 transition-colors active:scale-95 ${view === 'search' ? 'text-white' : 'text-white/55'}`}
         >
-          <Search size={20} />
-          <span className="text-[10px] font-bold">جستجو</span>
+          <Search size={22} strokeWidth={view === 'search' ? 2.4 : 1.8} />
+          <span className={`text-[10.5px] leading-none ${view === 'search' ? 'font-bold' : 'font-medium'}`}>جستجو</span>
         </button>
         {navVisibility.explore ? (
-          <button 
+          <button
+            type="button"
             onClick={() => { openExplore('all'); setIsMobileMenuOpen(false); }}
-            className={`flex flex-col items-center gap-1 transition-colors ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'text-white' : 'text-gray-400'}`}
+            className={`flex min-w-[3.5rem] min-h-[2.75rem] flex-col items-center justify-center gap-1 transition-colors active:scale-95 ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'text-white' : 'text-white/55'}`}
           >
-            <Compass size={20} />
-            <span className="text-[10px] font-bold">کاوش</span>
+            <Compass size={22} strokeWidth={['genre', 'artist', 'category', 'genres_list'].includes(view) ? 2.4 : 1.8} />
+            <span className={`text-[10.5px] leading-none ${['genre', 'artist', 'category', 'genres_list'].includes(view) ? 'font-bold' : 'font-medium'}`}>کاوش</span>
           </button>
         ) : null}
         {navVisibility.namayeh ? (
           <button
             type="button"
             onClick={() => { setView('namayeh'); navigate('/namayeh'); setIsMobileMenuOpen(false); }}
-            className={`flex flex-col items-center gap-1 transition-colors ${view === 'namayeh' ? 'text-teal-400' : 'text-gray-400'}`}
+            className={`flex min-w-[3.5rem] min-h-[2.75rem] flex-col items-center justify-center gap-1 transition-colors active:scale-95 ${view === 'namayeh' ? 'text-[#14b8a6]' : 'text-white/55'}`}
           >
-            <Clapperboard size={20} />
-            <span className="text-[10px] font-bold">نمایه‌ها</span>
+            <Clapperboard size={22} strokeWidth={view === 'namayeh' ? 2.4 : 1.8} />
+            <span className={`text-[10.5px] leading-none ${view === 'namayeh' ? 'font-bold' : 'font-medium'}`}>نمایه‌ها</span>
           </button>
         ) : null}
-        <button 
+        <button
+          type="button"
           onClick={() => setIsMobileMenuOpen(true)}
-          className={`flex flex-col items-center gap-1 transition-colors ${isMobileMenuOpen ? 'text-white' : 'text-gray-400'}`}
+          className={`flex min-w-[3.5rem] min-h-[2.75rem] flex-col items-center justify-center gap-1 transition-colors active:scale-95 ${isMobileMenuOpen ? 'text-white' : 'text-white/55'}`}
         >
-          <Library size={20} />
-          <span className="text-[10px] font-bold">کتابخانه</span>
+          <Library size={22} strokeWidth={isMobileMenuOpen ? 2.4 : 1.8} />
+          <span className={`text-[10.5px] leading-none ${isMobileMenuOpen ? 'font-bold' : 'font-medium'}`}>کتابخانه</span>
         </button>
       </nav>
 
       {/* Main Content */}
-      <main className={`flex-1 flex flex-col min-h-0 overflow-hidden relative transition-[padding] duration-300 ${view === 'genres_list' || view === 'playlist' ? 'bg-[#121212]' : 'bg-gradient-to-b from-[#1e1e1e] to-[#121212]'} ${immersiveNamayeh ? 'pb-0' : 'pb-[calc(9rem+env(safe-area-inset-bottom,0px))] md:pb-24'}`}>
+      <main className={`flex-1 flex flex-col min-h-0 overflow-hidden relative transition-[padding] duration-300 ${view === 'genres_list' || view === 'playlist' ? 'bg-[#121212]' : 'bg-gradient-to-b from-[#1e1e1e] to-[#121212]'} ${immersiveNamayeh ? 'pb-0' : currentTrack ? 'pb-[calc(9.6rem+env(safe-area-inset-bottom,0px))] md:pb-24' : 'pb-[calc(5rem+env(safe-area-inset-bottom,0px))] md:pb-24'}`}>
         {/* Header */}
         {!immersiveNamayeh ? (
         <header
@@ -9247,439 +9256,76 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         />
       ) : null}
 
-      {/* Mobile Mini Player (above bottom nav) — swipe up opens queue */}
-      {!isPlayerExpanded && !immersiveNamayeh && (
-        <div
-          className="md:hidden fixed left-2 right-2 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-50"
-          onTouchStart={(e) => {
-            (e.currentTarget as any)._touchStartY = e.touches[0].clientY;
-            (e.currentTarget as any)._touchStartX = e.touches[0].clientX;
-          }}
-          onTouchEnd={(e) => {
-            const el = e.currentTarget as any;
-            const startY = el._touchStartY;
-            const startX = el._touchStartX;
-            const endY = e.changedTouches[0].clientY;
-            const endX = e.changedTouches[0].clientX;
-            const dy = endY - (startY ?? endY);
-            const dx = endX - (startX ?? endX);
-            if (dy < -55 && Math.abs(dx) < 60 && currentTrack) {
-              // Swipe up → open the queue view (mobile) instead of dragging the mini-player.
-              setIsRightSidebarVisible(true);
-            }
-          }}
-        >
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => currentTrack && setIsPlayerExpanded(true)}
-            onKeyDown={(e) => {
-              if (!currentTrack) return;
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                setIsPlayerExpanded(true);
-              }
-            }}
-            className={`w-full bg-gradient-to-r from-[#1f1f1f] to-[#181818] border border-white/10 rounded-2xl shadow-2xl px-2.5 py-2 flex items-center gap-3 active:scale-[0.99] transition-transform cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-teal-500/60 ${currentTrack ? '' : 'opacity-60'}`}
-            dir="rtl"
-          >
-            <div className="w-11 h-11 bg-[#282828] rounded-lg overflow-hidden flex items-center justify-center relative shrink-0">
-              {currentTrack ? (
-                <>
-                  <Music size={20} className="text-gray-500 absolute z-0" />
-                  <img
-                    key={currentTrack.path}
-                    src={`/api/cover?file=${encodeURIComponent(currentTrack.path)}`}
-                    alt=""
-                    className="w-full h-full object-cover absolute inset-0 z-10"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                  />
-                  {isBuffering ? (
-                    <span className="absolute inset-0 z-20 bg-black/50 flex items-center justify-center">
-                      <Loader2 size={18} className="animate-spin text-teal-400" />
-                    </span>
-                  ) : null}
-                </>
-              ) : (
-                <Music size={20} className="text-gray-600" />
-              )}
-            </div>
-            <div className="flex-1 min-w-0 text-right">
-              <p className="text-[13px] font-bold truncate leading-tight">
-                {currentTrack ? (currentTrack.title || currentTrack.name) : 'چیزی پخش نمی‌شود'}
-              </p>
-              <p className="text-[11px] text-gray-400 truncate leading-tight mt-0.5 pointer-events-none select-none">
-                {currentTrack ? (trackArtistsList(currentTrack).join(' · ') || 'هنرمند نامشخص') : 'یک نوحه انتخاب کنید'}
-              </p>
-            </div>
-            <div className="flex items-center gap-1 shrink-0" dir="ltr">
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); prevTrack(); }}
-                className="w-9 h-9 rounded-full text-white/80 flex items-center justify-center active:scale-95 transition-transform hover:bg-white/10"
-                aria-label="قبلی"
-              >
-                <SkipBack size={20} fill="currentColor" />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); togglePlay(); }}
-                className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow-lg active:scale-95 transition-transform"
-                aria-label={isPlaying ? 'Pause' : 'Play'}
-              >
-                {isBuffering ? (
-                  <Loader2 size={18} className="animate-spin text-black" />
-                ) : isPlaying ? (
-                  <Pause fill="black" size={18} />
-                ) : (
-                  <Play fill="black" size={18} className="ml-0.5" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); nextTrack(); }}
-                className="w-9 h-9 rounded-full text-white/80 flex items-center justify-center active:scale-95 transition-transform hover:bg-white/10"
-                aria-label="بعدی"
-              >
-                <SkipForward size={20} fill="currentColor" />
-              </button>
-            </div>
-          </div>
-          <MiniPlayerProgress visible={!!currentTrack} />
-        </div>
-      )}
+      {/* Mobile Mini Player (Spotify-grade floating bar above bottom nav) */}
+      {!isPlayerExpanded && !immersiveNamayeh && currentTrack ? (
+        <MobileMiniPlayer
+          track={currentTrack}
+          artists={trackArtistsList(currentTrack)}
+          isPlaying={isPlaying}
+          isBuffering={isBuffering}
+          isFavorite={favorites.some((f) => f.path === currentTrack.path)}
+          onExpand={() => setIsPlayerExpanded(true)}
+          onTogglePlay={togglePlay}
+          onToggleFavorite={() => void toggleFavorite(currentTrack)}
+          onPrev={prevTrack}
+          onNext={nextTrack}
+          onOpenQueue={() => setIsRightSidebarVisible(true)}
+        />
+      ) : null}
 
-      {/* Mobile Expanded Player */}
+      {/* Mobile Expanded Player (Spotify-grade full-screen experience) */}
       <AnimatePresence>
-        {isPlayerExpanded && (
-        <motion.div
-          key="mobile-expanded-player"
-          initial={playerShellReducedMotion ? false : { y: '100%' }}
-          animate={{ y: 0 }}
-          exit={playerShellReducedMotion ? undefined : { y: '100%' }}
-          transition={playerShellReducedMotion ? { duration: 0 } : { type: 'spring', damping: 30, stiffness: 340 }}
-          className="md:hidden mobile-expanded-player-shell fixed inset-0 z-[80] bg-black flex flex-col will-change-transform overflow-hidden min-h-[100dvh] max-h-[100dvh]"
-        >
-          <motion.div
-            initial={playerShellReducedMotion ? false : { opacity: 0, y: -8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.22 }}
-            className="flex items-center justify-between px-4 pt-[max(0.75rem,env(safe-area-inset-top,0px)+0.25rem)] pb-2 shrink-0"
-            dir="rtl"
-          >
-            {currentTrack ? (
-              <button
-                type="button"
-                onClick={() => void handleReportCurrentTrack()}
-                className="w-10 h-10 rounded-full flex items-center justify-center bg-black/40 border border-white/10 text-white/85 hover:text-white active:scale-95 transition-transform shrink-0"
-                aria-label="گزارش نوا"
-              >
-                <Flag size={18} />
-              </button>
-            ) : (
-              <span className="w-10 shrink-0" aria-hidden />
-            )}
-            <div className="text-center min-w-0 px-2 flex-1">
-              <p className="text-[11px] tracking-[0.2em] text-teal-400 font-bold">در حال پخش</p>
-            </div>
-            <button
-              type="button"
-              onClick={closeExpandedPlayer}
-              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 active:scale-95 transition-transform shrink-0"
-              aria-label="بستن پخش‌کننده"
-            >
-              <ChevronDown size={26} />
-            </button>
-          </motion.div>
-
-          <div
-            ref={mobilePlayerScrollRef}
-            className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar smooth-scroll-y"
-          >
-          <motion.div
-            initial={playerShellReducedMotion ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={playerShellReducedMotion ? { duration: 0 } : { delay: 0.05, duration: 0.28 }}
-            className="flex flex-col min-h-full px-4 sm:px-5 pb-0 mobile-expanded-player-controls"
-          >
-            <LayoutGroup id="mobile-player-layout">
-              <div className="flex flex-col w-full flex-1">
-              {/* Top spacer — pushes the cover/controls cluster down toward the
-                  vertical centre so the player breathes and the lyrics gap is small. */}
-              <div className="flex-1" style={{ minHeight: '4vh' }} />
-              <motion.div
-                layout
-                transition={mobilePlayerLayoutTransition}
-                className="flex-none flex items-center justify-center py-2 sm:py-3"
-              >
-                <motion.div
-                  layout
-                  transition={mobilePlayerLayoutTransition}
-                  className="mobile-expanded-player-art mobile-expanded-player-art--compact shrink-0 bg-[#282828] rounded-2xl overflow-hidden shadow-2xl relative"
-                  style={{ maxHeight: '35vh' }}
-                >
-                  <Music size={48} className="text-gray-600 absolute inset-0 m-auto z-0" />
-                  {currentTrack ? (
-                    <img
-                      key={currentTrack.path}
-                      src={`/api/cover?file=${encodeURIComponent(currentTrack.path)}`}
-                      alt=""
-                      className="w-full h-full object-cover absolute inset-0 z-10"
-                      referrerPolicy="no-referrer"
-                      onLoad={() => setMobilePlayerCoverReady(true)}
-                      onError={(e) => {
-                        applyCoverImageFallback(e);
-                        setMobilePlayerCoverReady(true);
-                      }}
-                    />
-                  ) : null}
-                  {/* Khime watermark */}
-                  <div className="absolute bottom-0 inset-x-0 z-20 flex items-center justify-end gap-1 px-2.5 py-2 pointer-events-none bg-gradient-to-t from-black/40 to-transparent">
-                    <img src="/khime.png" alt="خیمه" className="w-4 h-4 rounded-sm opacity-60" />
-                    <span className="text-[10px] font-bold text-white/60 tracking-wide">خیمه</span>
-                  </div>
-                </motion.div>
-              </motion.div>
-
-              <motion.div
-                layout
-                transition={mobilePlayerLayoutTransition}
-                className="flex flex-col flex-none gap-3"
-                dir="rtl"
-              >
-                <div className="relative px-1 pt-1">
-                  <div className="min-w-0 px-11 mx-auto">
-                    <div className="overflow-hidden text-center">
-                      <p
-                        ref={mobileTitleMarqueeRef}
-                        className="inline-block text-2xl font-black whitespace-nowrap leading-tight text-white"
-                      >
-                        {currentTrack ? (currentTrack.title || currentTrack.name) : 'چیزی پخش نمی‌شود'}
-                      </p>
-                    </div>
-                    <div className="overflow-hidden text-center mt-1">
-                      <div
-                        ref={mobileArtistMarqueeRef}
-                        className="inline-flex gap-x-1 text-sm text-gray-400 whitespace-nowrap"
-                      >
-                        {currentTrack ? (
-                          trackArtistsList(currentTrack).length ? trackArtistsList(currentTrack).map((a, i, arr) => (
-                            <React.Fragment key={`${a}-${i}`}>
-                              <button type="button" className="hover:text-white hover:underline" onClick={() => goToArtistFromMobileExpandedPlayer(a)}>{a}</button>
-                              {i < arr.length - 1 && <span className="text-gray-600">·</span>}
-                            </React.Fragment>
-                          )) : <span>هنرمند نامشخص</span>
-                        ) : <span>یک نوحه انتخاب کنید</span>}
-                      </div>
-                    </div>
-                    {currentTrack ? (
-                      <button
-                        type="button"
-                        disabled={offlineBusyPath === currentTrack.path}
-                        onClick={() => void toggleOfflineSave(currentTrack)}
-                        className="mt-3 mx-auto flex w-max items-center gap-1.5 text-xs font-bold text-teal-300 disabled:opacity-50"
-                      >
-                        {offlineBusyPath === currentTrack.path ? <Loader2 size={14} className="animate-spin" /> : <CloudDownload size={14} />}
-                        {offlineSaved.includes(currentTrack.path) ? 'ذخیره‌شده برای آفلاین' : 'ذخیره برای آفلاین'}
-                      </button>
-                    ) : null}
-                  </div>
-                  {currentTrack ? (
-                    <button
-                      type="button"
-                      onClick={() => toggleFavorite(currentTrack)}
-                      className="absolute top-0 right-0 w-10 h-10 rounded-full flex items-center justify-center active:scale-95 transition-transform"
-                      aria-label="مورد علاقه"
-                    >
-                      <Heart
-                        size={24}
-                        className={favorites.some((f) => f.path === currentTrack.path) ? 'text-[#14b8a6]' : 'text-gray-500'}
-                        fill={favorites.some((f) => f.path === currentTrack.path) ? 'currentColor' : 'none'}
-                      />
-                    </button>
-                  ) : null}
-                  {currentTrack ? (
-                    <div className="absolute top-0 left-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          toggleMute();
-                          setMobileVolumeOpen((o) => !o);
-                        }}
-                        className="w-10 h-10 rounded-full flex items-center justify-center active:scale-95 transition-transform text-gray-400 hover:text-white"
-                        aria-label={isMuted ? 'صدا روشن' : 'کنترل صدا'}
-                      >
-                        {isMuted || volume === 0 ? <VolumeX size={22} /> : <Volume2 size={22} />}
-                      </button>
-                      <AnimatePresence>
-                        {mobileVolumeOpen ? (
-                          <motion.div
-                            initial={{ opacity: 0, y: 6, scale: 0.96 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, y: 6, scale: 0.96 }}
-                            transition={{ duration: 0.18 }}
-                            className="absolute left-0 top-11 z-20 w-36 rounded-xl border border-white/10 bg-[#1a1a1a]/95 backdrop-blur-md p-3 shadow-xl"
-                            dir="ltr"
-                          >
-                            <input
-                              type="range"
-                              min={0}
-                              max={100}
-                              step={1}
-                              value={isMuted ? 0 : volume}
-                              onChange={handleVolumeChange}
-                              className="w-full h-1.5 accent-teal-500"
-                              aria-label="بلندی صدا"
-                            />
-                          </motion.div>
-                        ) : null}
-                      </AnimatePresence>
-                    </div>
-                  ) : null}
-                </div>
-
-                <PlayerSeekBar variant="mobile-expanded" onSeek={seekToTime} />
-
-                <div className="flex items-center justify-center gap-5 py-1 w-full" dir="ltr">
-                  <button
-                    type="button"
-                    onClick={() => setIsShuffle(!isShuffle)}
-                    className={`w-10 h-10 rounded-full flex items-center justify-center ${isShuffle ? 'text-[#14b8a6]' : 'text-gray-400 hover:text-white'}`}
-                    aria-label="تصادفی"
-                  >
-                    <Shuffle size={20} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={prevTrack}
-                    className="w-11 h-11 rounded-full flex items-center justify-center text-white active:scale-95 transition-transform hover:text-[#14b8a6]"
-                    aria-label="قبلی"
-                  >
-                    <SkipBack size={28} fill="currentColor" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={togglePlay}
-                    className="w-16 h-16 rounded-full bg-[#14b8a6] text-black flex items-center justify-center shadow-xl active:scale-95 transition-transform hover:bg-[#0d9488]"
-                    aria-label={isPlaying ? 'Pause' : 'Play'}
-                  >
-                    {isBuffering ? (
-                      <Loader2 size={28} className="animate-spin text-black" />
-                    ) : isPlaying ? (
-                      <Pause fill="black" size={28} />
-                    ) : (
-                      <Play fill="black" size={28} className="ml-1" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={nextTrack}
-                    className="w-11 h-11 rounded-full flex items-center justify-center text-white active:scale-95 transition-transform hover:text-[#14b8a6]"
-                    aria-label="بعدی"
-                  >
-                    <SkipForward size={28} fill="currentColor" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRepeatMode(repeatMode === 'none' ? 'all' : repeatMode === 'all' ? 'one' : 'none')}
-                    className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
-                      repeatMode !== 'none'
-                        ? 'text-teal-200 bg-teal-500/25 ring-2 ring-teal-400/60 shadow-[0_0_12px_rgba(20,184,166,0.35)]'
-                        : 'text-gray-400 hover:text-white'
-                    }`}
-                    aria-label={repeatMode === 'one' ? 'تکرار یک نوا' : repeatMode === 'all' ? 'تکرار لیست' : 'تکرار خاموش'}
-                  >
-                    {repeatMode === 'one' ? <Repeat1 size={20} /> : <Repeat size={20} />}
-                  </button>
-                </div>
-
-                 <button
-                   type="button"
-                   onClick={() => setIsRightSidebarVisible(true)}
-                   className="mx-auto mb-3 inline-flex items-center gap-2 px-4 py-2 rounded-full border border-white/15 bg-white/5 text-sm font-bold text-gray-200 hover:bg-white/10 active:scale-95 transition-transform"
-                 >
-                   <ListMusic size={18} className="text-teal-400" />
-                   صف پخش
-                   {queue.length > 0 ? (
-                     <span className="text-[11px] tabular-nums text-teal-300/90">
-                       {queue.length.toLocaleString('fa-IR')}
-                     </span>
-                   ) : null}
-                 </button>
-
-                 {/* Small fixed gap before lyrics — the growing space now lives above
-                     the cover (top spacer), so the queue→lyrics gap stays tight. */}
-                 <div className="shrink-0 h-3" />
-
-                 <div
-                   ref={mobileLyricsSectionRef}
-                   className="w-full bg-[#0a0a0a]/90 border border-white/10 rounded-2xl mb-0 shrink-0 overflow-hidden"
-                 >
-                   <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-white/[0.07]">
-                     <div className="flex items-center gap-2">
-                       <span className="text-sm font-black text-white">متن نوا</span>
-                       {mobileLyricsStatus === 'ready' && mobileLyricsPayload ? (
-                         <LyricsBadge
-                           kind={
-                             mobileLyricsPayload.kind === 'synced' && mobileLyricsPayload.syncedLines?.length
-                               ? 'synced'
-                               : 'plain'
-                           }
-                         />
-                       ) : null}
-                     </div>
-                     <div className="flex items-center gap-2">
-                       {mobileLyricsStatus === 'ready' && mobileLyricsPayload?.kind === 'synced' ? (
-                         <span className="text-[11px] text-teal-300 font-semibold">همگام‌شده</span>
-                       ) : mobileLyricsStatus === 'empty' ? (
-                         <span className="text-[11px] text-gray-500 font-semibold">موجود نیست</span>
-                       ) : mobileLyricsStatus === 'error' ? (
-                         <span className="text-[11px] text-red-400/80 font-semibold">بارگذاری نشد</span>
-                       ) : null}
-                       {currentTrack && mobileLyricsStatus === 'ready' ? (
-                         <button
-                           type="button"
-                           onClick={() => openLyricsView(currentTrack)}
-                           className="text-[11px] font-bold text-teal-300 hover:text-teal-200 cursor-pointer"
-                         >
-                           تمام‌صفحه
-                         </button>
-                       ) : null}
-                     </div>
-                   </div>
-                   <div className="min-h-[5.5rem]">
-                     {mobileLyricsStatus === 'loading' ? (
-                       <div className="flex flex-col items-center justify-center gap-3 py-8">
-                         <Loader2 size={22} className="animate-spin text-teal-400" />
-                         <p className="text-xs font-bold text-teal-300/90">در حال بارگذاری متن نوا…</p>
-                       </div>
-                     ) : mobileLyricsStatus === 'ready' && (mobileLyrics || mobileLyricsPayload?.syncedLines?.length) ? (
-                       <SyncedLyricsView
-                         audioRef={audioRef}
-                         kind={mobileLyricsPayload?.kind ?? 'plain'}
-                         text={mobileLyrics ?? ''}
-                         syncedLines={mobileLyricsPayload?.syncedLines ?? []}
-                         matchPlaying={true}
-                         variant="compact"
-                         onSeekLine={seekToTime}
-                       />
-                     ) : mobileLyricsStatus === 'error' ? (
-                       <p className="text-sm text-gray-500 py-6 text-center">متن شعر بارگذاری نشد</p>
-                     ) : mobileLyricsStatus === 'empty' ? (
-                       <p className="text-sm text-gray-500 py-6 text-center">متن شعر برای این نوا موجود نیست</p>
-                     ) : (
-                       <p className="text-sm text-gray-500 py-6 text-center">با پخش نوا، متن شعر اینجا نمایش داده می‌شود</p>
-                     )}
-                   </div>
-                 </div>
-              </motion.div>
-              </div>
-            </LayoutGroup>
-          </motion.div>
-          </div>
-        </motion.div>
-        )}
+        {isPlayerExpanded ? (
+          <MobileExpandedPlayer
+            track={currentTrack}
+            artists={currentTrack ? trackArtistsList(currentTrack) : []}
+            contextLabel={currentPlaylist?.name || 'خیمه'}
+            isPlaying={isPlaying}
+            isBuffering={isBuffering}
+            isShuffle={isShuffle}
+            repeatMode={repeatMode}
+            isFavorite={Boolean(currentTrack && favorites.some((f) => f.path === currentTrack.path))}
+            isOfflineSaved={Boolean(currentTrack && offlineSaved.includes(currentTrack.path))}
+            offlineBusy={Boolean(currentTrack && offlineBusyPath === currentTrack.path)}
+            queueCount={queue.length}
+            volume={volume}
+            isMuted={isMuted}
+            reducedMotion={playerShellReducedMotion}
+            audioRef={audioRef}
+            scrollRef={mobilePlayerScrollRef}
+            lyricsSectionRef={mobileLyricsSectionRef}
+            titleMarqueeRef={mobileTitleMarqueeRef}
+            artistMarqueeRef={mobileArtistMarqueeRef}
+            lyricsStatus={mobileLyricsStatus}
+            lyricsText={mobileLyrics}
+            lyricsPayload={mobileLyricsPayload}
+            onClose={closeExpandedPlayer}
+            onTogglePlay={togglePlay}
+            onPrev={prevTrack}
+            onNext={nextTrack}
+            onSeek={seekToTime}
+            onToggleShuffle={() => setIsShuffle(!isShuffle)}
+            onCycleRepeat={() =>
+              setRepeatMode(repeatMode === 'none' ? 'all' : repeatMode === 'all' ? 'one' : 'none')
+            }
+            onToggleFavorite={() => currentTrack && void toggleFavorite(currentTrack)}
+            onAddToPlaylist={() => {
+              if (!currentTrack) return;
+              if (!requireAuth('برای افزودن به لیست پخش وارد شوید.')) return;
+              setMobileAddToPlaylistOpen(true);
+            }}
+            onToggleOffline={() => currentTrack && void toggleOfflineSave(currentTrack)}
+            onOpenQueue={() => setIsRightSidebarVisible(true)}
+            onOpenLyricsFull={() => currentTrack && openLyricsView(currentTrack)}
+            onArtistClick={goToArtistFromMobileExpandedPlayer}
+            onShareTrack={currentTrack ? () => shareTrack(currentTrack) : undefined}
+            onReportTrack={() => void handleReportCurrentTrack()}
+            onToggleMute={toggleMute}
+            onVolumeChange={handleVolumeChange}
+            onCoverReady={() => setMobilePlayerCoverReady(true)}
+            onCoverError={applyCoverImageFallback}
+          />
+        ) : null}
       </AnimatePresence>
 
       {/* Mobile — add current track to playlist */}

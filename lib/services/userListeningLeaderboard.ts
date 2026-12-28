@@ -6,6 +6,7 @@
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { safePublicUsername } from './usernameService';
 import { loadAllUserRowsCached, type LoadedUserEntry } from './analyticsCache';
+import { isArtistUser } from './namayehStore';
 
 function signupSourceLabel(source?: string | null): string {
   if (source === 'pre-registration') return 'پیش ثبت‌نام';
@@ -147,6 +148,7 @@ export async function buildUserListeningLeaderboard(
   for (const { username, row } of userEntries) {
     if (!row) continue;
     const profile = (row.profile || {}) as Record<string, unknown>;
+    if (isArtistUser(profile)) continue;
     const history = Array.isArray(row.listeningHistory) ? row.listeningHistory : [];
     const { totalDurationSec: lifeDur, totalPlays: lifePlays } = summarizeListeningHistory(history);
     const daily = (row.listeningStats as { daily?: Record<string, number> } | undefined)?.daily;

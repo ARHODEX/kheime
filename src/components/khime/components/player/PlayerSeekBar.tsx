@@ -48,27 +48,32 @@ export const PlayerSeekBar = memo(function PlayerSeekBar({ onSeek, variant }: Pr
   }
 
   return (
-    <div className="space-y-1.5 player-controls-ltr">
-      <div className="relative h-6 flex items-center">
-        <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-white/15 overflow-hidden pointer-events-none">
+    <div className="space-y-1.5 player-controls-ltr select-none">
+      <div className="relative h-6 flex items-center group">
+        <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[3.5px] rounded-full bg-white/25 overflow-hidden pointer-events-none">
           <div
-            className="absolute left-0 top-0 h-full bg-[#14b8a6] rounded-full transition-[width] duration-100 ease-linear"
+            className="absolute left-0 top-0 h-full bg-white rounded-full transition-[width] duration-100 ease-linear"
             style={{ width: `${pct}%` }}
           />
         </div>
+        <div
+          className="absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-white shadow-[0_1px_5px_rgba(0,0,0,0.45)] pointer-events-none transition-transform duration-100 group-active:scale-125"
+          style={{ left: `calc(${pct}% - 6px)` }}
+        />
         <input
           type="range"
           min={0}
           max={duration || 0}
+          step={0.1}
           value={progress}
           onChange={(e) => onSeek(parseFloat(e.target.value))}
-          className="player-seek relative w-full h-6 appearance-none cursor-pointer bg-transparent z-10"
-          aria-label="جستجو"
+          className="absolute inset-0 w-full h-7 opacity-0 cursor-pointer z-10"
+          aria-label="جستجو در نوا"
         />
       </div>
-      <div className="flex items-center justify-between text-[11px] font-bold text-gray-300 tabular-nums">
+      <div className="flex items-center justify-between text-[11px] font-medium text-white/65 tabular-nums">
         <span>{formatTime(progress)}</span>
-        <span>{formatTime(duration)}</span>
+        <span>{duration > 0 ? `-${formatTime(Math.max(0, duration - progress))}` : '0:00'}</span>
       </div>
     </div>
   );

@@ -957,9 +957,12 @@ export async function buildCampaignOverview(
 
       for (const { row } of userEntries) {
         if (!row) continue;
-        totalUsers += 1;
         const profile = (row.profile || {}) as Record<string, unknown>;
-        if (profile.role === 'artist' || profile.isArtist === true) totalArtists += 1;
+        if (profile.role === 'artist' || profile.isArtist === true) {
+          totalArtists += 1;
+          continue;
+        }
+        totalUsers += 1;
         totalFavorites += Array.isArray(row.favorites) ? row.favorites.length : 0;
         totalPlaylists += Array.isArray(row.playlists) ? row.playlists.length : 0;
         const createdAt = Number(profile.createdAt || 0);

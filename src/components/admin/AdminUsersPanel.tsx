@@ -130,7 +130,7 @@ type CountsSummary = {
   suspended: number;
 };
 
-type FilterId = 'all' | 'artist' | 'user' | 'pre-registration' | 'online' | 'suspended';
+type FilterId = 'all' | 'pre-registration' | 'online' | 'suspended';
 type SortId = 'newest' | 'lastSeen' | 'plays' | 'listen' | 'playlists' | 'favorites' | 'name';
 type InspectorTab = 'overview' | 'history' | 'library' | 'recent';
 
@@ -149,9 +149,7 @@ type Props = {
 };
 
 const FILTER_OPTIONS: Array<{ id: FilterId; label: string }> = [
-  { id: 'all', label: 'همه' },
-  { id: 'artist', label: 'آرتیست‌ها' },
-  { id: 'user', label: 'کاربر عادی' },
+  { id: 'all', label: 'همه کاربران' },
   { id: 'pre-registration', label: 'پیش‌ثبت‌نام' },
   { id: 'online', label: 'آنلاین' },
   { id: 'suspended', label: 'مسدودشده' },
@@ -380,9 +378,12 @@ export const AdminUsersPanel: React.FC<Props> = ({
         return false;
       }
       toast.success(successMsg);
+      const promotedToArtist = payload.role === 'artist';
       const nextHandle = data.username || username;
       await loadData(true, 1, false);
-      if (inspectorUser) {
+      if (promotedToArtist) {
+        setInspectorUser(null);
+      } else if (inspectorUser) {
         await openInspector(nextHandle);
       }
       return true;
@@ -482,7 +483,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
             مدیریت و بررسی کاربران
           </h2>
           <p className="mt-1 text-xs text-slate-400">
-            پایش وضعیت حساب‌ها، سابقه شنیدن، دسترسی‌ها، حضور آنلاین و فضای ذخیره‌سازی سرور
+            مدیریت مستقل کاربران عادی — آرتیست‌ها به‌صورت جداگانه در بخش مدیریت آرتیست‌ها ثبت و نگهداری می‌شوند
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -492,7 +493,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
             className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-white/20 hover:bg-white/[0.06]"
           >
             <BadgeCheck size={14} className="text-teal-400" />
-            آرتیست‌ها
+            مدیریت آرتیست‌ها ({faNum(stats.totalArtists ?? counts.artist)})
           </button>
           <button
             type="button"
@@ -522,7 +523,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
           </div>
           <p className="mt-2 text-2xl font-bold tabular-nums text-white">{faNum(stats.totalUsers)}</p>
           <p className="mt-1 text-[11px] tabular-nums text-slate-500">
-            {faNum(stats.totalArtists ?? counts.artist)} آرتیست تاییدشده
+            فقط کاربران عادی (آرتیست‌ها مجزا هستند)
           </p>
         </div>
 
@@ -736,15 +737,13 @@ export const AdminUsersPanel: React.FC<Props> = ({
                 const badgeCount =
                   opt.id === 'all'
                     ? counts.all
-                    : opt.id === 'artist'
-                      ? counts.artist
-                      : opt.id === 'pre-registration'
-                        ? counts.preRegistration
-                        : opt.id === 'online'
-                          ? counts.online
-                          : opt.id === 'suspended'
-                            ? counts.suspended
-                            : undefined;
+                    : opt.id === 'pre-registration'
+                      ? counts.preRegistration
+                      : opt.id === 'online'
+                        ? counts.online
+                        : opt.id === 'suspended'
+                          ? counts.suspended
+                          : undefined;
                 return (
                   <button
                     key={opt.id}
@@ -959,16 +958,15 @@ export const AdminUsersPanel: React.FC<Props> = ({
                             <button
                               type="button"
                               onClick={() => {
-                                const next = u.isArtist ? 'user' : 'artist';
                                 void handleUpdateUser(
                                   u.username,
-                                  { role: next },
-                                  next === 'artist' ? 'کاربر به آرتیست تبدیل شد' : 'نقش آرتیست برداشته شد',
+                                  { role: 'artist' },
+                                  'کاربر با حفظ کامل اطلاعات به بخش آرتیست‌ها منتقل شد',
                                 );
                               }}
                               className="whitespace-nowrap shrink-0 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-1 text-[10px] font-semibold text-slate-200 hover:bg-white/[0.09]"
                             >
-                              {u.isArtist ? 'لغو آرتیست' : 'تبدیل به آرتیست'}
+                              انتقال به آرتیست‌ها
                             </button>
                             {u.username !== 'admin' ? (
                               <>
@@ -1407,13 +1405,15 @@ export const AdminUsersPanel: React.FC<Props> = ({
                             void handleUpdateUser(
                               inspectorUser.username,
                               { role: inspectorUser.isArtist ? 'user' : 'artist' },
-                              inspectorUser.isArtist ? 'نقش آرتیست برداشته شد' : 'کاربر به آرتیست ارتقا یافت',
+                              inspectorUser.isArtist
+                                ? 'حساب به فهرست کاربران عادی بازگردانده شد'
+                                : 'حساب با حفظ کامل اطلاعات به بخش آرتیست‌ها منتقل شد',
                             )
                           }
                           className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/[0.08]"
                         >
                           <BadgeCheck size={14} className="text-teal-400" />
-                          {inspectorUser.isArtist ? 'تبدیل به کاربر عادی' : 'ارتقا به آرتیست'}
+                          {inspectorUser.isArtist ? 'بازگردانی به کاربر عادی' : 'انتقال به آرتیست‌ها'}
                         </button>
 
                         {inspectorUser.username !== 'admin' ? (

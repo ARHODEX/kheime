@@ -6889,9 +6889,13 @@ async function startServer() {
             for (const username of names) {
                 const row = await store.getUserRow(username);
                 if (!row) continue;
-                totalUsers += 1;
                 const profile = (row.profile || {}) as Record<string, unknown>;
-                if (profile.role === 'artist' || profile.isArtist === true) totalArtists += 1;
+                // Artists belong to the Artists database/section — never mix them into regular User stats
+                if (isArtistUser(profile)) {
+                    totalArtists += 1;
+                    continue;
+                }
+                totalUsers += 1;
                 if (profile.signupSource === 'pre-registration' && profile.hasCompletedAppLogin !== true) {
                     preRegisteredCount += 1;
                 }
@@ -6975,7 +6979,7 @@ async function startServer() {
                 profilePic: profile.profilePic ?? null,
                 profileColor: profile.profileColor ? String(profile.profileColor) : null,
                 role: profile.role || 'user',
-                isArtist: profile.role === 'artist' || profile.isArtist === true,
+                isArtist: isArtistUser(profile),
                 artistVerified: Boolean(getArtistVerification(profile)),
                 signupSource: effectiveSource,
                 signupLabel: signupSourceLabel(effectiveSource),
@@ -7044,7 +7048,7 @@ async function startServer() {
                         rawSource === 'pre-registration' && profile.hasCompletedAppLogin === true
                             ? 'app'
                             : rawSource;
-                    const isArtist = profile.role === 'artist' || profile.isArtist === true;
+                    const isArtist = isArtistUser(profile);
                     const isSuspended = profile.isSuspended === true;
                     const pres = resolvePresenceForRow(presenceUsers, { username: row.username, profile });
                     const isOnlineNow = Boolean(pres && pres.lastSeenAt > 0 && now - pres.lastSeenAt <= ONLINE_WINDOW_MS);
@@ -7088,20 +7092,29 @@ async function startServer() {
             );
 
             const validSummaries = allSummaries.filter((u): u is NonNullable<typeof u> => u !== null);
+            // Strictly separate artists from regular users without deleting or modifying any data.
+            // Artists live and are managed exclusively in /api/admin/artists.
+            const nonArtistSummaries = validSummaries.filter((u) => !u.isArtist);
+            const artistCount = validSummaries.length - nonArtistSummaries.length;
             const counts = {
-                all: validSummaries.length,
-                artist: validSummaries.filter((u) => u.isArtist).length,
-                preRegistration: validSummaries.filter((u) => u.signupSource === 'pre-registration').length,
-                online: validSummaries.filter((u) => u.isOnlineNow).length,
-                suspended: validSummaries.filter((u) => u.isSuspended).length,
+                all: nonArtistSummaries.length,
+                artist: artistCount,
+                preRegistration: nonArtistSummaries.filter((u) => u.signupSource === 'pre-registration').length,
+                online: nonArtistSummaries.filter((u) => u.isOnlineNow).length,
+                suspended: nonArtistSummaries.filter((u) => u.isSuspended).length,
             };
 
-            let filtered = validSummaries;
-            if (filter === 'artist') filtered = filtered.filter((u) => u.isArtist);
-            else if (filter === 'user') filtered = filtered.filter((u) => !u.isArtist);
-            else if (filter === 'pre-registration') filtered = filtered.filter((u) => u.signupSource === 'pre-registration');
-            else if (filter === 'online') filtered = filtered.filter((u) => u.isOnlineNow);
-            else if (filter === 'suspended') filtered = filtered.filter((u) => u.isSuspended);
+            let filtered = nonArtistSummaries;
+            if (filter === 'artist') {
+                // Keep endpoint safe: artists are intentionally excluded from User Management lists.
+                filtered = [];
+            } else if (filter === 'pre-registration') {
+                filtered = filtered.filter((u) => u.signupSource === 'pre-registration');
+            } else if (filter === 'online') {
+                filtered = filtered.filter((u) => u.isOnlineNow);
+            } else if (filter === 'suspended') {
+                filtered = filtered.filter((u) => u.isSuspended);
+            }
 
             if (query.q) {
                 const low = query.q.toLowerCase();
