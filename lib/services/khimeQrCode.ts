@@ -6,6 +6,9 @@ import {
   type KhimeCardThemeId,
   type KhimeQrSurface,
 } from '../../src/shared/khimeQrSvg';
+import { BoundedBufferCache, configureSharpMemoryLimits } from '../utils/sharpConfig';
+
+configureSharpMemoryLimits();
 
 export type { KhimeCardThemeId, KhimeQrSurface };
 
@@ -13,9 +16,11 @@ let cachedLogoDataUri: string | null | undefined;
 let cachedLogoPngBuf: Buffer | null | undefined;
 let cachedQrFontCss: string | null = null;
 
-const QR_CACHE_MAX = 240;
-const QR_CACHE_TTL_MS = 30 * 60 * 1000;
-const qrPngCache = new Map<string, { buf: Buffer; at: number }>();
+const qrPngCache = new BoundedBufferCache({
+  maxItems: 48,
+  maxBytes: 4 * 1024 * 1024,
+  ttlMs: 15 * 60 * 1000,
+});
 
 export function normalizeCardTheme(raw: unknown): KhimeCardThemeId {
   const v = String(raw || '').trim().toLowerCase();
@@ -152,17 +157,11 @@ export async function renderKhimeQrPng(opts: RenderKhimeQrOptions): Promise<Buff
   const cacheKey = `${theme}:${surface}:${size}:${withFrame ? 1 : 0}:${caption}:${subcaption}:${opts.url}`;
 
   const hit = qrPngCache.get(cacheKey);
-  if (hit && Date.now() - hit.at < QR_CACHE_TTL_MS) {
-    return hit.buf;
-  }
+  if (hit) return hit;
 
   const svg = await renderKhimeQrSvg({ url: opts.url, size, theme, withFrame, surface, caption, subcaption });
   const png = await sharp(Buffer.from(svg)).png({ compressionLevel: 8 }).toBuffer();
 
-  if (qrPngCache.size >= QR_CACHE_MAX) {
-    const oldest = qrPngCache.keys().next().value;
-    if (oldest) qrPngCache.delete(oldest);
-  }
-  qrPngCache.set(cacheKey, { buf: png, at: Date.now() });
+  qrPngCache.set(cacheKey, png);
   return png;
 }

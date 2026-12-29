@@ -1,6 +1,9 @@
 import sharp, { type OverlayOptions } from 'sharp';
 import fs from 'fs';
 import path from 'path';
+import { BoundedBufferCache, configureSharpMemoryLimits } from '../utils/sharpConfig';
+
+configureSharpMemoryLimits();
 
 export interface ShareOgOptions {
   cacheKey: string;
@@ -9,9 +12,11 @@ export interface ShareOgOptions {
   logoFullPath?: string | null;
 }
 
-const OG_CACHE_MAX = 120;
-const OG_CACHE_TTL_MS = 20 * 60 * 1000;
-const ogCache = new Map<string, { buf: Buffer; at: number }>();
+const ogCache = new BoundedBufferCache({
+  maxItems: 24,
+  maxBytes: 12 * 1024 * 1024,
+  ttlMs: 15 * 60 * 1000,
+});
 
 let cachedLogoBuf: Buffer | null | undefined;
 
@@ -47,9 +52,7 @@ function loadBrandLogo(logoFullPath?: string | null): Buffer | null {
 export async function renderShareOgPng(opts: ShareOgOptions): Promise<Buffer> {
   const key = opts.cacheKey;
   const hit = ogCache.get(key);
-  if (hit && Date.now() - hit.at < OG_CACHE_TTL_MS) {
-    return hit.buf;
-  }
+  if (hit) return hit;
 
   const W = 1200;
   const H = 630;
@@ -207,10 +210,6 @@ export async function renderShareOgPng(opts: ShareOgOptions): Promise<Buffer> {
 
   const out = await sharp(baseBuffer).composite(composites).png({ compressionLevel: 8 }).toBuffer();
 
-  if (ogCache.size >= OG_CACHE_MAX) {
-    const oldestKey = ogCache.keys().next().value;
-    if (oldestKey) ogCache.delete(oldestKey);
-  }
-  ogCache.set(key, { buf: out, at: Date.now() });
+  ogCache.set(key, out);
   return out;
 }

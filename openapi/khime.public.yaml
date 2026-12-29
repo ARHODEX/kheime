@@ -2463,10 +2463,15 @@ paths:
           in: query
           required: false
           schema: { type: string, enum: [story, square, landscape], default: story }
+        - name: style
+          in: query
+          required: false
+          description: "نوع کارت استوری: cover (کاورمحور) یا quote (کارت شعر تایپوگرافی)"
+          schema: { type: string, enum: [cover, quote], default: cover }
         - name: theme
           in: query
           required: false
-          schema: { type: string, enum: [emerald, obsidian, gold], default: emerald }
+          schema: { type: string, enum: [emerald, obsidian, gold, pearl], default: emerald }
         - name: qr
           in: query
           required: false
@@ -2568,6 +2573,20 @@ paths:
       responses:
         '200':
           description: پاسخ کامل لینک کارت استوری و QR یا خروجی مستقیم PNG
+
+  /api/share/couplets/{ref}:
+    get:
+      tags: [Public]
+      summary: دریافت لیست ابیات قابل انتخاب و قالب لینک کارت استوری شعر
+      operationId: shareCoupletsGet
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: لیست ابیات شعر، زمان‌بندی احتمالی و قالب لینک ساخت کارت استوری شعر
 
   /api/share/qr/{ref}:
     get:
@@ -2798,6 +2817,29 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+
+  /api/lyrics/synced-tracks:
+    get:
+      tags: [Public]
+      summary: فهرست صفحه‌بندی‌شده نواهای دارای لیریکس زمان‌دار (موبایل و وب)
+      description: بدون افشای مسیر فایل `.mp3`، لیست نواهای دارای متن همگام‌سازی‌شده را برمی‌گرداند.
+      operationId: lyricsSyncedTracksList
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 30, minimum: 1, maximum: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0, minimum: 0 }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: includePlain
+          in: query
+          schema: { type: string, enum: ['0', '1'], default: '0' }
+      responses:
+        '200':
+          description: فهرست نواهای تایم‌دار با شناسه‌های عمومی
 
   /api/lyrics/track/{ref}:
     get:

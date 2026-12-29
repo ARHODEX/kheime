@@ -2,6 +2,7 @@ import React from 'react';
 import { Music2, Pause, Play } from 'lucide-react';
 import type { Track } from '../../../../features/khime/types';
 import { endKhimeDrag, startKhimeDrag } from '../../../../lib/dragTrack';
+import { LyricsBadge } from '../tracks/LyricsBadge';
 
 export interface TopTrackCardProps {
   title: string;
@@ -29,6 +30,8 @@ export const TopTrackCard: React.FC<TopTrackCardProps> = ({
   onClick,
   className = '',
 }) => {
+  const isSyncedLyrics = track?.lyricsKind === 'synced';
+
   return (
     <button
       type="button"
@@ -89,8 +92,11 @@ export const TopTrackCard: React.FC<TopTrackCardProps> = ({
       >
         {title}
       </span>
-      <span className="mt-0.5 text-xs text-slate-400 truncate w-full">
-        {artist || 'نامشخص'}
+      <span className="mt-0.5 flex items-center justify-between gap-1.5 w-full">
+        <span className="text-xs text-slate-400 truncate">
+          {artist || 'نامشخص'}
+        </span>
+        {isSyncedLyrics ? <LyricsBadge kind="synced" size="sm" /> : null}
       </span>
     </button>
   );

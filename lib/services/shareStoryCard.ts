@@ -2,12 +2,17 @@ import fs from 'fs';
 import path from 'path';
 import sharp, { type OverlayOptions } from 'sharp';
 import { loadKhimeLogoBuffer, renderKhimeQrPng, type KhimeCardThemeId } from './khimeQrCode';
+import { BoundedBufferCache, configureSharpMemoryLimits } from '../utils/sharpConfig';
+
+configureSharpMemoryLimits();
 
 export type ShareStoryCardFormat = 'story' | 'square' | 'landscape';
+export type ShareStoryCardStyle = 'cover' | 'quote';
 
 export interface ShareStoryCardOptions {
   cacheKey: string;
   format?: ShareStoryCardFormat;
+  cardStyle?: ShareStoryCardStyle;
   theme?: KhimeCardThemeId;
   title: string;
   subtitle: string;
@@ -192,21 +197,22 @@ export const STORY_THEME_PRESETS: StoryThemePreset[] = [
   { id: 'pearl', label: 'روشن مرواریدی', bgHex: '#f5f6f4', accentHex: '#0f766e', glowHex: '#0d9488' },
 ];
 
-const STORY_CACHE_MAX = 80;
-const STORY_CACHE_TTL_MS = 15 * 60 * 1000;
-const storyCache = new Map<string, { buf: Buffer; at: number }>();
+const storyCache = new BoundedBufferCache({
+  maxItems: 16,
+  maxBytes: 18 * 1024 * 1024,
+  ttlMs: 8 * 60 * 1000,
+});
 
 /**
  * librsvg collapses multiple @font-face rules with the same family into just Regular/Bold.
- * Registering each static Vazirmatn TTF under its own family alias guarantees genuine
- * 400 / 500 / 600 / 700 / 800 / 900 weight hierarchy on server-rendered PNG cards.
+ * Registering each used static Vazirmatn TTF under its own family alias guarantees genuine
+ * 400 / 500 / 600 / 700 / 900 weight hierarchy on server-rendered PNG cards while minimizing memory.
  */
 const FONT_WEIGHT_FILES: Array<[number, string, string]> = [
   [400, 'KhimeVazir400', 'Vazirmatn-Regular.ttf'],
   [500, 'KhimeVazir500', 'Vazirmatn-Medium.ttf'],
   [600, 'KhimeVazir600', 'Vazirmatn-SemiBold.ttf'],
   [700, 'KhimeVazir700', 'Vazirmatn-Bold.ttf'],
-  [800, 'KhimeVazir800', 'Vazirmatn-ExtraBold.ttf'],
   [900, 'KhimeVazir900', 'Vazirmatn-Black.ttf'],
 ];
 
@@ -265,6 +271,12 @@ export function normalizeStoryFormat(raw: unknown): ShareStoryCardFormat {
   if (v === 'square' || v === '1:1' || v === 'post') return 'square';
   if (v === 'landscape' || v === '16:9' || v === 'wide') return 'landscape';
   return 'story';
+}
+
+export function normalizeStoryCardStyle(raw: unknown): ShareStoryCardStyle {
+  const v = String(raw || '').trim().toLowerCase();
+  if (v === 'quote' || v === 'lyric' || v === 'lyrics' || v === 'poem') return 'quote';
+  return 'cover';
 }
 
 function escapeXml(raw: unknown): string {
@@ -406,14 +418,14 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
   const format = opts.format || 'story';
   const theme: KhimeCardThemeId = opts.theme && opts.theme in THEME_PALETTES ? opts.theme : 'emerald';
   const includeQr = opts.includeQr !== false;
+  const requestedStyle: ShareStoryCardStyle = opts.cardStyle === 'quote' ? 'quote' : 'cover';
   const normalizedLyrics = Array.isArray(opts.lyricLines)
-    ? opts.lyricLines.map((l) => cleanDisplayText(l)).filter(Boolean).slice(0, 2)
+    ? opts.lyricLines.map((l) => cleanDisplayText(l)).filter(Boolean).slice(0, requestedStyle === 'quote' ? 4 : 2)
     : [];
-  const fullKey = `v3:${opts.cacheKey}:${format}:${theme}:qr=${includeQr ? 1 : 0}:lyric=${normalizedLyrics.join('|')}`;
+  const cardStyle: ShareStoryCardStyle = requestedStyle === 'quote' && normalizedLyrics.length > 0 ? 'quote' : 'cover';
+  const fullKey = `v4:${opts.cacheKey}:${cardStyle}:${format}:${theme}:qr=${includeQr ? 1 : 0}:lyric=${normalizedLyrics.join('|')}`;
   const hit = storyCache.get(fullKey);
-  if (hit && Date.now() - hit.at < STORY_CACHE_TTL_MS) {
-    return hit.buf;
-  }
+  if (hit) return hit;
 
   const embeddedFontStyle = getEmbeddedVazirmatnCss();
   const palette = THEME_PALETTES[theme];
@@ -458,7 +470,117 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
 
   const composites: OverlayOptions[] = [];
 
-  if (format === 'story') {
+  if (cardStyle === 'quote') {
+    // Dedicated Editorial Lyric Quote Card (کارت استوری شعر) across 9:16, 1:1, and 16:9
+    const padX = format === 'landscape' ? 128 : 92;
+    const dockW = W - padX * 2;
+    const dockH = format === 'story' ? (includeQr ? 168 : 108) : (includeQr ? 132 : 90);
+    const dockX = padX;
+    const dockY = H - dockH - (format === 'story' ? 104 : 68);
+    const qrBoxSize = format === 'story' ? 128 : 100;
+    const qrX = dockX + 18;
+    const qrY = Math.round(dockY + (dockH - qrBoxSize) / 2);
+
+    const thumbSize = format === 'story' ? 148 : 118;
+    const thumbRadius = 24;
+    const headerY = format === 'story' ? 176 : format === 'square' ? 96 : 104;
+    const thumbX = W - padX - thumbSize;
+    const headerTextRight = thumbX - 30;
+    const maxHeaderChars = format === 'landscape' ? 40 : 22;
+    const headerTitle = wrapEditorialLines(title, maxHeaderChars, 1)[0] || title;
+    const headerSub = wrapEditorialLines(subtitle, maxHeaderChars + 6, 1)[0] || subtitle;
+
+    const maxQuoteChars = format === 'landscape' ? 38 : 24;
+    const expandedQuoteLines: string[] = [];
+    for (const rawLine of normalizedLyrics) {
+      const wrapped = wrapEditorialLines(rawLine, maxQuoteChars, 2);
+      for (const wl of wrapped) {
+        expandedQuoteLines.push(wl);
+        if (expandedQuoteLines.length >= 4) break;
+      }
+      if (expandedQuoteLines.length >= 4) break;
+    }
+
+    const qCount = Math.max(1, expandedQuoteLines.length);
+    const qFontSize =
+      format === 'story'
+        ? qCount <= 2 ? 58 : 48
+        : format === 'square'
+          ? qCount <= 2 ? 48 : 40
+          : qCount <= 2 ? 52 : 44;
+    const qLineStep = Math.round(qFontSize * 1.62);
+    const quoteRegionTop = headerY + thumbSize + (format === 'story' ? 76 : 48);
+    const quoteRegionBottom = dockY - (format === 'story' ? 70 : 44);
+    const quoteMidY = Math.round((quoteRegionTop + quoteRegionBottom) / 2);
+    const totalQuoteH = (qCount - 1) * qLineStep;
+    const firstQuoteY = Math.round(quoteMidY - totalQuoteH / 2 + qFontSize * 0.34);
+    const quoteFramePad = format === 'story' ? 90 : 62;
+    const topRuleY = Math.max(quoteRegionTop + 10, firstQuoteY - qFontSize - quoteFramePad * 0.6);
+    const botRuleY = Math.min(quoteRegionBottom - 10, firstQuoteY + totalQuoteH + quoteFramePad * 0.85);
+
+    const bgAndTextSvg = Buffer.from(
+      `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
+        ${embeddedFontStyle}
+        <defs>
+          <radialGradient id="gA" cx="80%" cy="18%" r="68%">
+            <stop offset="0%" stop-color="${palette.ambientWash}"/>
+            <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
+          </radialGradient>
+          <radialGradient id="gB" cx="18%" cy="84%" r="62%">
+            <stop offset="0%" stop-color="${palette.ambientSecondary}"/>
+            <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
+          </radialGradient>
+          <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${palette.overlayTop}"/>
+            <stop offset="46%" stop-color="${palette.overlayMid}"/>
+            <stop offset="100%" stop-color="${palette.overlayBottom}"/>
+          </linearGradient>
+        </defs>
+        <rect width="${W}" height="${H}" fill="url(#gA)"/>
+        <rect width="${W}" height="${H}" fill="url(#gB)"/>
+        <rect width="${W}" height="${H}" fill="url(#shade)"/>
+        <rect x="${thumbX}" y="${headerY}" width="${thumbSize}" height="${thumbSize}" rx="${thumbRadius}" fill="${palette.bgHex}" stroke="${palette.artRim}" stroke-width="1.5"/>
+        <text x="${headerTextRight}" y="${headerY + Math.round(thumbSize * 0.36)}" text-anchor="start" direction="rtl" ${vazirFontAttrs(900)} font-size="${format === 'story' ? 38 : 32}" fill="${palette.titleColor}">${escapeXml(headerTitle)}</text>
+        <text x="${headerTextRight}" y="${headerY + Math.round(thumbSize * 0.74)}" text-anchor="start" direction="rtl" ${vazirFontAttrs(600)} font-size="${format === 'story' ? 27 : 23}" fill="${palette.subtitleColor}">${escapeXml(headerSub)}</text>
+        <rect x="${Math.round(W / 2 - 44)}" y="${Math.round(topRuleY)}" width="88" height="4" rx="2" fill="${palette.accentBar}"/>
+        ${expandedQuoteLines
+          .map(
+            (ql, idx) =>
+              `<text x="${Math.round(W / 2)}" y="${firstQuoteY + idx * qLineStep}" text-anchor="middle" direction="rtl" ${vazirFontAttrs(700)} font-size="${qFontSize}" fill="${palette.titleColor}">${escapeXml(ql)}</text>`,
+          )
+          .join('')}
+        <line x1="${Math.round(W / 2 - 84)}" y1="${Math.round(botRuleY)}" x2="${Math.round(W / 2 + 84)}" y2="${Math.round(botRuleY)}" stroke="${palette.hairline}" stroke-width="1.5"/>
+        <rect x="${dockX}" y="${dockY}" width="${dockW}" height="${dockH}" rx="26" fill="${palette.dockBg}" stroke="${palette.dockBorder}" stroke-width="1.5"/>
+        ${
+          includeQr
+            ? `<text x="${dockX + dockW - 36}" y="${Math.round(dockY + dockH * 0.42)}" text-anchor="start" direction="rtl" ${vazirFontAttrs(700)} font-size="${format === 'story' ? 30 : 25}" fill="${palette.titleColor}">${escapeXml(`شنیدن در ${siteName}`)}</text>
+               <text x="${dockX + dockW - 36}" y="${Math.round(dockY + dockH * 0.72)}" text-anchor="end" direction="ltr" ${vazirFontAttrs(500)} font-size="${format === 'story' ? 22 : 19}" fill="${palette.hostColor}">${escapeXml(displayHost)}</text>`
+            : `<text x="${dockX + dockW - 36}" y="${Math.round(dockY + dockH * 0.56)}" text-anchor="start" direction="rtl" ${vazirFontAttrs(700)} font-size="${format === 'story' ? 28 : 24}" fill="${palette.titleColor}">${escapeXml(`پخش آنلاین در ${siteName}`)}</text>
+               <text x="${dockX + 36}" y="${Math.round(dockY + dockH * 0.56)}" text-anchor="start" direction="ltr" ${vazirFontAttrs(500)} font-size="${format === 'story' ? 22 : 19}" fill="${palette.hostColor}">${escapeXml(displayHost)}</text>`
+        }
+      </svg>`,
+    );
+
+    const [miniCover, qrPng] = await Promise.all([
+      buildHeroCoverComposite(thumbSize, thumbRadius, coverBytes, logoBuf, palette),
+      includeQr
+        ? renderKhimeQrPng({
+            url: opts.shareUrl,
+            size: 280,
+            theme,
+            withFrame: false,
+            surface: palette.qrSurface,
+          })
+        : Promise.resolve(null),
+    ]);
+
+    composites.push({ input: bgAndTextSvg, top: 0, left: 0 });
+    composites.push({ input: miniCover, top: headerY, left: thumbX });
+    if (qrPng && includeQr) {
+      const qrRounded = await roundPngBuffer(qrPng, qrBoxSize, 16);
+      composites.push({ input: qrRounded, top: qrY, left: qrX });
+    }
+  } else if (format === 'story') {
     const hasLyric = normalizedLyrics.length > 0;
     const artSize = hasLyric ? 760 : 840;
     const artX = Math.round((W - artSize) / 2);
@@ -796,10 +918,6 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
 
   const out = await sharp(baseBuffer).composite(composites).png({ compressionLevel: 8 }).toBuffer();
 
-  if (storyCache.size >= STORY_CACHE_MAX) {
-    const oldest = storyCache.keys().next().value;
-    if (oldest) storyCache.delete(oldest);
-  }
-  storyCache.set(fullKey, { buf: out, at: Date.now() });
+  storyCache.set(fullKey, out);
   return out;
 }

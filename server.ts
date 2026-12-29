@@ -135,7 +135,15 @@ import {
     applyRuntimeMediaCachePolicy,
     isCdnCacheableImagePath,
 } from './lib/utils/cdnImageCache';
-import { hasValidPlaybackCookie, issuePlaybackCookie } from './lib/utils/audioStreamGuard';
+import {
+    hasValidPlaybackCookie,
+    isBotOrScraperUserAgent,
+    issuePlaybackCookie,
+    signStreamToken,
+} from './lib/utils/audioStreamGuard';
+import { configureSharpMemoryLimits } from './lib/utils/sharpConfig';
+
+configureSharpMemoryLimits();
 import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoutes';
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { reportAppEntity } from './lib/services/musicReports';
@@ -445,7 +453,7 @@ const getDirectorySize = async (dirPath: string): Promise<number> => {
     if (cachedDirSizes[dirPath] && now - cachedDirSizes[dirPath].timestamp < 60000) { // 1 min cache
         return cachedDirSizes[dirPath].size;
     }
-    
+
     let size = 0;
     try {
         const files = await fs.promises.readdir(dirPath);
@@ -459,7 +467,20 @@ const getDirectorySize = async (dirPath: string): Promise<number> => {
             }
         }
     } catch (e) {}
-    
+
+    const keys = Object.keys(cachedDirSizes);
+    if (keys.length >= 100) {
+        for (const k of keys) {
+            if (now - cachedDirSizes[k].timestamp >= 60000) {
+                delete cachedDirSizes[k];
+            }
+        }
+        const remaining = Object.keys(cachedDirSizes);
+        if (remaining.length >= 100) {
+            cachedDirSizes = {};
+        }
+    }
+
     cachedDirSizes[dirPath] = { size, timestamp: now };
     return size;
 };
@@ -997,6 +1018,16 @@ async function startServer() {
             const now = Date.now();
             const prev = shellVisitDedupe.get(key) || 0;
             if (now - prev < 75_000) return next();
+            if (shellVisitDedupe.size > 1500) {
+                for (const [k, ts] of shellVisitDedupe) {
+                    if (now - ts >= 300_000) shellVisitDedupe.delete(k);
+                }
+                while (shellVisitDedupe.size > 2500) {
+                    const oldestKey = shellVisitDedupe.keys().next().value;
+                    if (!oldestKey) break;
+                    shellVisitDedupe.delete(oldestKey);
+                }
+            }
             shellVisitDedupe.set(key, now);
             void recordShellPageView(store, key).catch(() => undefined);
             void bumpCampaignMetric(store, 'pageViews', 1).catch(() => undefined);
@@ -2442,10 +2473,25 @@ async function startServer() {
 
     let dailySuggestCache: Record<string, { generatedAt: number; payload: any }> = {};
     let tasteCache: Record<string, { generatedAt: number; payload: any }> = {};
-    const CACHE_MAX_ENTRIES = 500;
+    const CACHE_MAX_ENTRIES = 120;
     const guardCacheSize = () => {
-        if (Object.keys(dailySuggestCache).length > CACHE_MAX_ENTRIES) dailySuggestCache = {};
-        if (Object.keys(tasteCache).length > CACHE_MAX_ENTRIES) tasteCache = {};
+        const pruneMap = (map: Record<string, { generatedAt: number; payload: any }>) => {
+            const keys = Object.keys(map);
+            if (keys.length <= CACHE_MAX_ENTRIES) return map;
+            const day = todayKey();
+            for (const k of keys) {
+                if (!k.includes(day)) delete map[k];
+            }
+            const leftover = Object.keys(map);
+            if (leftover.length <= CACHE_MAX_ENTRIES) return map;
+            leftover.sort((a, b) => (map[a]?.generatedAt || 0) - (map[b]?.generatedAt || 0));
+            for (const k of leftover.slice(0, leftover.length - Math.floor(CACHE_MAX_ENTRIES * 0.75))) {
+                delete map[k];
+            }
+            return map;
+        };
+        dailySuggestCache = pruneMap(dailySuggestCache);
+        tasteCache = pruneMap(tasteCache);
     };
     const prefsGenreSignature = (g: string[]) =>
         [...new Set((g || []).filter((x) => typeof x === 'string' && x.trim()))].sort().join('\u0000');
@@ -2510,6 +2556,9 @@ async function startServer() {
     const projectTrack = (track: any) => ({
         name: track.name,
         path: track.path,
+        ...(isTrackId(track.trackId) ? { trackId: track.trackId } : {}),
+        ...(isMediaAssetId(track.mediaAssetId) ? { mediaAssetId: track.mediaAssetId } : {}),
+        slug: track.slug || buildTrackSeoSlug(track),
         title: track.title,
         ...(track.titleEn ? { titleEn: track.titleEn } : {}),
         artist: track.artist,
@@ -2518,6 +2567,8 @@ async function startServer() {
         ...(track.albumEn ? { albumEn: track.albumEn } : {}),
         duration: track.duration,
         hasCover: track.hasCover,
+        hasLyrics: Boolean(track.hasLyrics),
+        lyricsKind: track.lyricsKind ?? null,
         genres: track.genres,
         ...(track.created_date ? { created_date: track.created_date } : {}),
         ...(track.createdAt || track.createdDate ? { createdAt: track.createdAt || track.createdDate } : {}),
@@ -3901,7 +3952,17 @@ async function startServer() {
 
     let lyricsDocCache: { entries: Record<string, LyricsEntry> } | null = null;
     let lyricsDocCacheAt = 0;
+    let lyricsDocExpireTimer: ReturnType<typeof setTimeout> | null = null;
     const LYRICS_DOC_CACHE_MS = 2500;
+    const scheduleLyricsDocExpire = () => {
+        if (lyricsDocExpireTimer) clearTimeout(lyricsDocExpireTimer);
+        lyricsDocExpireTimer = setTimeout(() => {
+            lyricsDocCache = null;
+            lyricsDocCacheAt = 0;
+            lyricsDocExpireTimer = null;
+        }, LYRICS_DOC_CACHE_MS + 250);
+        lyricsDocExpireTimer.unref?.();
+    };
     const loadLyricsDoc = async (): Promise<{ entries: Record<string, LyricsEntry> }> => {
         const now = Date.now();
         if (lyricsDocCache && now - lyricsDocCacheAt < LYRICS_DOC_CACHE_MS) {
@@ -3912,9 +3973,14 @@ async function startServer() {
         lyricsDocCache = normalized;
         lyricsDocCacheAt = now;
         syncLyricsMetaMap(normalized.entries);
+        scheduleLyricsDocExpire();
         return normalized;
     };
     const invalidateLyricsDocCache = () => {
+        if (lyricsDocExpireTimer) {
+            clearTimeout(lyricsDocExpireTimer);
+            lyricsDocExpireTimer = null;
+        }
         lyricsDocCache = null;
         lyricsDocCacheAt = 0;
         lyricsMetaLoadedAt = 0;
@@ -4175,6 +4241,118 @@ async function startServer() {
         } catch (e) {
             console.error('[lyrics] GET error', { err: String(e) });
             res.status(500).json({ error: 'lyrics_read_failed' });
+        }
+    });
+
+    // Paginated list of time-synced tracks (and optionally plain-lyrics tracks) for Mobile & Web.
+    // Registered BEFORE /api/lyrics/track/:ref and exposes zero raw .mp3 filesystem paths.
+    app.get('/api/lyrics/synced-tracks', async (req, res) => {
+        res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+        try {
+            await Promise.all([
+                reloadMusicIndexFromCacheIfStale().catch(() => undefined),
+                ensureLyricsMetaLoaded(),
+            ]);
+
+            const rawLimit = Number(req.query.limit ?? 30);
+            const rawOffset = Number(req.query.offset ?? 0);
+            const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : 30;
+            const offset = Number.isFinite(rawOffset) ? Math.min(10000, Math.max(0, Math.floor(rawOffset))) : 0;
+            const includePlain =
+                String(req.query.includePlain || '') === '1' ||
+                String(req.query.includePlain || '').toLowerCase() === 'true';
+            const q = String(req.query.q || '').trim().slice(0, 120).toLowerCase();
+            const artistFilter = String(req.query.artist || '').trim().slice(0, 120).toLowerCase();
+            const genreFilter = String(req.query.genre || '').trim().slice(0, 80).toLowerCase();
+
+            let syncedTotalCount = 0;
+            const matched: Array<{ track: any; lyricsKind: 'synced' | 'plain' }> = [];
+
+            for (const t of musicIndex as any[]) {
+                if (!t || !t.path) continue;
+                const lm = lyricsMetaByPath.get(catalogPathFromLyricsClientInput(String(t.path)));
+                const hasLyrics = Boolean(lm?.hasLyrics ?? t.hasLyrics);
+                if (!hasLyrics) continue;
+                const kind: 'synced' | 'plain' = (lm?.lyricsKind ?? t.lyricsKind) === 'synced' ? 'synced' : 'plain';
+                if (kind === 'synced') syncedTotalCount += 1;
+                if (!includePlain && kind !== 'synced') continue;
+
+                if (artistFilter) {
+                    const art = String(t.artist || '').toLowerCase();
+                    if (!art.includes(artistFilter)) continue;
+                }
+                if (genreFilter) {
+                    const gs = Array.isArray(t.genres) ? t.genres.map((g: unknown) => String(g || '').toLowerCase()) : [];
+                    if (!gs.some((g: string) => g.includes(genreFilter))) continue;
+                }
+                if (q) {
+                    const hay = `${t.title || ''} ${t.titleEn || ''} ${t.artist || ''} ${t.album || ''} ${t.name || ''}`.toLowerCase();
+                    if (!hay.includes(q)) continue;
+                }
+
+                matched.push({ track: t, lyricsKind: kind });
+            }
+
+            matched.sort((a, b) => {
+                if (a.lyricsKind !== b.lyricsKind) return a.lyricsKind === 'synced' ? -1 : 1;
+                const da = Number(a.track.created_date || a.track.createdAt || a.track.createdDate || a.track.modified || 0);
+                const db = Number(b.track.created_date || b.track.createdAt || b.track.createdDate || b.track.modified || 0);
+                return db - da;
+            });
+
+            const slice = matched.slice(offset, offset + limit);
+            const settings = await loadSeoSettings(store).catch(() => null);
+            const origin = resolveSiteOrigin(req, settings);
+            const botUa = isBotOrScraperUserAgent(req.headers['user-agent']);
+
+            const tracks = await Promise.all(
+                slice.map(async ({ track, lyricsKind }) => {
+                    const hydrated = await ensureTrackIdentity(track);
+                    const tid = isTrackId(hydrated.trackId) ? String(hydrated.trackId) : undefined;
+                    const maid = isMediaAssetId(hydrated.mediaAssetId) ? String(hydrated.mediaAssetId) : undefined;
+                    const slug = hydrated.slug || buildTrackSeoSlug(hydrated);
+                    const safeRef = tid || slug;
+                    const encodedRef = encodeURIComponent(safeRef);
+                    const cleanTitle = String(hydrated.title || hydrated.name || 'نوا')
+                        .replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '')
+                        .trim();
+                    return {
+                        ...(tid ? { trackId: tid } : {}),
+                        ...(maid ? { mediaAssetId: maid } : {}),
+                        slug,
+                        title: cleanTitle,
+                        ...(hydrated.titleEn ? { titleEn: hydrated.titleEn } : {}),
+                        artist: String(hydrated.artist || ''),
+                        ...(hydrated.artistEn ? { artistEn: hydrated.artistEn } : {}),
+                        album: String(hydrated.album || ''),
+                        ...(hydrated.albumEn ? { albumEn: hydrated.albumEn } : {}),
+                        duration: Number(hydrated.duration || 0),
+                        genres: Array.isArray(hydrated.genres) ? hydrated.genres : [],
+                        hasCover: Boolean(hydrated.hasCover),
+                        coverUrl: hydrated.hasCover ? `${origin}/api/share/cover/${encodedRef}` : null,
+                        ...(!botUa ? { streamUrl: `${origin}/api/share/stream/${encodedRef}?st=${encodeURIComponent(signStreamToken(safeRef))}` } : {}),
+                        hasLyrics: true,
+                        lyricsKind,
+                        isSynced: lyricsKind === 'synced',
+                        lyricsUrl: `${origin}/api/lyrics/track/${encodedRef}`,
+                        coupletsUrl: `${origin}/api/share/couplets/${encodedRef}`,
+                        quoteCardUrl: `${origin}/api/share/story/${encodedRef}.png?style=quote&lyric=1&v=2`,
+                    };
+                }),
+            );
+
+            return res.json({
+                success: true,
+                total: matched.length,
+                syncedCount: syncedTotalCount,
+                offset,
+                limit,
+                hasMore: offset + tracks.length < matched.length,
+                tracks,
+            });
+        } catch (err) {
+            console.error('[GET /api/lyrics/synced-tracks]', err);
+            return res.status(500).json({ error: 'synced_tracks_failed' });
         }
     });
 

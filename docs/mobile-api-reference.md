@@ -82,6 +82,9 @@ npm run openapi
 
 پشتیبانی کامل از متن ساده (`plain`) و لیریکس زمان‌بندی‌شده (`synced` / LRC) — بدون نیاز به مسیر `.mp3`:
 
+- **فهرست نواهای دارای متن تایم‌دار (صفحه‌بندی‌شده برای تب و بخش تایم‌دار موبایل):**
+  - `GET /api/lyrics/synced-tracks?limit=30&offset=0&q=&artist=&genre=&includePlain=0`
+  - خروجی: `{ success, total, syncedCount, offset, limit, hasMore, tracks }` (بدون افشای مسیر `.mp3`؛ شامل `trackId`, `slug`, `coverUrl`, `streamUrl`, `lyricsKind`, `isSynced`, `lyricsUrl`, `coupletsUrl`, `quoteCardUrl`)
 - **اندپوینت پیشنهادی موبایل (با `trackId`، `shareCode`، `slug` یا `mediaAssetId`):**
   - `GET /api/lyrics/track/:ref`
   - مثال: `GET https://web.khime.app/api/lyrics/track/trk_9f4b2c1a-7e31-4d8a-92a1-5c8e0f123456`
@@ -89,6 +92,21 @@ npm run openapi
   - `GET /api/lyrics?trackId=trk_...` (یا `?path=...`)
   - `GET /api/lyrics/by-path?trackId=trk_...&name=...` (اگر نباشد ۴۰۴ می‌دهد)
 - همچنین `GET /api/share/track/:ref` و `GET /api/share/:ref` نیز فیلدهای `lyricsKind`, `isSyncedLyrics`, `syncedLines`, `lyricsLines`, `rawLrc`, `lyricsText` را همزمان برمی‌گردانند.
+
+## کارت استوری شعر (Lyric Quote Story Card)
+
+برای انتخاب بیت/مقطع شعر و رندر مستقیم کارت استوری تایپوگرافی شعر با فونت وزیرمتن:
+
+- **دریافت ابیات قابل انتخاب + قالب لینک‌ها:** `GET /api/share/couplets/:ref`
+  - شامل `hasLyrics`, `isSynced`, `coupletCount` و آرایه `couplets: [{ index, lines, text, time?, timeMs? }]`
+- **رندر مستقیم کارت استوری شعر (PNG):**
+  - `GET /api/share/story/:ref.png?style=quote&format=story&theme=emerald&lyric=1&couplet=0`
+  - پارامترهای پشتیبانی‌شده:
+    - `style`: `cover` (پیش‌فرض؛ کاورمحور) یا `quote` (کارت شعر تایپوگرافی با کاور کوچک بالای کارت)
+    - `format`: `story` (9:16) | `square` (1:1) | `landscape` (16:9)
+    - `theme`: `emerald` | `obsidian` | `gold` | `pearl`
+    - `couplet`: شماره اندیس بیت از آرایه `couplets` (یا ارسال `lyricText` تا ۴ خط)
+    - `qr`: `1` (پیش‌فرض) یا `0`
 
 ### ساختار پاسخ `GET /api/lyrics/track/:ref`
 

@@ -492,6 +492,7 @@ Regenerate route index: `npm run openapi`
 |--------|------|--------|
 | `GET` | `/api/cover` | `lib/routes/registerFileManagerRoutes.ts` |
 | `GET` | `/api/lyrics/by-path` | `server.ts` |
+| `GET` | `/api/lyrics/synced-tracks` | `server.ts` |
 | `GET` | `/api/lyrics/track/:ref` | `server.ts` |
 | `GET` | `/api/lyrics` | `server.ts` |
 | `GET` | `/api/music/download` | `server.ts` |
@@ -574,6 +575,7 @@ Regenerate route index: `npm run openapi`
 | `GET` | `/api/share/:ref` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/card/*` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/card/:ref` | `lib/routes/registerShareRoutes.ts` |
+| `GET` | `/api/share/couplets/:ref` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/cover/:ref` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/og/:ref` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/playlist/:ref` | `lib/routes/registerShareRoutes.ts` |

@@ -20,6 +20,9 @@ import {
   signStreamToken,
   validateAudioStreamRequest,
 } from '../utils/audioStreamGuard';
+import { loadLyricsDoc } from '../services/lyricsStore';
+import { findLyricsEntry } from '../../src/shared/lyricsPath';
+import { parseLrcSyncedBody } from '../utils/lyricsSync';
 import {
   buildCanonicalTargetKey,
   buildUniversalShareLinks,
@@ -148,6 +151,41 @@ const serveRangeAudioStream = (req: Request, res: Response, fullPath: string): v
 function strField(val: unknown, maxLen = 500): string {
   if (typeof val !== 'string') return '';
   return val.trim().slice(0, maxLen);
+}
+
+const STORY_STYLE_PRESETS = [
+  { id: 'cover' as const, label: 'کارت کاور' },
+  { id: 'quote' as const, label: 'کارت شعر' },
+];
+
+function sanitizeCustomLyricLines(raw: unknown, maxLines = 4): string[] {
+  const cleanLine = (s: unknown) =>
+    String(s ?? '')
+      .normalize('NFC')
+      .replace(/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/g, '')
+      .replace(/[\u0000-\u001F\u007F<>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 96);
+
+  if (Array.isArray(raw)) {
+    const out: string[] = [];
+    for (const item of raw) {
+      const cleaned = cleanLine(item);
+      if (cleaned) out.push(cleaned);
+      if (out.length >= maxLines) break;
+    }
+    return out;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parts = raw
+      .slice(0, 320)
+      .split(/\r?\n|\s*\|\s*/)
+      .map(cleanLine)
+      .filter(Boolean);
+    return parts.slice(0, maxLines);
+  }
+  return [];
 }
 
 export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
@@ -867,24 +905,77 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     return { coverFullPath: null, coverBuffer: null };
   };
 
-  const extractLyricCouplets = async (trackPath: string, trackId?: string): Promise<string[][]> => {
+  type ShareCoupletItem = {
+    index: number;
+    lines: string[];
+    text: string;
+    time?: number;
+    timeMs?: number;
+  };
+
+  const extractLyricCouplets = async (
+    trackPath: string,
+    trackId?: string,
+  ): Promise<{ couplets: string[][]; coupletItems: ShareCoupletItem[]; isSynced: boolean }> => {
     try {
-      const doc = await store.loadAppDocument<{ entries: Record<string, { text?: string }> }>('lyrics');
-      const entry = doc?.entries?.[trackPath] || (trackId ? doc?.entries?.[trackId] : undefined);
-      const rawText = String(entry?.text || '').trim();
-      if (!rawText) return [];
+      const doc = await loadLyricsDoc(store);
+      const found =
+        findLyricsEntry(doc, trackPath).entry ||
+        (trackId ? findLyricsEntry(doc, trackId).entry : null);
+      if (!found) return { couplets: [], coupletItems: [], isSynced: false };
+
+      const storedSynced =
+        Array.isArray(found.syncedLines) && found.syncedLines.length > 0
+          ? found.syncedLines
+          : parseLrcSyncedBody(String(found.rawLrc || found.text || ''));
+      const validSynced = storedSynced.filter(
+        (l) => l && Number.isFinite(Number(l.time)) && typeof l.text === 'string' && l.text.trim().length > 3 && l.text.trim().length < 96,
+      );
+
+      if (validSynced.length > 0) {
+        const couplets: string[][] = [];
+        const coupletItems: ShareCoupletItem[] = [];
+        for (let i = 0; i < validSynced.length; i += 2) {
+          const first = validSynced[i];
+          const second = validSynced[i + 1];
+          const lines = second ? [first.text.trim(), second.text.trim()] : [first.text.trim()];
+          const sec = Number(Number(first.time).toFixed(3));
+          const idx = coupletItems.length;
+          couplets.push(lines);
+          coupletItems.push({
+            index: idx,
+            lines,
+            text: lines.join('\n'),
+            time: sec,
+            timeMs: Math.round(sec * 1000),
+          });
+          if (coupletItems.length >= 16) break;
+        }
+        return { couplets, coupletItems, isSynced: true };
+      }
+
+      const rawText = String(found.text || '').trim();
+      if (!rawText) return { couplets: [], coupletItems: [], isSynced: false };
       const lines = rawText
         .split(/\r?\n/)
         .map((l) => l.replace(/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/g, '').trim())
-        .filter((l) => l.length > 3 && l.length < 90);
+        .filter((l) => l.length > 3 && l.length < 96);
       const couplets: string[][] = [];
+      const coupletItems: ShareCoupletItem[] = [];
       for (let i = 0; i < lines.length; i += 2) {
-        couplets.push(lines[i + 1] ? [lines[i], lines[i + 1]] : [lines[i]]);
-        if (couplets.length >= 12) break;
+        const pair = lines[i + 1] ? [lines[i], lines[i + 1]] : [lines[i]];
+        const idx = coupletItems.length;
+        couplets.push(pair);
+        coupletItems.push({
+          index: idx,
+          lines: pair,
+          text: pair.join('\n'),
+        });
+        if (coupletItems.length >= 16) break;
       }
-      return couplets;
+      return { couplets, coupletItems, isSynced: false };
     } catch {
-      return [];
+      return { couplets: [], coupletItems: [], isSynced: false };
     }
   };
 
@@ -893,6 +984,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     rawParam: string,
     includeLyric = false,
     coupletIndex = 0,
+    customLyricLines: string[] = [],
   ): Promise<{
     matched: boolean;
     cacheKey: string;
@@ -905,6 +997,8 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     coverBuffer: Buffer | null;
     lyricLines: string[];
     couplets: string[][];
+    coupletItems: ShareCoupletItem[];
+    isSynced: boolean;
     selectedCoupletIndex: number;
   }> => {
     const settings = await loadSeoSettings(store).catch(() => null);
@@ -919,7 +1013,32 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     let coverBuffer: Buffer | null = null;
     let lyricLines: string[] = [];
     let couplets: string[][] = [];
-    const safeCoupletIdx = Number.isFinite(coupletIndex) && coupletIndex >= 0 ? Math.floor(coupletIndex) : 0;
+    let coupletItems: ShareCoupletItem[] = [];
+    let isSynced = false;
+    let selectedCoupletIndex = 0;
+    const safeCoupletIdx = Number.isFinite(coupletIndex) && coupletIndex >= 0 ? Math.min(1000, Math.floor(coupletIndex)) : 0;
+
+    const finalize = (matched: boolean) => {
+      if (includeLyric && customLyricLines.length > 0) {
+        lyricLines = customLyricLines.slice(0, 4);
+      }
+      return {
+        matched,
+        cacheKey,
+        kind,
+        title,
+        subtitle,
+        shareUrl,
+        siteName,
+        coverFullPath,
+        coverBuffer,
+        lyricLines,
+        couplets,
+        coupletItems,
+        isSynced,
+        selectedCoupletIndex,
+      };
+    };
 
     let cleanParam = strField(rawParam, 600);
     try {
@@ -943,28 +1062,20 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         subtitle = String(rec.subtitle || siteName).trim() || siteName;
 
         if (rec.kind === 'track' && rec.trackPath) {
-          const cov = await extractCoverFromTrackPathSafe(rec.trackPath);
+          const [cov, extracted] = await Promise.all([
+            extractCoverFromTrackPathSafe(rec.trackPath),
+            extractLyricCouplets(rec.trackPath, rec.trackId),
+          ]);
           coverFullPath = cov.coverFullPath;
           coverBuffer = cov.coverBuffer;
-          couplets = await extractLyricCouplets(rec.trackPath, rec.trackId);
-          const idx = couplets.length > 0 ? safeCoupletIdx % couplets.length : 0;
+          couplets = extracted.couplets;
+          coupletItems = extracted.coupletItems;
+          isSynced = extracted.isSynced;
+          selectedCoupletIndex = couplets.length > 0 ? safeCoupletIdx % couplets.length : 0;
           if (includeLyric && couplets.length > 0) {
-            lyricLines = couplets[idx] || [];
+            lyricLines = couplets[selectedCoupletIndex] || [];
           }
-          return {
-            matched: true,
-            cacheKey,
-            kind,
-            title,
-            subtitle,
-            shareUrl,
-            siteName,
-            coverFullPath,
-            coverBuffer,
-            lyricLines,
-            couplets,
-            selectedCoupletIndex: idx,
-          };
+          return finalize(true);
         }
         if (rec.kind === 'artist' && rec.artistUsername) {
           const row = await resolveUserRowByIdentifier(store, rec.artistUsername).catch(() => null);
@@ -977,20 +1088,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           const cov = await resolveCoverFromApiPath(pic);
           coverFullPath = cov.coverFullPath;
           coverBuffer = cov.coverBuffer;
-          return {
-            matched: true,
-            cacheKey,
-            kind,
-            title,
-            subtitle,
-            shareUrl,
-            siteName,
-            coverFullPath,
-            coverBuffer,
-            lyricLines,
-            couplets,
-            selectedCoupletIndex: 0,
-          };
+          return finalize(true);
         }
         if (rec.kind === 'playlist' || rec.kind === 'album') {
           let cov = await resolveCoverFromApiPath(rec.coverUrl);
@@ -1019,20 +1117,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           }
           coverFullPath = cov.coverFullPath;
           coverBuffer = cov.coverBuffer;
-          return {
-            matched: true,
-            cacheKey,
-            kind,
-            title,
-            subtitle,
-            shareUrl,
-            siteName,
-            coverFullPath,
-            coverBuffer,
-            lyricLines,
-            couplets,
-            selectedCoupletIndex: 0,
-          };
+          return finalize(true);
         }
         if (rec.kind === 'namayeh' && rec.namayehId) {
           const catalog = await loadNamayehCatalog(store).catch(() => ({ items: [] as any[] }));
@@ -1042,20 +1127,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
             coverFullPath = cov.coverFullPath;
             coverBuffer = cov.coverBuffer;
           }
-          return {
-            matched: true,
-            cacheKey,
-            kind,
-            title,
-            subtitle,
-            shareUrl,
-            siteName,
-            coverFullPath,
-            coverBuffer,
-            lyricLines,
-            couplets,
-            selectedCoupletIndex: 0,
-          };
+          return finalize(true);
         }
       }
     }
@@ -1095,20 +1167,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         subtitle = `آثار و نواها در ${siteName}`;
         shareUrl = `${origin}/artist/${encodeURIComponent(uname)}`;
       }
-      return {
-        matched: true,
-        cacheKey,
-        kind,
-        title,
-        subtitle,
-        shareUrl,
-        siteName,
-        coverFullPath,
-        coverBuffer,
-        lyricLines,
-        couplets,
-        selectedCoupletIndex: 0,
-      };
+      return finalize(true);
     }
 
     if (cleanParam.startsWith('album:')) {
@@ -1139,20 +1198,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           }
         }
       }
-      return {
-        matched: true,
-        cacheKey,
-        kind,
-        title,
-        subtitle,
-        shareUrl,
-        siteName,
-        coverFullPath,
-        coverBuffer,
-        lyricLines,
-        couplets,
-        selectedCoupletIndex: 0,
-      };
+      return finalize(true);
     }
 
     if (cleanParam.startsWith('playlist:')) {
@@ -1192,20 +1238,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           }
         }
       }
-      return {
-        matched: true,
-        cacheKey,
-        kind,
-        title,
-        subtitle,
-        shareUrl,
-        siteName,
-        coverFullPath,
-        coverBuffer,
-        lyricLines,
-        couplets,
-        selectedCoupletIndex: 0,
-      };
+      return finalize(true);
     }
 
     // 3. Direct Track lookup (trackId, mediaAssetId, SEO slug, shareCode, or raw path like Singles/...mp3)
@@ -1227,59 +1260,25 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
             ? `${origin}/s/${encodeURIComponent(tid)}`
             : `${origin}/track/${encodeURIComponent(slug)}`);
       if (t.path) {
-        const cov = await extractCoverFromTrackPathSafe(String(t.path));
+        const [cov, extracted] = await Promise.all([
+          extractCoverFromTrackPathSafe(String(t.path)),
+          extractLyricCouplets(String(t.path), tid),
+        ]);
         coverFullPath = cov.coverFullPath;
         coverBuffer = cov.coverBuffer;
-        couplets = await extractLyricCouplets(String(t.path), tid);
-        const idx = couplets.length > 0 ? safeCoupletIdx % couplets.length : 0;
+        couplets = extracted.couplets;
+        coupletItems = extracted.coupletItems;
+        isSynced = extracted.isSynced;
+        selectedCoupletIndex = couplets.length > 0 ? safeCoupletIdx % couplets.length : 0;
         if (includeLyric && couplets.length > 0) {
-          lyricLines = couplets[idx] || [];
+          lyricLines = couplets[selectedCoupletIndex] || [];
         }
-        return {
-          matched: true,
-          cacheKey,
-          kind,
-          title,
-          subtitle,
-          shareUrl,
-          siteName,
-          coverFullPath,
-          coverBuffer,
-          lyricLines,
-          couplets,
-          selectedCoupletIndex: idx,
-        };
+        return finalize(true);
       }
-      return {
-        matched: true,
-        cacheKey,
-        kind,
-        title,
-        subtitle,
-        shareUrl,
-        siteName,
-        coverFullPath,
-        coverBuffer,
-        lyricLines,
-        couplets,
-        selectedCoupletIndex: 0,
-      };
+      return finalize(true);
     }
 
-    return {
-      matched: false,
-      cacheKey,
-      kind,
-      title,
-      subtitle,
-      shareUrl,
-      siteName,
-      coverFullPath,
-      coverBuffer,
-      lyricLines,
-      couplets,
-      selectedCoupletIndex: 0,
-    };
+    return finalize(false);
   };
 
   // =========================================================================
@@ -1413,15 +1412,23 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
 
       const [
         { normalizeCardTheme },
-        { normalizeStoryFormat, renderShareStoryCardPng, STORY_FORMAT_PRESETS, STORY_THEME_PRESETS },
+        {
+          normalizeStoryCardStyle,
+          normalizeStoryFormat,
+          renderShareStoryCardPng,
+          STORY_FORMAT_PRESETS,
+          STORY_THEME_PRESETS,
+        },
       ] = await Promise.all([
         import('../services/khimeQrCode'),
         import('../services/shareStoryCard'),
       ]);
       const format = normalizeStoryFormat(body.format || req.query.format);
+      const cardStyle = normalizeStoryCardStyle(body.style ?? body.cardStyle ?? req.query.style ?? req.query.cardStyle);
       const theme = normalizeCardTheme(body.theme || req.query.theme);
       const coupletRaw = Number(body.coupletIndex ?? body.couplet ?? req.query.coupletIndex ?? req.query.couplet ?? 0);
-      const coupletIndex = Number.isFinite(coupletRaw) && coupletRaw >= 0 ? Math.floor(coupletRaw) : 0;
+      const coupletIndex = Number.isFinite(coupletRaw) && coupletRaw >= 0 ? Math.min(1000, Math.floor(coupletRaw)) : 0;
+      const customLyricLines = sanitizeCustomLyricLines(body.lyricText ?? body.lines ?? req.query.lyricText, 4);
       const includeQr =
         body.includeQr !== false &&
         body.includeQr !== 'false' &&
@@ -1429,13 +1436,23 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         body.qr !== false &&
         body.qr !== 'false' &&
         body.qr !== '0';
+      const explicitNoLyric =
+        body.includeLyric === false ||
+        body.includeLyric === 'false' ||
+        body.includeLyric === '0' ||
+        body.lyric === false ||
+        body.lyric === 'false' ||
+        body.lyric === '0';
       const includeLyric =
-        body.includeLyric === true ||
-        body.includeLyric === 'true' ||
-        body.includeLyric === '1' ||
-        body.lyric === true ||
-        body.lyric === 'true' ||
-        body.lyric === '1';
+        !explicitNoLyric &&
+        (cardStyle === 'quote' ||
+          customLyricLines.length > 0 ||
+          body.includeLyric === true ||
+          body.includeLyric === 'true' ||
+          body.includeLyric === '1' ||
+          body.lyric === true ||
+          body.lyric === 'true' ||
+          body.lyric === '1');
       const wantsImage =
         String(req.query.raw || '').toLowerCase() === 'image' ||
         String(body.responseType || req.query.responseType || '').toLowerCase() === 'image';
@@ -1624,32 +1641,58 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
 
       const links = buildUniversalShareLinks({ origin, record, autoplay });
       const shareText = formatUniversalShareText(record, links.shareUrl, siteName);
-      const resolvedVisual = await resolveVisualShareEntity(req, record.code, includeLyric, coupletIndex);
+      const resolvedVisual = await resolveVisualShareEntity(
+        req,
+        record.code,
+        includeLyric,
+        coupletIndex,
+        customLyricLines,
+      );
+      const effectiveIncludeLyric = includeLyric && resolvedVisual.lyricLines.length > 0;
+      const effectiveStyle = cardStyle === 'quote' && effectiveIncludeLyric ? 'quote' : 'cover';
       const commonFlags = {
         theme,
+        ...(effectiveStyle !== 'cover' ? { style: effectiveStyle } : {}),
         ...(includeQr ? {} : { qr: '0' }),
-        ...(includeLyric ? { lyric: '1', couplet: String(resolvedVisual.selectedCoupletIndex) } : {}),
-        v: '2',
+        ...(effectiveIncludeLyric
+          ? customLyricLines.length > 0
+            ? { lyric: '1', lyricText: customLyricLines.join('\n') }
+            : { lyric: '1', couplet: String(resolvedVisual.selectedCoupletIndex) }
+          : {}),
+        v: '3',
       };
       const queryParams = new URLSearchParams({ format, ...commonFlags }).toString();
       const squareParams = new URLSearchParams({ format: 'square', ...commonFlags }).toString();
       const landscapeParams = new URLSearchParams({ format: 'landscape', ...commonFlags }).toString();
+      const quoteParams = new URLSearchParams({
+        format,
+        theme,
+        style: 'quote',
+        lyric: '1',
+        ...(includeQr ? {} : { qr: '0' }),
+        ...(customLyricLines.length > 0
+          ? { lyricText: customLyricLines.join('\n') }
+          : { couplet: String(resolvedVisual.selectedCoupletIndex) }),
+        v: '3',
+      }).toString();
       const customizedStoryCardUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${queryParams}`;
       const customizedStorySquareUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${squareParams}`;
       const customizedStoryLandscapeUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${landscapeParams}`;
+      const quoteCardUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${quoteParams}`;
       const customizedQrCodeUrl = `${origin}/api/share/qr/${encodeURIComponent(record.code)}.png?theme=${encodeURIComponent(theme)}&v=2`;
 
       if (wantsImage) {
         const png = await renderShareStoryCardPng({
-          cacheKey: `${resolvedVisual.cacheKey}:${includeLyric ? resolvedVisual.lyricLines.join('|') : 'no_lyric'}`,
+          cacheKey: `${resolvedVisual.cacheKey}:${effectiveStyle}:${effectiveIncludeLyric ? resolvedVisual.lyricLines.join('|') : 'no_lyric'}`,
           format,
+          cardStyle: effectiveStyle,
           theme,
           title: resolvedVisual.title,
           subtitle: resolvedVisual.subtitle,
           shareUrl: resolvedVisual.shareUrl,
           siteName: resolvedVisual.siteName,
           includeQr,
-          lyricLines: resolvedVisual.lyricLines,
+          lyricLines: effectiveIncludeLyric ? resolvedVisual.lyricLines : [],
           coverBuffer: resolvedVisual.coverBuffer,
           coverFullPath: resolvedVisual.coverFullPath,
         });
@@ -1665,22 +1708,27 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         shareCode: record.code,
         kind: record.kind,
         format,
+        style: effectiveStyle,
         theme,
         ...links,
         storyCardUrl: customizedStoryCardUrl,
         storyCardSquareUrl: customizedStorySquareUrl,
         storyCardLandscapeUrl: customizedStoryLandscapeUrl,
+        quoteCardUrl,
         qrCodeUrl: customizedQrCodeUrl,
         shareText,
         studio: {
           formats: STORY_FORMAT_PRESETS,
+          styles: STORY_STYLE_PRESETS,
           themes: STORY_THEME_PRESETS,
           supportsQr: true,
           hasLyrics: resolvedVisual.couplets.length > 0,
+          isSynced: resolvedVisual.isSynced,
           coupletCount: resolvedVisual.couplets.length,
           selectedCoupletIndex: resolvedVisual.selectedCoupletIndex,
-          couplets: resolvedVisual.couplets.map((lines, index) => ({ index, lines })),
-          storyCardUrlTemplate: `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?format={format}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=2`,
+          couplets: resolvedVisual.coupletItems,
+          storyCardUrlTemplate: `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=3`,
+          quoteCardUrlTemplate: `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=3`,
           qrCodeUrlTemplate: `${origin}/api/share/qr/${encodeURIComponent(record.code)}.png?theme={theme}&size=512&v=2`,
         },
         preview: {
@@ -1693,6 +1741,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           storyCardUrl: customizedStoryCardUrl,
           storyCardSquareUrl: customizedStorySquareUrl,
           storyCardLandscapeUrl: customizedStoryLandscapeUrl,
+          quoteCardUrl,
           qrCodeUrl: customizedQrCodeUrl,
         },
       });
@@ -1710,6 +1759,51 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   app.get('/api/share/story', shareCreateLimiter, async (req, res) => {
     const queryPayload = (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>;
     return handleStorySharePayload(req, res, queryPayload);
+  });
+
+  // =========================================================================
+  // 4e-ter. GET /api/share/couplets/:ref — Mobile & Web Couplet Picker
+  //         Returns clean lyric couplets + timestamps + Quote Story URL template
+  // =========================================================================
+  app.get('/api/share/couplets/:ref', async (req, res) => {
+    try {
+      const rawRef = strField(req.params.ref, 600);
+      if (!rawRef) return sendApiError(res, 400, 'bad_request', 'Share reference required');
+
+      const [{ STORY_FORMAT_PRESETS, STORY_THEME_PRESETS }, resolved] = await Promise.all([
+        import('../services/shareStoryCard'),
+        resolveVisualShareEntity(req, rawRef, true, 0),
+      ]);
+
+      if (!resolved.matched) {
+        return sendApiError(res, 404, 'not_found', 'نوای مورد نظر یافت نشد.');
+      }
+
+      const settings = await loadSeoSettings(store).catch(() => null);
+      const origin = resolveSiteOrigin(req, settings);
+      const refEnc = encodeURIComponent(rawRef.replace(/\.png$/i, ''));
+
+      res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+      return sendApiOk(res, {
+        success: true,
+        kind: resolved.kind,
+        title: resolved.title,
+        subtitle: resolved.subtitle,
+        shareUrl: resolved.shareUrl,
+        hasLyrics: resolved.coupletItems.length > 0,
+        isSynced: resolved.isSynced,
+        coupletCount: resolved.coupletItems.length,
+        couplets: resolved.coupletItems,
+        styles: STORY_STYLE_PRESETS,
+        formats: STORY_FORMAT_PRESETS,
+        themes: STORY_THEME_PRESETS,
+        storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=3`,
+        quoteCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=3`,
+      });
+    } catch (err) {
+      console.error('[GET /api/share/couplets/:ref]', err);
+      return sendApiError(res, 500, 'internal', 'خطا در دریافت ابیات کارت استوری.');
+    }
   });
 
   // =========================================================================
@@ -1734,9 +1828,11 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
             subtitle: resolved.subtitle,
             shareUrl: resolved.shareUrl,
             hasLyrics: resolved.couplets.length > 0,
+            isSynced: resolved.isSynced,
             coupletCount: resolved.couplets.length,
-            couplets: resolved.couplets.map((lines, index) => ({ index, lines })),
-            storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=2`,
+            couplets: resolved.coupletItems,
+            storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=3`,
+            quoteCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=3`,
             qrCodeUrlTemplate: `${origin}/api/share/qr/${refEnc}.png?theme={theme}&size=512&v=2`,
           };
         }
@@ -1746,9 +1842,11 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       return sendApiOk(res, {
         success: true,
         formats: STORY_FORMAT_PRESETS,
+        styles: STORY_STYLE_PRESETS,
         themes: STORY_THEME_PRESETS,
         defaults: {
           format: 'story',
+          style: 'cover',
           theme: 'emerald',
           includeQr: true,
           includeLyric: false,
@@ -1775,27 +1873,42 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const rawParam = !paramRef || paramRef === 'render' || paramRef === 'custom' ? queryRef : paramRef;
       if (!rawParam) return sendApiError(res, 400, 'bad_request', 'Share reference required');
 
-      const includeLyric = String(req.query.lyric || '') === '1' || String(req.query.lyric || '').toLowerCase() === 'true';
-      const includeQr = String(req.query.qr || '1') !== '0' && String(req.query.qr || 'true').toLowerCase() !== 'false';
-      const coupletRaw = Number(req.query.coupletIndex ?? req.query.couplet ?? 0);
-      const coupletIndex = Number.isFinite(coupletRaw) && coupletRaw >= 0 ? Math.floor(coupletRaw) : 0;
-
       const [
         { normalizeCardTheme },
-        { normalizeStoryFormat, renderShareStoryCardPng, STORY_FORMAT_PRESETS, STORY_THEME_PRESETS },
-        resolved,
+        {
+          normalizeStoryCardStyle,
+          normalizeStoryFormat,
+          renderShareStoryCardPng,
+          STORY_FORMAT_PRESETS,
+          STORY_THEME_PRESETS,
+        },
       ] = await Promise.all([
         import('../services/khimeQrCode'),
         import('../services/shareStoryCard'),
-        resolveVisualShareEntity(req, rawParam, includeLyric, coupletIndex),
       ]);
 
+      const format = normalizeStoryFormat(req.query.format);
+      const cardStyle = normalizeStoryCardStyle(req.query.style ?? req.query.cardStyle);
+      const theme = normalizeCardTheme(req.query.theme);
+      const customLyricLines = sanitizeCustomLyricLines(req.query.lyricText ?? req.query.lines, 4);
+      const explicitNoLyric = String(req.query.lyric || '').toLowerCase() === '0' || String(req.query.lyric || '').toLowerCase() === 'false';
+      const includeLyric =
+        !explicitNoLyric &&
+        (cardStyle === 'quote' ||
+          customLyricLines.length > 0 ||
+          String(req.query.lyric || '') === '1' ||
+          String(req.query.lyric || '').toLowerCase() === 'true');
+      const includeQr = String(req.query.qr || '1') !== '0' && String(req.query.qr || 'true').toLowerCase() !== 'false';
+      const coupletRaw = Number(req.query.coupletIndex ?? req.query.couplet ?? 0);
+      const coupletIndex = Number.isFinite(coupletRaw) && coupletRaw >= 0 ? Math.min(1000, Math.floor(coupletRaw)) : 0;
+
+      const resolved = await resolveVisualShareEntity(req, rawParam, includeLyric, coupletIndex, customLyricLines);
       if (!resolved.matched) {
         return sendApiError(res, 404, 'not_found', 'محتوای مورد نظر برای ساخت کارت یافت نشد.');
       }
 
-      const format = normalizeStoryFormat(req.query.format);
-      const theme = normalizeCardTheme(req.query.theme);
+      const effectiveIncludeLyric = includeLyric && resolved.lyricLines.length > 0;
+      const effectiveStyle = cardStyle === 'quote' && effectiveIncludeLyric ? 'quote' : 'cover';
 
       const wantsMeta =
         String(req.query.meta || '') === '1' ||
@@ -1806,9 +1919,14 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         const refEnc = encodeURIComponent(rawParam);
         const commonFlags = {
           theme,
+          ...(effectiveStyle !== 'cover' ? { style: effectiveStyle } : {}),
           ...(includeQr ? {} : { qr: '0' }),
-          ...(includeLyric ? { lyric: '1', couplet: String(resolved.selectedCoupletIndex) } : {}),
-          v: '2',
+          ...(effectiveIncludeLyric
+            ? customLyricLines.length > 0
+              ? { lyric: '1', lyricText: customLyricLines.join('\n') }
+              : { lyric: '1', couplet: String(resolved.selectedCoupletIndex) }
+            : {}),
+          v: '3',
         };
         const queryParams = new URLSearchParams({ format, ...commonFlags }).toString();
         const squareParams = new URLSearchParams({ format: 'square', ...commonFlags }).toString();
@@ -1816,6 +1934,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         const storyCardUrl = `${origin}/api/share/story/${refEnc}.png?${queryParams}`;
         const storyCardSquareUrl = `${origin}/api/share/story/${refEnc}.png?${squareParams}`;
         const storyCardLandscapeUrl = `${origin}/api/share/story/${refEnc}.png?${landscapeParams}`;
+        const quoteCardUrl = `${origin}/api/share/story/${refEnc}.png?format=${encodeURIComponent(format)}&style=quote&theme=${encodeURIComponent(theme)}&lyric=1&couplet=${resolved.selectedCoupletIndex}&v=3`;
         const qrCodeUrl = `${origin}/api/share/qr/${refEnc}.png?theme=${encodeURIComponent(theme)}&v=2`;
         const ogImageUrl = `${origin}/api/share/og/${refEnc}.png?v=2`;
         res.setHeader('Cache-Control', 'no-store');
@@ -1823,6 +1942,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           success: true,
           kind: resolved.kind,
           format,
+          style: effectiveStyle,
           theme,
           shareUrl: resolved.shareUrl,
           shareText: `${resolved.title} · ${resolved.subtitle}\nشنیدن در ${resolved.siteName}:\n${resolved.shareUrl}`,
@@ -1830,16 +1950,20 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           storyCardUrl,
           storyCardSquareUrl,
           storyCardLandscapeUrl,
+          quoteCardUrl,
           qrCodeUrl,
           studio: {
             formats: STORY_FORMAT_PRESETS,
+            styles: STORY_STYLE_PRESETS,
             themes: STORY_THEME_PRESETS,
             supportsQr: true,
             hasLyrics: resolved.couplets.length > 0,
+            isSynced: resolved.isSynced,
             coupletCount: resolved.couplets.length,
             selectedCoupletIndex: resolved.selectedCoupletIndex,
-            couplets: resolved.couplets.map((lines, index) => ({ index, lines })),
-            storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=2`,
+            couplets: resolved.coupletItems,
+            storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=3`,
+            quoteCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=3`,
             qrCodeUrlTemplate: `${origin}/api/share/qr/${refEnc}.png?theme={theme}&size=512&v=2`,
           },
           preview: {
@@ -1849,21 +1973,23 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
             storyCardUrl,
             storyCardSquareUrl,
             storyCardLandscapeUrl,
+            quoteCardUrl,
             qrCodeUrl,
           },
         });
       }
 
       const png = await renderShareStoryCardPng({
-        cacheKey: `${resolved.cacheKey}:${includeLyric ? resolved.lyricLines.join('|') : 'no_lyric'}`,
+        cacheKey: `${resolved.cacheKey}:${effectiveStyle}:${effectiveIncludeLyric ? resolved.lyricLines.join('|') : 'no_lyric'}`,
         format,
+        cardStyle: effectiveStyle,
         theme,
         title: resolved.title,
         subtitle: resolved.subtitle,
         shareUrl: resolved.shareUrl,
         siteName: resolved.siteName,
         includeQr,
-        lyricLines: resolved.lyricLines,
+        lyricLines: effectiveIncludeLyric ? resolved.lyricLines : [],
         coverBuffer: resolved.coverBuffer,
         coverFullPath: resolved.coverFullPath,
       });
@@ -1872,7 +1998,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=86400');
       if (String(req.query.download || '') === '1') {
         const safeSlug = rawParam.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 36) || 'khime';
-        res.setHeader('Content-Disposition', `attachment; filename="khime-${format}-${safeSlug}.png"`);
+        res.setHeader('Content-Disposition', `attachment; filename="khime-${effectiveStyle}-${format}-${safeSlug}.png"`);
       }
       return res.status(200).send(png);
     } catch (err) {

@@ -30,6 +30,7 @@ export type StoryShareTarget =
 
 type StudioTab = 'card' | 'qr';
 type CardFormat = 'story' | 'square' | 'landscape';
+type CardStyle = 'cover' | 'quote';
 type ThemeId = KhimeCardThemeId;
 
 type ThemePreset = {
@@ -242,12 +243,12 @@ function extractCouplets(raw: string): string[] {
   const lines = raw
     .split(/\r?\n/)
     .map((l) => l.replace(/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/g, '').trim())
-    .filter((l) => l.length > 3 && l.length < 90);
+    .filter((l) => l.length > 3 && l.length < 96);
   const out: string[] = [];
   for (let i = 0; i < lines.length; i += 2) {
     const pair = lines[i + 1] ? `${lines[i]}\n${lines[i + 1]}` : lines[i];
     out.push(pair);
-    if (out.length >= 12) break;
+    if (out.length >= 16) break;
   }
   return out;
 }
@@ -415,6 +416,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>('card');
   const [format, setFormat] = useState<CardFormat>('story');
+  const [cardStyle, setCardStyle] = useState<CardStyle>('cover');
   const [themeId, setThemeId] = useState<ThemeId>('emerald');
   const [includeQr, setIncludeQr] = useState(true);
   const [includeLyric, setIncludeLyric] = useState(false);
@@ -477,6 +479,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
   useEffect(() => {
     if (!target) return;
     setActiveTab('card');
+    setCardStyle('cover');
     setCouplets([]);
     setCoupletIdx(0);
     setIncludeLyric(false);
@@ -603,10 +606,16 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
     };
   }, [shareUrl, themeId, qrWithFrame, qrSurface, displayHost]);
 
+  const effectiveCardStyle: CardStyle =
+    cardStyle === 'quote' && couplets.length > 0 ? 'quote' : 'cover';
+
   const activeLyric = useMemo(() => {
-    if (!includeLyric || couplets.length === 0) return '';
-    return couplets[coupletIdx % couplets.length] || '';
-  }, [includeLyric, couplets, coupletIdx]);
+    if (couplets.length === 0) return '';
+    if (effectiveCardStyle === 'quote' || includeLyric) {
+      return couplets[coupletIdx % couplets.length] || '';
+    }
+    return '';
+  }, [effectiveCardStyle, includeLyric, couplets, coupletIdx]);
 
   // Studio-grade editorial Canvas renderer with authentic Vazirmatn typography
   useEffect(() => {
@@ -636,7 +645,138 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
 
         drawAmbientBackdrop(ctx, W, H, coverImg, theme);
 
-        if (format === 'story') {
+        if (effectiveCardStyle === 'quote' && activeLyric) {
+          // Dedicated Editorial Lyric Quote Card (کارت استوری شعر) across 9:16, 1:1, and 16:9
+          const padX = format === 'landscape' ? 128 : 92;
+          const dockW = W - padX * 2;
+          const dockH = format === 'story' ? (qrImg ? 168 : 108) : (qrImg ? 132 : 90);
+          const dockX = padX;
+          const dockY = H - dockH - (format === 'story' ? 104 : 68);
+          const qrBoxSize = format === 'story' ? 128 : 100;
+          const qrX = dockX + 18;
+          const qrY = Math.round(dockY + (dockH - qrBoxSize) / 2);
+
+          const thumbSize = format === 'story' ? 148 : 118;
+          const thumbRadius = 24;
+          const headerY = format === 'story' ? 176 : format === 'square' ? 96 : 104;
+          const thumbX = W - padX - thumbSize;
+          const headerTextRight = thumbX - 30;
+          const headerTextMaxW = headerTextRight - padX;
+
+          drawHeroCover(ctx, thumbX, headerY, thumbSize, thumbRadius, coverImg, logoImg, theme);
+
+          ctx.save();
+          ctx.direction = 'rtl';
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = theme.titleColor;
+          ctx.font = `900 ${format === 'story' ? 38 : 32}px Vazirmatn, sans-serif`;
+          const headerTitle = wrapTextLines(ctx, meta.title, headerTextMaxW, 1)[0] || meta.title;
+          ctx.fillText(headerTitle, headerTextRight, headerY + Math.round(thumbSize * 0.34));
+
+          ctx.fillStyle = theme.subtitleColor;
+          ctx.font = `600 ${format === 'story' ? 27 : 23}px Vazirmatn, sans-serif`;
+          const headerSub = wrapTextLines(ctx, meta.subtitle, headerTextMaxW, 1)[0] || meta.subtitle;
+          ctx.fillText(headerSub, headerTextRight, headerY + Math.round(thumbSize * 0.72));
+
+          // Wrapped lyric centerpiece
+          const maxQuoteW = W - padX * 2 - 36;
+          const baseQuoteFontSize = format === 'story' ? 54 : format === 'square' ? 46 : 50;
+          ctx.font = `700 ${baseQuoteFontSize}px Vazirmatn, sans-serif`;
+          const rawParts = activeLyric.split('\n').map((s) => s.trim()).filter(Boolean);
+          const expandedQuoteLines: string[] = [];
+          for (const rawLine of rawParts) {
+            const wrapped = wrapTextLines(ctx, rawLine, maxQuoteW, 2);
+            for (const wl of wrapped) {
+              expandedQuoteLines.push(wl);
+              if (expandedQuoteLines.length >= 4) break;
+            }
+            if (expandedQuoteLines.length >= 4) break;
+          }
+
+          const qCount = Math.max(1, expandedQuoteLines.length);
+          const qFontSize =
+            format === 'story'
+              ? qCount <= 2 ? 58 : 48
+              : format === 'square'
+                ? qCount <= 2 ? 48 : 40
+                : qCount <= 2 ? 52 : 44;
+          const qLineStep = Math.round(qFontSize * 1.62);
+          const quoteRegionTop = headerY + thumbSize + (format === 'story' ? 76 : 48);
+          const quoteRegionBottom = dockY - (format === 'story' ? 70 : 44);
+          const quoteMidY = Math.round((quoteRegionTop + quoteRegionBottom) / 2);
+          const totalQuoteH = (qCount - 1) * qLineStep;
+          const firstQuoteY = Math.round(quoteMidY - totalQuoteH / 2);
+          const quoteFramePad = format === 'story' ? 78 : 52;
+          const topRuleY = Math.max(quoteRegionTop + 10, firstQuoteY - qFontSize * 0.55 - quoteFramePad);
+          const botRuleY = Math.min(quoteRegionBottom - 10, firstQuoteY + totalQuoteH + qFontSize * 0.55 + quoteFramePad);
+
+          ctx.fillStyle = theme.accentBar;
+          roundedRectPath(ctx, Math.round(W / 2 - 44), Math.round(topRuleY), 88, 4, 2);
+          ctx.fill();
+
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = theme.titleColor;
+          ctx.font = `700 ${qFontSize}px Vazirmatn, sans-serif`;
+          expandedQuoteLines.forEach((ql, idx) => {
+            ctx.fillText(ql, Math.round(W / 2), firstQuoteY + idx * qLineStep);
+          });
+
+          ctx.strokeStyle = theme.hairline;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(Math.round(W / 2 - 84), Math.round(botRuleY));
+          ctx.lineTo(Math.round(W / 2 + 84), Math.round(botRuleY));
+          ctx.stroke();
+          ctx.restore();
+
+          ctx.save();
+          roundedRectPath(ctx, dockX, dockY, dockW, dockH, 26);
+          ctx.fillStyle = theme.dockBg;
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = theme.dockBorder;
+          ctx.stroke();
+          ctx.restore();
+
+          if (qrImg) {
+            ctx.save();
+            roundedRectPath(ctx, qrX, qrY, qrBoxSize, qrBoxSize, 16);
+            ctx.clip();
+            ctx.drawImage(qrImg, qrX, qrY, qrBoxSize, qrBoxSize);
+            ctx.restore();
+
+            ctx.save();
+            ctx.direction = 'rtl';
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = theme.titleColor;
+            ctx.font = `700 ${format === 'story' ? 30 : 25}px Vazirmatn, sans-serif`;
+            ctx.fillText(`شنیدن در ${BRAND_NAME}`, dockX + dockW - 36, dockY + dockH * 0.38);
+
+            ctx.direction = 'ltr';
+            ctx.fillStyle = theme.hostColor;
+            ctx.font = `500 ${format === 'story' ? 22 : 19}px Vazirmatn, sans-serif`;
+            ctx.fillText(displayHost, dockX + dockW - 36, dockY + dockH * 0.69);
+            ctx.restore();
+          } else {
+            ctx.save();
+            ctx.direction = 'rtl';
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = theme.titleColor;
+            ctx.font = `700 ${format === 'story' ? 28 : 24}px Vazirmatn, sans-serif`;
+            ctx.fillText(`پخش آنلاین در ${BRAND_NAME}`, dockX + dockW - 36, dockY + dockH / 2);
+
+            ctx.direction = 'ltr';
+            ctx.textAlign = 'left';
+            ctx.fillStyle = theme.hostColor;
+            ctx.font = `500 ${format === 'story' ? 22 : 19}px Vazirmatn, sans-serif`;
+            ctx.fillText(displayHost, dockX + 36, dockY + dockH / 2);
+            ctx.restore();
+          }
+        } else if (format === 'story') {
           const hasLyric = Boolean(activeLyric);
           const artSize = hasLyric ? 760 : 840;
           const artX = (W - artSize) / 2;
@@ -923,7 +1063,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
     return () => {
       cancelled = true;
     };
-  }, [target, meta, format, theme, activeLyric, displayHost, includeQr, cardQrDataUrl]);
+  }, [target, meta, format, effectiveCardStyle, theme, activeLyric, displayHost, includeQr, cardQrDataUrl]);
 
   const exportBlob = useCallback(async (): Promise<Blob | null> => {
     const canvas = canvasRef.current;
@@ -943,7 +1083,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `khime-${format}-${safeName}.png`;
+    a.download = `khime-${effectiveCardStyle}-${format}-${safeName}.png`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1197,6 +1337,41 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                         </div>
                       </div>
 
+                      {couplets.length > 0 ? (
+                        <div>
+                          <p className="text-xs font-semibold text-slate-300 mb-2">سبک کارت</p>
+                          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/[0.04]">
+                            <button
+                              type="button"
+                              onClick={() => setCardStyle('cover')}
+                              className={`min-h-[38px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                                effectiveCardStyle === 'cover'
+                                  ? 'bg-white/12 text-white'
+                                  : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              <ImageIcon size={14} />
+                              <span>کارت کاور</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCardStyle('quote');
+                                setIncludeLyric(true);
+                              }}
+                              className={`min-h-[38px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                                effectiveCardStyle === 'quote'
+                                  ? 'bg-teal-400 text-[#051412]'
+                                  : 'text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              <Quote size={14} />
+                              <span>کارت شعر</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
@@ -1211,32 +1386,65 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                           <span>کد کیوآر: {includeQr ? 'فعال' : 'خاموش'}</span>
                         </button>
 
-                        {couplets.length > 0 && format !== 'square' ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setIncludeLyric((v) => !v)}
-                              className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                                includeLyric
-                                  ? 'border-teal-400/50 bg-teal-500/12 text-teal-200'
-                                  : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              <Quote size={14} />
-                              <span>بیت شعر: {includeLyric ? 'فعال' : 'خاموش'}</span>
-                            </button>
-                            {includeLyric && couplets.length > 1 ? (
-                              <button
-                                type="button"
-                                onClick={() => setCoupletIdx((i) => (i + 1) % couplets.length)}
-                                className="min-h-[40px] px-3 rounded-xl text-xs font-bold border border-white/10 bg-white/[0.04] hover:bg-white/[0.09] text-slate-200 cursor-pointer"
-                              >
-                                بیت بعدی
-                              </button>
-                            ) : null}
-                          </>
+                        {couplets.length > 0 && effectiveCardStyle === 'cover' && format !== 'square' ? (
+                          <button
+                            type="button"
+                            onClick={() => setIncludeLyric((v) => !v)}
+                            className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                              includeLyric
+                                ? 'border-teal-400/50 bg-teal-500/12 text-teal-200'
+                                : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <Quote size={14} />
+                            <span>بیت شعر: {includeLyric ? 'فعال' : 'خاموش'}</span>
+                          </button>
                         ) : null}
                       </div>
+
+                      {couplets.length > 0 && (effectiveCardStyle === 'quote' || (includeLyric && format !== 'square')) ? (
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <p className="text-xs font-semibold text-slate-300">انتخاب بیت شعر</p>
+                            <span className="text-[11px] text-slate-400">
+                              {((coupletIdx % couplets.length) + 1).toLocaleString('fa-IR')} از {couplets.length.toLocaleString('fa-IR')}
+                            </span>
+                          </div>
+                          <div className="max-h-[156px] overflow-y-auto space-y-1.5 pe-1">
+                            {couplets.map((pair, idx) => {
+                              const selected = coupletIdx % couplets.length === idx;
+                              const lines = pair.split('\n');
+                              return (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => {
+                                    setCoupletIdx(idx);
+                                    setIncludeLyric(true);
+                                  }}
+                                  className={`w-full text-start px-3 py-2 rounded-xl border transition-all cursor-pointer flex items-start gap-2.5 ${
+                                    selected
+                                      ? 'border-teal-400 bg-teal-500/12 text-white'
+                                      : 'border-white/8 bg-white/[0.025] text-slate-300 hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-5 h-5 rounded-md text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5 ${
+                                      selected ? 'bg-teal-400 text-[#051412]' : 'bg-white/10 text-slate-400'
+                                    }`}
+                                  >
+                                    {(idx + 1).toLocaleString('fa-IR')}
+                                  </span>
+                                  <span className="min-w-0 flex-1 text-[11.5px] leading-relaxed font-medium">
+                                    <span className="block truncate">{lines[0]}</span>
+                                    {lines[1] ? <span className="block truncate opacity-80">{lines[1]}</span> : null}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   ) : (
                     <div className="space-y-3.5">
