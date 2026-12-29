@@ -37,6 +37,7 @@ import { UserAvatar } from '../UserAvatar';
 import { TrustPageBody } from './TrustPageBody';
 import { StatsView } from './StatsView';
 import { SwipeableRow } from '../tracks/SwipeableRow';
+import { SearchResultsSkeleton } from '../../../../components/ui/Skeleton';
 
 import {
   canSavePlaylistToLibrary,
@@ -1086,15 +1087,7 @@ export default function HomeView({
             }
 
             if (searchWorking) {
-              return (
-                <div className="flex flex-col items-center justify-center py-20 sm:py-28 gap-4 text-center px-6" dir="rtl" role="status" aria-live="polite">
-                  <Loader2 size={40} className="animate-spin text-teal-400" />
-                  <p className="text-sm font-bold text-gray-200">در حال جستجو در کتابخانه…</p>
-                  <div className="search-progress-track w-full max-w-md">
-                    <div className="search-progress-fill" />
-                  </div>
-                </div>
-              );
+              return <SearchResultsSkeleton />;
             }
 
             if (hasAnyResults) {

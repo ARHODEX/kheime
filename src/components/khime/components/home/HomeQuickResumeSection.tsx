@@ -49,9 +49,9 @@ export const HomeQuickResumeSection: React.FC<HomeQuickResumeSectionProps> = ({
   const hasSavedPos =
     typeof resumeProgressSec === 'number' &&
     typeof resumeDurationSec === 'number' &&
-    resumeDurationSec >= 180 &&
-    resumeProgressSec >= 10 &&
-    resumeDurationSec - resumeProgressSec >= 15;
+    resumeDurationSec >= 15 &&
+    resumeProgressSec >= 2 &&
+    resumeDurationSec - resumeProgressSec >= 8;
   const pct = hasSavedPos
     ? Math.min(99, Math.max(2, Math.round((resumeProgressSec! / resumeDurationSec!) * 100)))
     : 0;
@@ -132,7 +132,7 @@ export const HomeQuickResumeSection: React.FC<HomeQuickResumeSectionProps> = ({
             </span>
           </button>
           {hasSavedPos ? (
-            <div className="h-[3px] w-full bg-white/[0.07]">
+            <div dir="ltr" className="h-[3px] w-full bg-white/[0.07] overflow-hidden">
               <div className="h-full bg-teal-400 transition-all duration-300" style={{ width: `${pct}%` }} />
             </div>
           ) : null}

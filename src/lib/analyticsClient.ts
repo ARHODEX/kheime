@@ -52,10 +52,12 @@ function flushNow(): void {
 
 export function trackAnalyticsEvent(payload: ProductAnalyticsEventPayload): void {
   if (typeof window === 'undefined') return;
+  const browserLang = typeof navigator !== 'undefined' ? navigator.language || '' : '';
   const enriched: ProductAnalyticsEventPayload = {
     ...payload,
     path: payload.path || window.location.pathname || '/',
     referrer: payload.referrer || document.referrer || undefined,
+    language: payload.language || browserLang || undefined,
   };
   queue.push(enriched);
   if (queue.length >= 8) {

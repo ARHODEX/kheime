@@ -28,6 +28,7 @@ import { APP_LOGO_URL, BRAND_NAME } from '../../../../lib/brand';
 import { fetchLyricsForPath, lyricsDisplayText, type LyricsPayload } from '../../../../lib/lyricsApi';
 import { SyncedLyricsView } from '../lyrics/SyncedLyricsView';
 import { LyricsBadge } from '../tracks/LyricsBadge';
+import { LyricsShimmerSkeleton } from '../../../ui/Skeleton';
 
 export interface FullscreenPlayerOverlayProps {
   track: Track;
@@ -288,9 +289,8 @@ export const FullscreenPlayerOverlay: React.FC<FullscreenPlayerOverlayProps> = (
         {stageActive ? (
           <div className="h-full min-h-0 flex flex-col">
             {lyricsLoading ? (
-              <div className="flex-1 flex flex-col items-center justify-center gap-3 text-white/60">
-                <Loader2 size={26} className="animate-spin text-teal-400" />
-                <span className="text-xs font-bold">در حال بارگذاری متن نوا…</span>
+              <div className="flex-1 flex items-center justify-center w-full max-w-md mx-auto">
+                <LyricsShimmerSkeleton lines={7} className="w-full" />
               </div>
             ) : lyrics ? (
               <SyncedLyricsView

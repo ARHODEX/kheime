@@ -5,9 +5,12 @@ import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 export const HOME_PROMO_DOC_ID = 'home_promo_slides';
 export const HOME_PROMO_MEDIA_DIR = 'PromoSlides';
 
+export type PromoRedirectType = 'internal' | 'external' | 'none';
+
 export type HomePromoSlide = {
   id: string;
   title: string;
+  titleEn?: string;
   imagePath: string | null;
   redirectUrl: string;
   enabled: boolean;
@@ -34,6 +37,27 @@ const DEFAULT_DOC = (): HomePromoSlidesDoc => ({
   promoSlotCount: 2,
   slides: [],
 });
+
+export function sanitizePromoRedirectUrl(raw: unknown): string {
+  const s = String(raw || '').trim().slice(0, 1024);
+  if (!s) return '';
+  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Reject non-URL/unsafe schemes (javascript:, data:, vbscript:, etc.)
+  }
+  return '';
+}
+
+export function detectPromoRedirectType(safeUrl: string): PromoRedirectType {
+  if (!safeUrl) return 'none';
+  if (safeUrl.startsWith('/')) return 'internal';
+  return 'external';
+}
 
 export function normalizeOptionalTimestamp(val: unknown): number | null {
   if (val === null || val === undefined || val === '') return null;
@@ -65,16 +89,21 @@ export async function loadHomePromoSlidesDoc(store: MontiboxDataStore): Promise<
   const slides = Array.isArray(raw.slides)
     ? raw.slides
         .filter((s) => s && typeof s === 'object' && String((s as HomePromoSlide).id || '').trim())
-        .map((s) => ({
-          id: String((s as HomePromoSlide).id).trim(),
-          title: String((s as HomePromoSlide).title || '').trim(),
-          imagePath: (s as HomePromoSlide).imagePath ? String((s as HomePromoSlide).imagePath) : null,
-          redirectUrl: String((s as HomePromoSlide).redirectUrl || '').trim(),
-          enabled: (s as HomePromoSlide).enabled !== false,
-          order: Number((s as HomePromoSlide).order) || 0,
-          startAt: normalizeOptionalTimestamp((s as HomePromoSlide).startAt),
-          endAt: normalizeOptionalTimestamp((s as HomePromoSlide).endAt),
-        }))
+        .map((s) => {
+          const item = s as HomePromoSlide;
+          const titleEn = item.titleEn ? String(item.titleEn).trim().slice(0, 180) : '';
+          return {
+            id: String(item.id).trim(),
+            title: String(item.title || '').trim().slice(0, 180),
+            ...(titleEn ? { titleEn } : {}),
+            imagePath: item.imagePath ? String(item.imagePath) : null,
+            redirectUrl: sanitizePromoRedirectUrl(item.redirectUrl),
+            enabled: item.enabled !== false,
+            order: Number(item.order) || 0,
+            startAt: normalizeOptionalTimestamp(item.startAt),
+            endAt: normalizeOptionalTimestamp(item.endAt),
+          };
+        })
     : [];
   slides.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
   return {
@@ -114,22 +143,31 @@ export function promoSlideImageUrl(slide: HomePromoSlide, version?: number): str
 }
 
 export function buildPublicPromoPayload(doc: HomePromoSlidesDoc, nowMs = Date.now()) {
-  const maxSlots = doc.promoSlotCount > 0 ? doc.promoSlotCount : 6;
-  const enabled = doc.slides
-    .filter((s) => isPromoSlideActiveAt(s, nowMs))
-    .slice(0, maxSlots)
-    .map((s) => ({
-      id: s.id,
-      title: s.title,
-      imageUrl: promoSlideImageUrl(s, doc.updatedAt)!,
-      redirectUrl: String(s.redirectUrl || '').trim(),
-      startAt: normalizeOptionalTimestamp(s.startAt),
-      endAt: normalizeOptionalTimestamp(s.endAt),
-    }));
+  const maxSlots = clampSlotCount(doc.promoSlotCount);
+  const enabled = maxSlots === 0
+    ? []
+    : doc.slides
+        .filter((s) => isPromoSlideActiveAt(s, nowMs))
+        .slice(0, maxSlots)
+        .map((s, idx) => {
+          const safeUrl = sanitizePromoRedirectUrl(s.redirectUrl);
+          return {
+            id: s.id,
+            title: s.title,
+            ...(s.titleEn ? { titleEn: s.titleEn } : {}),
+            imageUrl: promoSlideImageUrl(s, doc.updatedAt)!,
+            redirectUrl: safeUrl,
+            redirectType: detectPromoRedirectType(safeUrl),
+            order: Number.isFinite(s.order) ? s.order : idx,
+            startAt: normalizeOptionalTimestamp(s.startAt),
+            endAt: normalizeOptionalTimestamp(s.endAt),
+          };
+        });
   return {
     autoplayEnabled: doc.autoplayEnabled,
     autoplayIntervalMs: doc.autoplayIntervalMs,
-    promoSlotCount: doc.promoSlotCount,
+    promoSlotCount: maxSlots,
+    activeCount: enabled.length,
     slides: enabled,
     updatedAt: doc.updatedAt,
   };

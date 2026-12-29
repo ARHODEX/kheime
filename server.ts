@@ -135,8 +135,13 @@ import {
     applyRuntimeMediaCachePolicy,
     isCdnCacheableImagePath,
 } from './lib/utils/cdnImageCache';
+import { hasValidPlaybackCookie, issuePlaybackCookie } from './lib/utils/audioStreamGuard';
 import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoutes';
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
+import { reportAppEntity } from './lib/services/musicReports';
+import { extractReportForensics } from './lib/utils/reportForensics';
+import { resolveReportReason } from './src/shared/reportReasons';
+import { containInsideStorage } from './lib/utils/storagePath';
 import { registerPlaylistPlayRoutes } from './lib/routes/registerPlaylistPlayRoutes';
 import { registerPlaylistShortLinkRoutes } from './lib/routes/registerPlaylistShortLinkRoutes';
 import { registerShareRoutes } from './lib/routes/registerShareRoutes';
@@ -845,6 +850,18 @@ async function startServer() {
     app.use(express.json({ limit: '50mb' }));
     app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
+    // Issue a short-lived HttpOnly playback cookie to legitimate browser/PWA visitors
+    // so inline audio streaming stays seamless while bots and direct scrapers remain blocked.
+    app.use((req, res, next) => {
+        if (req.method === 'GET' && !req.path.startsWith('/api/stream') && !req.path.startsWith('/api/share/stream')) {
+            const accept = String(req.headers.accept || '');
+            if ((accept.includes('text/html') || req.path === '/api/tracks' || req.path === '/api/auth/me') && !hasValidPlaybackCookie(req)) {
+                issuePlaybackCookie(req, res);
+            }
+        }
+        next();
+    });
+
     const sessionStore = store.mongo
         ? MongoStore.create({
               mongoUrl: process.env.MONGO_URI!,
@@ -1056,6 +1073,9 @@ async function startServer() {
                 '/api/thumbnail',
                 '/api/suggestions',
                 '/api/feedback',
+                '/api/reports',
+                '/api/home/promo-slides',
+                '/api/analytics',
                 '/api/share',
                 '/api/uploads',
                 '/api/lyrics',
@@ -1672,6 +1692,7 @@ async function startServer() {
                       coverBust: raw.coverBust ?? indexed.coverBust,
                       duration: typeof raw.duration === 'number' && raw.duration > 0 ? raw.duration : indexed.duration,
                       titleEn: raw.titleEn || indexed.titleEn,
+                      artistEn: raw.artistEn || indexed.artistEn,
                       albumEn: raw.albumEn || indexed.albumEn,
                   }
                 : { ...raw };
@@ -2487,7 +2508,9 @@ async function startServer() {
         title: track.title,
         ...(track.titleEn ? { titleEn: track.titleEn } : {}),
         artist: track.artist,
+        ...(track.artistEn ? { artistEn: track.artistEn } : {}),
         album: track.album,
+        ...(track.albumEn ? { albumEn: track.albumEn } : {}),
         duration: track.duration,
         hasCover: track.hasCover,
         genres: track.genres,
@@ -2604,6 +2627,7 @@ async function startServer() {
     type CustomDailyPlaylistConfig = {
         id: string;
         name: string;
+        nameEn?: string;
         genres: string[];
         /** Exact track count for genre/path playlists (preferred over trackMin/trackMax). */
         trackCount?: number;
@@ -2664,6 +2688,7 @@ async function startServer() {
             customDailyPlaylists: custom.map((c) => {
                 const id = String(c.id || '').trim();
                 const name = String(c.name || 'Playlist').trim() || 'Playlist';
+                const nameEn = c.nameEn ? String(c.nameEn).trim() : undefined;
                 const genres = Array.isArray(c.genres) ? c.genres.map((g) => String(g).trim()).filter(Boolean) : [];
                 const paths = Array.isArray(c.paths) ? c.paths.map((p) => String(p).trim()).filter(Boolean) : undefined;
                 let trackCount: number | undefined;
@@ -2684,7 +2709,7 @@ async function startServer() {
                 const coverPath = c.coverPath ? String(c.coverPath).trim() : null;
                 const sortMode: CustomDailyPlaylistConfig['sortMode'] =
                     c.sortMode === 'newest' || c.sortMode === 'oldest' || c.sortMode === 'title' ? c.sortMode : 'manual';
-                return { id, name, genres, paths, trackCount, trackMin, trackMax, sortMode, showOnHome, visible, coverPath };
+                return { id, name, ...(nameEn ? { nameEn } : {}), genres, paths, trackCount, trackMin, trackMax, sortMode, showOnHome, visible, coverPath };
             }),
         };
     }
@@ -2748,7 +2773,8 @@ async function startServer() {
                 curatorId: pl.id,
                 kind: 'daily',
                 name: pl.name,
-                genre: pl.genres[0] || 'Mixed',
+                ...(pl.nameEn ? { nameEn: pl.nameEn } : {}),
+                genre: pl.genres[0] || 'منتخب',
                 description:
                     pl.genres.length > 0
                         ? `گلچین دستی — ${pl.genres.join('، ')}.`
@@ -4528,6 +4554,12 @@ async function startServer() {
         username: string;
         displayName?: string;
         message: string;
+        category?: string;
+        reasonCode?: string;
+        reasonLabel?: string;
+        language?: string;
+        platform?: string;
+        appVersion?: string;
         userAgent?: string;
         createdAt: number;
         seen?: boolean;
@@ -4545,12 +4577,25 @@ async function startServer() {
         if (!message) return res.status(400).json({ error: 'Message is required' });
         if (message.length > 4000) return res.status(400).json({ error: 'Message is too long (max 4000 chars)' });
 
+        const forensics = extractReportForensics(req);
+        const { reasonCode, reasonLabel } = resolveReportReason(
+            'technical',
+            req.body?.reasonCode || req.body?.category,
+            undefined,
+        );
+
         const doc = await loadFeedbackDoc();
         const entry: FeedbackEntry = {
             id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
             username,
             displayName,
             message,
+            category: reasonCode,
+            reasonCode,
+            reasonLabel,
+            ...(forensics.language ? { language: forensics.language } : {}),
+            platform: forensics.platform,
+            ...(forensics.appVersion ? { appVersion: forensics.appVersion } : {}),
             userAgent: String(req.headers['user-agent'] || '').slice(0, 200),
             createdAt: Date.now(),
             seen: false,
@@ -4559,10 +4604,20 @@ async function startServer() {
         if (doc.entries.length > 1000) doc.entries.length = 1000; // hard cap
         await store.saveAppDocument('feedback', doc);
 
-        try {
-        } catch { /* socket may not be ready */ }
+        await reportAppEntity(store, {
+            kind: 'technical',
+            targetId: 'app',
+            targetTitle: reasonLabel || 'بازخورد و گزارش فنی',
+            targetSubtitle: forensics.appVersion || forensics.platform || 'خیمه',
+            username,
+            reasonCode,
+            reasonLabel,
+            reason: `${reasonLabel} — ${message}`.slice(0, 2000),
+            details: message.slice(0, 2000),
+            ...forensics,
+        }).catch(() => undefined);
 
-        res.json({ success: true, id: entry.id });
+        res.json({ success: true, id: entry.id, reasonCode, reasonLabel });
     });
 
     app.get('/api/admin/feedback', adminAuthenticate, async (req, res) => {
@@ -6620,6 +6675,9 @@ async function startServer() {
         store,
         adminAuthenticate,
         ownerAuthenticate,
+        getMusicIndex: () => musicIndex,
+        loadMusicIndexCache,
+        saveMusicIndexCache,
         logActivity: (req, action, details) => {
             void logActivity(req, action, details);
         },
@@ -9487,15 +9545,30 @@ async function startServer() {
         }
     });
 
-    // Public Playlist Cover Upload
-    app.post('/api/playlists/playlists/cover', upload.single('cover'), (req, res) => {
-        const { playlist } = req.body;
-        if (!req.file || !playlist) return res.status(400).json({ error: 'Missing data' });
-        
-        const playlistPath = path.join(playlistsDir, playlist);
-        const ext = path.extname(req.file.originalname);
+    // Admin Playlist Cover Upload (strictly authenticated + path confined)
+    app.post('/api/playlists/playlists/cover', adminAuthenticate, upload.single('cover'), (req, res) => {
+        const rawPlaylist = String(req.body?.playlist || '').trim();
+        if (!req.file || !rawPlaylist) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.rmSync(req.file.path, { force: true });
+            return res.status(400).json({ error: 'Missing data' });
+        }
+        const safePlaylist = path.basename(rawPlaylist);
+        if (!safePlaylist || safePlaylist === '.' || safePlaylist === '..' || safePlaylist === 'Users-Musics') {
+            if (fs.existsSync(req.file.path)) fs.rmSync(req.file.path, { force: true });
+            return res.status(400).json({ error: 'Invalid playlist name' });
+        }
+        const playlistPath = containInsideStorage(playlistsDir, safePlaylist);
+        if (!playlistPath || !fs.existsSync(playlistPath) || !fs.statSync(playlistPath).isDirectory()) {
+            if (fs.existsSync(req.file.path)) fs.rmSync(req.file.path, { force: true });
+            return res.status(404).json({ error: 'Playlist not found' });
+        }
+        const ext = path.extname(req.file.originalname || '').toLowerCase();
+        if (!['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) {
+            if (fs.existsSync(req.file.path)) fs.rmSync(req.file.path, { force: true });
+            return res.status(400).json({ error: 'Unsupported image format' });
+        }
         const dest = path.join(playlistPath, 'cover' + ext);
-        
+
         // Remove old covers
         ['.jpg', '.jpeg', '.png', '.webp'].forEach(e => {
             const old = path.join(playlistPath, 'cover' + e);
@@ -9531,6 +9604,7 @@ async function startServer() {
                 playlistsMap.set(id, {
                     id,
                     name: configItem?.name || name,
+                    ...(configItem?.nameEn ? { nameEn: configItem.nameEn } : {}),
                     path: "Playlists/" + name,
                     cover: configItem?.coverPath || cover,
                     visible: configItem?.visible !== false,
@@ -9545,6 +9619,7 @@ async function startServer() {
                 playlistsMap.set('latest-new-uploads', {
                     id: 'latest-new-uploads',
                     name: latestConfig?.name || '۵۰ نوای اخیراً منتشر شده',
+                    nameEn: latestConfig?.nameEn || '50 New Releases',
                     path: 'latest-new-uploads',
                     cover: latestConfig?.coverPath || null,
                     isNewReleasesSystem: true,
@@ -9597,6 +9672,7 @@ async function startServer() {
 
                 albumsMap.set(id, {
                     name: configItem?.name || name,
+                    ...(configItem?.nameEn ? { nameEn: configItem.nameEn } : {}),
                     path: `Albums/${name}`,
                     cover: configItem?.coverPath || cover,
                     visible: configItem?.visible !== false,
@@ -9627,11 +9703,15 @@ async function startServer() {
     });
 
     app.get('/api/albums/tracks', async (req, res) => {
-        const album = req.query.album as string;
-        if (!album) return res.status(400).json({ error: 'Album name required' });
-        
-        const albumPath = path.join(albumsDir, album);
-        if (!fs.existsSync(albumPath)) return res.status(404).json({ error: 'Album not found' });
+        const safeAlbum = path.basename(String(req.query.album || '').trim());
+        if (!safeAlbum || safeAlbum === '.' || safeAlbum === '..') {
+            return res.status(400).json({ error: 'Album name required' });
+        }
+        const albumPath = containInsideStorage(albumsDir, safeAlbum);
+        if (!albumPath || !fs.existsSync(albumPath) || !fs.statSync(albumPath).isDirectory()) {
+            return res.status(404).json({ error: 'Album not found' });
+        }
+        const album = safeAlbum;
 
         try {
             const files = fs.readdirSync(albumPath);
@@ -9696,8 +9776,11 @@ async function startServer() {
             return res.json({ ...resolved, tracks: await hydratePlaylistTracks(resolved.tracks || []) });
         }
 
-        const playlistPath = path.join(playlistsDir, path.basename(playlist));
-        if (!fs.existsSync(playlistPath)) {
+        const safePlaylist = path.basename(playlist);
+        const playlistPath = safePlaylist && safePlaylist !== '.' && safePlaylist !== '..'
+            ? containInsideStorage(playlistsDir, safePlaylist)
+            : null;
+        if (!playlistPath || !fs.existsSync(playlistPath)) {
             const resolved = await resolveDailyPlaylistTracks(store, () => musicIndex, playlist, personalize);
             if (resolved) return res.json({ ...resolved, tracks: await hydratePlaylistTracks(resolved.tracks || []) });
             return res.status(404).json({ error: 'Playlist not found' });
@@ -9728,7 +9811,7 @@ async function startServer() {
                     
                     return enrichTrackDuration({
                         name: file,
-                        path: `Playlists/${playlist}/${file}`,
+                        path: `Playlists/${safePlaylist}/${file}`,
                         size: stats.size,
                         modified: stats.mtime.getTime(),
                         ...metadata
@@ -9742,6 +9825,12 @@ async function startServer() {
     });
     app.get('/api/storage-info', async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store');
+        const fmUnlockedAt = req.session?.fileManagerUnlockedAt;
+        const isFmUnlocked =
+            typeof fmUnlockedAt === 'number' && Date.now() - fmUnlockedAt < 12 * 60 * 60 * 1000;
+        if (!req.session?.user?.username && !req.session?.adminRole && !isFmUnlocked) {
+            return res.status(401).json({ error: 'unauthorized' });
+        }
         try {
             const appUsage = await getDirectorySize(storageDir);
             let total = 0, free = 0;

@@ -1,6 +1,15 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import { AuthScreen } from '../AuthScreen';
 import { PlaylistTrackListSkeleton } from './components/PlaylistTrackListSkeleton';
+import {
+  ArtistProfileSkeleton,
+  ExploreGridSkeleton,
+  PageViewSkeleton,
+  PublicUserProfileSkeleton,
+  SearchResultsSkeleton,
+  Skeleton,
+  TrackRowSkeleton,
+} from '../ui/Skeleton';
 import { LyricsMainPanel } from './components/lyrics/LyricsMainPanel';
 import { SyncedLyricsView } from './components/lyrics/SyncedLyricsView';
 import { LyricsBadge } from './components/tracks/LyricsBadge';
@@ -245,6 +254,8 @@ import {
   formatResumeTime,
   getLongTrackProgress,
   hydrateLongTrackProgressFromServer,
+  loadLastPlayedTrack,
+  saveLastPlayedTrack,
   saveLongTrackProgress,
 } from '../../lib/longTrackResume';
 import { parseAuthErrorResponse, validateAuthForm } from '../../lib/authApi';
@@ -306,7 +317,8 @@ import { applyCoverImageFallback } from '../../lib/coverFallback';
 import { HomePageSkeleton } from '../ui/Skeleton';
 import { PwaInstallSheet } from '../ui/PwaInstallSheet';
 import { SharedTrackView, type SharedTrackData } from './SharedTrackView';
-import { ReportDialogModal } from './components/namayeh/ReportDialogModal';
+import { ReportDialogModal, type StructuredReportSubmission } from './components/namayeh/ReportDialogModal';
+import { TECHNICAL_REPORT_REASONS } from '../../shared/reportReasons';
 import {
   consumeRecentSearchQuery,
   markLandingPlayConversion,
@@ -534,6 +546,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const pendingInviteCodeRef = useRef<string | null>(null);
   const [sharedTrack, setSharedTrack] = useState<SharedTrackData | null>(null);
   const [reportModalTrack, setReportModalTrack] = useState<Track | null>(null);
+  const [reportModalPlaylist, setReportModalPlaylist] = useState<Playlist | null>(null);
   const [adminPasswordTarget, setAdminPasswordTarget] = useState<string | null>(null);
   const [adminPasswordDraft, setAdminPasswordDraft] = useState('');
   const [adminPasswordBusy, setAdminPasswordBusy] = useState(false);
@@ -2154,23 +2167,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 relatedTracks: Array.isArray(data.relatedTracks) ? data.relatedTracks : undefined,
               });
               setView('track');
-              const qp = new URLSearchParams(location.search);
-              const rawT = qp.get('t') ?? qp.get('start');
-              const rawEnd = qp.get('end');
-              const clipStart = rawT != null && rawT !== '' ? Number(rawT) : NaN;
-              const clipEnd = rawEnd != null && rawEnd !== '' ? Number(rawEnd) : NaN;
-              if (Number.isFinite(clipStart) && clipStart >= 0 && clipStart <= 14400) {
-                const startSec = Math.round(clipStart);
-                const endSec = Number.isFinite(clipEnd) && clipEnd > startSec && clipEnd - startSec <= 300 ? Math.round(clipEnd) : null;
-                toast.message(
-                  endSec != null
-                    ? `بخش ویژه: ${formatResumeTime(startSec)} تا ${formatResumeTime(endSec)}`
-                    : `شروع پخش از ${formatResumeTime(startSec)}`,
-                );
-                window.setTimeout(() => {
-                  void playTrackRef.current?.(data.track, [], { startAtSec: startSec, disableAutoResume: true });
-                }, 120);
-              }
+              setCurrentTrack((prev) => prev?.path === data.track.path ? prev : (data.track as Track));
               navigate(`${canonicalPath}${location.search}`, {
                 replace: true,
                 state: { autoPlayTrack: data.track },
@@ -2266,6 +2263,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 relatedTracks: Array.isArray(data.relatedTracks) ? data.relatedTracks : undefined,
               });
               setView('track');
+              setCurrentTrack((prev) => prev?.path === data.track.path ? prev : (data.track as Track));
               if (path !== canonicalPath) {
                 navigate(`${canonicalPath}${location.search}`, {
                   replace: true,
@@ -4023,6 +4021,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   // Feedback — modal + submit
   // -------------------------------------------------------------------------
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+  const [feedbackReasonCode, setFeedbackReasonCode] = useState<string>('tech_bug');
   const [feedbackMessage, setFeedbackMessage] = useState('');
   const [feedbackSending, setFeedbackSending] = useState(false);
   const [playlistMoreOpen, setPlaylistMoreOpen] = useState(false);
@@ -4032,14 +4031,26 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (!message) return;
     setFeedbackSending(true);
     try {
+      const init = authFetchInit();
+      const lang = typeof navigator !== 'undefined' ? navigator.language || 'fa' : 'fa';
+      const appVersion = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_APP_VERSION || '';
       const res = await fetch('/api/feedback', {
+        ...init,
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message }),
+        headers: { ...(init.headers as Record<string, string>), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message,
+          reasonCode: feedbackReasonCode,
+          category: feedbackReasonCode,
+          language: lang,
+          platform: 'web',
+          appVersion,
+        }),
       });
       if (!res.ok) throw new Error();
-      toast.success('ممنون! بازخورد شما ارسال شد.');
+      toast.success('ممنون! پیام شما با موفقیت ثبت شد.');
       setFeedbackMessage('');
+      setFeedbackReasonCode('tech_bug');
       setIsFeedbackOpen(false);
     } catch {
       toast.error('خطا در ارسال بازخورد. بعداً دوباره تلاش کنید.');
@@ -4485,7 +4496,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   const loadUploadDiskStats = async () => {
     try {
-      const res = await fetch('/api/storage-info', { cache: 'no-store' });
+      const res = await fetch('/api/storage-info', { ...authFetchInit(), cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json();
       setUploadDiskStats({
@@ -5144,13 +5155,69 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
 
   const persistPlaybackSession = useCallback(
-    (track: Track | null, progress: number, playing: boolean, forceClaim = false) => {
+    (track: Track | null, progress: number, _playing: boolean, forceClaim = false) => {
+      if (track?.path) {
+        const dur = audioRef.current?.duration;
+        saveLastPlayedTrack(
+          track,
+          progress,
+          Number.isFinite(dur) && (dur as number) > 0 ? (dur as number) : track.duration,
+          forceClaim,
+        );
+      }
       return Promise.resolve(true);
     },
     [],
   );
 
+  // Restore last played track across browser refreshes / app reopens (paused, ready to resume)
+  useEffect(() => {
+    if (playbackRestoredRef.current) return;
+    playbackRestoredRef.current = true;
+    const saved = loadLastPlayedTrack();
+    if (!saved?.path) return;
+    setCurrentTrack((prev) => {
+      if (prev) return prev;
+      return {
+        path: saved.path,
+        name: saved.name || saved.title || 'نوا',
+        title: saved.title || saved.name,
+        artist: saved.artist,
+        artists: saved.artists,
+        album: saved.album,
+        duration: saved.duration,
+        hasCover: saved.hasCover,
+        trackId: saved.trackId,
+        slug: saved.slug,
+      } as Track;
+    });
+    if (saved.positionSec > 0) {
+      syncPlaybackClock(saved.positionSec, saved.duration);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Flush final position right before closing tab / refreshing page
+  useEffect(() => {
+    const flushOnLeave = () => {
+      const t = trackingTrackRef.current;
+      const a = audioRef.current;
+      if (t?.path) {
+        const pos = a && Number.isFinite(a.currentTime) ? a.currentTime : 0;
+        const dur = a && Number.isFinite(a.duration) && a.duration > 0 ? a.duration : t.duration;
+        saveLastPlayedTrack(t, pos, dur, true);
+      }
+    };
+    window.addEventListener('pagehide', flushOnLeave);
+    window.addEventListener('beforeunload', flushOnLeave);
+    return () => {
+      window.removeEventListener('pagehide', flushOnLeave);
+      window.removeEventListener('beforeunload', flushOnLeave);
+    };
+  }, []);
+
   const toggleOfflineSave = async (track: Track) => {
+    if (!requireAuth('برای ذخیره نوا جهت پخش آفلاین وارد حساب کاربری خود شوید.')) return;
     const path = String(track.path || '').trim();
     if (!path || offlineBusyPath) return;
     const saved = offlineSaved.includes(path);
@@ -5257,8 +5324,19 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       setIsBuffering(true);
     }
 
+    const prevSavedLast = switchingTrack && !opts?.disableAutoResume ? loadLastPlayedTrack() : null;
+    const prevMatchingLastPos =
+      prevSavedLast && prevSavedLast.path === track.path && prevSavedLast.positionSec > 2
+        ? prevSavedLast.positionSec
+        : null;
+    const initialResumePos =
+      typeof opts?.startAtSec === 'number' && Number.isFinite(opts.startAtSec) && opts.startAtSec > 0
+        ? opts.startAtSec
+        : (getLongTrackProgress(track)?.positionSec ?? prevMatchingLastPos ?? 0);
+
     setCurrentTrack(track);
     trackingTrackRef.current = track;
+    saveLastPlayedTrack(track, initialResumePos, track.duration, true);
     if (view === 'search' && searchResults.tracks.some((t) => t.path === track.path)) {
       setSearchPlayedTracks(rememberSearchPlayedTrack(track));
     }
@@ -5299,13 +5377,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         }
       }
       
-      // Apply explicit clip start OR automatic long-track resume
-      const targetStartSec =
-        typeof opts?.startAtSec === 'number' && Number.isFinite(opts.startAtSec) && opts.startAtSec > 0
-          ? opts.startAtSec
-          : switchingTrack && !opts?.disableAutoResume
-            ? getLongTrackProgress(track)?.positionSec ?? null
-            : null;
+      // Apply explicit start OR automatic resume from saved position (long-track progress or last-played snapshot)
+      const targetStartSec = initialResumePos > 2 ? initialResumePos : null;
       if (targetStartSec != null && targetStartSec > 2 && audioRef.current) {
         const isAutoResume = opts?.startAtSec == null;
         const a = audioRef.current;
@@ -5494,7 +5567,12 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       if (audioRef.current && currentTrack) {
         const expectedSrc = typeof window !== 'undefined' ? window.location.origin + trackStreamUrl(currentTrack.path) : trackStreamUrl(currentTrack.path);
         if (!audioRef.current.src || audioRef.current.src !== expectedSrc) {
-          void playTrack(currentTrack, []);
+          const savedLast = loadLastPlayedTrack();
+          const resumeSec =
+            savedLast && savedLast.path === currentTrack.path && savedLast.positionSec > 2
+              ? savedLast.positionSec
+              : (getLongTrackProgress(currentTrack)?.positionSec ?? 0);
+          void playTrack(currentTrack, [], resumeSec > 2 ? { startAtSec: resumeSec, disableAutoResume: true } : undefined);
           return;
         }
       }
@@ -5650,10 +5728,18 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     setReportModalTrack(trackToReport);
   };
 
-  const submitTrackReport = async (reason: string) => {
+  const handleReportCurrentPlaylist = (target?: Playlist | null) => {
+    const plToReport = target || currentPlaylist;
+    if (!plToReport) return;
+    if (!requireAuth('برای گزارش باید وارد شوید')) return;
+    setReportModalPlaylist(plToReport);
+  };
+
+  const submitTrackReport = async (reason: string, structured?: StructuredReportSubmission) => {
     if (!reportModalTrack) return;
     try {
       const init = authFetchInit();
+      const lang = structured?.language || (typeof navigator !== 'undefined' ? navigator.language || 'fa' : 'fa');
       const res = await fetch('/api/music/report', {
         ...init,
         method: 'POST',
@@ -5662,13 +5748,47 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           path: reportModalTrack.path,
           title: reportModalTrack.title || reportModalTrack.name,
           artist: reportModalTrack.artist || '',
-          reason: reason || 'other',
+          reason: structured?.reason || reason || 'other',
+          reasonCode: structured?.reasonCode || 'other',
+          reasonLabel: structured?.reasonLabel || '',
+          details: structured?.details || '',
+          ...(structured?.suggestedLyrics ? { suggestedLyrics: structured.suggestedLyrics } : {}),
+          language: lang,
           sourceView: view,
           appVersion: (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_APP_VERSION || '',
         }),
       });
       if (!res.ok) throw new Error(String(res.status));
       toast.success('گزارش ثبت شد — در پنل ادمین بررسی می‌شود');
+    } catch {
+      toast.error('ثبت گزارش ناموفق بود');
+    }
+  };
+
+  const submitPlaylistReport = async (reason: string, structured?: StructuredReportSubmission) => {
+    if (!reportModalPlaylist) return;
+    try {
+      const init = authFetchInit();
+      const lang = structured?.language || (typeof navigator !== 'undefined' ? navigator.language || 'fa' : 'fa');
+      const res = await fetch('/api/playlists/report', {
+        ...init,
+        method: 'POST',
+        headers: { ...(init.headers as Record<string, string>), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          playlistId: reportModalPlaylist.id || reportModalPlaylist.path || reportModalPlaylist.name,
+          name: reportModalPlaylist.name,
+          owner: reportModalPlaylist.owner || 'خیمه',
+          reason: structured?.reason || reason || 'other',
+          reasonCode: structured?.reasonCode || 'other',
+          reasonLabel: structured?.reasonLabel || '',
+          details: structured?.details || '',
+          language: lang,
+          sourceView: view,
+          appVersion: (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_APP_VERSION || '',
+        }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      toast.success('گزارش لیست پخش ثبت شد — ممنون از اطلاع‌رسانی شما');
     } catch {
       toast.error('ثبت گزارش ناموفق بود');
     }
@@ -6663,7 +6783,17 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           }
           setIsPlaying(true);
         }}
-        onPause={() => setIsPlaying(false)}
+        onPause={() => {
+          setIsPlaying(false);
+          if (trackingTrackRef.current?.path && audioRef.current) {
+            saveLastPlayedTrack(
+              trackingTrackRef.current,
+              audioRef.current.currentTime || 0,
+              Number.isFinite(audioRef.current.duration) ? audioRef.current.duration : trackingTrackRef.current.duration,
+              true,
+            );
+          }
+        }}
         onWaiting={() => setIsBuffering(true)}
         onPlaying={() => {
           setIsBuffering(false);
@@ -7601,9 +7731,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                                       : notifications;
                                   if (notifsPanelLoading) {
                                     return (
-                                      <div className="flex flex-col items-center justify-center gap-3 py-20 text-gray-500">
-                                        <Loader2 size={32} className="animate-spin text-teal-400" />
-                                        <p className="text-xs font-bold tracking-wide">در حال همگام‌سازی…</p>
+                                      <div className="p-3 space-y-2.5" role="status" aria-label="در حال همگام‌سازی اعلان‌ها">
+                                        {Array.from({ length: 4 }).map((_, i) => (
+                                          <TrackRowSkeleton key={i} />
+                                        ))}
                                       </div>
                                     );
                                   }
@@ -7875,7 +8006,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                       <Coffee size={16} /> {donateLink.label}
                     </button>
                   ) : null}
-                  <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); setIsFeedbackOpen(true); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white">
+                  <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); if (!requireAuth('برای ارسال بازخورد وارد حساب کاربری خود شوید.')) return; setIsFeedbackOpen(true); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white">
                     <MessageCircle size={16} /> ارسال بازخورد
                   </button>
                   <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); setIsSupportOpen(true); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white">
@@ -8062,13 +8193,17 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
               {(() => {
                 const rt = currentTrack || (searchPlayedTracks[0] as unknown as Track) || null;
-                const savedResume = rt ? getLongTrackProgress(rt) : null;
+                const savedLong = rt ? getLongTrackProgress(rt) : null;
+                const savedLast = rt ? loadLastPlayedTrack() : null;
+                const lastMatches = rt && savedLast && savedLast.path === rt.path && savedLast.positionSec > 2 ? savedLast : null;
+                const resumePos = savedLong?.positionSec ?? lastMatches?.positionSec ?? null;
+                const resumeDur = savedLong?.durationSec ?? lastMatches?.duration ?? rt?.duration ?? null;
                 return (
                   <HomeQuickResumeSection
                     resumeTrack={rt}
                     isCurrentPlaying={Boolean(currentTrack && isPlaying)}
-                    resumeProgressSec={savedResume?.positionSec ?? null}
-                    resumeDurationSec={savedResume?.durationSec ?? rt?.duration ?? null}
+                    resumeProgressSec={resumePos}
+                    resumeDurationSec={resumeDur}
                     offlineCount={offlineSaved.length}
                     favoritesCount={favorites.length}
                     isAuthenticated={Boolean(user)}
@@ -8593,7 +8728,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               <SiteFooter links={siteLinks} />
             </div>
           ) : view === 'jam' ? (
-            <React.Suspense fallback={<div className="flex-1 flex items-center justify-center"><Loader2 size={32} className="animate-spin text-teal-400" /></div>}>
+            <React.Suspense fallback={<PageViewSkeleton />}>
               <JamView
                 jamSession={jamSession}
                 isJamHost={isJamHost}
@@ -8647,7 +8782,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             </React.Suspense>
           ) : view === 'namayeh' ? (
             <div className="flex-1 min-h-0 flex flex-col w-full bg-black">
-              <React.Suspense fallback={<div className="flex-1 flex items-center justify-center"><Loader2 size={32} className="animate-spin text-teal-400" /></div>}>
+              <React.Suspense fallback={<div className="flex-1 w-full bg-black flex items-center justify-center p-6"><Skeleton width="100%" height="100%" rounded="lg" className="max-w-sm max-h-[82vh]" /></div>}>
                 <NamayehFeed
                   className="flex-1 min-h-0 w-full"
                   initialItemId={namayehStartItemId ?? undefined}
@@ -8675,7 +8810,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             </div>
           ) : view === 'artist_profile' && artistProfileId ? (
             <div className="flex-1 min-h-0 flex flex-col w-full">
-              <React.Suspense fallback={<div className="flex-1 flex items-center justify-center"><Loader2 size={32} className="animate-spin text-teal-400" /></div>}>
+              <React.Suspense fallback={<ArtistProfileSkeleton />}>
                 <ArtistProfilePage
                   userId={artistProfileId}
                   viewerUsername={user?.username || null}
@@ -8777,7 +8912,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIsFeedbackOpen(true)}
+                  onClick={() => {
+                    if (!requireAuth('برای ارسال بازخورد وارد حساب کاربری خود شوید.')) return;
+                    setIsFeedbackOpen(true);
+                  }}
                   className="rounded-2xl border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] p-4 flex flex-col items-start gap-2 text-start transition cursor-pointer"
                 >
                   <MessageCircle size={18} className="text-sky-300" />
@@ -8985,9 +9123,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                       </label>
                     </div>
                     {exploreCuratedAllLoading && exploreCuratedAll.length === 0 ? (
-                      <div className="py-16 flex justify-center">
-                        <Loader2 size={28} className="animate-spin text-teal-400" />
-                      </div>
+                      <ExploreGridSkeleton variant="playlists" count={8} />
                     ) : filteredExploreCurated.length > 0 ? (
                       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                         {filteredExploreCurated.map((pl) => (
@@ -9068,9 +9204,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                       </button>
                     </label>
                     {allArtistsLoading && allCatalogArtists.length === 0 ? (
-                      <div className="py-16 flex justify-center">
-                        <Loader2 size={28} className="animate-spin text-teal-400" />
-                      </div>
+                      <ExploreGridSkeleton variant="artists" count={12} />
                     ) : allCatalogArtists.length > 0 ? (
                       <>
                       <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3 sm:gap-4">
@@ -9198,10 +9332,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 </div>
 
                 {isBrowsingLoading ? (
-                  <div className="flex flex-col items-center justify-center py-16 sm:py-20 gap-4">
-                    <Loader2 className="animate-spin text-teal-500" size={40} />
-                    <p className="text-xs font-bold text-white/40">در حال بارگذاری…</p>
-                  </div>
+                  <ExploreGridSkeleton variant="tracks" count={8} />
                 ) : (
                   <div className="mt-2 sm:mt-4 px-0 sm:px-0">
                     <TrackTable 
@@ -9400,13 +9531,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   <SiteFooter links={siteLinks} />
                 </div>
               ) : searchWorking ? (
-                <div className="flex flex-col items-center justify-center py-20 sm:py-28 gap-4 text-center px-6" dir="rtl" role="status" aria-live="polite">
-                  <Loader2 size={40} className="animate-spin text-teal-400" />
-                  <p className="text-sm font-bold text-gray-200">در حال جستجو در کتابخانه…</p>
-                  <div className="search-progress-track w-full max-w-md">
-                    <div className="search-progress-fill" />
-                  </div>
-                </div>
+                <SearchResultsSkeleton />
               ) : hasAnyResults ? (
                 <div className="space-y-6 sm:space-y-8" dir="rtl">
                   <style>{`mark { background: transparent; color: #00d4aa; font-weight: 600; }`}</style>
@@ -9667,7 +9792,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               onShare={shareTrack}
               onCreateStory={openStoryShareForTrack}
               onReportTrack={(t) => handleReportCurrentTrack(t)}
-              onOpenFeedback={() => setIsFeedbackOpen(true)}
+              onOpenFeedback={() => {
+                if (!requireAuth('برای ثبت بازخورد وارد حساب کاربری خود شوید.')) return;
+                setIsFeedbackOpen(true);
+              }}
               onOpenArtistUsername={openArtistProfile}
               onOpenArtistByName={(name) => goToArtistIfKnown(name, null)}
               onOpenRelatedTrack={(rt) => {
@@ -9681,9 +9809,16 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               onOpenPlaylist={(pl) => {
                 openSuggestionPlaylist(pl as unknown as DailyPlaylist);
               }}
+              onOpenExpandedPlayer={() => {
+                if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
+                  setIsRightSidebarVisible(true);
+                } else {
+                  setIsPlayerExpanded(true);
+                }
+              }}
             />
           ) : view === 'user' && selectedUser ? (
-            <React.Suspense fallback={<div className="flex-1 flex items-center justify-center"><Loader2 size={32} className="animate-spin text-teal-400" /></div>}>
+            <React.Suspense fallback={<PublicUserProfileSkeleton />}>
               <PublicUserProfilePage
                 username={selectedUser.username}
                 initialUser={selectedUser}
@@ -10841,6 +10976,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     <Heart size={18} /> {playlistIsInLibrary(currentPlaylist) ? 'حذف از کتابخانه' : 'افزودن به کتابخانه'}
                   </button>
                 ) : null}
+                <button
+                  type="button"
+                  onClick={() => { setPlaylistMoreOpen(false); handleReportCurrentPlaylist(currentPlaylist); }}
+                  className="w-full text-right px-5 py-3 text-sm hover:bg-white/5 flex items-center gap-3 text-amber-300"
+                >
+                  <Flag size={18} /> گزارش مشکل لیست پخش
+                </button>
               </div>
               <div className="px-5 py-3 border-t border-white/5">
                 <button
@@ -10893,9 +11035,12 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 </div>
                 <div className="px-5 py-4 space-y-2 bg-[#0a1612]">
                   {lyricsLoading ? (
-                    <div className="h-64 flex flex-col items-center justify-center gap-4">
-                      <Loader2 className="animate-spin text-teal-500" size={32} />
-                      <p className="text-[11px] font-bold text-teal-400/70">در حال بارگذاری متن نوا...</p>
+                    <div className="h-64 flex flex-col justify-center gap-3 px-2" role="status" aria-label="در حال بارگذاری متن نوا">
+                      {['70%', '88%', '62%', '84%', '74%', '52%'].map((w, i) => (
+                        <div key={i} className="w-full">
+                          <Skeleton height="14px" width={w} rounded="sm" />
+                        </div>
+                      ))}
                     </div>
                   ) : (
                     <textarea
@@ -10976,10 +11121,12 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         {dailyAllOpen ? (
           dailyAllLoading && dailyAllPlaylists.length === 0 ? (
             <div
-              className="fixed inset-0 z-[180] flex items-center justify-center bg-black/70 backdrop-blur-sm"
+              className="fixed inset-0 z-[180] flex items-center justify-center bg-black/70 backdrop-blur-sm p-6"
               onClick={() => setDailyAllOpen(false)}
             >
-              <Loader2 size={32} className="animate-spin text-teal-400" />
+              <div className="w-full max-w-4xl rounded-3xl bg-[#0e1515] border border-white/10 p-6">
+                <ExploreGridSkeleton variant="playlists" count={8} />
+              </div>
             </div>
           ) : (
             <DailyPlaylistsAllModal
@@ -11061,11 +11208,36 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 </p>
               </div>
               <div className="px-5 py-4 space-y-3">
+                <div className="space-y-1.5">
+                  <p className="text-xs font-bold text-gray-300">دسته‌بندی موضوع:</p>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {TECHNICAL_REPORT_REASONS.map((item) => {
+                      const active = feedbackReasonCode === item.code;
+                      return (
+                        <button
+                          key={item.code}
+                          type="button"
+                          onClick={() => setFeedbackReasonCode(item.code)}
+                          className={`w-full text-right px-3 py-2 rounded-xl border text-xs font-bold transition-colors ${
+                            active
+                              ? 'bg-teal-500/20 border-teal-400/50 text-teal-100'
+                              : 'bg-white/[0.03] border-white/10 text-gray-300 hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <textarea
                   value={feedbackMessage}
                   onChange={(e) => setFeedbackMessage(e.target.value.slice(0, 4000))}
-                  placeholder="بازخورد خود را اینجا بنویسید..."
-                  rows={6}
+                  placeholder={
+                    TECHNICAL_REPORT_REASONS.find((r) => r.code === feedbackReasonCode)?.placeholder ||
+                    'پیشنهاد، انتقاد یا جزئیات مشکل فنی را اینجا بنویسید...'
+                  }
+                  rows={5}
                   className="w-full bg-[#2a2a2a] rounded-xl px-4 py-3 text-sm focus:ring-2 focus:ring-teal-400 outline-none resize-none"
                 />
                 <div className="flex items-center justify-between text-[11px] text-gray-500">
@@ -11263,10 +11435,19 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         ) : null}
         <ReportDialogModal
           open={Boolean(reportModalTrack)}
+          kind="track"
           targetTitle={reportModalTrack?.title || reportModalTrack?.name}
           targetKindLabel="نوا"
           onClose={() => setReportModalTrack(null)}
           onSubmit={submitTrackReport}
+        />
+        <ReportDialogModal
+          open={Boolean(reportModalPlaylist)}
+          kind="playlist"
+          targetTitle={reportModalPlaylist?.name}
+          targetKindLabel="لیست پخش"
+          onClose={() => setReportModalPlaylist(null)}
+          onSubmit={submitPlaylistReport}
         />
         {adminPasswordTarget ? (
           <div

@@ -41,6 +41,11 @@ import { normalizeUsernameInput, validateCustomUsername } from '../../../../shar
 import { safeSeoHandle } from '../../../../shared/seoSlug';
 import { createUniversalShareLink, triggerNativeOrClipboardShare } from '../../../../lib/shareClient';
 import { UnifiedTrackRow } from '../tracks/UnifiedTrackRow';
+import {
+  AlbumPageSkeleton,
+  AnalyticsPanelSkeleton,
+  ArtistProfileSkeleton,
+} from '../../../ui/Skeleton';
 
 type TrackLike = {
   path: string;
@@ -349,11 +354,7 @@ export function ArtistProfilePage({
   };
 
   if (loading) {
-    return (
-      <div className="flex-1 flex items-center justify-center py-24">
-        <Loader2 className="animate-spin text-teal-400" size={36} />
-      </div>
-    );
+    return <ArtistProfileSkeleton />;
   }
 
   if (error || !data) {
@@ -626,9 +627,8 @@ export function ArtistProfilePage({
         {isOwnProfile && showAnalytics ? (
           <React.Suspense
             fallback={
-              <div className="rounded-2xl border border-white/10 bg-[#0f1616] py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
-                <Loader2 size={16} className="animate-spin text-teal-400" />
-                در حال بارگذاری آمار شنیداری...
+              <div className="rounded-2xl border border-white/10 bg-[#0f1616] p-4 sm:p-5">
+                <AnalyticsPanelSkeleton />
               </div>
             }
           >
@@ -1072,9 +1072,7 @@ function AlbumView({
       </div>
 
       {loading ? (
-        <div className="flex justify-center py-20">
-          <Loader2 className="animate-spin text-teal-400" size={32} />
-        </div>
+        <AlbumPageSkeleton />
       ) : (
         <div className="px-4 sm:px-6 max-w-4xl mx-auto">
           {/* Album Hero */}

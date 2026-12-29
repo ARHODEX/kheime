@@ -4,24 +4,33 @@ import {
   Clapperboard,
   ExternalLink,
   Eye,
+  FileText,
+  ListMusic,
   Loader2,
   MonitorSmartphone,
   Music,
   RefreshCw,
+  Wrench,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { safeSeoHandle } from '../../shared/seoSlug';
 
+type ReportKind = 'namayeh' | 'music' | 'playlist' | 'technical';
+
 type ReportRow = {
   id: string;
-  kind: 'namayeh' | 'music';
+  kind: ReportKind;
   targetId: string;
   targetTitle: string;
   targetSubtitle: string;
   artistUsername?: string | null;
   username: string;
   reason: string;
+  reasonCode?: string;
+  reasonLabel?: string;
+  details?: string;
+  suggestedLyrics?: string;
   at: number;
   device?: string;
   platform?: string;
@@ -32,9 +41,17 @@ type ReportRow = {
   sourceView?: string;
   ipHash?: string;
   reporterRole?: string;
+  language?: string;
 };
 
-function toContentUrl(kind: ReportRow['kind'], targetId: string): string {
+function toContentUrl(kind: ReportKind, targetId: string): string | null {
+  if (kind === 'technical') return null;
+  if (kind === 'playlist') {
+    if (targetId.startsWith('Playlists/') || targetId.startsWith('Albums/') || targetId.startsWith('daily:')) {
+      return `/?playlist=${encodeURIComponent(targetId)}`;
+    }
+    return `/playlist/${encodeURIComponent(targetId)}`;
+  }
   if (kind === 'namayeh') return `/namayeh/${encodeURIComponent(targetId)}`;
   const b64 = btoa(unescape(encodeURIComponent(targetId)))
     .replace(/\+/g, '-')
@@ -55,9 +72,18 @@ function formatFaDate(ts: number): string {
   }
 }
 
-const KIND_LABEL: Record<ReportRow['kind'], string> = {
+const KIND_LABEL: Record<ReportKind, string> = {
   namayeh: 'نمایه',
-  music: 'موزیک',
+  music: 'نوا',
+  playlist: 'پلی‌لیست',
+  technical: 'فنی و پیشنهاد',
+};
+
+const KIND_BADGE_STYLE: Record<ReportKind, string> = {
+  namayeh: 'bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)]',
+  music: 'bg-[var(--kh-accent-soft)] text-teal-200',
+  playlist: 'bg-indigo-500/20 text-indigo-200',
+  technical: 'bg-amber-500/20 text-amber-200',
 };
 
 const DEVICE_LABEL: Record<string, string> = {
@@ -67,10 +93,17 @@ const DEVICE_LABEL: Record<string, string> = {
   unknown: 'نامشخص',
 };
 
+function KindIcon({ kind }: { kind: ReportKind }) {
+  if (kind === 'namayeh') return <Clapperboard size={12} />;
+  if (kind === 'playlist') return <ListMusic size={12} />;
+  if (kind === 'technical') return <Wrench size={12} />;
+  return <Music size={12} />;
+}
+
 export function AdminUserReportsPanel({ adminFetch }: Props) {
-  const [filter, setFilter] = useState<'all' | 'namayeh' | 'music'>('all');
+  const [filter, setFilter] = useState<'all' | ReportKind>('all');
   const [reports, setReports] = useState<ReportRow[]>([]);
-  const [counts, setCounts] = useState({ namayeh: 0, music: 0 });
+  const [counts, setCounts] = useState({ namayeh: 0, music: 0, playlist: 0, technical: 0 });
   const [loading, setLoading] = useState(true);
   const [selectedReport, setSelectedReport] = useState<ReportRow | null>(null);
 
@@ -83,7 +116,12 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
       if (!res.ok) throw new Error('reports');
       const data = await res.json();
       setReports((data.reports || []) as ReportRow[]);
-      setCounts(data.counts || { namayeh: 0, music: 0 });
+      setCounts({
+        namayeh: Number(data.counts?.namayeh || 0),
+        music: Number(data.counts?.music || 0),
+        playlist: Number(data.counts?.playlist || 0),
+        technical: Number(data.counts?.technical || 0),
+      });
     } catch {
       toast.error('بارگذاری گزارش‌ها ناموفق بود');
     } finally {
@@ -94,6 +132,8 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const totalAll = counts.namayeh + counts.music + counts.playlist + counts.technical;
 
   return (
     <div className="space-y-6 max-w-6xl font-sans" dir="rtl">
@@ -119,9 +159,11 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
         <div className="px-5 py-3 border-b border-white/5 flex flex-wrap gap-2">
           {(
             [
-              { id: 'all' as const, label: 'همه', n: counts.namayeh + counts.music },
+              { id: 'all' as const, label: 'همه', n: totalAll },
+              { id: 'music' as const, label: 'نوا', n: counts.music },
+              { id: 'playlist' as const, label: 'پلی‌لیست', n: counts.playlist },
+              { id: 'technical' as const, label: 'فنی و پیشنهاد', n: counts.technical },
               { id: 'namayeh' as const, label: 'نمایه', n: counts.namayeh },
-              { id: 'music' as const, label: 'موزیک', n: counts.music },
             ] as const
           ).map((tab) => (
             <button
@@ -161,7 +203,8 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
               <tbody>
                 {reports.map((r) => {
                   const devLabel = DEVICE_LABEL[r.device || 'unknown'] || r.device || 'نامشخص';
-                  const sysParts = [devLabel, r.os, r.browser].filter(Boolean);
+                  const sysParts = [devLabel, r.os, r.browser, r.language].filter(Boolean);
+                  const contentUrl = toContentUrl(r.kind, r.targetId);
                   return (
                     <tr
                       key={r.id}
@@ -170,25 +213,30 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
                     >
                       <td className="p-3 whitespace-nowrap">
                         <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${
-                            r.kind === 'namayeh'
-                              ? 'bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)]'
-                              : 'bg-[var(--kh-accent-soft)] text-teal-200'
-                          }`}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black ${KIND_BADGE_STYLE[r.kind]}`}
                         >
-                          {r.kind === 'namayeh' ? <Clapperboard size={12} /> : <Music size={12} />}
+                          <KindIcon kind={r.kind} />
                           {KIND_LABEL[r.kind]}
                         </span>
+                        {r.reasonCode ? (
+                          <div className="text-[10px] text-slate-500 font-mono mt-1" dir="ltr">
+                            {r.reasonCode}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="p-3 min-w-[160px]" onClick={(e) => e.stopPropagation()}>
-                        <a
-                          href={toContentUrl(r.kind, r.targetId)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-white font-bold hover:text-amber-300 underline underline-offset-2 decoration-white/20 hover:decoration-amber-300/60 transition-colors block break-words"
-                        >
-                          {r.targetTitle}
-                        </a>
+                        {contentUrl ? (
+                          <a
+                            href={contentUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-white font-bold hover:text-amber-300 underline underline-offset-2 decoration-white/20 hover:decoration-amber-300/60 transition-colors block break-words"
+                          >
+                            {r.targetTitle}
+                          </a>
+                        ) : (
+                          <span className="text-white font-bold block break-words">{r.targetTitle}</span>
+                        )}
                         <div className="text-xs text-slate-400 mt-1">
                           {r.artistUsername ? (
                             <a
@@ -226,7 +274,12 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
                         </div>
                       </td>
                       <td className="p-3 text-amber-100/95 min-w-[220px] max-w-md whitespace-pre-wrap break-words leading-relaxed text-xs">
-                        {r.reason || '—'}
+                        <div>{r.reason || '—'}</div>
+                        {r.suggestedLyrics ? (
+                          <span className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded bg-teal-500/15 text-teal-200 text-[10px] font-bold">
+                            <FileText size={11} /> دارای متن شعر پیشنهادی
+                          </span>
+                        ) : null}
                       </td>
                       <td className="p-3 text-slate-400 text-xs whitespace-nowrap tabular-nums">
                         {formatFaDate(r.at)}
@@ -254,7 +307,7 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
       </div>
 
       <p className="text-xs text-slate-500 leading-6 px-1">
-        گزارش نمایه‌ها و موزیک از اپ کاربران همراه با جزئیات فنی دستگاه اینجا جمع می‌شود. برای بازخورد متنی عمومی (feedback) تب «بازخوردها» را ببینید.
+        گزارش نواها، لیست‌های پخش، نمایه‌ها و گزارش‌های فنی همراه با جزئیات دستگاه و زبان کاربر اینجا ثبت می‌شوند.
       </p>
 
       {selectedReport && (
@@ -285,24 +338,47 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
 
             <div className="p-5 space-y-4 overflow-y-auto custom-scrollbar text-sm">
               <div className="rounded-xl bg-black/30 border border-white/8 p-4 space-y-2">
-                <div className="text-xs font-bold text-slate-400">متن کامل دلیل گزارش</div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-400">متن کامل دلیل گزارش</span>
+                  {selectedReport.reasonCode ? (
+                    <span className="text-[11px] font-mono text-amber-300/90 bg-amber-500/10 px-2 py-0.5 rounded" dir="ltr">
+                      {selectedReport.reasonCode}
+                    </span>
+                  ) : null}
+                </div>
                 <p className="text-sm text-amber-100 leading-7 whitespace-pre-wrap break-words">
                   {selectedReport.reason || 'دلیلی ثبت نشده است.'}
                 </p>
               </div>
 
+              {selectedReport.suggestedLyrics ? (
+                <div className="rounded-xl bg-teal-950/35 border border-teal-500/25 p-4 space-y-2">
+                  <div className="text-xs font-bold text-teal-300 flex items-center gap-1.5">
+                    <FileText size={14} />
+                    متن شعر پیشنهادی کاربر
+                  </div>
+                  <p className="text-sm text-teal-50 leading-7 whitespace-pre-wrap break-words">
+                    {selectedReport.suggestedLyrics}
+                  </p>
+                </div>
+              ) : null}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-1">
                   <span className="text-slate-400 block">محتوای گزارش‌شده</span>
-                  <a
-                    href={toContentUrl(selectedReport.kind, selectedReport.targetId)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-bold text-white hover:text-amber-300 inline-flex items-center gap-1 break-words"
-                  >
-                    <span>{selectedReport.targetTitle}</span>
-                    <ExternalLink size={12} />
-                  </a>
+                  {toContentUrl(selectedReport.kind, selectedReport.targetId) ? (
+                    <a
+                      href={toContentUrl(selectedReport.kind, selectedReport.targetId)!}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-bold text-white hover:text-amber-300 inline-flex items-center gap-1 break-words"
+                    >
+                      <span>{selectedReport.targetTitle}</span>
+                      <ExternalLink size={12} />
+                    </a>
+                  ) : (
+                    <span className="font-bold text-white break-words block">{selectedReport.targetTitle}</span>
+                  )}
                   <p className="text-slate-400">{selectedReport.targetSubtitle}</p>
                 </div>
 
@@ -342,6 +418,10 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
                     <div>
                       <span className="text-[11px] text-slate-500 block">مرورگر / کلاینت</span>
                       <span className="text-slate-200 font-bold">{selectedReport.browser || 'نامشخص'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-slate-500 block">زبان کلاینت</span>
+                      <span className="text-slate-200 font-mono" dir="ltr">{selectedReport.language || '—'}</span>
                     </div>
                     <div>
                       <span className="text-[11px] text-slate-500 block">پلتفرم</span>
@@ -391,4 +471,3 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
     </div>
   );
 }
-

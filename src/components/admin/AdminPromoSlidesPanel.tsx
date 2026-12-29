@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 type PromoSlide = {
   id: string;
   title: string;
+  titleEn?: string;
   imagePath: string | null;
   redirectUrl: string;
   enabled: boolean;
@@ -226,14 +227,22 @@ export function AdminPromoSlidesPanel({ adminFetch }: Props) {
             </div>
             <input
               type="text"
-              placeholder="عنوان (اختیاری)"
+              placeholder="عنوان فارسی (اختیاری)"
               value={slide.title}
               onChange={(e) => updateSlide(slide.id, { title: e.target.value })}
               className="w-full rounded-xl bg-black/40 border border-white/10 px-3 py-2 text-sm"
             />
             <input
+              type="text"
+              placeholder="English title (optional)"
+              value={slide.titleEn || ''}
+              onChange={(e) => updateSlide(slide.id, { titleEn: e.target.value })}
+              className="w-full rounded-xl bg-black/40 border border-white/10 px-3 py-2 text-sm ltr text-left"
+              dir="ltr"
+            />
+            <input
               type="url"
-              placeholder="لینک هدایت (https://…)"
+              placeholder="لینک هدایت (https://… یا /artist/…)"
               value={slide.redirectUrl}
               onChange={(e) => updateSlide(slide.id, { redirectUrl: e.target.value })}
               className="w-full rounded-xl bg-black/40 border border-white/10 px-3 py-2 text-sm ltr text-left"

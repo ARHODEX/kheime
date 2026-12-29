@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Loader2 } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { fetchUserByUsername } from '../../../../lib/namayehApi';
 import { UserAvatar } from '../UserAvatar';
 import type { Playlist } from '../../types';
 import { UserPlaylistsView } from './UserPlaylistsView';
 import { publicSafeUsername } from '../../../../lib/publicUser';
+import { PublicUserProfileSkeleton } from '../../../../components/ui/Skeleton';
 
 type PublicUser = {
   username: string;
@@ -55,11 +56,7 @@ export function PublicUserProfilePage({
   }, [username]);
 
   if (loading && !profile) {
-    return (
-      <div className="flex items-center justify-center py-24">
-        <Loader2 className="animate-spin text-teal-400" size={36} />
-      </div>
-    );
+    return <PublicUserProfileSkeleton />;
   }
 
   if (notFound || !profile) {

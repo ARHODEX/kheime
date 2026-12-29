@@ -17,6 +17,7 @@ import { NamayehFloatingPlayer } from './NamayehFloatingPlayer';
 import { NamayehProgressBar } from './NamayehProgressBar';
 import { ReportDialogModal } from './ReportDialogModal';
 import { createUniversalShareLink, triggerNativeOrClipboardShare } from '../../../../lib/shareClient';
+import { Skeleton } from '../../../ui/Skeleton';
 
 const MAX_CLIENT_DURATION_SEC = 240;
 const VIDEO_PRELOAD_RADIUS = 1;
@@ -380,11 +381,24 @@ export function NamayehFeed({
       dir="rtl"
     >
       {loading && items.length === 0 ? (
-        <div className="flex-1 relative min-h-0 bg-black flex flex-col items-center justify-center gap-4">
-          <Loader2 className="animate-spin text-teal-400" size={40} />
-          <p className="text-sm font-bold text-gray-300">در حال بارگذاری نمایه‌ها…</p>
-          <div className="w-40 h-1 rounded-full bg-white/10 overflow-hidden" dir="ltr">
-            <div className="h-full w-1/3 bg-teal-400 rounded-full animate-pulse" />
+        <div className="flex-1 relative min-h-0 bg-black flex flex-col justify-end p-5 gap-4" role="status" aria-label="در حال بارگذاری نمایه‌ها">
+          <div className="absolute inset-0">
+            <Skeleton width="100%" height="100%" rounded="sm" className="!rounded-none opacity-45" />
+          </div>
+          <div className="relative z-10 flex items-end justify-between gap-4">
+            <div className="flex-1 space-y-2.5">
+              <div className="flex items-center gap-2.5">
+                <Skeleton width="40px" height="40px" rounded="full" />
+                <Skeleton width="120px" height="14px" rounded="sm" />
+              </div>
+              <Skeleton width="82%" height="12px" rounded="sm" />
+              <Skeleton width="58%" height="12px" rounded="sm" />
+            </div>
+            <div className="flex flex-col items-center gap-3.5 pb-1">
+              <Skeleton width="40px" height="40px" rounded="full" />
+              <Skeleton width="40px" height="40px" rounded="full" />
+              <Skeleton width="40px" height="40px" rounded="full" />
+            </div>
           </div>
         </div>
       ) : items.length === 0 ? (
@@ -706,6 +720,7 @@ export function NamayehFeed({
 
       <ReportDialogModal
         open={Boolean(reportModalItem)}
+        kind="namayeh"
         targetTitle={reportModalItem?.title}
         targetKindLabel="نمایه"
         onClose={() => setReportModalItem(null)}

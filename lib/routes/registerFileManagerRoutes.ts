@@ -20,6 +20,11 @@ import { purgeDeletedTracksFromSystem } from '../services/trackCatalogCleanup';
 import { UPLOADED_MUSICS_PLAYLIST_ID, isUploadedMusicsPlaylist } from '../../src/shared/uploadedPlaylist';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { applyImageCdnCacheHeaders, applyStreamCacheHeaders } from '../utils/cdnImageCache';
+import {
+    applyProtectedAudioHeaders,
+    createAudioStreamRateLimiter,
+    validateAudioStreamRequest,
+} from '../utils/audioStreamGuard';
 import { trackActiveMediaStream, type ActiveMediaStreamKind } from '../services/serverTelemetryService';
 import { isFfmpegAvailable } from '../media/ffmpegSetup';
 
@@ -548,7 +553,14 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         return job;
     };
 
-    app.get('/api/stream', async (req, res) => {
+    const directAudioStreamLimiter = createAudioStreamRateLimiter();
+
+    app.get('/api/stream', (req, res, next) => {
+        const rawFile = String(req.query.file || '').toLowerCase();
+        const isAudioExt = /\.(mp3|m4a|ogg|wav|flac|aac|opus)(\?|$)/i.test(rawFile);
+        if (!isAudioExt) return next();
+        return directAudioStreamLimiter(req, res, next);
+    }, async (req, res) => {
         const fullPath = containInsideStorage(storageDir, req.query.file);
         if (!fullPath) {
             return res.status(400).send('Invalid file path');
@@ -562,13 +574,25 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
             return res.status(404).send('File not found');
         }
+        const mediaKind = inferMediaKind(fullPath);
+        if (mediaKind === 'audio') {
+            const guard = validateAudioStreamRequest(req, {
+                ref: String(req.query.file || ''),
+                isAuthenticated: Boolean((req as any).session?.user?.username || isFileManagerUnlocked(req)),
+            });
+            if (!guard.allowed) {
+                return res.status(guard.status).send('Forbidden');
+            }
+            applyProtectedAudioHeaders(res);
+        } else {
+            applyStreamCacheHeaders(res);
+        }
         if (typeof req.headers.cookie === 'string' && req.headers.cookie.includes('khime_gpb=')) {
             res.setHeader('Set-Cookie', 'khime_gpb=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax');
         }
-        applyStreamCacheHeaders(res);
 
         const wantLowQuality = String(req.query.quality || '').toLowerCase() === 'low';
-        if (wantLowQuality && inferMediaKind(fullPath) === 'audio') {
+        if (wantLowQuality && mediaKind === 'audio') {
             const lowPath = await getOrBuildLowBitrateAudioPath(fullPath).catch(() => null);
             if (lowPath && fs.existsSync(lowPath)) {
                 res.setHeader('X-Khime-Quality', 'low');

@@ -90,6 +90,8 @@ export interface ProductAnalyticsEventPayload {
   errorCode?: string;
   /** External document.referrer (hostname only is persisted server-side) */
   referrer?: string;
+  /** Client language tag (e.g. fa, fa-IR, en, ar, tr) */
+  language?: string;
 }
 
 export interface ProductAnalyticsMetricDelta {
@@ -146,6 +148,7 @@ export interface ProductAnalyticsOverviewReport {
     byBrowser: Array<{ key: string; count: number }>;
     byTrafficSource: Array<{ key: TrafficSourceCategory; count: number }>;
     byCountry: Array<{ key: string; count: number }>;
+    byLanguage: Array<{ key: string; count: number }>;
     topReferrers: Array<{ host: string; count: number }>;
     entryPages: Array<{ path: string; count: number; playConversions: number }>;
   };

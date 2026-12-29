@@ -16,7 +16,9 @@ export type MusicIndexTrack = {
   titleEn?: string;
   name?: string;
   artist?: string;
+  artistEn?: string;
   album?: string;
+  albumEn?: string;
   duration?: number | null;
   hasCover?: boolean;
   genres?: string[];
@@ -51,6 +53,8 @@ export function serializeLatestUploadTrack(track: MusicIndexTrack) {
   const title = String(track.title || track.name || path.split('/').pop() || 'بدون عنوان').trim();
   const titleEn = track.titleEn ? String(track.titleEn).trim() : undefined;
   const artist = String(track.artist || 'نامشخص').trim();
+  const artistEn = track.artistEn ? String(track.artistEn).trim() : undefined;
+  const albumEn = track.albumEn ? String(track.albumEn).trim() : undefined;
   const ts = trackReleaseTimestamp(track);
   const createdDateMs = Number(track.createdAt || track.createdDate || ts || 0) || undefined;
   const createdDateIso =
@@ -65,7 +69,9 @@ export function serializeLatestUploadTrack(track: MusicIndexTrack) {
     ...(titleEn ? { titleEn } : {}),
     name: title,
     artist,
+    ...(artistEn ? { artistEn } : {}),
     album: track.album != null ? String(track.album) : undefined,
+    ...(albumEn ? { albumEn } : {}),
     duration: track.duration ?? null,
     modified: ts || Number(track.modified || 0) || undefined,
     createdDate: createdDateMs,

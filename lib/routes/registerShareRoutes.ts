@@ -13,6 +13,14 @@ import { isMediaAssetId, isTrackId } from '../identity/trackIdentity';
 import { buildTrackSeoSlug, matchTrackBySlugOrRef, safeSeoHandle } from '../../src/shared/seoSlug';
 import { resolveSiteOrigin, loadSeoSettings } from '../services/seoService';
 import {
+  applyProtectedAudioHeaders,
+  createAudioStreamRateLimiter,
+  isBotOrScraperUserAgent,
+  issuePlaybackCookie,
+  signStreamToken,
+  validateAudioStreamRequest,
+} from '../utils/audioStreamGuard';
+import {
   buildCanonicalTargetKey,
   buildUniversalShareLinks,
   findShareByTargetKey,
@@ -91,7 +99,7 @@ const serveRangeAudioStream = (req: Request, res: Response, fullPath: string): v
   const contentType = streamAudioMime(fullPath);
   const range = req.headers.range;
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Cache-Control', 'public, max-age=86400');
+  applyProtectedAudioHeaders(res);
 
   const pipeWithGuard = (stream: fs.ReadStream) => {
     stream.on('error', () => {
@@ -177,18 +185,27 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     'khime',
   ]);
 
-  const enrichTracksForShare = (tracks: any[], origin: string) =>
+  const shareStreamLimiter = createAudioStreamRateLimiter();
+
+  const buildSignedStreamUrl = (req: Request, origin: string, safeRef: string): string | undefined => {
+    if (!safeRef || isBotOrScraperUserAgent(req.headers['user-agent'])) return undefined;
+    const tok = signStreamToken(safeRef);
+    return `${origin}/api/share/stream/${encodeURIComponent(safeRef)}?st=${encodeURIComponent(tok)}`;
+  };
+
+  const enrichTracksForShare = (req: Request, tracks: any[], origin: string) =>
     (Array.isArray(tracks) ? tracks : []).map((t) => {
       const tid = isTrackId(t?.trackId) ? String(t.trackId) : undefined;
       const slug = t?.slug || buildTrackSeoSlug(t);
       const safeRef = tid || slug;
+      const signedStream = safeRef ? buildSignedStreamUrl(req, origin, safeRef) : undefined;
       return {
         ...t,
         ...(tid ? { trackId: tid } : {}),
         slug,
         ...(safeRef
           ? {
-              streamUrl: `${origin}/api/share/stream/${encodeURIComponent(safeRef)}`,
+              ...(signedStream ? { streamUrl: signedStream } : {}),
               coverUrl: t?.hasCover ? `${origin}/api/share/cover/${encodeURIComponent(safeRef)}` : null,
             }
           : {}),
@@ -639,13 +656,22 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   });
 
   // =========================================================================
-  // 3. GET /api/share/stream/:ref — Safe Audio Streaming by trackId / shareCode / slug
-  //    Never requires or exposes raw .mp3 file path in query string.
+  // 3. GET /api/share/stream/:ref — Protected Audio Streaming
+  //    Blocks bots, scrapers, direct downloads, and cross-site hotlinking.
   // =========================================================================
-  app.get('/api/share/stream/:ref', async (req, res) => {
+  app.get('/api/share/stream/:ref', shareStreamLimiter, async (req, res) => {
     try {
       const ref = strField(req.params.ref, 600);
       if (!ref) return sendApiError(res, 400, 'bad_request', 'Track reference required');
+
+      const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
+      const guard = validateAudioStreamRequest(req, {
+        ref,
+        isAuthenticated: Boolean(authUser?.username),
+      });
+      if (!guard.allowed) {
+        return res.status(guard.status).send('Forbidden');
+      }
 
       const resolved = await resolveTrackByAnyRef(ref);
       if (!resolved?.track?.path) {
@@ -734,81 +760,93 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   });
 
   // =========================================================================
-  // 4b. GET /api/share/og/:ref — Rich 1200×630 OpenGraph Preview PNG (Telegram / Instagram)
+  // 4b. GET /api/share/og/:ref — Clean 1200×630 OpenGraph Cover Showcase PNG
   // =========================================================================
   app.get('/api/share/og/:ref', async (req, res) => {
     try {
       const rawParam = strField(req.params.ref, 240).replace(/\.png$/i, '');
       if (!rawParam) return res.status(400).send('Missing ref');
 
-      const { parseClipWindow, renderShareOgPng } = await import('../services/shareOgImage');
-      const clip = parseClipWindow(req.query as Record<string, unknown>);
-      const settings = await loadSeoSettings(store).catch(() => null);
-      const origin = resolveSiteOrigin(req, settings);
-      const siteName = settings?.siteName || 'خیمه';
+      const { renderShareOgPng } = await import('../services/shareOgImage');
 
-      let title = siteName;
-      let artist = 'نوا و مداحی';
-      let shareUrl = `${origin}/s/${encodeURIComponent(rawParam)}`;
       let coverFullPath: string | null = null;
+      let coverBuffer: Buffer | null = null;
+      let cacheKey = `og:${rawParam}`;
 
-      const resolvedTrack = await resolveTrackByAnyRef(rawParam).catch(() => null);
-      if (resolvedTrack?.track) {
-        const t = resolvedTrack.track;
-        title = String(t.title || t.name || 'نوای خیمه').replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
-        artist = String(t.artist || 'مداح اهل‌بیت').trim();
-        const codeOrRef = resolvedTrack.shareRecord?.code || (isTrackId(t.trackId) ? String(t.trackId) : rawParam);
-        const qs = new URLSearchParams();
-        if (clip.start != null) qs.set('t', String(clip.start));
-        if (clip.end != null) qs.set('end', String(clip.end));
-        shareUrl = `${origin}/s/${encodeURIComponent(codeOrRef)}${qs.toString() ? `?${qs.toString()}` : ''}`;
-
-        if (t.path) {
-          const fullPath = containInsideStorage(storageDir, String(t.path));
-          if (fullPath && fs.existsSync(fullPath)) {
-            const ext = path.extname(fullPath).toLowerCase();
-            if (['.jpg', '.jpeg', '.png', '.webp', '.avif'].includes(ext)) {
-              coverFullPath = fullPath;
-            } else {
-              const dir = path.dirname(fullPath);
-              const base = path.basename(fullPath, ext);
-              for (const se of ['.cover.webp', '.cover.jpg', '.cover.png']) {
-                const candidate = path.join(dir, `${base}${se}`);
-                if (fs.existsSync(candidate)) {
-                  coverFullPath = candidate;
-                  break;
-                }
-              }
-              if (!coverFullPath) {
-                for (const cf of ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png', 'album.jpg', 'album.png']) {
-                  const candidate = path.join(dir, cf);
-                  if (fs.existsSync(candidate)) {
-                    coverFullPath = candidate;
-                    break;
-                  }
-                }
-              }
-            }
+      const extractCoverFromTrackPath = async (relTrackPath: string): Promise<void> => {
+        const fullPath = containInsideStorage(storageDir, relTrackPath);
+        if (!fullPath || !fs.existsSync(fullPath)) return;
+        const ext = path.extname(fullPath).toLowerCase();
+        if (['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif'].includes(ext)) {
+          coverFullPath = fullPath;
+          return;
+        }
+        const dir = path.dirname(fullPath);
+        const base = path.basename(fullPath, ext);
+        // 1. Sidecar cover takes highest priority
+        for (const se of ['.cover.webp', '.cover.jpg', '.cover.png']) {
+          const candidate = path.join(dir, `${base}${se}`);
+          if (fs.existsSync(candidate)) {
+            coverFullPath = candidate;
+            return;
           }
         }
+        // 2. Embedded ID3 picture inside the audio file
+        try {
+          const metadata = await parseFile(fullPath);
+          const picture = metadata.common.picture?.[0];
+          if (picture && picture.data && picture.data.length > 0) {
+            coverBuffer = Buffer.from(picture.data);
+            return;
+          }
+        } catch {
+          // ignore parse errors, try folder cover below
+        }
+        // 3. Folder-level artwork fallback
+        for (const cf of ['cover.jpg', 'cover.png', 'cover.webp', 'folder.jpg', 'folder.png', 'album.jpg', 'album.png']) {
+          const candidate = path.join(dir, cf);
+          if (fs.existsSync(candidate)) {
+            coverFullPath = candidate;
+            return;
+          }
+        }
+      };
+
+      const resolvedTrack = await resolveTrackByAnyRef(rawParam).catch(() => null);
+      if (resolvedTrack?.track?.path) {
+        await extractCoverFromTrackPath(String(resolvedTrack.track.path));
+        cacheKey = `og:track:${resolvedTrack.track.trackId || resolvedTrack.track.path}`;
       } else if (isShareCodeFormat(rawParam)) {
         const map = await loadUniversalShareMap(store).catch(() => ({} as Record<string, UniversalShareRecord>));
         const rec = map[rawParam.toUpperCase()];
         if (rec) {
-          title = String(rec.title || siteName).trim();
-          artist = String(rec.subtitle || 'خیمه').trim();
-          shareUrl = `${origin}/s/${encodeURIComponent(rec.code)}`;
+          cacheKey = `og:code:${rec.code}`;
+          if (rec.kind === 'track' && rec.trackPath) {
+            await extractCoverFromTrackPath(rec.trackPath);
+          } else if (rec.kind === 'artist' && rec.artistUsername) {
+            const row = await resolveUserRowByIdentifier(store, rec.artistUsername).catch(() => null);
+            const pic = String((row?.profile as Record<string, unknown> | undefined)?.profilePic || '').trim();
+            if (pic.includes('file=')) {
+              try {
+                const u = new URL(pic, 'http://local');
+                const fp = containInsideStorage(storageDir, u.searchParams.get('file') || '');
+                if (fp && fs.existsSync(fp)) coverFullPath = fp;
+              } catch { /* ignore */ }
+            }
+          } else if ((rec.kind === 'playlist' || rec.kind === 'album') && rec.coverUrl?.includes('file=')) {
+            try {
+              const u = new URL(rec.coverUrl, 'http://local');
+              const fp = containInsideStorage(storageDir, u.searchParams.get('file') || '');
+              if (fp && fs.existsSync(fp)) coverFullPath = fp;
+            } catch { /* ignore */ }
+          }
         }
       }
 
       const png = await renderShareOgPng({
-        title,
-        artist,
-        shareUrl,
-        siteName,
+        cacheKey,
+        coverBuffer,
         coverFullPath,
-        clipStartSec: clip.start,
-        clipEndSec: clip.end,
       });
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
@@ -822,7 +860,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   // =========================================================================
   // 5. Helper: Resolve any share payload to a rich unified JSON response
   // =========================================================================
-  const buildUnifiedResolvedResponse = async (req: Request, record: UniversalShareRecord) => {
+  const buildUnifiedResolvedResponse = async (req: Request, res: Response, record: UniversalShareRecord) => {
     const settings = await loadSeoSettings(store).catch(() => null);
     const origin = resolveSiteOrigin(req, settings);
     const siteName = settings?.siteName || 'خیمه';
@@ -837,6 +875,9 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const hydrated = await ensureTrackIdentity(matched);
       const basePayload = await buildPublicTrackPayload(hydrated);
       const trackId = isTrackId(hydrated?.trackId) ? String(hydrated.trackId) : record.trackId;
+      const signedStream = buildSignedStreamUrl(req, origin, trackId || record.code);
+      if (signedStream) issuePlaybackCookie(req, res);
+      const safeLinks = signedStream ? { ...links, streamUrl: signedStream } : links;
       return {
         success: true,
         kind: 'track' as const,
@@ -844,7 +885,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         shareCode: record.code,
         ...(trackId ? { trackId } : {}),
         ...(hydrated?.mediaAssetId ? { mediaAssetId: hydrated.mediaAssetId } : {}),
-        links,
+        links: safeLinks,
         shareText,
         ...basePayload,
         track: {
@@ -852,7 +893,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           ...(trackId ? { trackId } : {}),
           ...(hydrated?.mediaAssetId ? { mediaAssetId: hydrated.mediaAssetId } : {}),
           slug: basePayload.slug,
-          streamUrl: links.streamUrl,
+          ...(signedStream ? { streamUrl: signedStream } : {}),
           coverUrl: hydrated?.hasCover ? links.coverUrl : null,
         },
       };
@@ -896,7 +937,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         };
       }
       const okPl = resolvedPl as Extract<ResolvedSharePlaylistResult, { status: 'ok' }>;
-      const enrichedTracks = enrichTracksForShare(okPl.tracks, origin);
+      const enrichedTracks = enrichTracksForShare(req, okPl.tracks, origin);
       const absCover = formatAbsoluteCover(okPl.cover || record.coverUrl, origin);
       return {
         success: true,
@@ -937,7 +978,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         playlistId: albName,
         name: albName,
       });
-      const enrichedTracks = resolvedAlb.status === 'ok' ? enrichTracksForShare(resolvedAlb.tracks, origin) : [];
+      const enrichedTracks = resolvedAlb.status === 'ok' ? enrichTracksForShare(req, resolvedAlb.tracks, origin) : [];
       const absCover = formatAbsoluteCover(
         (resolvedAlb.status === 'ok' ? resolvedAlb.cover : null) || record.coverUrl,
         origin,
@@ -1007,7 +1048,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   };
 
   /** Mint/reuse a universal playlist share bundle from any ref (folder, daily:, curatorId, pl-xxxx, or shareCode). */
-  const resolveAndMintPlaylistBundle = async (req: Request, ref: string) => {
+  const resolveAndMintPlaylistBundle = async (req: Request, res: Response, ref: string) => {
     const clean = strField(ref, 400);
     if (!clean) return null;
     const settings = await loadSeoSettings(store).catch(() => null);
@@ -1017,7 +1058,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     if (isShareCodeFormat(clean)) {
       const hit = map[clean.toUpperCase()];
       if (hit && (hit.kind === 'playlist' || hit.kind === 'album')) {
-        return buildUnifiedResolvedResponse(req, hit);
+        return buildUnifiedResolvedResponse(req, res, hit);
       }
     }
 
@@ -1084,7 +1125,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       map[code] = record;
       await saveUniversalShareMap(store, map);
     }
-    const enrichedTracks = enrichTracksForShare(resolvedPl.tracks, origin);
+    const enrichedTracks = enrichTracksForShare(req, resolvedPl.tracks, origin);
     const links = buildUniversalShareLinks({ origin, record });
     const siteName = settings?.siteName || 'خیمه';
     const shareText = formatUniversalShareText(record, links.shareUrl, siteName);
@@ -1140,6 +1181,11 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         resolved.shareRecord,
       );
       const basePayload = await buildPublicTrackPayload(hydratedTrack);
+      const settings = await loadSeoSettings(store).catch(() => null);
+      const origin = resolveSiteOrigin(req, settings);
+      const signedStream = buildSignedStreamUrl(req, origin, trackId || record.code);
+      if (signedStream) issuePlaybackCookie(req, res);
+      const safeLinks = signedStream ? { ...links, streamUrl: signedStream } : links;
 
       return sendApiOk(res, {
         success: true,
@@ -1148,7 +1194,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         shareCode: record.code,
         ...(trackId ? { trackId } : {}),
         ...(mediaAssetId ? { mediaAssetId } : {}),
-        links,
+        links: safeLinks,
         shareText,
         ...basePayload,
         track: {
@@ -1156,7 +1202,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           ...(trackId ? { trackId } : {}),
           ...(mediaAssetId ? { mediaAssetId } : {}),
           slug: basePayload.slug,
-          streamUrl: links.streamUrl,
+          ...(signedStream ? { streamUrl: signedStream } : {}),
           coverUrl: hydratedTrack?.hasCover ? links.coverUrl : null,
         },
       });
@@ -1175,7 +1221,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const ref = strField(req.params.ref, 400);
       if (!ref) return sendApiError(res, 400, 'bad_request', 'شناسه پلی‌لیست الزامی است.');
 
-      const payload = await resolveAndMintPlaylistBundle(req, ref);
+      const payload = await resolveAndMintPlaylistBundle(req, res, ref);
       if (!payload) {
         return sendApiError(res, 404, 'not_found', 'پلی‌لیست مورد نظر یافت نشد.');
       }
@@ -1203,7 +1249,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           const map = await loadUniversalShareMap(store);
           const entry = map[ref.toUpperCase()];
           if (entry) {
-            const payload = await buildUnifiedResolvedResponse(req, entry);
+            const payload = await buildUnifiedResolvedResponse(req, res, entry);
             if (payload) return sendApiOk(res, payload);
           }
         }
@@ -1223,6 +1269,11 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           resolved.shareRecord,
         );
         const payload = await buildPublicTrackPayload(hydratedTrack);
+        const settings = await loadSeoSettings(store).catch(() => null);
+        const origin = resolveSiteOrigin(req, settings);
+        const signedStream = buildSignedStreamUrl(req, origin, trackId || record.code);
+        if (signedStream) issuePlaybackCookie(req, res);
+        const safeLinks = signedStream ? { ...links, streamUrl: signedStream } : links;
         return res.json({
           success: true,
           kind: 'track',
@@ -1230,7 +1281,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           shareCode: record.code,
           ...(trackId ? { trackId } : {}),
           ...(mediaAssetId ? { mediaAssetId } : {}),
-          links,
+          links: safeLinks,
           shareText,
           ...payload,
           track: {
@@ -1238,7 +1289,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
             ...(trackId ? { trackId } : {}),
             ...(mediaAssetId ? { mediaAssetId } : {}),
             slug: payload.slug,
-            streamUrl: links.streamUrl,
+            ...(signedStream ? { streamUrl: signedStream } : {}),
             coverUrl: hydratedTrack?.hasCover ? links.coverUrl : null,
           },
         });
@@ -1397,7 +1448,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           entry.lastAccessedAt = Date.now();
           void saveUniversalShareMap(store, map).catch(() => undefined);
 
-          const payload = await buildUnifiedResolvedResponse(req, entry);
+          const payload = await buildUnifiedResolvedResponse(req, res, entry);
           if (!payload) {
             return sendApiError(res, 404, 'not_found', 'محتوای اشتراک‌گذاری شده دیگر در دسترس نیست.');
           }
@@ -1415,6 +1466,11 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           resolvedTrack.shareRecord,
         );
         const basePayload = await buildPublicTrackPayload(hydratedTrack);
+        const settings = await loadSeoSettings(store).catch(() => null);
+        const origin = resolveSiteOrigin(req, settings);
+        const signedStream = buildSignedStreamUrl(req, origin, trackId || record.code);
+        if (signedStream) issuePlaybackCookie(req, res);
+        const safeLinks = signedStream ? { ...links, streamUrl: signedStream } : links;
         return sendApiOk(res, {
           success: true,
           kind: 'track',
@@ -1422,7 +1478,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           shareCode: record.code,
           ...(trackId ? { trackId } : {}),
           ...(mediaAssetId ? { mediaAssetId } : {}),
-          links,
+          links: safeLinks,
           shareText,
           ...basePayload,
           track: {
@@ -1430,14 +1486,14 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
             ...(trackId ? { trackId } : {}),
             ...(mediaAssetId ? { mediaAssetId } : {}),
             slug: basePayload.slug,
-            streamUrl: links.streamUrl,
+            ...(signedStream ? { streamUrl: signedStream } : {}),
             coverUrl: hydratedTrack?.hasCover ? links.coverUrl : null,
           },
         });
       }
 
       // Direct playlist fallback (pl-xxxx, curatorId, folder name, or legacy playlist code)
-      const resolvedPl = await resolveAndMintPlaylistBundle(req, ref);
+      const resolvedPl = await resolveAndMintPlaylistBundle(req, res, ref);
       if (resolvedPl) {
         return sendApiOk(res, resolvedPl);
       }
@@ -1471,7 +1527,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const map = await loadUniversalShareMap(store);
       const entry = map[ref.toUpperCase()];
       if (entry) {
-        const payload = await buildUnifiedResolvedResponse(req, entry);
+        const payload = await buildUnifiedResolvedResponse(req, res, entry);
         if (payload) return sendApiOk(res, payload);
       }
     }
@@ -1483,6 +1539,11 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         resolvedTrack.shareRecord,
       );
       const basePayload = await buildPublicTrackPayload(hydratedTrack);
+      const settings = await loadSeoSettings(store).catch(() => null);
+      const origin = resolveSiteOrigin(req, settings);
+      const signedStream = buildSignedStreamUrl(req, origin, trackId || record.code);
+      if (signedStream) issuePlaybackCookie(req, res);
+      const safeLinks = signedStream ? { ...links, streamUrl: signedStream } : links;
       return sendApiOk(res, {
         success: true,
         kind: 'track',
@@ -1490,7 +1551,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         shareCode: record.code,
         ...(trackId ? { trackId } : {}),
         ...(mediaAssetId ? { mediaAssetId } : {}),
-        links,
+        links: safeLinks,
         shareText,
         ...basePayload,
         track: {
@@ -1498,12 +1559,12 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           ...(trackId ? { trackId } : {}),
           ...(mediaAssetId ? { mediaAssetId } : {}),
           slug: basePayload.slug,
-          streamUrl: links.streamUrl,
+          ...(signedStream ? { streamUrl: signedStream } : {}),
           coverUrl: hydratedTrack?.hasCover ? links.coverUrl : null,
         },
       });
     }
-    const resolvedPl = await resolveAndMintPlaylistBundle(req, ref);
+    const resolvedPl = await resolveAndMintPlaylistBundle(req, res, ref);
     if (resolvedPl) {
       return sendApiOk(res, resolvedPl);
     }

@@ -29,6 +29,7 @@ import {
 } from 'recharts';
 import { toast } from 'sonner';
 import { AdminBilingualAiPanel } from './AdminBilingualAiPanel';
+import { AdminNonPersianTitlesPanel } from './AdminNonPersianTitlesPanel';
 
 type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
@@ -918,6 +919,9 @@ export function AdminGeminiAiPanel({ adminFetch, isOwner }: Props) {
       </section>
       </>
       )}
+
+      {/* Non-Persian Track Title Scanner & Translation Queue */}
+      <AdminNonPersianTitlesPanel isOwner={isOwner} />
     </div>
   );
 }

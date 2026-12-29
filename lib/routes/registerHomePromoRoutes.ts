@@ -11,6 +11,7 @@ import {
   normalizeOptionalTimestamp,
   promoSlideRelPath,
   removePromoSlideFiles,
+  sanitizePromoRedirectUrl,
   saveHomePromoSlidesDoc,
   type HomePromoSlide,
   type HomePromoSlidesDoc,
@@ -38,7 +39,7 @@ export function registerHomePromoRoutes(app: Express, deps: Deps) {
   app.get('/api/home/promo-slides', async (_req, res) => {
     try {
       const doc = await loadHomePromoSlidesDoc(store);
-      res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=120');
+      res.setHeader('Cache-Control', 'public, max-age=30, must-revalidate');
       res.json(buildPublicPromoPayload(doc));
     } catch (err) {
       console.error('[home/promo-slides GET]', err);
@@ -70,11 +71,13 @@ export function registerHomePromoRoutes(app: Express, deps: Deps) {
           ? body.slides.map((s: Partial<HomePromoSlide>, idx: number) => {
               const id = String(s.id || '').trim() || `promo-${randomBytes(4).toString('hex')}`;
               const existing = prev.slides.find((x) => x.id === id);
+              const titleEn = String(s.titleEn || '').trim().slice(0, 180);
               return {
                 id,
-                title: String(s.title || '').trim(),
+                title: String(s.title || '').trim().slice(0, 180),
+                ...(titleEn ? { titleEn } : {}),
                 imagePath: s.imagePath != null ? String(s.imagePath) : existing?.imagePath ?? null,
-                redirectUrl: String(s.redirectUrl || '').trim(),
+                redirectUrl: sanitizePromoRedirectUrl(s.redirectUrl),
                 enabled: s.enabled !== false,
                 order: Number.isFinite(Number(s.order)) ? Number(s.order) : idx,
                 startAt:

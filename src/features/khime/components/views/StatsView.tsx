@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Clock, TrendingUp, PieChart as PieChartIcon, Music, Play } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
 import { formatDuration } from '../../utils/format';
+import { StatsPageSkeleton } from '../../../../components/ui/Skeleton';
 
 function StatTrackCover({ entry }: { entry: { path?: string; songId?: string; coverUrl?: string | null } }) {
   const [broken, setBroken] = useState(false);
@@ -38,11 +39,7 @@ export function StatsView({
   onPlayTrack?: (entry: any) => void;
 }) {
   if (loading || !stats) {
-    return (
-      <div className="p-8 flex items-center justify-center h-full">
-        <div className="w-12 h-12 border-4 border-[#14b8a6] border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
+    return <StatsPageSkeleton />;
   }
 
   const historyTrackTitle = (entry: { title?: string; songName?: string; songId?: string }) => {

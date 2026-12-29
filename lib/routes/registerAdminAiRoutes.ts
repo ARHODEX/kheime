@@ -13,16 +13,33 @@ import {
   getSmartTitleTranslationCacheSize,
   smartTranslateEnglishTitleToPersian,
 } from '../services/smartAudioMetadata';
+import {
+  applyPersianTitlesToCatalog,
+  scanNonPersianTitles,
+  suggestPersianTitleForTrack,
+  type NonPersianLanguageCode,
+} from '../services/nonPersianTitleScanner';
 
 export type AdminAiRouteDeps = {
   store: MontiboxDataStore;
   adminAuthenticate: RequestHandler;
   ownerAuthenticate: RequestHandler;
+  getMusicIndex?: () => any[];
+  loadMusicIndexCache?: () => any | Promise<any>;
+  saveMusicIndexCache?: (cache: any) => void | Promise<void>;
   logActivity?: (req: any, action: string, details?: string) => void;
 };
 
 export function registerAdminAiRoutes(app: Express, deps: AdminAiRouteDeps): void {
-  const { store, adminAuthenticate, ownerAuthenticate, logActivity } = deps;
+  const {
+    store,
+    adminAuthenticate,
+    ownerAuthenticate,
+    getMusicIndex,
+    loadMusicIndexCache,
+    saveMusicIndexCache,
+    logActivity,
+  } = deps;
 
   // Read-only model configuration and live usage telemetry (never returns API keys).
   app.get('/api/admin/ai/settings', adminAuthenticate, async (_req, res) => {
@@ -173,6 +190,116 @@ export function registerAdminAiRoutes(app: Express, deps: AdminAiRouteDeps): voi
       res.json({ success: true, removed, cacheEntries: getSmartTitleTranslationCacheSize() });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'پاک‌سازی کش با خطا مواجه شد.';
+      res.status(500).json({ message: msg });
+    }
+  });
+
+  // Scan catalog for English, Istanbul Turkish, Azerbaijani Turkish, and Latin titles without Persian title.
+  app.get('/api/admin/ai/non-persian-titles', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const musicIndex = getMusicIndex ? getMusicIndex() : [];
+      const lang = String(req.query.lang || 'all');
+      const q = String(req.query.q || '');
+      const limit = Number(req.query.limit) || 250;
+      const result = scanNonPersianTitles(musicIndex, { lang, q, limit });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'اسکن عنوان‌های غیرفارسی با خطا مواجه شد.';
+      res.status(500).json({ message: msg });
+    }
+  });
+
+  // Owner-only AI suggestion for a single non-Persian track title (English / Turkish / Azerbaijani / Latin).
+  app.post('/api/admin/ai/non-persian-titles/suggest', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const title = String(body.title || '').trim().slice(0, 180);
+      const artist = String(body.artist || '').trim().slice(0, 120);
+      const rawName = String(body.rawName || '').trim().slice(0, 180);
+      const rawLang = String(body.language || '').trim().toLowerCase();
+      const language: NonPersianLanguageCode | undefined =
+        rawLang === 'en' || rawLang === 'tr' || rawLang === 'az' || rawLang === 'latin'
+          ? rawLang
+          : undefined;
+
+      if (!title) {
+        res.status(400).json({ ok: false, message: 'عنوان قطعه ارسال نشده است.' });
+        return;
+      }
+
+      const result = await suggestPersianTitleForTrack({
+        title,
+        artist: artist || undefined,
+        rawName: rawName || undefined,
+        language,
+        bypassCache: Boolean(body.bypassCache),
+      });
+
+      if (result.ok) {
+        res.json({ ok: true, titleFa: result.titleFa, source: result.source, model: result.model });
+        return;
+      }
+
+      const failReason = 'reason' in result ? result.reason : 'api_error';
+      const failError = 'error' in result ? result.error : undefined;
+      res.status(failReason === 'missing_key' ? 400 : 502).json({
+        ok: false,
+        reason: failReason,
+        message:
+          failReason === 'missing_key'
+            ? 'کلید هوش مصنوعی در سرور تنظیم نشده است. می‌توانید عنوان فارسی را به‌صورت دستی وارد و ذخیره کنید.'
+            : failReason === 'disabled'
+              ? 'ترجمه هوشمند در تنظیمات غیرفعال است.'
+              : failReason === 'timeout'
+                ? 'مهلت انتظار پاسخ تمام شد.'
+                : failError || 'پیشنهاد هوش مصنوعی دریافت نشد.',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'خطا در پیشنهاد عنوان فارسی.';
+      res.status(500).json({ ok: false, message: msg });
+    }
+  });
+
+  // Owner-only apply endpoint to save approved Persian title(s) into memory index and persisted cache.
+  app.post('/api/admin/ai/non-persian-titles/apply', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      if (!getMusicIndex || !loadMusicIndexCache || !saveMusicIndexCache) {
+        res.status(503).json({ message: 'دسترسی به فهرست نواها در دسترس نیست.' });
+        return;
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const updates: Array<{ path: string; titleFa: string }> = Array.isArray(body.updates)
+        ? body.updates
+            .slice(0, 100)
+            .map((u: any) => ({ path: String(u?.path || '').trim(), titleFa: String(u?.titleFa || '').trim() }))
+            .filter((u: { path: string; titleFa: string }) => u.path && u.titleFa)
+        : body.path && body.titleFa
+          ? [{ path: String(body.path).trim(), titleFa: String(body.titleFa).trim() }]
+          : [];
+
+      if (updates.length === 0) {
+        res.status(400).json({ message: 'هیچ عنوان فارسی معتبری برای ذخیره ارسال نشده است.' });
+        return;
+      }
+
+      const result = await applyPersianTitlesToCatalog({
+        updates,
+        musicIndex: getMusicIndex(),
+        loadMusicIndexCache,
+        saveMusicIndexCache,
+      });
+
+      logActivity?.(
+        req,
+        'Non-Persian Titles Updated',
+        `applied=${result.appliedCount} failed=${result.failedCount}`,
+      );
+      res.json({ success: true, ...result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ذخیره عنوان فارسی با خطا مواجه شد.';
       res.status(500).json({ message: msg });
     }
   });

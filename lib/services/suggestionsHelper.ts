@@ -53,7 +53,9 @@ export const projectTrack = (track: any) => ({
   title: track.title,
   ...(track.titleEn ? { titleEn: track.titleEn } : {}),
   artist: track.artist,
+  ...(track.artistEn ? { artistEn: track.artistEn } : {}),
   album: track.album,
+  ...(track.albumEn ? { albumEn: track.albumEn } : {}),
   duration: track.duration,
   hasCover: track.hasCover,
   genres: track.genres,
@@ -264,6 +266,7 @@ export async function loadSuggestionsConfig(store: MontiboxDataStore): Promise<R
     if (isSystemItem || !isDiskItem || allAvailable.has(id)) {
       const diskDefault = allAvailable.get(id);
       const name = String(c.name || diskDefault?.name || id || 'Playlist').trim();
+      const nameEn = c.nameEn ? String(c.nameEn).trim() : undefined;
       const genres = Array.isArray(c.genres) ? c.genres.map((g: any) => String(g).trim()).filter(Boolean) : (diskDefault?.genres || []);
       const paths = Array.isArray(c.paths) ? c.paths.map((p: any) => String(p).trim()).filter(Boolean) : undefined;
       
@@ -287,7 +290,7 @@ export async function loadSuggestionsConfig(store: MontiboxDataStore): Promise<R
       const sortMode: CustomDailyPlaylistConfig['sortMode'] =
         c.sortMode === 'newest' || c.sortMode === 'oldest' || c.sortMode === 'title' ? c.sortMode : 'manual';
 
-      mergedPlaylists.push({ id, name, genres, paths, trackCount, trackMin, trackMax, sortMode, showOnHome, visible, coverPath });
+      mergedPlaylists.push({ id, name, ...(nameEn ? { nameEn } : {}), genres, paths, trackCount, trackMin, trackMax, sortMode, showOnHome, visible, coverPath });
       processedIds.add(id);
     }
   }
@@ -360,7 +363,8 @@ export const buildCustomDailyPlaylist = (
       curatorId: pl.id,
       kind: 'daily',
       name: pl.name || playlist.name,
-      genre: 'New Releases',
+      nameEn: pl.nameEn || '50 New Releases',
+      genre: 'منتخب جدید',
       description: playlist.description,
       coverPath,
       coverBust,
@@ -424,7 +428,8 @@ export const buildCustomDailyPlaylist = (
       curatorId: pl.id,
       kind: 'daily',
       name: pl.name,
-      genre: pl.genres[0] || 'Mixed',
+      ...(pl.nameEn ? { nameEn: pl.nameEn } : {}),
+      genre: pl.genres[0] || 'منتخب',
       description:
         pl.genres.length > 0
           ? `گلچین دستی — ${pl.genres.join('، ')}.`
@@ -463,6 +468,7 @@ export const buildCustomDailyPlaylist = (
     curatorId: pl.id,
     kind: 'daily',
     name: pl.name,
+    ...(pl.nameEn ? { nameEn: pl.nameEn } : {}),
     genre: pl.genres.length === 1 ? pl.genres[0] : pl.genres.join(' + '),
     description: `گلچین روزانه از ${pl.genres.join('، ')}.`,
     coverPath,

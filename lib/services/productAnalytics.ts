@@ -68,6 +68,7 @@ interface DayAnalytics {
   byBrowser: Record<string, number>;
   bySource: Record<string, number>;
   byCountry: Record<string, number>;
+  byLanguage?: Record<string, number>;
   referrers: Record<string, number>;
   entryPages: Record<string, { views: number; plays: number }>;
   errorCodes: Record<string, number>;
@@ -119,6 +120,7 @@ export interface RecordEventInput {
   fromLanding?: boolean;
   errorCode?: string;
   referrer?: string;
+  language?: string;
   now?: number;
 }
 
@@ -211,6 +213,7 @@ function emptyDay(date: string): DayAnalytics {
     byBrowser: {},
     bySource: {},
     byCountry: {},
+    byLanguage: {},
     referrers: {},
     entryPages: {},
     errorCodes: {},
@@ -295,6 +298,19 @@ function readCountryHeader(req?: Request): string {
   const vercel = String(req.headers['x-vercel-ip-country'] || '').trim().toUpperCase();
   if (/^[A-Z]{2}$/.test(vercel)) return vercel;
   return 'نامشخص';
+}
+
+function normalizeLanguageCode(raw?: unknown, req?: Request): string {
+  const fromInput = String(raw || '').trim();
+  const headerRaw = req?.headers['accept-language'];
+  const headerFirst = Array.isArray(headerRaw) ? headerRaw[0] : headerRaw;
+  const fromHeader = String(headerFirst || '').split(',')[0]?.split(';')[0]?.trim() || '';
+  const cleaned = (fromInput || fromHeader)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .slice(0, 16);
+  if (!cleaned) return 'unknown';
+  return cleaned.split(/[-_]/)[0] || cleaned;
 }
 
 function getClientIpRaw(req?: Request): string {
@@ -416,6 +432,7 @@ export async function recordProductEvent(store: MontiboxDataStore, input: Record
   const device = input.req ? detectClientDevice(input.req, input.device) : (input.device || 'unknown');
   const browser = input.req ? detectBrowserCategory(input.req.headers['user-agent']) : 'other';
   const country = readCountryHeader(input.req);
+  const language = normalizeLanguageCode(input.language || input.req?.headers['x-app-language'], input.req);
   const pathStr = normalizePath(input.path);
   const entityId = cleanText(input.entityId, 260);
   const entityTitle = cleanText(input.entityTitle, 140);
@@ -479,6 +496,8 @@ export async function recordProductEvent(store: MontiboxDataStore, input: Record
     bumpMapCapped(day.byDeviceVisitors, device, 1, 10);
     bumpMapCapped(day.byBrowser, browser, 1, 20);
     bumpMapCapped(day.byCountry, country, 1, 80);
+    if (!day.byLanguage) day.byLanguage = {};
+    bumpMapCapped(day.byLanguage, language, 1, 40);
     const seenBefore = doc.knownVisitors[visitorHash];
     if (seenBefore && seenBefore < dateKey) {
       addUniqueCapped(day.returningVisitors, visitorHash);
@@ -759,6 +778,7 @@ export async function buildProductAnalyticsReport(
     const byBrowser: Record<string, number> = {};
     const bySource: Record<string, number> = {};
     const byCountry: Record<string, number> = {};
+    const byLanguage: Record<string, number> = {};
     const referrers: Record<string, number> = {};
     const entryPages: Record<string, { views: number; plays: number }> = {};
     const errorCodes: Record<string, number> = {};
@@ -804,6 +824,7 @@ export async function buildProductAnalyticsReport(
       for (const [k, n] of Object.entries(day.byBrowser || {})) byBrowser[k] = (byBrowser[k] || 0) + n;
       for (const [k, n] of Object.entries(day.bySource || {})) bySource[k] = (bySource[k] || 0) + n;
       for (const [k, n] of Object.entries(day.byCountry || {})) byCountry[k] = (byCountry[k] || 0) + n;
+      for (const [k, n] of Object.entries(day.byLanguage || {})) byLanguage[k] = (byLanguage[k] || 0) + n;
       for (const [k, n] of Object.entries(day.referrers || {})) referrers[k] = (referrers[k] || 0) + n;
       for (const [k, n] of Object.entries(day.errorCodes || {})) errorCodes[k] = (errorCodes[k] || 0) + n;
       for (const [p, ep] of Object.entries(day.entryPages || {})) {
@@ -869,6 +890,7 @@ export async function buildProductAnalyticsReport(
       byBrowser,
       bySource,
       byCountry,
+      byLanguage,
       referrers,
       entryPages,
       errorCodes,
@@ -951,6 +973,10 @@ export async function buildProductAnalyticsReport(
         .map((key) => ({ key, count: cur.bySource[key] || 0 }))
         .filter((x) => x.count > 0 || x.key === 'google' || x.key === 'direct'),
       byCountry: Object.entries(cur.byCountry)
+        .map(([key, count]) => ({ key, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 15),
+      byLanguage: Object.entries(cur.byLanguage)
         .map(([key, count]) => ({ key, count }))
         .sort((a, b) => b.count - a.count)
         .slice(0, 15),

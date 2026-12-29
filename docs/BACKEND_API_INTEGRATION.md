@@ -1767,9 +1767,174 @@ curl -s 'https://web.khime.app/api/search?q=%D8%AD%D8%B3%DB%8C%D9%86&limit=20'
 | **Artists** | `GET /api/artists/:username`, `tracks`, `namayehs`, `follow`; `GET /api/artist/banner/:u` |
 | **Namayeh** | `GET /api/namayeh/feed`, `items/:id`, `media/:id`; engagement POSTs |
 | **Share** | `GET /api/share/resolve`, `POST /api/share/playlist` |
-| **Realtime** | Socket.IO `/socket.io` |
+| **Realtime** | Socket.IO `/socket.io`, `GET/POST /api/mahfel/rooms`, `GET /api/telpat/public` |
 
-Full list including admin: `GET /api/docs/routes.json` (**210 routes**).
+Full list including admin: `GET /api/docs/routes.json` (**530 routes** across `server.ts` + `lib/routes/*`).
+
+---
+
+## 19. Categorized Reporting, Promo Sliders, Bilingual Payloads & Telemetry Contract
+
+### 19.1 Categorized Reporting (`track`, `playlist`, `technical`, `namayeh`)
+
+**Step 1 — Fetch clickable reason presets:**
+`GET /api/reports/reasons` (public, cached 300s)
+
+Response `200 OK`:
+```json
+{
+  "ok": true,
+  "categories": {
+    "track": [
+      { "code": "track_broken", "label": "این نوا پخش نمی‌شود یا فایل خراب است", "labelEn": "Audio fails to play or file is broken" },
+      { "code": "lyrics_missing", "label": "متن نوا ثبت نشده یا ناقص است", "labelEn": "Lyrics are missing or incomplete", "allowsSuggestedLyrics": true },
+      { "code": "lyrics_wrong", "label": "متن شعر اشتباه یا نامرتبط با این نواست", "labelEn": "Lyrics are incorrect or unrelated", "allowsSuggestedLyrics": true },
+      { "code": "lyrics_suggestion", "label": "پیشنهاد یا اصلاح متن شعر (من متن را می‌نویسم)", "labelEn": "Suggest or correct lyrics text", "allowsSuggestedLyrics": true, "requiresDetails": true },
+      { "code": "metadata_wrong", "label": "نام نوا یا نام مداح / هنرمند نادرست است", "labelEn": "Track title or artist name is incorrect" },
+      { "code": "low_audio_quality", "label": "کیفیت صدا پایین یا دارای نویز است", "labelEn": "Low audio quality or distortion" },
+      { "code": "copyright_issue", "label": "مشکل کپی‌رایت یا مالکیت اثر", "labelEn": "Copyright or ownership issue" },
+      { "code": "inappropriate_content", "label": "محتوای نامناسب یا مغایر با قوانین", "labelEn": "Inappropriate content" },
+      { "code": "other", "label": "سایر موارد", "labelEn": "Other issue", "requiresDetails": true }
+    ],
+    "playlist": [
+      { "code": "playlist_playback_error", "label": "لیست پخش باز یا پخش نمی‌شود", "labelEn": "Playlist fails to load or play" },
+      { "code": "playlist_unrelated_tracks", "label": "نواهای نامرتبط یا تکراری در لیست پخش وجود دارد", "labelEn": "Unrelated or duplicate tracks in playlist" },
+      { "code": "playlist_metadata_wrong", "label": "عنوان یا تصویر کاور لیست پخش نادرست است", "labelEn": "Playlist title or cover image is incorrect" },
+      { "code": "playlist_missing_tracks", "label": "برخی قطعات یا نوحه‌های این مجموعه ناقص است", "labelEn": "Missing tracks in playlist" },
+      { "code": "other", "label": "سایر موارد", "labelEn": "Other issue", "requiresDetails": true }
+    ],
+    "technical": [
+      { "code": "tech_bug", "label": "گزارش باگ یا خطای فنی برنامه", "labelEn": "Technical bug or crash", "requiresDetails": true },
+      { "code": "tech_playback_ui", "label": "مشکل در پخش‌کننده، صف پخش یا دانلود آفلاین", "labelEn": "Player, queue, or offline playback issue", "requiresDetails": true },
+      { "code": "tech_feature_suggestion", "label": "پیشنهاد قابلیت جدید یا بهبود برنامه", "labelEn": "Feature suggestion", "requiresDetails": true },
+      { "code": "tech_criticism", "label": "انتقاد یا نظر درباره تجربه کاربری", "labelEn": "Criticism or UX feedback", "requiresDetails": true },
+      { "code": "other", "label": "سایر موارد", "labelEn": "Other", "requiresDetails": true }
+    ],
+    "namayeh": [...]
+  }
+}
+```
+
+**Step 2 — Submit any report (Auth required: Cookie OR `Authorization: Bearer khm_...`):**
+
+- `POST /api/reports` (unified)
+- `POST /api/music/report` (track convenience alias)
+- `POST /api/playlists/report` (playlist convenience alias)
+- `POST /api/feedback` (app feedback / technical / suggestion / criticism — synced into both Feedback inbox and Technical Reports)
+
+Request body examples:
+
+1. **Track Report (`kind: "track"` or `POST /api/music/report`)**:
+```json
+{
+  "kind": "track",
+  "path": "Albums/Example/nohe.mp3",
+  "title": "عنوان نوا",
+  "artist": "نام مداح",
+  "reasonCode": "lyrics_suggestion",
+  "details": "بیت دوم اصلاح شود",
+  "suggestedLyrics": "متن کامل یا اصلاح‌شده شعر...",
+  "language": "fa-IR",
+  "platform": "android",
+  "appVersion": "2.4.0",
+  "sourceView": "player"
+}
+```
+
+2. **Playlist Report (`kind: "playlist"` or `POST /api/playlists/report`)**:
+```json
+{
+  "kind": "playlist",
+  "playlistId": "daily:2026-12-29:pl-mpr9cq0w",
+  "name": "نام لیست پخش",
+  "owner": "khime-system",
+  "reasonCode": "playlist_unrelated_tracks",
+  "details": "قطعه سوم مربوط به این موضوع نیست",
+  "language": "fa",
+  "platform": "ios",
+  "appVersion": "2.4.0"
+}
+```
+
+3. **Technical / Suggestion / Criticism (`kind: "technical"` or `POST /api/feedback`)**:
+```json
+{
+  "kind": "technical",
+  "reasonCode": "tech_feature_suggestion",
+  "message": "پیشنهاد می‌کنم تایمر خواب در پخش‌کننده سریع‌تر در دسترس باشد",
+  "language": "fa",
+  "platform": "android",
+  "appVersion": "2.4.0"
+}
+```
+
+Response `200 OK`:
+```json
+{
+  "success": true,
+  "ok": true,
+  "id": "trk_mk1abc_9f8e7d",
+  "kind": "track",
+  "reasonCode": "lyrics_suggestion",
+  "reasonLabel": "پیشنهاد یا اصلاح متن شعر (من متن را می‌نویسم)"
+}
+```
+
+Error responses:
+- `400 { "error": "path_required" }` / `{ "error": "playlist_id_required" }` / `{ "error": "details_required" }`
+- `401 { "error": "login_required" }`
+
+### 19.2 Promo Sliders (`GET /api/home/promo-slides`)
+
+- Honors `promoSlotCount = 0` strictly (returns `"slides": []` when `0`, clamped `0..6`).
+- Validates `redirectUrl` (only `https://`, `http://`, or relative `/...`).
+- Emits deterministic sorting (`order`), bilingual `title` + `titleEn`, `redirectType` (`"internal" | "external" | "none"`), and `activeCount`.
+
+```json
+{
+  "autoplayEnabled": true,
+  "autoplayIntervalMs": 6000,
+  "promoSlotCount": 2,
+  "activeCount": 1,
+  "updatedAt": 1766990000000,
+  "slides": [
+    {
+      "id": "promo-1",
+      "title": "ویژه محرم",
+      "titleEn": "Muharram Special",
+      "imageUrl": "/api/cover?file=PromoSlides%2Fpromo-1.jpg&v=1766990000000",
+      "redirectUrl": "/artist/example",
+      "redirectType": "internal",
+      "order": 0,
+      "startAt": null,
+      "endAt": null
+    }
+  ]
+}
+```
+
+### 19.3 Bilingual Metadata & No `"Mixed"` Genre
+
+- Track objects across `/api/browse/*`, `/api/search`, `/api/suggestions/*`, `/api/playlists/tracks`, `/api/albums/tracks` expose consistent Persian & optional English fields: `title`, `titleEn`, `artist`, `artistEn`, `album`, `albumEn`.
+- Playlist / album objects expose `name` and optional `nameEn`.
+- `"Mixed"` genre fallback is removed in favor of `"منتخب"`.
+
+### 19.4 Client Language Telemetry (`POST /api/analytics/event`)
+
+- Every event object in `POST /api/analytics/event` accepts `"language": "fa-IR"` (or `en`, `ar`, `tr`, `az`), with automatic fallback to the HTTP `Accept-Language` header.
+- Admin product analytics (`GET /api/admin/analytics/product`) exposes `audience.byLanguage`.
+
+### 19.5 Client Endpoints Beyond Initial Appendix A
+
+| Area | Endpoints |
+|------|-----------|
+| **Offline Sync** | `GET /api/user/offline-library`, `POST /api/user/offline-library/sync` |
+| **Resume Progress** | `GET /api/user/playback-progress`, `PUT /api/user/playback-progress`, `DELETE /api/user/playback-progress/:key` |
+| **Library Folders & Artists** | `GET/PUT /api/user/library/folders`, `GET /api/user/library/following-artists` |
+| **Discovery & Radio** | `GET /api/suggestions/radio`, `GET /api/home/active-calendar-playlist`, `GET /api/track/by-slug/:slug` |
+| **Promo & Layout** | `GET /api/home/promo-slides`, `GET /api/public/layout-config`, `GET /api/app/version`, `GET /api/app/donate-link` |
+| **Push Devices** | `GET/POST /api/user/push/devices`, `POST /api/user/push/devices/rotate`, `DELETE /api/user/push/devices/:deviceId` |
+| **Reports** | `GET /api/reports/reasons`, `POST /api/reports`, `POST /api/music/report`, `POST /api/playlists/report`, `POST /api/feedback` |
 
 ---
 
@@ -1777,18 +1942,7 @@ Full list including admin: `GET /api/docs/routes.json` (**210 routes**).
 
 When the API changes:
 
-1. Update route handlers in `server.ts`, `lib/api/musicRoutes.ts`, `lib/registerNamayehRoutes.ts`, etc.
-2. Regenerate OpenAPI: `npm run openapi`
+1. Update route handlers in `server.ts` and `lib/routes/register*.ts`.
+2. Regenerate OpenAPI index: `npm run openapi`
 3. Update this file and `openapi/khime.public.yaml`
 
-Primary source files referenced by this document:
-
-- `openapi/khime.public.yaml`
-- `server.ts`
-- `lib/api/musicRoutes.ts`
-- `lib/unifiedSearch.ts`
-- `lib/api/suggestionsHelper.ts`
-- `lib/registerNamayehRoutes.ts`
-- `lib/registerHomeExploreAdminRoutes.ts`
-- `lib/playlistCover.ts`
-- `lib/api/auth.ts`

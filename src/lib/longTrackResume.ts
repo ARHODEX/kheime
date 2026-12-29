@@ -184,3 +184,102 @@ export function getLatestResumableLongTrack(): LocalLongTrackProgress | null {
     .sort((a, b) => b.updatedAt - a.updatedAt);
   return list[0] || null;
 }
+
+const LAST_PLAYED_KEY = 'khime:lastPlayedTrack:v1';
+
+export interface LastPlayedTrackSnapshot {
+  path: string;
+  name?: string;
+  title?: string;
+  artist?: string;
+  artists?: string[];
+  album?: string;
+  duration?: number;
+  hasCover?: boolean;
+  trackId?: string;
+  slug?: string;
+  positionSec: number;
+  updatedAt: number;
+}
+
+let lastSnapshotWriteAt = 0;
+let lastSnapshotPath = '';
+
+export function saveLastPlayedTrack(
+  track: {
+    path: string;
+    name?: string;
+    title?: string;
+    artist?: string;
+    artists?: string[];
+    album?: string;
+    duration?: number;
+    hasCover?: boolean;
+    trackId?: string;
+    slug?: string;
+  } | null | undefined,
+  positionSec: number,
+  durationSec?: number,
+  force = false,
+): void {
+  if (typeof window === 'undefined' || !track?.path) return;
+  const now = Date.now();
+  if (!force && lastSnapshotPath === track.path && now - lastSnapshotWriteAt < 2500) {
+    return;
+  }
+  lastSnapshotWriteAt = now;
+  lastSnapshotPath = track.path;
+  const dur =
+    typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0
+      ? Math.round(durationSec * 10) / 10
+      : typeof track.duration === 'number' && Number.isFinite(track.duration) && track.duration > 0
+        ? track.duration
+        : undefined;
+  const pos = Number.isFinite(positionSec) && positionSec > 0 ? Math.round(positionSec * 10) / 10 : 0;
+  const snap: LastPlayedTrackSnapshot = {
+    path: track.path,
+    ...(track.name ? { name: track.name } : {}),
+    ...(track.title ? { title: track.title } : {}),
+    ...(track.artist ? { artist: track.artist } : {}),
+    ...(Array.isArray(track.artists) && track.artists.length ? { artists: track.artists } : {}),
+    ...(track.album ? { album: track.album } : {}),
+    ...(dur != null ? { duration: dur } : {}),
+    ...(track.hasCover != null ? { hasCover: Boolean(track.hasCover) } : {}),
+    ...(track.trackId ? { trackId: track.trackId } : {}),
+    ...(track.slug ? { slug: track.slug } : {}),
+    positionSec: dur != null && dur - pos < 5 ? 0 : pos,
+    updatedAt: now,
+  };
+  try {
+    window.localStorage.setItem(LAST_PLAYED_KEY, JSON.stringify(snap));
+  } catch {
+    /* quota or private mode */
+  }
+}
+
+export function loadLastPlayedTrack(): LastPlayedTrackSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_PLAYED_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as LastPlayedTrackSnapshot;
+    if (!parsed || typeof parsed.path !== 'string' || !parsed.path.trim()) return null;
+    if (typeof parsed.updatedAt === 'number' && Date.now() - parsed.updatedAt > TTL_MS) return null;
+    return {
+      ...parsed,
+      positionSec: Number.isFinite(parsed.positionSec) && parsed.positionSec > 0 ? parsed.positionSec : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearLastPlayedTrack(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LAST_PLAYED_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+

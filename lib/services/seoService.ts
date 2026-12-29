@@ -375,23 +375,9 @@ export async function resolveSsrSeoMeta(
       const uniqueArtistNames = [...new Set(rawArtistNames)];
       const artistName = uniqueArtistNames.length ? uniqueArtistNames.join('، ') : String(matched.artist || 'مداح').trim();
       const canonicalUrl = `${origin}/track/${encodeURIComponent(slug)}`;
-      const rawT = req.query?.t ?? req.query?.start;
-      const rawEnd = req.query?.end;
-      const clipStartNum = rawT != null && rawT !== '' ? Number(rawT) : NaN;
-      const clipEndNum = rawEnd != null && rawEnd !== '' ? Number(rawEnd) : NaN;
-      const hasClip = Number.isFinite(clipStartNum) && clipStartNum >= 0 && clipStartNum <= 14400;
-      const clipStartSec = hasClip ? Math.round(clipStartNum) : null;
-      const clipEndSec =
-        hasClip && Number.isFinite(clipEndNum) && clipEndNum > clipStartSec! && clipEndNum - clipStartSec! <= 300
-          ? Math.round(clipEndNum)
-          : null;
-      const fmtSec = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
       const ogRef = sharedCodeRecord?.code || safeRef;
-      const ogQs = new URLSearchParams();
-      if (clipStartSec != null) ogQs.set('t', String(clipStartSec));
-      if (clipEndSec != null) ogQs.set('end', String(clipEndSec));
       const coverUrl = ogRef
-        ? `${origin}/api/share/og/${encodeURIComponent(ogRef)}.png${ogQs.toString() ? `?${ogQs.toString()}` : ''}`
+        ? `${origin}/api/share/og/${encodeURIComponent(ogRef)}.png`
         : matched.hasCover
           ? `${origin}/api/share/cover/${encodeURIComponent(safeRef)}`
           : defaultOg;
@@ -417,27 +403,19 @@ export async function resolveSsrSeoMeta(
       }
 
       const customDesc = typeof matched.seoDescription === 'string' ? matched.seoDescription.trim() : '';
-      const baseTitle = applySeoTemplate(settings.trackTitleTemplate, {
+      const title = applySeoTemplate(settings.trackTitleTemplate, {
         trackName,
         artistName,
         siteName,
       });
-      const clipPrefix =
-        clipStartSec != null
-          ? clipEndSec != null
-            ? `کات ویژه (${fmtSec(clipStartSec)} تا ${fmtSec(clipEndSec)}) · `
-            : `شروع از ${fmtSec(clipStartSec)} · `
-          : '';
-      const title = clipPrefix ? `${clipPrefix}${baseTitle}` : baseTitle;
       const description =
-        (clipPrefix ? `${clipPrefix}` : '') +
-        (customDesc ||
-          applySeoTemplate(settings.trackDescriptionTemplate, {
-            trackName,
-            artistName,
-            siteName,
-            snippet: snippet ? `بخشی از متن: ${snippet}` : '',
-          }));
+        customDesc ||
+        applySeoTemplate(settings.trackDescriptionTemplate, {
+          trackName,
+          artistName,
+          siteName,
+          snippet: snippet ? `بخشی از متن: ${snippet}` : '',
+        });
 
       const primaryCredit = resolvedCredits[0];
       const artistUrl = primaryCredit?.url;
@@ -484,7 +462,7 @@ export async function resolveSsrSeoMeta(
       return {
         title,
         description,
-        keywords: `${trackName}, ${uniqueArtistNames.join(', ') || artistName}, متن ${trackName}, دانلود ${trackName}, ${settings.defaultKeywords}`,
+        keywords: `${trackName}, ${uniqueArtistNames.join(', ') || artistName}, متن ${trackName}, ${settings.defaultKeywords}`,
         canonicalUrl,
         robots: 'index, follow, max-image-preview:large',
         ogType: 'music.song',

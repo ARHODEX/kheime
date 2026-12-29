@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { UserAvatar } from '../../../../features/khime/components/UserAvatar';
-import { Loader2 } from 'lucide-react';
 import { fetchUserFollowing, type FollowingArtistSummary } from '../../../../lib/namayehApi';
 import { VerifiedBadge } from '../../../VerifiedBadge';
+import { TrackRowSkeleton } from '../../../ui/Skeleton';
 
 type Props = {
   onOpenArtist: (username: string) => void;
@@ -36,8 +36,10 @@ export function ProfileFollowingSection({ onOpenArtist, className = '' }: Props)
       <p className="text-xs font-bold text-gray-500 uppercase">فالویینگ</p>
       <p className="text-sm text-gray-300 mt-1">هنرمندانی که دنبال می‌کنید</p>
       {loading ? (
-        <div className="flex justify-center py-6">
-          <Loader2 className="animate-spin text-teal-400" size={24} />
+        <div className="mt-3 space-y-1">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <TrackRowSkeleton key={i} />
+          ))}
         </div>
       ) : artists.length === 0 ? (
         <p className="text-xs text-gray-500 mt-3">هنوز هنرمندی را فالو نکرده‌اید.</p>

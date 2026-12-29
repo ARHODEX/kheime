@@ -47,9 +47,10 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
     try {
       const settings = await loadSeoSettings(store);
       const origin = resolveSiteOrigin(req, settings);
-      const disallows = settings.robotsDisallowPaths.length
+      const baseDisallows = settings.robotsDisallowPaths.length
         ? settings.robotsDisallowPaths
         : ['/admin', '/api/', '/files', '/manager', '/login', '/register'];
+      const disallows = [...new Set([...baseDisallows, '/api/stream', '/api/share/stream'])];
 
       const lines = [
         'User-agent: *',

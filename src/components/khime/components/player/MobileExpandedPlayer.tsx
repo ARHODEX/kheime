@@ -31,6 +31,7 @@ import type { Track } from '../../../../features/khime/types';
 import type { DataSaverMode } from '../../../../lib/audioPreload';
 import type { LyricsPayload } from '../../../../lib/lyricsApi';
 import { useCoverAccentColor } from '../../../../hooks/useCoverAccentColor';
+import { LyricsShimmerSkeleton } from '../../../ui/Skeleton';
 import {
   PLAYBACK_SPEED_OPTIONS,
   SLEEP_MINUTE_PRESETS,
@@ -494,58 +495,50 @@ export const MobileExpandedPlayer: React.FC<MobileExpandedPlayerProps> = ({
           </div>
         </div>
 
-        {/* Spotify-Style Tinted Lyrics Card Below the Fold */}
-        <section
-          ref={lyricsSectionRef}
-          style={{ backgroundColor: palette.lyricsCard }}
-          className="mt-2 rounded-2xl overflow-hidden shadow-[0_12px_36px_rgba(0,0,0,0.4)] transition-[background-color] duration-700"
-          dir="rtl"
-        >
-          <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-2">
-            <div className="flex items-center gap-2 text-right">
-              <h3 className="text-[15px] font-black text-white">متن نوا</h3>
-              {lyricsStatus === 'ready' && lyricsPayload?.kind === 'synced' ? (
-                <span className="text-[11px] font-medium text-white/75">· همگام‌شده</span>
+        {/* Spotify-Style Tinted Lyrics Card Below the Fold — hidden completely when track has no lyrics */}
+        {lyricsStatus === 'loading' ||
+        (lyricsStatus === 'ready' && (lyricsText || lyricsPayload?.syncedLines?.length)) ? (
+          <section
+            ref={lyricsSectionRef}
+            style={{ backgroundColor: palette.lyricsCard }}
+            className="mt-2 rounded-2xl overflow-hidden shadow-[0_12px_36px_rgba(0,0,0,0.4)] transition-[background-color] duration-700"
+            dir="rtl"
+          >
+            <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-2">
+              <div className="flex items-center gap-2 text-right">
+                <h3 className="text-[15px] font-black text-white">متن نوا</h3>
+                {lyricsStatus === 'ready' && lyricsPayload?.kind === 'synced' ? (
+                  <span className="text-[11px] font-medium text-white/75">· همگام‌شده</span>
+                ) : null}
+              </div>
+              {track && lyricsStatus === 'ready' ? (
+                <button
+                  type="button"
+                  onClick={onOpenLyricsFull}
+                  className="rounded-full bg-black/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-black/40 active:scale-95 transition-all"
+                >
+                  تمام‌صفحه
+                </button>
               ) : null}
             </div>
-            {track && lyricsStatus === 'ready' ? (
-              <button
-                type="button"
-                onClick={onOpenLyricsFull}
-                className="rounded-full bg-black/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-black/40 active:scale-95 transition-all"
-              >
-                تمام‌صفحه
-              </button>
-            ) : null}
-          </div>
 
-          <div className="min-h-[6rem] px-1 pb-4">
-            {lyricsStatus === 'loading' ? (
-              <div className="flex flex-col items-center justify-center gap-2.5 py-9">
-                <Loader2 size={22} className="animate-spin text-white/80" />
-                <p className="text-xs font-medium text-white/75">در حال دریافت متن نوا…</p>
-              </div>
-            ) : lyricsStatus === 'ready' && (lyricsText || lyricsPayload?.syncedLines?.length) ? (
-              <SyncedLyricsView
-                audioRef={audioRef}
-                kind={lyricsPayload?.kind ?? 'plain'}
-                text={lyricsText ?? ''}
-                syncedLines={lyricsPayload?.syncedLines ?? []}
-                matchPlaying={true}
-                variant="compact"
-                onSeekLine={onSeek}
-              />
-            ) : (
-              <p className="py-8 text-center text-sm font-medium text-white/75">
-                {lyricsStatus === 'error'
-                  ? 'بارگذاری متن شعر ناموفق بود'
-                  : lyricsStatus === 'empty'
-                    ? 'متن شعر برای این نوا هنوز ثبت نشده است'
-                    : 'با پخش نوا، متن شعر اینجا نمایش داده می‌شود'}
-              </p>
-            )}
-          </div>
-        </section>
+            <div className="min-h-[6rem] px-1 pb-4">
+              {lyricsStatus === 'loading' ? (
+                <LyricsShimmerSkeleton lines={5} className="py-5" />
+              ) : (
+                <SyncedLyricsView
+                  audioRef={audioRef}
+                  kind={lyricsPayload?.kind ?? 'plain'}
+                  text={lyricsText ?? ''}
+                  syncedLines={lyricsPayload?.syncedLines ?? []}
+                  matchPlaying={true}
+                  variant="compact"
+                  onSeekLine={onSeek}
+                />
+              )}
+            </div>
+          </section>
+        ) : null}
       </div>
 
       {/* In-Player Slide-Up Track Options Sheet */}

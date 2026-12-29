@@ -10,8 +10,9 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertTriangle, BarChart3, Clock, Headphones, Loader2, PlayCircle, TrendingUp } from 'lucide-react';
+import { AlertTriangle, BarChart3, Clock, Headphones, PlayCircle, TrendingUp } from 'lucide-react';
 import { authFetchInit } from '../../../../lib/accessToken';
+import { AnalyticsPanelSkeleton } from '../../../ui/Skeleton';
 
 export interface DeepAnalyticsResponse {
   days: number;
@@ -113,10 +114,7 @@ export const ArtistAnalyticsPanel: React.FC<{ username: string }> = ({ username 
       </div>
 
       {loading ? (
-        <div className="py-12 flex items-center justify-center gap-2 text-sm text-slate-400">
-          <Loader2 size={18} className="animate-spin text-teal-400" />
-          در حال محاسبه آمار شنیداری...
-        </div>
+        <AnalyticsPanelSkeleton />
       ) : error ? (
         <div className="py-8 text-center text-sm text-rose-300">{error}</div>
       ) : data ? (

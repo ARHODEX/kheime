@@ -18,6 +18,7 @@ import type { Track } from '../../../../features/khime/types';
 import { fetchLyricsForPath, lyricsDisplayText, type LyricsPayload } from '../../../../lib/lyricsApi';
 import { SyncedLyricsView } from '../lyrics/SyncedLyricsView';
 import { LyricsBadge } from '../tracks/LyricsBadge';
+import { LyricsShimmerSkeleton } from '../../../ui/Skeleton';
 
 export interface NowPlayingPanelProps {
   track: Track;
@@ -269,42 +270,36 @@ export const NowPlayingPanel: React.FC<NowPlayingPanelProps> = ({
           ) : null}
         </div>
 
-        {/* Lyrics Section (directly above upcoming queue) */}
-        <section className="rounded-2xl border border-white/[0.07] bg-white/[0.025] overflow-hidden">
-          <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/[0.06]">
-            <h4 className="text-xs font-black text-white flex items-center gap-1.5">
-              <FileText size={14} className="text-teal-400" />
-              <span>متن نوا</span>
-            </h4>
-            {hasSynced ? (
-              <span className="text-[10px] font-bold text-teal-300">همگام</span>
-            ) : null}
-          </div>
+        {/* Lyrics Section (hidden completely when track has no lyrics) */}
+        {lyricsLoading || (hasLyrics && lyrics) ? (
+          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.025] overflow-hidden">
+            <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-white/[0.06]">
+              <h4 className="text-xs font-black text-white flex items-center gap-1.5">
+                <FileText size={14} className="text-teal-400" />
+                <span>متن نوا</span>
+              </h4>
+              {hasSynced ? (
+                <span className="text-[10px] font-bold text-teal-300">همگام</span>
+              ) : null}
+            </div>
 
-          {lyricsLoading ? (
-            <div className="flex items-center justify-center gap-2 py-10 text-slate-400">
-              <Loader2 size={18} className="animate-spin text-teal-400" />
-              <span className="text-xs font-bold">در حال بارگذاری متن…</span>
-            </div>
-          ) : hasLyrics && lyrics ? (
-            <div className="max-h-[280px] overflow-y-auto custom-scrollbar">
-              <SyncedLyricsView
-                audioRef={audioRef}
-                kind={lyrics.kind}
-                text={lyricsText}
-                syncedLines={lyrics.syncedLines ?? []}
-                matchPlaying={true}
-                variant="panel"
-                onSeekLine={onSeekLine}
-              />
-            </div>
-          ) : (
-            <div className="py-8 px-4 text-center space-y-1.5">
-              <FileText size={20} className="mx-auto text-slate-600" />
-              <p className="text-xs text-slate-400">متن شعری برای این نوا ثبت نشده است.</p>
-            </div>
-          )}
-        </section>
+            {lyricsLoading ? (
+              <LyricsShimmerSkeleton lines={5} className="p-3.5" />
+            ) : lyrics ? (
+              <div className="max-h-[280px] overflow-y-auto custom-scrollbar">
+                <SyncedLyricsView
+                  audioRef={audioRef}
+                  kind={lyrics.kind}
+                  text={lyricsText}
+                  syncedLines={lyrics.syncedLines ?? []}
+                  matchPlaying={true}
+                  variant="panel"
+                  onSeekLine={onSeekLine}
+                />
+              </div>
+            ) : null}
+          </section>
+        ) : null}
 
         {/* Upcoming Queue Section (clickable items) */}
         <section className="rounded-2xl border border-white/[0.07] bg-white/[0.025] overflow-hidden">

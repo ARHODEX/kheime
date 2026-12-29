@@ -1,6 +1,6 @@
 import React from 'react';
-import { Loader2 } from 'lucide-react';
 import type { PublicTrustDoc } from '../../types';
+import { TextDocumentSkeleton } from '../../../../components/ui/Skeleton';
 
 export function TrustPageBody({
   loading,
@@ -12,11 +12,7 @@ export function TrustPageBody({
   doc: PublicTrustDoc | null;
 }) {
   if (loading) {
-    return (
-      <div className="flex justify-center py-16">
-        <Loader2 className="w-10 h-10 text-teal-400 animate-spin" aria-label="در حال بارگذاری" />
-      </div>
-    );
+    return <TextDocumentSkeleton />;
   }
   if (err) {
     return <p className="text-center text-red-400 text-sm py-10">{err}</p>;

@@ -18,14 +18,11 @@ import {
   Pause,
   Play,
   Share2,
-  SkipBack,
-  SkipForward,
   User as UserIcon,
 } from 'lucide-react';
 import type { Track } from '../../features/khime/types';
 import { buildLyricsSeoSlug, buildTrackSeoSlug } from '../../shared/seoSlug';
 import { formatTime } from '../../features/khime/utils/format';
-import { PlayerSeekBar } from './components/player/PlayerSeekBar';
 import { UnifiedTrackRow } from './components/tracks/UnifiedTrackRow';
 import { CoverMosaic } from '../../features/khime/components/tracks/CoverMosaic';
 import { trackAnalyticsEvent } from '../../lib/analyticsClient';
@@ -100,6 +97,7 @@ type Props = {
   onOpenRelatedTrack: (track: Track & { slug?: string }) => void;
   onOpenGenre?: (genreName: string) => void;
   onOpenPlaylist?: (playlist: SharedPlaylistSummary) => void;
+  onOpenExpandedPlayer?: () => void;
 };
 
 export function SharedTrackView({
@@ -129,6 +127,7 @@ export function SharedTrackView({
   onOpenRelatedTrack,
   onOpenGenre,
   onOpenPlaylist,
+  onOpenExpandedPlayer,
 }: Props) {
   const { track } = data;
   const [coverBroken, setCoverBroken] = useState(false);
@@ -353,72 +352,39 @@ export function SharedTrackView({
               </div>
 
               <div className="mt-6 space-y-4">
-                <div className="rounded-2xl bg-black/35 border border-white/8 p-3.5 space-y-3">
-                  <div className="flex items-center gap-2 sm:gap-3">
-                    {onPrevTrack ? (
-                      <button
-                        type="button"
-                        onClick={onPrevTrack}
-                        aria-label="نوای قبلی"
-                        className="w-10 h-10 rounded-xl bg-white/8 hover:bg-white/15 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                      >
-                        <SkipForward size={17} />
-                      </button>
-                    ) : null}
+                {/* Primary actions routed directly to Khime's single unified player */}
+                <div className="flex flex-wrap items-center justify-center md:justify-start gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isCurrentActive) onTogglePlay();
+                      else onPlayTrack(track, fullHeroQueue);
+                    }}
+                    className="inline-flex items-center gap-2.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-black font-black text-sm px-6 py-3 shadow-lg transition-transform active:scale-95 min-h-[48px] cursor-pointer"
+                  >
+                    {isCurrentActive && isPlaying ? (
+                      <>
+                        <Pause size={18} fill="black" />
+                        <span>توقف پخش</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play size={18} fill="black" />
+                        <span>{isCurrentActive ? 'ادامه پخش' : 'پخش نوا'}</span>
+                      </>
+                    )}
+                  </button>
 
+                  {onOpenExpandedPlayer && isCurrentActive ? (
                     <button
                       type="button"
-                      onClick={() => {
-                        if (isCurrentActive) onTogglePlay();
-                        else onPlayTrack(track, fullHeroQueue);
-                      }}
-                      className="w-12 h-12 rounded-xl bg-teal-500 hover:bg-teal-400 text-black flex items-center justify-center shadow-lg transition-transform active:scale-95 shrink-0 cursor-pointer"
-                      aria-label={isCurrentActive && isPlaying ? 'توقف پخش' : 'پخش نوا'}
+                      onClick={onOpenExpandedPlayer}
+                      className="inline-flex items-center gap-2 rounded-xl bg-white/8 hover:bg-white/14 border border-white/12 text-white font-bold text-xs sm:text-sm px-4 py-3 transition-colors min-h-[48px] cursor-pointer"
                     >
-                      {isCurrentActive && isPlaying ? (
-                        <Pause size={22} fill="black" />
-                      ) : (
-                        <Play size={22} fill="black" className="mr-0.5" />
-                      )}
+                      <Music size={16} className="text-teal-300" />
+                      <span>باز کردن پخش‌کننده</span>
                     </button>
-
-                    {onNextTrack ? (
-                      <button
-                        type="button"
-                        onClick={onNextTrack}
-                        aria-label="نوای بعدی"
-                        className="w-10 h-10 rounded-xl bg-white/8 hover:bg-white/15 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                      >
-                        <SkipBack size={17} />
-                      </button>
-                    ) : null}
-
-                    <div className="flex-1 min-w-0">
-                      {isCurrentActive ? (
-                        <PlayerSeekBar variant="desktop" onSeek={onSeek} />
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => onPlayTrack(track, fullHeroQueue)}
-                          className="w-full text-right group cursor-pointer"
-                        >
-                          <div className="flex items-center justify-between text-xs text-gray-300 mb-1.5">
-                            <span className="font-bold group-hover:text-teal-300 transition-colors">
-                              برای شروع پخش کلیک کنید
-                            </span>
-                            {track.duration ? (
-                              <span className="tabular-nums font-mono text-gray-400" dir="ltr">
-                                0:00 / {formatTime(track.duration)}
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-                            <div className="h-full w-0 bg-teal-500" />
-                          </div>
-                        </button>
-                      )}
-                    </div>
-                  </div>
+                  ) : null}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-center md:justify-start gap-2.5">

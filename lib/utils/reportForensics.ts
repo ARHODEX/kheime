@@ -12,7 +12,19 @@ export type ReportForensics = {
   sourceView: string;
   ipHash: string;
   reporterRole: string;
+  language: string;
 };
+
+function normalizeLanguageTag(raw: unknown, acceptLangHeader?: unknown): string {
+  const primary = String(raw || '').trim();
+  const headerStr = Array.isArray(acceptLangHeader) ? acceptLangHeader[0] : acceptLangHeader;
+  const fromHeader = String(headerStr || '')
+    .split(',')[0]
+    ?.split(';')[0]
+    ?.trim();
+  const candidate = (primary || fromHeader || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16);
+  return candidate.toLowerCase();
+}
 
 function detectBrowser(uaRaw: string): string {
   const ua = uaRaw.toLowerCase();
@@ -77,6 +89,10 @@ export function extractReportForensics(req: Request, roleFallback = 'user'): Rep
 
   const sessionUser = req.session?.user as { role?: string } | undefined;
   const reporterRole = String(sessionUser?.role || roleFallback || 'user').trim().slice(0, 32);
+  const language = normalizeLanguageTag(
+    body.language || body.lang || req.headers['x-app-language'],
+    req.headers['accept-language'],
+  );
 
   return {
     device,
@@ -88,5 +104,6 @@ export function extractReportForensics(req: Request, roleFallback = 'user'): Rep
     sourceView,
     ipHash,
     reporterRole,
+    language,
   };
 }

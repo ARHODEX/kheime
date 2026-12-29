@@ -17,6 +17,7 @@ import {
 } from '../../../../lib/extractCoverColor';
 import { LyricsBadge } from '../tracks/LyricsBadge';
 import { SyncedLyricsView } from './SyncedLyricsView';
+import { LyricsShimmerSkeleton } from '../../../ui/Skeleton';
 
 export type LyricsPanelTrack = {
   path: string;
@@ -238,17 +239,16 @@ export const LyricsMainPanel = memo(function LyricsMainPanel({
       {/* Main Responsive Lyrics Body */}
       <div className="relative z-10 flex-1 min-h-0 flex flex-col">
         {lyricsLoading ? (
-          <div className="flex-1 flex flex-col items-center justify-center gap-4 px-6">
+          <div className="flex-1 flex flex-col items-center justify-center gap-5 px-6 max-w-lg mx-auto w-full">
             <img
               src={APP_LOGO_URL}
               alt={BRAND_NAME}
               width={56}
               height={56}
-              className="w-14 h-14 rounded-2xl object-cover opacity-90 ring-1 ring-white/15"
+              className="w-14 h-14 rounded-2xl object-cover opacity-85 ring-1 ring-white/15"
               decoding="async"
             />
-            <Loader2 className="animate-spin text-teal-400" size={26} />
-            <p className="text-xs font-bold text-white/60">در حال بارگذاری متن نوا…</p>
+            <LyricsShimmerSkeleton lines={8} className="w-full" />
           </div>
         ) : hasContent ? (
           <SyncedLyricsView

@@ -184,7 +184,7 @@ export function buildUniversalShareLinks(params: {
     } else {
       entityDeepLink = `khime://share/${encodeURIComponent(rec.code)}${querySuffix}`;
     }
-    streamUrl = `${origin}/api/share/stream/${encodeURIComponent(safeTrackRef)}`;
+    streamUrl = undefined;
     coverUrl = `${origin}/api/share/cover/${encodeURIComponent(safeTrackRef)}`;
   } else if (rec.kind === 'playlist') {
     const owner = rec.playlistOwner || 'public';

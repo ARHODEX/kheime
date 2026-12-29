@@ -78,6 +78,7 @@ export function registerProductAnalyticsRoutes(app: Express, deps: Deps): void {
           fromLanding: item.fromLanding === true,
           errorCode: item.errorCode,
           referrer: item.referrer,
+          language: item.language,
         });
         if (result.recorded) recorded += 1;
         else if (result.deduped) deduped += 1;
