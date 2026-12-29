@@ -98,13 +98,6 @@ import { registerAdminBackupRoutes, startMongoBackupScheduler } from './lib/rout
 import { BackupPlatformService, getPlatformBackupDir } from './lib/services/backupPlatform';
 import { getMongoBackupDir } from './lib/services/mongoBackup';
 import { buildSimilarTracksRadio } from './lib/services/similarTracksRadio';
-import {
-    createMetadataScrapeRateLimiter,
-    isBlockedHtmlScraperRequest,
-    requireKhimeClientForMetadataApi,
-} from './lib/utils/antiScraperGuard';
-
-const metadataScrapeLimiter = createMetadataScrapeRateLimiter();
 import { notifyFollowersOfNewRelease } from './lib/services/artistReleaseNotifier';
 import {
     deleteLongTrackProgress,
@@ -4928,7 +4921,7 @@ async function startServer() {
         };
     };
 
-    app.get('/api/track/by-slug/:slug', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+    app.get('/api/track/by-slug/:slug', async (req, res) => {
         try {
             const slugParam = String(req.params.slug || '').trim();
             if (!slugParam) return res.status(400).json({ error: 'slug_required' });
@@ -9504,7 +9497,7 @@ async function startServer() {
         communityPlaylistsCache = null;
     }
 
-    app.get('/api/public/community-playlists', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+    app.get('/api/public/community-playlists', async (req, res) => {
         const limit = Math.min(Math.max(Number(req.query.limit) || 16, 1), 40);
         const now = Date.now();
         if (communityPlaylistsCache && now - communityPlaylistsCache.at < 30_000) {
@@ -9590,7 +9583,7 @@ async function startServer() {
         res.json({ success: true });
     });
 
-    app.get('/api/playlists/playlists', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+    app.get('/api/playlists/playlists', async (req, res) => {
         try {
             const cfg = await loadSuggestionsConfig();
             const items = fs.readdirSync(playlistsDir, { withFileTypes: true });
@@ -9666,7 +9659,7 @@ async function startServer() {
         }
     });
 
-    app.get('/api/albums/albums', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (_req, res) => {
+    app.get('/api/albums/albums', async (_req, res) => {
         try {
             const cfg = await loadSuggestionsConfig();
             const items = fs.readdirSync(albumsDir, { withFileTypes: true });
@@ -9713,7 +9706,7 @@ async function startServer() {
         }
     });
 
-    app.get('/api/albums/tracks', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+    app.get('/api/albums/tracks', async (req, res) => {
         const safeAlbum = path.basename(String(req.query.album || '').trim());
         if (!safeAlbum || safeAlbum === '.' || safeAlbum === '..') {
             return res.status(400).json({ error: 'Album name required' });
@@ -9770,7 +9763,7 @@ async function startServer() {
         }
     });
 
-    app.get('/api/playlists/tracks', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+    app.get('/api/playlists/tracks', async (req, res) => {
         const playlist = String(req.query.playlist || '').trim();
         if (!playlist) return res.status(400).json({ error: 'Playlist name required' });
 
@@ -10014,11 +10007,6 @@ async function startServer() {
         app.get('*', async (req, res, next) => {
             const url = req.originalUrl;
             if (url.startsWith('/api')) return next();
-            if (isBlockedHtmlScraperRequest(req)) {
-                res.setHeader('Cache-Control', 'no-store');
-                res.setHeader('X-Robots-Tag', 'noindex, noarchive, noai');
-                return res.status(403).type('text/plain').send('Forbidden');
-            }
             
             try {
                 let template = fs.readFileSync(path.resolve(root, 'index.html'), 'utf-8');
@@ -10078,11 +10066,6 @@ async function startServer() {
             if (req.path.startsWith('/api/')) {
                 res.status(404).json({ error: 'API route not found', path: req.originalUrl });
                 return;
-            }
-            if (isBlockedHtmlScraperRequest(req)) {
-                res.setHeader('Cache-Control', 'no-store');
-                res.setHeader('X-Robots-Tag', 'noindex, noarchive, noai');
-                return res.status(403).type('text/plain').send('Forbidden');
             }
             try {
                 let html = fs.readFileSync(distIndexPath, 'utf-8');

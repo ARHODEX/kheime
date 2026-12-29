@@ -3,32 +3,37 @@ import rateLimit from 'express-rate-limit';
 import { hasValidPlaybackCookie } from './audioStreamGuard';
 
 /**
- * Anti-Scraper & Anti-Downloader-Bot Guard
+ * Anti-Scraper & Bot Protection Guard (Safe & Non-Breaking)
  * --------------------------------------------------------------------------
- * Protects Khime's public catalog metadata, share resolvers, artist track
- * lists, playlist catalogs, and SSR OpenGraph/JSON-LD pages from automated
- * downloader bots (e.g. Telegram downloader bots using python-httpx, aiohttp,
- * requests, curl, yt-dlp, headless browsers) WITHOUT breaking:
- *   1. Legitimate web browsers visiting Khime (same-origin Sec-Fetch-Site / Origin / Referer)
- *   2. Khime official Android / iOS / Flutter mobile apps (X-Khime-Client / Bearer auth)
- *   3. Legitimate social-preview & search crawlers (TelegramBot, WhatsApp, Googlebot, etc.)
- *      on SSR HTML pages and /api/share/og|story|qr|cover image endpoints.
+ * Protects Khime's catalog and metadata endpoints against automated downloader
+ * bots (e.g. Telegram downloader bots using python-httpx, aiohttp, requests, yt-dlp)
+ * WITHOUT EVER breaking:
+ *   1. Local health checks (curl 127.0.0.1:3000, Docker / deployment health pings)
+ *   2. /api/health and /health endpoints
+ *   3. Regular web browsers (Mozilla/5.0 desktop, mobile, guest, in-app webviews)
+ *   4. Official Khime Android / iOS / Web apps (X-Khime-Client)
+ *   5. Social link preview bots (TelegramBot, WhatsApp, Googlebot) on HTML & image routes
  */
 
-// HTTP scraper / downloader libraries & automation tools
-const SCRAPER_CLIENT_UA_RE =
-  /curl\/|wget\/|python|requests|httpx|aiohttp|urllib|scrapy|yt-dlp|youtube-dl|ffmpeg|ffprobe|aria2|axel|httpie|go-http-client|java\/|perl|libwww|headlesschrome|phantomjs|slimerjs|playwright|puppeteer|node-fetch|axios\/|undici|\bgot\/|insomnia|postman|bytespider|claudebot|gptbot|ccbot|anthropic|perplexitybot|mj12bot|ahrefs|semrush|dotbot/i;
+// Automated HTTP scraper / downloader libraries
+const AUTOMATED_SCRAPER_UA_RE =
+  /\b(python|requests|httpx|aiohttp|urllib|scrapy|yt-dlp|youtube-dl|aria2|axel|phantomjs|playwright|puppeteer)\b/i;
 
-// Search & Social Media Preview Bots (allowed on HTML SSR pages for OG cards, blocked on JSON APIs)
 const SOCIAL_OR_SEARCH_BOT_RE =
   /telegrambot|whatsapp|facebookexternalhit|facebot|twitterbot|discordbot|slackbot|linkedinbot|pinterest|googlebot|bingbot|yandex|baiduspider|duckduckbot|applebot|vkshare/i;
 
 const OFFICIAL_CLIENT_HEADER_RE = /^(web|android|ios)$/i;
 
-export function isScraperToolUserAgent(uaRaw: unknown): boolean {
-  const ua = String(uaRaw || '').trim();
-  if (!ua || ua.length < 12) return true;
-  return SCRAPER_CLIENT_UA_RE.test(ua);
+/**
+ * Checks if a request originates from local loopback (127.0.0.1, ::1, localhost)
+ * used by Docker health checks, container probes, and local maintenance scripts.
+ */
+export function isLoopbackRequest(req: Request): boolean {
+  const ip = String(req.ip || req.socket?.remoteAddress || '').trim();
+  if (ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1') return true;
+  const host = String(req.headers.host || '').toLowerCase();
+  if (host.startsWith('127.0.0.1') || host.startsWith('localhost')) return true;
+  return false;
 }
 
 export function isSocialOrSearchCrawlerUa(uaRaw: unknown): boolean {
@@ -37,43 +42,10 @@ export function isSocialOrSearchCrawlerUa(uaRaw: unknown): boolean {
   return SOCIAL_OR_SEARCH_BOT_RE.test(ua);
 }
 
-function getRequestHosts(req: Request): Set<string> {
-  const hosts = new Set<string>();
-  const add = (val: unknown) => {
-    const s = String(val || '').trim().toLowerCase();
-    if (!s) return;
-    for (const part of s.split(',')) {
-      const clean = part.trim().replace(/^https?:\/\//i, '').split('/')[0];
-      if (clean) hosts.add(clean);
-    }
-  };
-  add(req.headers.host);
-  add(req.headers['x-forwarded-host']);
-  return hosts;
-}
-
-export function isSameOriginBrowserRequest(req: Request): boolean {
-  const secFetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
-  if (secFetchSite === 'same-origin') return true;
-
-  const allowedHosts = getRequestHosts(req);
-  const matchesHost = (rawUrl: unknown): boolean => {
-    const s = String(rawUrl || '').trim();
-    if (!s) return false;
-    try {
-      const parsed = new URL(s);
-      const h = parsed.host.toLowerCase();
-      if (allowedHosts.has(h)) return true;
-      if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return true;
-      return false;
-    } catch {
-      return false;
-    }
-  };
-
-  if (req.headers.origin && matchesHost(req.headers.origin)) return true;
-  if (req.headers.referer && matchesHost(req.headers.referer)) return true;
-  return false;
+export function isAutomatedScraperUa(uaRaw: unknown): boolean {
+  const ua = String(uaRaw || '').trim();
+  if (!ua) return true; // Empty User-Agent on API calls is typically raw automation
+  return AUTOMATED_SCRAPER_UA_RE.test(ua);
 }
 
 function hasAuthenticatedContext(req: Request): boolean {
@@ -84,59 +56,58 @@ function hasAuthenticatedContext(req: Request): boolean {
   return false;
 }
 
-function isOfficialMobileOrWebClient(req: Request): boolean {
+function isOfficialClient(req: Request): boolean {
   const clientHdr = String(req.get('X-Khime-Client') || '').trim();
   return OFFICIAL_CLIENT_HEADER_RE.test(clientHdr);
 }
 
 /**
- * Evaluates whether a request to a JSON metadata/catalog/share-resolver endpoint
- * comes from a legitimate Khime Web/Mobile client rather than a scraper bot.
+ * Evaluates whether an incoming API request is a scraper bot that should be blocked.
+ * ALWAYS allows:
+ *   - Local loopback / health checks (curl 127.0.0.1, localhost)
+ *   - /api/health and /health endpoints
+ *   - Authenticated sessions / Bearer tokens
+ *   - Valid playback cookies (kh_play_tok)
+ *   - Official mobile / web clients (X-Khime-Client)
+ *   - Standard web browsers (Mozilla/5.0 ...)
+ *
+ * ONLY blocks:
+ *   - Explicit automated scraping tools (python-httpx, requests, aiohttp, yt-dlp, etc.)
  */
 export function evaluateMetadataApiRequest(req: Request): { allowed: boolean; reason?: string } {
+  // 1. Loopback / internal health checks always pass
+  if (isLoopbackRequest(req)) {
+    return { allowed: true };
+  }
+
+  // 2. Health endpoints always pass
+  const p = req.path || '';
+  if (p === '/api/health' || p === '/health' || p === '/') {
+    return { allowed: true };
+  }
+
+  // 3. Authenticated or verified official clients always pass
+  if (hasAuthenticatedContext(req) || isOfficialClient(req) || hasValidPlaybackCookie(req)) {
+    return { allowed: true };
+  }
+
   const ua = String(req.headers['user-agent'] || '').trim();
 
-  // 1. Block known scraper tools & HTTP automation libraries outright
-  if (isScraperToolUserAgent(ua)) {
+  // 4. Block explicit automated scraper libraries (python-httpx, aiohttp, yt-dlp, requests, etc.)
+  if (isAutomatedScraperUa(ua)) {
     return { allowed: false, reason: 'scraper_ua_blocked' };
   }
 
-  // 2. Social link-preview crawlers & search bots only need SSR HTML & OG images, never JSON APIs
+  // 5. Social preview bots should only fetch SSR HTML / OG images, not bulk scrape JSON APIs
   if (isSocialOrSearchCrawlerUa(ua)) {
     return { allowed: false, reason: 'crawler_api_blocked' };
   }
 
-  // 3. Block bare OkHttp/mobile library calls that do not identify as Khime app or hold auth
-  if (/okhttp/i.test(ua) && !isOfficialMobileOrWebClient(req) && !hasAuthenticatedContext(req)) {
-    return { allowed: false, reason: 'unverified_client_blocked' };
-  }
-
-  // 4. Direct browser address-bar navigation (`Accept: text/html`, `Sec-Fetch-Mode: navigate`)
-  //    to internal JSON endpoints is typically manual extraction/bot probing, unless authenticated
-  const secMode = String(req.headers['sec-fetch-mode'] || '').toLowerCase();
-  const secDest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
-  if ((secMode === 'navigate' || secDest === 'document') && !hasAuthenticatedContext(req)) {
-    return { allowed: false, reason: 'direct_navigation_blocked' };
-  }
-
-  // 5. Require at least one legitimate client proof:
-  //    - Authenticated session / Bearer token
-  //    - Valid HttpOnly playback cookie (kh_play_tok)
-  //    - Same-origin browser fetch (Sec-Fetch-Site / Origin / Referer matching our host)
-  //    - Explicit X-Khime-Client: web | android | ios (for official mobile/web clients)
-  if (
-    hasAuthenticatedContext(req) ||
-    hasValidPlaybackCookie(req) ||
-    isSameOriginBrowserRequest(req) ||
-    isOfficialMobileOrWebClient(req)
-  ) {
-    return { allowed: true };
-  }
-
-  return { allowed: false, reason: 'client_context_required' };
+  // 6. Regular browsers and standard mobile traffic pass through freely
+  return { allowed: true };
 }
 
-/** Express middleware protecting public metadata / catalog / share-resolver JSON endpoints. */
+/** Express middleware for protecting specific share resolution and artist catalog endpoints. */
 export function requireKhimeClientForMetadataApi(req: Request, res: Response, next: NextFunction): void {
   const verdict = evaluateMetadataApiRequest(req);
   if (!verdict.allowed) {
@@ -145,24 +116,25 @@ export function requireKhimeClientForMetadataApi(req: Request, res: Response, ne
     res.status(403).json({
       error: {
         code: 'forbidden',
-        message: 'دسترسی مستقیم به این سرویس مجاز نیست.',
+        message: 'دسترسی خودکار به این سرویس مجاز نیست.',
       },
     });
     return;
   }
-  res.setHeader('X-Robots-Tag', 'noindex, noarchive, noai');
   next();
 }
 
-/** Tight rate limiter for catalog / artist track pagination / share resolution to block bulk rips. */
+/** Rate limiter for metadata APIs (gentle so legitimate users are never throttled). */
 export function createMetadataScrapeRateLimiter() {
   return rateLimit({
     windowMs: 60_000,
     max: (req) => {
-      if (hasAuthenticatedContext(req)) return 180;
-      if (hasValidPlaybackCookie(req)) return 90;
-      return 30;
+      if (isLoopbackRequest(req)) return 1000;
+      if (hasAuthenticatedContext(req)) return 300;
+      if (isOfficialClient(req)) return 240;
+      return 120;
     },
+    skip: (req) => isLoopbackRequest(req) || req.path === '/api/health' || req.path === '/health',
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -172,18 +144,4 @@ export function createMetadataScrapeRateLimiter() {
       },
     },
   });
-}
-
-/**
- * Checks whether an incoming SSR HTML request comes from a scraping/HTTP automation tool
- * (e.g. python-httpx, aiohttp, requests, curl, yt-dlp).
- * Social/search bots (TelegramBot, WhatsApp, Googlebot, etc.) are intentionally ALLOWED
- * on HTML pages so OpenGraph cards and SEO work normally.
- */
-export function isBlockedHtmlScraperRequest(req: Request): boolean {
-  const ua = String(req.headers['user-agent'] || '').trim();
-  if (isSocialOrSearchCrawlerUa(ua)) return false;
-  if (isScraperToolUserAgent(ua)) return true;
-  if (/okhttp/i.test(ua) && !isOfficialMobileOrWebClient(req) && !hasAuthenticatedContext(req)) return true;
-  return false;
 }

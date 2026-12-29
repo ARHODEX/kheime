@@ -733,7 +733,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   /** Resolve artist account id (username) from display/stage name via index — not a full DB scan. */
-  app.get('/api/artists/resolve', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/artists/resolve', async (req, res) => {
     const name = String(req.query.name || '').trim();
     if (!name) return res.status(400).json({ error: 'name_required' });
     const resolvedName = await resolveArtistUsername(store, name);
@@ -752,7 +752,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   /** @deprecated Use GET /api/artists/resolve?name= */
-  app.get('/api/artists/lookup', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/artists/lookup', async (req, res) => {
     const name = String(req.query.name || '').trim();
     if (!name) return res.status(400).json({ error: 'name_required' });
     const resolvedName = await resolveArtistUsername(store, name);
@@ -770,7 +770,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     });
   });
 
-  app.get('/api/artists/search', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/artists/search', async (req, res) => {
     const query = parseListQuery(req, { defaultLimit: 20, maxLimit: 50 });
     const rawQ = String(req.query.q || '').trim();
     const low = normalizeKey(rawQ);
@@ -866,7 +866,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     });
   });
 
-  app.get('/api/artists/:username', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/artists/:username', async (req, res) => {
     const rawUsername = String(req.params.username || '').trim();
     if (['lookup', 'resolve', 'search'].includes(rawUsername)) {
       return res.status(400).json({ error: 'invalid_username' });
@@ -1092,7 +1092,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     });
   });
 
-  app.get('/api/artists/:username/namayehs', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/artists/:username/namayehs', async (req, res) => {
     const rawUsername = String(req.params.username || '').trim();
     const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) {
@@ -1150,7 +1150,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   // ── GET /api/artists/:username/top-tracks ────────────────────────────
-  app.get('/api/artists/:username/top-tracks', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/artists/:username/top-tracks', async (req, res) => {
     const rawUsername = String(req.params.username || '').trim();
     const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 5));
     const row = await resolveUserRowByIdentifier(store, rawUsername);
@@ -1202,7 +1202,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   // ── GET /api/artists/:username/albums ────────────────────────────────
-  app.get('/api/artists/:username/albums', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/artists/:username/albums', async (req, res) => {
     const rawUsername = String(req.params.username || '').trim();
     const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'not_found' });
@@ -1250,7 +1250,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   // ── GET /api/albums/:albumName/tracks ────────────────────────────────
-  app.get('/api/albums/:albumName/tracks', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/albums/:albumName/tracks', async (req, res) => {
     const albumName = decodeURIComponent(String(req.params.albumName || '')).trim();
     const albumNameLow = albumName.toLowerCase();
     const artistName = String(req.query.artistName || '').trim();
