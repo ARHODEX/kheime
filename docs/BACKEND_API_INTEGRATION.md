@@ -1581,14 +1581,6 @@ Mobile apps should **not** render story cards or QR codes locally — request th
 6. **`GET /api/share/og/:ref`**:
    - 1920×1080 horizontal (16:9) Story Card PNG powering social link previews and SEO tags for tracks, artists (`artist:<handle>`), playlists (`playlist:<owner>:<id>`), albums (`album:<name>`), and lyrics (`og:image`, `twitter:image`, Schema.org `ImageObject`, and Google Image sitemaps).
 
-#### Anti-Scraper & Bot Protection Requirement
-Public catalog/metadata endpoints (`/api/share/resolve`, `/api/share/track/:ref`, `/api/share/playlist/:ref`, `/api/share/:ref`, `/api/artists/:username`, `/api/artists/:username/tracks`, `/api/playlists/playlists`, `/api/albums/albums`, etc.) and SSR HTML pages are protected against downloader bots and automated rippers (python-httpx, aiohttp, curl, yt-dlp).
-- Official mobile apps MUST include the header:
-  `X-Khime-Client: android` (or `X-Khime-Client: ios`)
-  on all API requests.
-- Web browsers automatically pass protection via same-origin fetch headers (`Sec-Fetch-Site: same-origin` / matching `Origin` or `Referer`).
-- Social preview bots (`TelegramBot`, `WhatsApp`, etc.) and search crawlers (`Googlebot`) are allowed on SSR HTML pages and `/api/share/og|story|qr|cover` image routes so link previews work out of the box.
-
 #### Production / WCDN Edge Requirement (`web.khime.app`)
 If a CDN edge (such as WCDN) sits in front of production and returns `400` with `wcdn-nfc-reason: Http_Method`, ensure edge routing rules:
 - Allow `POST`, `PUT`, `PATCH`, and `DELETE` methods on `/api/*`.

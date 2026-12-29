@@ -21,10 +21,6 @@ import {
   validateAudioStreamRequest,
 } from '../utils/audioStreamGuard';
 import {
-  createMetadataScrapeRateLimiter,
-  requireKhimeClientForMetadataApi,
-} from '../utils/antiScraperGuard';
-import {
   buildCanonicalTargetKey,
   buildUniversalShareLinks,
   findShareByTargetKey,
@@ -234,8 +230,6 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       },
     },
   });
-
-  const metadataScrapeLimiter = createMetadataScrapeRateLimiter();
 
   const normalizeRefForMatch = (raw: string): string =>
     String(raw || '')
@@ -2167,7 +2161,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   // 6. GET /api/share/track/:ref — Dedicated Track Share Resolver
   //    Accepts shareCode, trackId (trk_...), mediaAssetId (med_...), or SEO slug
   // =========================================================================
-  app.get('/api/share/track/:ref', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/share/track/:ref', async (req, res) => {
     try {
       const ref = strField(req.params.ref, 600);
       if (!ref) return sendApiError(res, 400, 'bad_request', 'Track reference required');
@@ -2218,7 +2212,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   // 6b. GET /api/share/playlist/:ref — Dedicated Playlist Share Resolver
   //     Accepts shareCode, pl-xxxx short code, folder name, curatorId, or owner:id
   // =========================================================================
-  app.get('/api/share/playlist/:ref', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/share/playlist/:ref', async (req, res) => {
     try {
       const ref = strField(req.params.ref, 400);
       if (!ref) return sendApiError(res, 400, 'bad_request', 'شناسه پلی‌لیست الزامی است.');
@@ -2237,7 +2231,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   // =========================================================================
   // 7. GET /api/share/resolve — Unified Query Resolver (backward-compatible + enhanced)
   // =========================================================================
-  app.get('/api/share/resolve', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/share/resolve', async (req, res) => {
     try {
       let kind = strField(req.query.kind, 40).toLowerCase();
       const ref = strField(req.query.ref, 600);
@@ -2461,7 +2455,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   //    Accepts shareCode (K7M4P9X2), trackId (trk_...), mediaAssetId (med_...),
   //    or SEO slug. Increments share click counter on shareCode lookups.
   // =========================================================================
-  app.get('/api/share/:ref', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/share/:ref', async (req, res) => {
     try {
       const ref = strField(req.params.ref, 600);
       if (!ref) {
@@ -2548,8 +2542,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     if (!wantsJson) {
       return next();
     }
-    return requireKhimeClientForMetadataApi(req, res, async () => {
-      const ref = strField(req.params.ref, 600);
+    const ref = strField(req.params.ref, 600);
     if (!ref) {
       return sendApiError(res, 400, 'bad_request', 'Share reference required');
     }
@@ -2594,12 +2587,11 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         },
       });
     }
-      const resolvedPl = await resolveAndMintPlaylistBundle(req, res, ref);
-      if (resolvedPl) {
-        return sendApiOk(res, resolvedPl);
-      }
-      return sendApiError(res, 404, 'not_found', 'Share link not found');
-    });
+    const resolvedPl = await resolveAndMintPlaylistBundle(req, res, ref);
+    if (resolvedPl) {
+      return sendApiOk(res, resolvedPl);
+    }
+    return sendApiError(res, 404, 'not_found', 'Share link not found');
   });
 }
 

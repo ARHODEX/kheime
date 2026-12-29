@@ -57,10 +57,6 @@ import sharp from 'sharp';
 import { followArtist, followState, listFollowingArtists, unfollowArtist } from '../services/artistFollows';
 import { getRequestUser, optionalUserSession } from '../utils/auth';
 import { extractReportForensics } from '../utils/reportForensics';
-import {
-  createMetadataScrapeRateLimiter,
-  requireKhimeClientForMetadataApi,
-} from '../utils/antiScraperGuard';
 
 function moveFileSafe(src: string, dest: string): void {
   try {
@@ -118,7 +114,6 @@ function normalizeKey(s: string): string {
 
 export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   void setupFfmpeg();
-  const metadataScrapeLimiter = createMetadataScrapeRateLimiter();
 
   const {
     store,
@@ -1073,7 +1068,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     }
   });
 
-  app.get('/api/artists/:username/tracks', metadataScrapeLimiter, requireKhimeClientForMetadataApi, async (req, res) => {
+  app.get('/api/artists/:username/tracks', async (req, res) => {
     const rawUsername = String(req.params.username || '').trim();
     const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'not_found' });
