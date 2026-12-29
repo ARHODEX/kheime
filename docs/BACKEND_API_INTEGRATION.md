@@ -1573,7 +1573,7 @@ Mobile apps should **not** render story cards or QR codes locally — request th
 4. **`GET /api/share/qr/:ref`**:
    - Returns the Khime-branded QR code with the center Khime logo (`image/png` default, or `?format=svg` / `.svg`), supporting `?theme=emerald|obsidian|gold` and `?size=160..1024`.
 5. **`GET /api/share/og/:ref`**:
-   - 1200×630 OpenGraph showcase PNG also powering track, artist (`artist:<handle>`), playlist (`playlist:<owner>:<id>`), album (`album:<name>`), and lyrics SEO tags (`og:image`, `twitter:image`, Schema.org `ImageObject`, and Google Image sitemaps).
+   - 1920×1080 horizontal (16:9) Story Card PNG powering social link previews and SEO tags for tracks, artists (`artist:<handle>`), playlists (`playlist:<owner>:<id>`), albums (`album:<name>`), and lyrics (`og:image`, `twitter:image`, Schema.org `ImageObject`, and Google Image sitemaps).
 
 ---
 

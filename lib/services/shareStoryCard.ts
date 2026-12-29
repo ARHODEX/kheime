@@ -186,8 +186,9 @@ async function buildHeroCoverComposite(
     .png()
     .toBuffer();
 
-  return await sharp(base)
-    .composite(layers)
+  const unmasked = await sharp(base).composite(layers).png().toBuffer();
+
+  return await sharp(unmasked)
     .composite([{ input: maskSvg, blend: 'dest-in' }])
     .png()
     .toBuffer();
@@ -334,10 +335,9 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
         <rect x="${dockX}" y="${dockY}" width="${dockW}" height="${dockH}" rx="34" fill="rgba(6,12,13,0.66)" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
         ${
           includeQr
-            ? `<rect x="${qrX}" y="${qrY}" width="${qrBoxSize}" height="${qrBoxSize}" rx="18" fill="#ffffff"/>
-               <text x="${dockX + dockW - 38}" y="${Math.round(dockY + dockH * 0.42)}" text-anchor="end" direction="rtl" font-family="${FONT_FAMILY}" font-size="29" font-weight="800" fill="#f8fafc">${escapeXml(`شنیدن در ${siteName}`)}</text>
+            ? `<text x="${dockX + dockW - 38}" y="${Math.round(dockY + dockH * 0.42)}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="29" font-weight="800" fill="#f8fafc">${escapeXml(`شنیدن در ${siteName}`)}</text>
                <text x="${dockX + dockW - 38}" y="${Math.round(dockY + dockH * 0.72)}" text-anchor="end" font-family="${MONO_FAMILY}" font-size="22" font-weight="600" fill="${palette.accent}">${escapeXml(displayHost)}</text>`
-            : `<text x="${dockX + dockW - 40}" y="${Math.round(dockY + dockH * 0.56)}" text-anchor="end" direction="rtl" font-family="${FONT_FAMILY}" font-size="28" font-weight="800" fill="#f8fafc">${escapeXml(`پخش آنلاین در ${siteName}`)}</text>
+            : `<text x="${dockX + dockW - 40}" y="${Math.round(dockY + dockH * 0.56)}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="28" font-weight="800" fill="#f8fafc">${escapeXml(`پخش آنلاین در ${siteName}`)}</text>
                <text x="${dockX + 40}" y="${Math.round(dockY + dockH * 0.56)}" text-anchor="start" font-family="${MONO_FAMILY}" font-size="22" font-weight="600" fill="${palette.accent}">${escapeXml(displayHost)}</text>`
         }
       </svg>`,
@@ -359,7 +359,7 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
             .toBuffer()
         : Promise.resolve(null),
       includeQr
-        ? renderKhimeQrPng({ url: opts.shareUrl, size: 224, theme, withFrame: false })
+        ? renderKhimeQrPng({ url: opts.shareUrl, size: 256, theme, withFrame: true })
         : Promise.resolve(null),
     ]);
 
@@ -374,9 +374,8 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
     composites.push({ input: heroCover, top: artY, left: artX });
     composites.push({ input: hairlineSvg, top: 0, left: 0 });
     if (qrPng && includeQr) {
-      const qrInner = qrBoxSize - 16;
-      const qrResized = await sharp(qrPng).resize(qrInner, qrInner).png().toBuffer();
-      composites.push({ input: qrResized, top: qrY + 8, left: qrX + 8 });
+      const qrResized = await sharp(qrPng).resize(qrBoxSize, qrBoxSize).png().toBuffer();
+      composites.push({ input: qrResized, top: qrY, left: qrX });
     }
   } else if (format === 'square') {
     const artSize = 600;
@@ -431,9 +430,8 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
             : ''
         }
         <rect x="${dockX}" y="${dockY}" width="${dockW}" height="${dockH}" rx="26" fill="rgba(6,12,13,0.66)" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
-        <text x="${textX}" y="${Math.round(dockY + dockH * 0.42)}" text-anchor="end" direction="rtl" font-family="${FONT_FAMILY}" font-size="25" font-weight="800" fill="#f8fafc">${escapeXml(siteName)}</text>
+        <text x="${textX}" y="${Math.round(dockY + dockH * 0.42)}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="25" font-weight="800" fill="#f8fafc">${escapeXml(siteName)}</text>
         <text x="${textX}" y="${Math.round(dockY + dockH * 0.74)}" text-anchor="end" font-family="${MONO_FAMILY}" font-size="19" font-weight="600" fill="${palette.accent}">${escapeXml(displayHost)}</text>
-        ${includeQr ? `<rect x="${qrX}" y="${qrY}" width="${qrBoxSize}" height="${qrBoxSize}" rx="14" fill="#ffffff"/>` : ''}
       </svg>`,
     );
 
@@ -453,7 +451,7 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
             .toBuffer()
         : Promise.resolve(null),
       includeQr
-        ? renderKhimeQrPng({ url: opts.shareUrl, size: 196, theme, withFrame: false })
+        ? renderKhimeQrPng({ url: opts.shareUrl, size: 220, theme, withFrame: true })
         : Promise.resolve(null),
     ]);
 
@@ -468,9 +466,8 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
       });
     }
     if (qrPng && includeQr) {
-      const qrInner = qrBoxSize - 12;
-      const qrResized = await sharp(qrPng).resize(qrInner, qrInner).png().toBuffer();
-      composites.push({ input: qrResized, top: qrY + 6, left: qrX + 6 });
+      const qrResized = await sharp(qrPng).resize(qrBoxSize, qrBoxSize).png().toBuffer();
+      composites.push({ input: qrResized, top: qrY, left: qrX });
     }
   } else {
     // ── 16:9 LANDSCAPE (1920 × 1080) ────────────────────────────────
@@ -515,29 +512,28 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
         <rect width="${W}" height="${H}" fill="url(#gB)"/>
         <rect width="${W}" height="${H}" fill="url(#shade)"/>
         <rect x="${artX}" y="${artY}" width="${artSize}" height="${artSize}" rx="42" fill="#0d1314" filter="url(#heroShadow)"/>
-        <text x="${colRight - (logoBuf ? 70 : 0)}" y="204" text-anchor="end" direction="rtl" font-family="${FONT_FAMILY}" font-size="34" font-weight="800" fill="rgba(248,250,252,0.92)">${escapeXml(siteName)}</text>
+        <text x="${colRight - (logoBuf ? 70 : 0)}" y="204" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="34" font-weight="800" fill="rgba(248,250,252,0.92)">${escapeXml(siteName)}</text>
         <rect x="${colRight - 88}" y="260" width="88" height="5" rx="3" fill="${palette.accent}"/>
         ${titleLines
           .map(
             (line, idx) =>
-              `<text x="${colRight}" y="${378 + idx * 96}" text-anchor="end" direction="rtl" font-family="${FONT_FAMILY}" font-size="66" font-weight="900" fill="#ffffff">${escapeXml(line)}</text>`,
+              `<text x="${colRight}" y="${378 + idx * 96}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="66" font-weight="900" fill="#ffffff">${escapeXml(line)}</text>`,
           )
           .join('')}
         ${
           subLines[0]
-            ? `<text x="${colRight}" y="${artistY + 40}" text-anchor="end" direction="rtl" font-family="${FONT_FAMILY}" font-size="40" font-weight="700" fill="${palette.accent}">${escapeXml(subLines[0])}</text>`
+            ? `<text x="${colRight}" y="${artistY + 40}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="40" font-weight="700" fill="${palette.accent}">${escapeXml(subLines[0])}</text>`
             : ''
         }
         ${lyricLines
           .map(
             (l, idx) =>
-              `<text x="${colRight}" y="${artistY + 114 + idx * 48}" text-anchor="end" direction="rtl" font-family="${FONT_FAMILY}" font-size="28" font-weight="500" fill="rgba(226,232,240,0.88)">${escapeXml(wrapEditorialLines(l, 42, 1)[0] || '')}</text>`,
+              `<text x="${colRight}" y="${artistY + 114 + idx * 48}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="28" font-weight="500" fill="rgba(226,232,240,0.88)">${escapeXml(wrapEditorialLines(l, 42, 1)[0] || '')}</text>`,
           )
           .join('')}
         <line x1="116" y1="${footY - 28}" x2="${colRight}" y2="${footY - 28}" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
-        <text x="${colRight}" y="${footY + (includeQr ? 44 : 10)}" text-anchor="end" direction="rtl" font-family="${FONT_FAMILY}" font-size="27" font-weight="700" fill="rgba(241,245,249,0.92)">پخش آنلاین و باکیفیت</text>
+        <text x="${colRight}" y="${footY + (includeQr ? 44 : 10)}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="27" font-weight="700" fill="rgba(241,245,249,0.92)">پخش آنلاین و باکیفیت</text>
         <text x="${colRight}" y="${footY + (includeQr ? 88 : 48)}" text-anchor="end" font-family="${MONO_FAMILY}" font-size="23" font-weight="600" fill="${palette.accent}">${escapeXml(displayHost)}</text>
-        ${includeQr ? `<rect x="${qrX}" y="${qrY}" width="${qrBoxSize}" height="${qrBoxSize}" rx="20" fill="#ffffff"/>` : ''}
       </svg>`,
     );
 
@@ -557,7 +553,7 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
             .toBuffer()
         : Promise.resolve(null),
       includeQr
-        ? renderKhimeQrPng({ url: opts.shareUrl, size: 224, theme, withFrame: false })
+        ? renderKhimeQrPng({ url: opts.shareUrl, size: 256, theme, withFrame: true })
         : Promise.resolve(null),
     ]);
 
@@ -568,9 +564,8 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
     composites.push({ input: heroCover, top: artY, left: artX });
     composites.push({ input: hairlineSvg, top: 0, left: 0 });
     if (qrPng && includeQr) {
-      const qrInner = qrBoxSize - 16;
-      const qrResized = await sharp(qrPng).resize(qrInner, qrInner).png().toBuffer();
-      composites.push({ input: qrResized, top: qrY + 8, left: qrX + 8 });
+      const qrResized = await sharp(qrPng).resize(qrBoxSize, qrBoxSize).png().toBuffer();
+      composites.push({ input: qrResized, top: qrY, left: qrX });
     }
   }
 

@@ -68,7 +68,7 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
     url: listenAbsolute,
     thumbnailUrl: ogImageAbsolute,
     image: [
-      { '@type': 'ImageObject', url: ogImageAbsolute, width: 1200, height: 630, caption: `${data.trackName} — ${artistDisplayText}` },
+      { '@type': 'ImageObject', url: ogImageAbsolute, width: 1920, height: 1080, caption: `${data.trackName} — ${artistDisplayText}` },
       ...(storyCardAbsolute
         ? [{ '@type': 'ImageObject', url: storyCardAbsolute, width: 1080, height: 1920, caption: `کارت استوری ${data.trackName}` }]
         : []),
@@ -135,8 +135,8 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
   <meta property="og:type" content="music.song">
   <meta property="og:image" content="${escapeAttr(ogImageAbsolute)}">
   <meta property="og:image:type" content="image/png">
-  <meta property="og:image:width" content="1200">
-  <meta property="og:image:height" content="630">
+  <meta property="og:image:width" content="1920">
+  <meta property="og:image:height" content="1080">
   <meta property="og:image:alt" content="${escapeAttr(`${data.trackName} — ${artistDisplayText} | ${siteName}`)}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${escapeAttr(titleText)}">

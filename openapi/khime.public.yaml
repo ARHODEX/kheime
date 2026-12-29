@@ -2364,7 +2364,7 @@ paths:
   /api/share/og/{ref}:
     get:
       tags: [Public]
-      summary: دریافت تصویر OpenGraph استاندارد (1200×630) برای پیش‌نمایش شبکه‌های اجتماعی و SEO
+      summary: دریافت کارت استوری افقی (1920×1080) برای پیش‌نمایش شبکه‌های اجتماعی و SEO
       operationId: shareOgByRef
       parameters:
         - name: ref
@@ -2374,7 +2374,7 @@ paths:
           description: "کد اشتراک (K7M4P9X2)، trackId یا پیشوندهایی مثل artist:<handle>، album:<name>، playlist:<owner>:<id>"
       responses:
         '200':
-          description: تصویر PNG با ابعاد 1200×630
+          description: تصویر PNG کارت استوری افقی با ابعاد 1920×1080
 
   /api/share/story/{ref}:
     get:

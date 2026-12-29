@@ -198,7 +198,7 @@ async function loadKhimeQrDataUrl(
       size,
       theme,
       centerLogoDataUri: logoUri,
-      withFrame: false,
+      withFrame: true,
     });
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   } catch {
@@ -576,10 +576,9 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
             const qrX = dockX + 24;
             const qrY = dockY + (dockH - qrSize) / 2;
             ctx.save();
-            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 18);
-            ctx.fillStyle = '#ffffff';
-            ctx.fill();
-            ctx.drawImage(qrImg, qrX + 8, qrY + 8, qrSize - 16, qrSize - 16);
+            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 16);
+            ctx.clip();
+            ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
             ctx.restore();
 
             ctx.save();
@@ -673,10 +672,9 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
             const qrX = dockX + 14;
             const qrY = dockY + (dockH - qrSize) / 2;
             ctx.save();
-            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 14);
-            ctx.fillStyle = '#ffffff';
-            ctx.fill();
-            ctx.drawImage(qrImg, qrX + 6, qrY + 6, qrSize - 12, qrSize - 12);
+            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 12);
+            ctx.clip();
+            ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
             ctx.restore();
           }
         } else {
@@ -759,10 +757,9 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
             const qrX = 116;
             const qrY = artY + artSize - qrSize;
             ctx.save();
-            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 20);
-            ctx.fillStyle = '#ffffff';
-            ctx.fill();
-            ctx.drawImage(qrImg, qrX + 8, qrY + 8, qrSize - 16, qrSize - 16);
+            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 16);
+            ctx.clip();
+            ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
             ctx.restore();
           }
         }
@@ -896,7 +893,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
           onClick={onClose}
-          className="fixed inset-0 z-[220] bg-black/84 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-5 overflow-y-auto"
+          className="fixed inset-0 z-[220] bg-black/84 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-3 overflow-y-auto"
           dir="rtl"
           role="dialog"
           aria-modal="true"
@@ -911,7 +908,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
             className="w-full max-w-3xl rounded-t-3xl sm:rounded-2xl border border-white/12 bg-[#0d1212] shadow-2xl overflow-hidden my-auto max-h-[94vh] flex flex-col"
           >
             {/* Header */}
-            <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-white/[0.08] shrink-0">
+            <div className="flex items-center justify-between gap-3 px-3.5 sm:px-4 py-3 border-b border-white/[0.08] shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="w-9 h-9 rounded-xl bg-teal-500/15 border border-teal-400/25 text-teal-300 flex items-center justify-center shrink-0">
                   <Share2 size={17} />
@@ -936,12 +933,12 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
             </div>
 
             {/* 2 Clean Tabs */}
-            <div className="px-4 sm:px-5 pt-3 shrink-0">
+            <div className="px-3 sm:px-4 pt-2.5 shrink-0">
               <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => setActiveTab('card')}
-                  className={`min-h-[42px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-[40px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     activeTab === 'card' ? 'bg-teal-400 text-[#051412]' : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -951,7 +948,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                 <button
                   type="button"
                   onClick={() => setActiveTab('qr')}
-                  className={`min-h-[42px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-[40px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     activeTab === 'qr' ? 'bg-teal-400 text-[#051412]' : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -962,22 +959,22 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
             </div>
 
             {/* Body */}
-            <div className="p-4 sm:p-5 overflow-y-auto flex-1">
-              <div className="grid grid-cols-1 md:grid-cols-[minmax(0,256px)_1fr] gap-5 items-start">
-                {/* Live Canvas Preview */}
+            <div className="p-2.5 sm:p-3.5 overflow-y-auto flex-1">
+              <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-3 sm:gap-4 items-start">
+                {/* Live Canvas Preview — tight outer frame hugging the card */}
                 <div
-                  className={`flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-black/55 p-3 relative min-h-[220px] ${
+                  className={`flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-black/55 p-1 relative w-fit mx-auto ${
                     activeTab === 'qr' ? 'hidden md:flex' : ''
                   }`}
                 >
                   <canvas
                     ref={canvasRef}
-                    className={`rounded-xl shadow-2xl border border-white/10 transition-all ${
+                    className={`rounded-xl shadow-2xl border border-white/10 transition-all block ${
                       format === 'story'
-                        ? 'w-full max-w-[186px] aspect-[9/16]'
+                        ? 'w-[216px] sm:w-[224px] aspect-[9/16]'
                         : format === 'square'
-                          ? 'w-full max-w-[224px] aspect-square'
-                          : 'w-full max-w-[238px] aspect-video'
+                          ? 'w-[244px] sm:w-[252px] aspect-square'
+                          : 'w-full max-w-[288px] aspect-video'
                     }`}
                   />
                   {rendering ? (
@@ -1076,13 +1073,13 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                       </div>
                     </div>
                   ) : (
-                    <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5 flex flex-col items-center gap-3 text-center">
+                    <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-3 flex flex-col items-center gap-2.5 text-center">
                       {qrDataUrl ? (
-                        <div className="p-3 bg-white rounded-2xl shadow-xl ring-1 ring-teal-400/30">
-                          <img src={qrDataUrl} alt="کد کیوآر اختصاصی خیمه" className="w-44 h-44 object-contain rounded-xl" />
+                        <div className="p-1 bg-[#03090a] rounded-2xl shadow-xl">
+                          <img src={qrDataUrl} alt="کد کیوآر اختصاصی خیمه" className="w-48 h-48 object-contain rounded-xl block" />
                         </div>
                       ) : (
-                        <div className="w-44 h-44 rounded-2xl bg-white/5 flex items-center justify-center">
+                        <div className="w-48 h-48 rounded-2xl bg-white/5 flex items-center justify-center">
                           <Loader2 size={24} className="animate-spin text-teal-400" />
                         </div>
                       )}

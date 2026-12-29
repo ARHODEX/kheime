@@ -331,8 +331,8 @@ export async function resolveSsrSeoMeta(
         ogType: sharedCodeRecord.kind === 'playlist' || sharedCodeRecord.kind === 'album' ? 'music.playlist' : 'website',
         ogImage: ogCover,
         ogImageAlt: `${titleLabel} | ${siteName}`,
-        ogImageWidth: 1200,
-        ogImageHeight: 630,
+        ogImageWidth: 1920,
+        ogImageHeight: 1080,
         storyCardUrl,
         siteName,
         googleSiteVerification: settings.googleSiteVerification || undefined,
@@ -438,7 +438,7 @@ export async function resolveSsrSeoMeta(
         url: canonicalUrl,
         thumbnailUrl: coverUrl,
         image: [
-          { '@type': 'ImageObject', url: coverUrl, width: 1200, height: 630, caption: `${trackName} — ${artistName}` },
+          { '@type': 'ImageObject', url: coverUrl, width: 1920, height: 1080, caption: `${trackName} — ${artistName}` },
           ...(squareCardUrl
             ? [{ '@type': 'ImageObject', url: squareCardUrl, width: 1080, height: 1080, caption: trackName }]
             : []),
@@ -484,8 +484,8 @@ export async function resolveSsrSeoMeta(
         ogType: 'music.song',
         ogImage: coverUrl,
         ogImageAlt: `${trackName} — ${artistName} | ${siteName}`,
-        ogImageWidth: ogRef ? 1200 : undefined,
-        ogImageHeight: ogRef ? 630 : undefined,
+        ogImageWidth: ogRef ? 1920 : undefined,
+        ogImageHeight: ogRef ? 1080 : undefined,
         storyCardUrl,
         siteName,
         googleSiteVerification: settings.googleSiteVerification || undefined,
@@ -576,7 +576,7 @@ export async function resolveSsrSeoMeta(
         url: canonicalUrl,
         thumbnailUrl: artistOgUrl,
         image: [
-          { '@type': 'ImageObject', url: artistOgUrl, width: 1200, height: 630, caption: stageName },
+          { '@type': 'ImageObject', url: artistOgUrl, width: 1920, height: 1080, caption: stageName },
           { '@type': 'ImageObject', url: artistSquareUrl, width: 1080, height: 1080, caption: stageName },
           ...(picUrl !== defaultOg ? [picUrl] : []),
         ],
@@ -601,8 +601,8 @@ export async function resolveSsrSeoMeta(
         ogType: 'profile',
         ogImage: artistOgUrl,
         ogImageAlt: `${stageName} | ${siteName}`,
-        ogImageWidth: 1200,
-        ogImageHeight: 630,
+        ogImageWidth: 1920,
+        ogImageHeight: 1080,
         storyCardUrl: artistStoryUrl,
         siteName,
         googleSiteVerification: settings.googleSiteVerification || undefined,
@@ -636,8 +636,8 @@ export async function resolveSsrSeoMeta(
           ogType: 'music.musician',
           ogImage: artistOgUrl,
           ogImageAlt: `${candidate} | ${siteName}`,
-          ogImageWidth: 1200,
-          ogImageHeight: 630,
+          ogImageWidth: 1920,
+          ogImageHeight: 1080,
           storyCardUrl: artistStoryUrl,
           siteName,
           googleSiteVerification: settings.googleSiteVerification || undefined,
@@ -650,7 +650,7 @@ export async function resolveSsrSeoMeta(
               url: canonicalUrl,
               thumbnailUrl: artistOgUrl,
               image: [
-                { '@type': 'ImageObject', url: artistOgUrl, width: 1200, height: 630, caption: candidate },
+                { '@type': 'ImageObject', url: artistOgUrl, width: 1920, height: 1080, caption: candidate },
                 { '@type': 'ImageObject', url: artistStoryUrl, width: 1080, height: 1920, caption: candidate },
               ],
             },
@@ -783,8 +783,8 @@ export async function resolveSsrSeoMeta(
       ogType: 'music.playlist',
       ogImage: plOgUrl,
       ogImageAlt: `${plTitle} | ${siteName}`,
-      ogImageWidth: visualRef ? 1200 : undefined,
-      ogImageHeight: visualRef ? 630 : undefined,
+      ogImageWidth: visualRef ? 1920 : undefined,
+      ogImageHeight: visualRef ? 1080 : undefined,
       storyCardUrl: plStoryUrl,
       siteName,
       googleSiteVerification: settings.googleSiteVerification || undefined,
@@ -799,7 +799,7 @@ export async function resolveSsrSeoMeta(
           ...(visualRef
             ? {
                 image: [
-                  { '@type': 'ImageObject', url: plOgUrl, width: 1200, height: 630, caption: plTitle },
+                  { '@type': 'ImageObject', url: plOgUrl, width: 1920, height: 1080, caption: plTitle },
                   ...(plSquareUrl
                     ? [{ '@type': 'ImageObject', url: plSquareUrl, width: 1080, height: 1080, caption: plTitle }]
                     : []),

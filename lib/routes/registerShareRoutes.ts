@@ -1082,20 +1082,27 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   };
 
   // =========================================================================
-  // 4c. GET /api/share/og/:ref — Clean 1200×630 OpenGraph Cover Showcase PNG
+  // 4c. GET /api/share/og/:ref — Horizontal 16:9 Story Card (1920×1080) OpenGraph PNG
   // =========================================================================
   app.get('/api/share/og/:ref', async (req, res) => {
     try {
       const rawParam = strField(req.params.ref, 300).replace(/\.png$/i, '');
       if (!rawParam) return res.status(400).send('Missing ref');
 
-      const [{ renderShareOgPng }, resolved] = await Promise.all([
-        import('../services/shareOgImage'),
+      const [{ renderShareStoryCardPng }, resolved] = await Promise.all([
+        import('../services/shareStoryCard'),
         resolveVisualShareEntity(req, rawParam, false),
       ]);
 
-      const png = await renderShareOgPng({
-        cacheKey: `og:${resolved.cacheKey}`,
+      const png = await renderShareStoryCardPng({
+        cacheKey: `og-landscape:${resolved.cacheKey}`,
+        format: 'landscape',
+        theme: 'emerald',
+        title: resolved.title,
+        subtitle: resolved.subtitle,
+        shareUrl: resolved.shareUrl,
+        siteName: resolved.siteName,
+        includeQr: true,
         coverBuffer: resolved.coverBuffer,
         coverFullPath: resolved.coverFullPath,
       });
