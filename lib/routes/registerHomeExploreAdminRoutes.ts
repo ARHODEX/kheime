@@ -23,6 +23,7 @@ import {
   type NewReleaseRef,
 } from '../services/homeExploreCuration';
 import { loadArtistIndex, rebuildArtistIndex, resolveArtistUsername } from '../services/artistIndex';
+import { parseSmartQuery, scoreFieldAgainstQuery } from '../services/smartPersianSearch';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
 import { containInsideStorage } from '../utils/storagePath';
 import { loadSuggestionsConfig, pickMosaic } from '../services/suggestionsHelper';
@@ -394,14 +395,23 @@ export async function fetchCatalogArtistsBrowse(
 
   artists.sort((a, b) => b.count - a.count);
 
-  const q = String(opts?.q || '')
-    .trim()
-    .toLowerCase();
+  const q = String(opts?.q || '').trim();
   if (q) {
-    artists = artists.filter((a) => {
-      const hay = [a.name, a.displayName, a.username || ''].join(' ').toLowerCase();
-      return hay.includes(q);
-    });
+    const parsedQ = parseSmartQuery(q);
+    if (parsedQ.norm) {
+      const scored = artists
+        .map((a) => {
+          const s = Math.max(
+            scoreFieldAgainstQuery(a.displayName, parsedQ).score,
+            scoreFieldAgainstQuery(a.name, parsedQ).score,
+            scoreFieldAgainstQuery(a.username || '', parsedQ).score,
+          );
+          return { a, s };
+        })
+        .filter((x) => x.s >= 32)
+        .sort((x, y) => y.s - x.s || y.a.count - x.a.count);
+      artists = scored.map((x) => x.a);
+    }
   }
 
   const offset = Math.max(0, Number(opts?.offset) || 0);

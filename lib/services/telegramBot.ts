@@ -1349,6 +1349,7 @@ export class TelegramBotService {
   private lastAlertAt = new Map<'cpu' | 'ram' | 'disk', number>();
   private uploadSessions = new Map<string, PendingUploadSession>();
   private batchSessions = new Map<string, BatchUploadSession>();
+  private batchSessionLocks = new Map<string, Promise<void>>();
   private scanSessions = new Map<string, SiteScanSession>();
   private pendingChannelAlerts = new Map<string, PendingChannelAlert>();
   private uploadTmpDir: string;
@@ -1988,7 +1989,39 @@ export class TelegramBotService {
             if (typeof upd.update_id === 'number' && upd.update_id >= this.updateOffset) {
               this.updateOffset = upd.update_id + 1;
             }
-            await this.handleUpdate(upd);
+            try {
+              await this.handleUpdate(upd);
+            } catch (updErr) {
+              const redacted = this.redact(updErr);
+              const actor = upd.message?.from?.username
+                ? `@${upd.message.from.username}`
+                : String(upd.message?.from?.id || upd.callback_query?.from?.id || 'system');
+              const chatId = String(upd.message?.chat?.id || upd.callback_query?.message?.chat?.id || '');
+              const hint = upd.message?.text
+                ? `cmd=${String(upd.message.text).slice(0, 40)}`
+                : upd.message?.audio || upd.message?.document
+                  ? `file=${String(upd.message.audio?.file_name || upd.message.document?.file_name || 'audio').slice(0, 60)}`
+                  : upd.callback_query?.data
+                    ? `cb=${String(upd.callback_query.data).slice(0, 40)}`
+                    : 'update';
+              this.lastError = redacted;
+              console.error('[TelegramBot] handleUpdate failed:', hint, redacted);
+              this.appendLog('error', 'bot', actor, `خطا در پردازش درخواست (${hint}): ${redacted}`);
+              await this.saveConfig().catch(() => {});
+              if (chatId) {
+                const lang = this.getLang(String(upd.message?.from?.id || upd.callback_query?.from?.id || chatId));
+                await this.transport
+                  .callJson(token, 'sendMessage', {
+                    chat_id: chatId,
+                    text: this.tr(
+                      lang,
+                      `⚠️ خطایی در پردازش این درخواست رخ داد (${hint}).\nجزئیات: ${redacted.slice(0, 220)}\nلطفاً مجدداً امتحان کنید یا لاگ ربات را در پنل مدیریت ببینید.`,
+                      `⚠️ Failed to process this request (${hint}).\nDetails: ${redacted.slice(0, 220)}`,
+                    ),
+                  })
+                  .catch(() => {});
+              }
+            }
           }
         }
       } catch (err) {
@@ -2915,7 +2948,26 @@ export class TelegramBotService {
   }
 
   private mdEscape(input: string): string {
-    return String(input || '').replace(/([_*`\[])/g, '\\$1');
+    return String(input || '').replace(/([\\_*`\[\]])/g, '\\$1');
+  }
+
+  private async withBatchLock<T>(sessionKey: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.batchSessionLocks.get(sessionKey) || Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.then(() => next);
+    this.batchSessionLocks.set(sessionKey, chained);
+    await prev.catch(() => {});
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.batchSessionLocks.get(sessionKey) === chained) {
+        this.batchSessionLocks.delete(sessionKey);
+      }
+    }
   }
 
   private async deleteMessageSafe(
@@ -2939,7 +2991,24 @@ export class TelegramBotService {
     try {
       const res = await this.transport.callJson<{ message_id?: number }>(token, 'sendMessage', payload);
       return typeof res?.message_id === 'number' ? res.message_id : undefined;
-    } catch {
+    } catch (err) {
+      const errMsg = this.redact(err);
+      // Automatically retry as plain text if Telegram rejects Markdown entities
+      if (payload.parse_mode) {
+        try {
+          const { parse_mode: _pm, ...plainPayload } = payload;
+          const res = await this.transport.callJson<{ message_id?: number }>(token, 'sendMessage', plainPayload);
+          this.appendLog('warn', 'bot', 'system', `پیام به دلیل خطای Markdown به صورت متن ساده ارسال شد: ${errMsg.slice(0, 140)}`);
+          return typeof res?.message_id === 'number' ? res.message_id : undefined;
+        } catch (retryErr) {
+          const retryMsg = this.redact(retryErr);
+          console.error('[TelegramBot] sendMessage plain fallback failed:', retryMsg);
+          this.appendLog('error', 'bot', 'system', `خطا در ارسال پیام: ${retryMsg.slice(0, 200)}`);
+          return undefined;
+        }
+      }
+      console.error('[TelegramBot] sendMessage failed:', errMsg);
+      this.appendLog('error', 'bot', 'system', `خطا در ارسال پیام: ${errMsg.slice(0, 200)}`);
       return undefined;
     }
   }
@@ -2964,8 +3033,24 @@ export class TelegramBotService {
           reply_markup: payload.reply_markup,
         });
         return messageId;
-      } catch {
-        // Fallback to sending a new message if edit fails (e.g. message deleted or unchanged)
+      } catch (err) {
+        const msg = this.redact(err);
+        if (/message is not modified/i.test(msg)) {
+          return messageId;
+        }
+        if (/can't parse entities|parse/i.test(msg)) {
+          try {
+            await this.transport.callJson(token, 'editMessageText', {
+              chat_id: chatId,
+              message_id: messageId,
+              text: payload.text,
+              reply_markup: payload.reply_markup,
+            });
+            return messageId;
+          } catch {
+            // Fall through to sending a new plain message
+          }
+        }
       }
     }
     return this.sendMessageAndGetId(token, {
@@ -5222,13 +5307,26 @@ export class TelegramBotService {
   }
 
   private async sendText(token: string, chatId: string, text: string): Promise<void> {
-    await this.transport
-      .callJson(token, 'sendMessage', {
+    try {
+      await this.transport.callJson(token, 'sendMessage', {
         chat_id: chatId,
         text,
         parse_mode: 'Markdown',
-      })
-      .catch(() => {});
+      });
+    } catch (err) {
+      const errMsg = this.redact(err);
+      try {
+        await this.transport.callJson(token, 'sendMessage', {
+          chat_id: chatId,
+          text,
+        });
+        this.appendLog('warn', 'bot', 'system', `ارسال متن ساده پس از خطای Markdown: ${errMsg.slice(0, 120)}`);
+      } catch (retryErr) {
+        const retryMsg = this.redact(retryErr);
+        console.error('[TelegramBot] sendText failed:', retryMsg);
+        this.appendLog('error', 'bot', 'system', `خطا در ارسال پیام متنی: ${retryMsg.slice(0, 200)}`);
+      }
+    }
   }
 
   private async sendMainMenu(
@@ -5308,7 +5406,18 @@ export class TelegramBotService {
     lang: 'fa' | 'en',
     manualMode: boolean,
   ): Promise<BatchUploadSession> {
-    const playlistEntries = await this.listAllPlaylistsMerged();
+    let playlistEntries: PlaylistOption[] = [];
+    try {
+      playlistEntries = await this.listAllPlaylistsMerged();
+    } catch (err) {
+      this.appendLog('warn', 'upload', actorLabel, `بارگذاری لیست پلی‌لیست‌ها در صف گروهی ناموفق بود: ${this.redact(err).slice(0, 140)}`);
+    }
+    let genreOptions: string[] = [];
+    try {
+      genreOptions = this.listKnownGenres();
+    } catch {
+      genreOptions = [];
+    }
     return {
       id: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       userId,
@@ -5320,7 +5429,7 @@ export class TelegramBotService {
       playlistEntries,
       playlistPage: 0,
       selectedPlaylists: [],
-      genreOptions: this.listKnownGenres(),
+      genreOptions,
       genrePage: 0,
       selectedGenres: [],
       mode: 'dashboard',
@@ -5341,16 +5450,20 @@ export class TelegramBotService {
     lang: 'fa' | 'en',
     editMessageId?: number,
   ): Promise<void> {
-    this.cleanupUploadSession(sessionKey);
-    const existing = this.batchSessions.get(sessionKey);
-    if (existing) {
-      await this.renderBatchDashboard(token, existing, sessionKey, editMessageId);
-      return;
-    }
-    const batch = await this.createBatchSession(chatId, userId, actorLabel, lang, true);
-    batch.activeMessageId = editMessageId;
-    this.batchSessions.set(sessionKey, batch);
-    await this.renderBatchDashboard(token, batch, sessionKey, editMessageId);
+    this.appendLog('info', 'upload', actorLabel, `شروع دستور /batch در چت ${chatId}`);
+    await this.saveConfig().catch(() => {});
+    await this.withBatchLock(sessionKey, async () => {
+      this.cleanupUploadSession(sessionKey);
+      const existing = this.batchSessions.get(sessionKey);
+      if (existing) {
+        await this.renderBatchDashboard(token, existing, sessionKey, editMessageId);
+        return;
+      }
+      const batch = await this.createBatchSession(chatId, userId, actorLabel, lang, true);
+      batch.activeMessageId = editMessageId;
+      this.batchSessions.set(sessionKey, batch);
+      await this.renderBatchDashboard(token, batch, sessionKey, editMessageId);
+    });
   }
 
   private refreshBatchItemStatus(item: BatchUploadItem): BatchUploadItem {
@@ -5484,17 +5597,25 @@ export class TelegramBotService {
     },
   ): Promise<void> {
     const itemId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    try {
+      fs.mkdirSync(this.uploadTmpDir, { recursive: true });
+    } catch {
+      /* ignore */
+    }
     const tempFilePath = path.join(this.uploadTmpDir, `bt_${itemId}${input.ext}`);
     try {
       await this.transport.downloadFile(token, input.fileId, tempFilePath);
     } catch (err) {
+      const errMsg = this.redact(err);
+      this.appendLog('error', 'upload', batch.actorLabel, `خطا در دانلود فایل گروهی «${input.originalName}»: ${errMsg.slice(0, 180)}`);
+      await this.saveConfig().catch(() => {});
       await this.sendText(
         token,
         batch.chatId,
         this.tr(
           batch.lang,
-          `⚠️ خطا در دریافت فایل «${this.mdEscape(input.originalName)}»: ${this.mdEscape(err instanceof Error ? err.message : String(err))}`,
-          `⚠️ Failed downloading "${this.mdEscape(input.originalName)}": ${this.mdEscape(err instanceof Error ? err.message : String(err))}`,
+          `⚠️ خطا در دریافت فایل «${input.originalName}»: ${errMsg.slice(0, 180)}`,
+          `⚠️ Failed downloading "${input.originalName}": ${errMsg.slice(0, 180)}`,
         ),
       );
       return;
@@ -5503,25 +5624,41 @@ export class TelegramBotService {
     let richMeta: RichAudioMetadata | null = null;
     try {
       richMeta = await extractRichAudioMetadata(tempFilePath, input.originalName);
-    } catch {
-      /* parse rich metadata best effort */
+    } catch (err) {
+      this.appendLog('warn', 'upload', batch.actorLabel, `خواندن متادیتای «${input.originalName}» ناموفق بود: ${this.redact(err).slice(0, 120)}`);
     }
 
     let artist = String(richMeta?.artist || input.fallbackArtist || '').trim();
     const musicIndex = this.deps.getMusicIndex();
     const knownArtists: string[] = [...new Set(musicIndex.map((t) => String(t.artist || '').trim()).filter((a): a is string => Boolean(a)))];
-    const canonicalMatch = resolveCanonicalArtistCrossScript(artist, knownArtists);
-    if (canonicalMatch?.candidate?.display) {
-      artist = canonicalMatch.candidate.display;
+    try {
+      const canonicalMatch = resolveCanonicalArtistCrossScript(artist, knownArtists);
+      if (canonicalMatch?.candidate?.display) {
+        artist = canonicalMatch.candidate.display;
+      }
+    } catch {
+      /* best effort */
     }
 
-    const bilingual = extractBilingualTitles({
-      filename: input.originalName,
-      id3Title: richMeta?.title || input.fallbackTitle,
-      rawArtist: artist,
-      knownArtistNames: knownArtists,
-      caption: input.caption,
-    });
+    let bilingual: ReturnType<typeof extractBilingualTitles> = {
+      titleFa: '',
+      titleEn: '',
+      detectedPersianArtist: '',
+      isFilenameEnglishOnly: false,
+      filenameTitleEn: '',
+      needsPersianTitle: false,
+    };
+    try {
+      bilingual = extractBilingualTitles({
+        filename: input.originalName,
+        id3Title: richMeta?.title || input.fallbackTitle,
+        rawArtist: artist,
+        knownArtistNames: knownArtists,
+        caption: input.caption,
+      });
+    } catch {
+      /* fallback below */
+    }
 
     if (isBlankOrUnknown(artist, 'artist', input.originalName) && bilingual.detectedPersianArtist) {
       artist = bilingual.detectedPersianArtist;
@@ -5532,68 +5669,79 @@ export class TelegramBotService {
     let titleSuggestedFromTranslation = false;
     let titleSuggestedOriginalEn: string | undefined;
 
-    // Strictly check filename AND metadata title first: only call Gemini when BOTH
-    // contain zero Persian characters (most Latin titles in this archive are Finglish).
-    const translationEligibility = evaluateSmartTranslationEligibility({
-      filename: input.originalName,
-      metadataTitle: richMeta?.id3Title || richMeta?.title,
-      fallbackTitle: input.fallbackTitle,
-      extractedTitleFa: bilingual.titleFa,
-      candidateEn: (bilingual.isFilenameEnglishOnly ? bilingual.filenameTitleEn : undefined) || titleEn,
-    });
-    if (translationEligibility.eligible && translationEligibility.candidateEn) {
-      const candidateEn = translationEligibility.candidateEn;
-      const trRes = await smartTranslateEnglishTitleToPersian(candidateEn, {
-        artistContext: artist,
-        filenameHint: input.originalName,
+    // Smart English->Persian title translation must NEVER block or crash batch uploads
+    try {
+      const translationEligibility = evaluateSmartTranslationEligibility({
+        filename: input.originalName,
+        metadataTitle: richMeta?.id3Title || richMeta?.title,
+        fallbackTitle: input.fallbackTitle,
+        extractedTitleFa: bilingual.titleFa,
+        candidateEn: (bilingual.isFilenameEnglishOnly ? bilingual.filenameTitleEn : undefined) || titleEn,
       });
-      if (trRes.ok) {
-        title = trRes.titleFa;
-        titleSuggestedFromTranslation = true;
-        titleSuggestedOriginalEn = candidateEn;
+      if (translationEligibility.eligible && translationEligibility.candidateEn) {
+        const candidateEn = translationEligibility.candidateEn;
+        const trRes = await Promise.race([
+          smartTranslateEnglishTitleToPersian(candidateEn, {
+            artistContext: artist,
+            filenameHint: input.originalName,
+          }),
+          new Promise<{ ok: false }>((resolve) => setTimeout(() => resolve({ ok: false }), 4500)),
+        ]);
+        if (trRes.ok) {
+          title = trRes.titleFa;
+          titleSuggestedFromTranslation = true;
+          titleSuggestedOriginalEn = candidateEn;
+        }
       }
+    } catch (trErr) {
+      this.appendLog('warn', 'upload', batch.actorLabel, `ترجمه هوشمند عنوان در صف گروهی رد شد: ${this.redact(trErr).slice(0, 120)}`);
     }
-    const hasCover = Boolean(richMeta?.hasCover);
 
+    const hasCover = Boolean(richMeta?.hasCover);
     const splitAlbum = splitBilingualAlbum(richMeta?.album);
-    const item = this.buildBatchItemFromTempFile({
-      id: itemId,
-      tempFilePath,
-      originalName: input.originalName,
-      ext: input.ext,
-      title,
-      titleEn,
-      titleSuggestedFromTranslation,
-      titleSuggestedOriginalEn,
-      artist,
-      album: splitAlbum.album || undefined,
-      albumEn: splitAlbum.albumEn || undefined,
-      hasCover,
-      coverSource: hasCover ? 'embedded' : 'none',
-      captionRaw: input.caption,
-      created_date: richMeta?.created_date || null,
-      createdDate: richMeta?.createdDate || null,
-      createdAt: richMeta?.createdAt || null,
-      format: richMeta?.format || input.ext.replace(/^\./, '').toUpperCase(),
-      bitrate: richMeta?.bitrate || null,
-      sampleRate: richMeta?.sampleRate || null,
-      channels: richMeta?.channels || null,
-      trackNo: richMeta?.trackNo ?? null,
-      trackTotal: richMeta?.trackTotal ?? null,
-      trackLabel: richMeta?.trackLabel || null,
-      discNo: richMeta?.discNo ?? null,
-      duration: richMeta?.duration || null,
-      lyricsHint: richMeta?.lyricsHint || null,
+
+    await this.withBatchLock(sessionKey, async () => {
+      const activeBatch = this.batchSessions.get(sessionKey) || batch;
+      const item = this.buildBatchItemFromTempFile({
+        id: itemId,
+        tempFilePath,
+        originalName: input.originalName,
+        ext: input.ext,
+        title,
+        titleEn,
+        titleSuggestedFromTranslation,
+        titleSuggestedOriginalEn,
+        artist,
+        album: splitAlbum.album || undefined,
+        albumEn: splitAlbum.albumEn || undefined,
+        hasCover,
+        coverSource: hasCover ? 'embedded' : 'none',
+        captionRaw: input.caption,
+        created_date: richMeta?.created_date || null,
+        createdDate: richMeta?.createdDate || null,
+        createdAt: richMeta?.createdAt || null,
+        format: richMeta?.format || input.ext.replace(/^\./, '').toUpperCase(),
+        bitrate: richMeta?.bitrate || null,
+        sampleRate: richMeta?.sampleRate || null,
+        channels: richMeta?.channels || null,
+        trackNo: richMeta?.trackNo ?? null,
+        trackTotal: richMeta?.trackTotal ?? null,
+        trackLabel: richMeta?.trackLabel || null,
+        discNo: richMeta?.discNo ?? null,
+        duration: richMeta?.duration || null,
+        lyricsHint: richMeta?.lyricsHint || null,
+      });
+      activeBatch.items.push(item);
+      if ((item.album || item.albumEn) && !activeBatch.albumDecisionState) {
+        activeBatch.albumDecisionState = 'pending';
+      }
+      this.sortBatchItemsByTrackOrder(activeBatch.items);
+      activeBatch.mode = 'dashboard';
+      activeBatch.batchTextField = null;
+      this.batchSessions.set(sessionKey, activeBatch);
+      this.appendLog('info', 'upload', activeBatch.actorLabel, `فایل «${input.originalName}» به صف گروهی اضافه شد (تعداد صف: ${activeBatch.items.length})`);
+      await this.renderBatchDashboard(token, activeBatch, sessionKey);
     });
-    batch.items.push(item);
-    if ((item.album || item.albumEn) && !batch.albumDecisionState) {
-      batch.albumDecisionState = 'pending';
-    }
-    this.sortBatchItemsByTrackOrder(batch.items);
-    batch.mode = 'dashboard';
-    batch.batchTextField = null;
-    this.batchSessions.set(sessionKey, batch);
-    await this.renderBatchDashboard(token, batch, sessionKey);
   }
 
   private async renderBatchDashboard(
@@ -6251,9 +6399,18 @@ export class TelegramBotService {
         this.cleanupBatchItemTempFiles(item);
       } else {
         failed += 1;
+        this.appendLog('error', 'upload', batch.actorLabel, `خطا در انتشار «${item.title || item.originalName}»: ${this.redact(res.error || 'unknown').slice(0, 180)}`);
         this.cleanupBatchItemTempFiles(item);
       }
     }
+
+    this.appendLog(
+      failed > 0 ? 'warn' : 'info',
+      'upload',
+      batch.actorLabel,
+      `انتشار صف گروهی پایان یافت — منتشر: ${published} | تکراری: ${skippedDuplicates} | ناقص: ${skippedIncomplete} | خطا: ${failed}`,
+    );
+    await this.saveConfig().catch(() => {});
 
     const lines = [
       this.tr(lang, '✅ *نتیجه انتشار آپلود گروهی*', '✅ *Batch Upload Summary*'),

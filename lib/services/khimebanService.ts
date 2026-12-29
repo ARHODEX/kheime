@@ -2567,11 +2567,11 @@ export class KhimebanService {
     if (decision === 'manual' || !action.canAutoExecute) {
       action.status = 'manual_owner';
       action.executionResult = !action.canAutoExecute
-        ? 'این مورد صرفاً مشورتی/امنیتی است و جهت انجام دستی به ادمین ارجاع داده شد.'
-        : 'ادمین اعلام کرد این تغییر را شخصاً انجام می‌دهد؛ هیچ تغییر خودکاری اعمال نشد.';
+        ? 'این مورد صرفاً مشورتی/امنیتی است و تغییر خودکاری ندارد؛ جهت انجام دستی به مدیر ارجاع داده شد.'
+        : 'مدیر ترجیح داد این مورد را خودش دستی انجام دهد؛ تغییر خودکاری اعمال نشد.';
       action.reportMarkdown = buildActionReportMarkdown(action);
       await this.saveState(state);
-      return { ok: true, action, message: 'به فهرست انجام دستی ادمین منتقل شد.' };
+      return { ok: true, action, message: 'به‌عنوان انجام دستی توسط مدیر ثبت شد.' };
     }
 
     // Execute allowlisted safe mutations only

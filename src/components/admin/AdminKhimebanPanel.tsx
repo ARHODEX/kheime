@@ -54,6 +54,11 @@ interface Recommendation {
   status: 'open' | 'resolved' | 'dismissed';
   updatedAt: number;
   source: 'ai' | 'local_rule';
+  canAutoExecute?: boolean;
+  execKind?: string | null;
+  executionNote?: string | null;
+  executedAt?: number | null;
+  executedBy?: string | null;
 }
 
 interface ActionDiffLine {
@@ -330,8 +335,8 @@ const SEV_META: Record<Recommendation['severity'], { label: string; cls: string 
 
 const ACTION_STATUS_META: Record<ActionProposal['status'], { label: string; cls: string }> = {
   pending: { label: 'منتظر تأیید', cls: 'text-amber-200 border-amber-400/35 bg-amber-500/10' },
-  approved_executed: { label: 'اعمال‌شده توسط خیمه‌بان', cls: 'text-emerald-200 border-emerald-400/35 bg-emerald-500/15' },
-  manual_owner: { label: 'ارجاع به اقدام دستی', cls: 'text-sky-200 border-sky-400/35 bg-sky-500/10' },
+  approved_executed: { label: 'اجراشده توسط خیمه‌بان', cls: 'text-emerald-200 border-emerald-400/35 bg-emerald-500/15' },
+  manual_owner: { label: 'انتخاب انجام دستی توسط مدیر', cls: 'text-sky-200 border-sky-400/35 bg-sky-500/10' },
   rejected: { label: 'ردشده', cls: 'text-slate-300 border-white/15 bg-white/5' },
   failed: { label: 'خطا در اجرا', cls: 'text-rose-200 border-rose-400/35 bg-rose-500/15' },
 };
@@ -376,6 +381,18 @@ export function AdminKhimebanPanel({
   const [aiActionsBanner, setAiActionsBanner] = useState<{ text: string; aiUsed: boolean } | null>(null);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [approvingAllSafe, setApprovingAllSafe] = useState(false);
+  const [executingRecId, setExecutingRecId] = useState<string | null>(null);
+  const [executingAllRecs, setExecutingAllRecs] = useState(false);
+  const [lastRecReport, setLastRecReport] = useState<{
+    headline: string;
+    ok: boolean;
+    items: Array<{ title: string; ok: boolean; message: string }>;
+  } | null>(null);
+  const [lastActionReport, setLastActionReport] = useState<{
+    headline: string;
+    ok: boolean;
+    items: Array<{ id?: string; title: string; ok: boolean; message: string }>;
+  } | null>(null);
   const [refreshingWeekly, setRefreshingWeekly] = useState(false);
 
   const [calendarView, setCalendarView] = useState<CalendarViewPayload | null>(null);
@@ -553,6 +570,7 @@ export function AdminKhimebanPanel({
     }
     setDecidingId(id);
     try {
+      const targetTitle = actions.find((a) => a.id === id)?.title || 'اقدام خیمه‌بان';
       const res = await adminFetch(`/api/admin/khimeban/actions/${encodeURIComponent(id)}/decide`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -560,9 +578,24 @@ export function AdminKhimebanPanel({
       });
       const json = await res.json();
       if (!res.ok || !json.ok) {
-        toast.error(json?.message || 'ثبت تصمیم ناموفق بود.');
+        toast.error(json?.message || 'اجرای اقدام ناموفق بود.');
+        setLastActionReport({
+          headline: 'گزارش اجرای خیمه‌بان — خطا',
+          ok: false,
+          items: [{ id, title: targetTitle, ok: false, message: json?.message || 'اجرای اقدام ناموفق بود.' }],
+        });
       } else {
-        toast.success(json?.message || 'تصمیم ثبت شد.');
+        toast.success(json?.message || 'اقدام انجام شد.');
+        setLastActionReport({
+          headline:
+            decision === 'approve'
+              ? 'گزارش اجرای خودکار خیمه‌بان'
+              : decision === 'manual'
+                ? 'ثبت به‌عنوان انجام دستی توسط مدیر'
+                : 'گزارش رد اقدام',
+          ok: true,
+          items: [{ id, title: targetTitle, ok: true, message: json?.message || 'با موفقیت ثبت شد.' }],
+        });
       }
       await loadStatus();
     } catch {
@@ -582,6 +615,11 @@ export function AdminKhimebanPanel({
       const res = await adminFetch('/api/admin/khimeban/actions/approve-all-safe', { method: 'POST' });
       const json = await res.json();
       if (!res.ok) throw new Error(json?.message || 'approve_all_failed');
+      setLastActionReport({
+        headline: json.message || 'گزارش اجرای گروهی خیمه‌بان',
+        ok: Boolean(json.ok),
+        items: Array.isArray(json.results) ? json.results : [],
+      });
       if (json.executedCount > 0) {
         toast.success(json.message || 'همه تغییرات ایمن با موفقیت اعمال شدند.');
       } else {
@@ -822,6 +860,72 @@ export function AdminKhimebanPanel({
     }
   };
 
+  const handleExecuteRec = async (rec: Recommendation) => {
+    if (!isOwner) {
+      toast.error('شروع اجرای خودکار توسط خیمه‌بان فقط برای مالک سیستم فعال است.');
+      return;
+    }
+    setExecutingRecId(rec.id);
+    try {
+      const res = await adminFetch(`/api/admin/khimeban/recommendations/${encodeURIComponent(rec.id)}/execute`, {
+        method: 'POST',
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        const msg = json?.message || 'اجرای خودکار این مورد ناموفق بود.';
+        toast.error(msg);
+        setLastRecReport({
+          headline: 'گزارش اجرای خیمه‌بان — نیازمند بررسی',
+          ok: false,
+          items: [{ title: rec.title, ok: false, message: msg }],
+        });
+      } else {
+        const msg = json?.message || 'خیمه‌بان این مورد را با موفقیت انجام داد.';
+        toast.success(msg);
+        setLastRecReport({
+          headline: 'خیمه‌بان کار را انجام داد — گزارش اجرا',
+          ok: true,
+          items: [{ title: rec.title, ok: true, message: msg }],
+        });
+      }
+      await loadStatus();
+    } catch {
+      toast.error('خطا در اجرای خودکار پیشنهاد.');
+    } finally {
+      setExecutingRecId(null);
+    }
+  };
+
+  const handleExecuteAllRecs = async () => {
+    if (!isOwner) {
+      toast.error('اجرای خودکار گروهی فقط برای مالک سیستم فعال است.');
+      return;
+    }
+    setExecutingAllRecs(true);
+    try {
+      const res = await adminFetch('/api/admin/khimeban/recommendations/execute-all', {
+        method: 'POST',
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.message || 'execute_all_failed');
+      setLastRecReport({
+        headline: json?.message || 'گزارش اجرای خودکار ممیزی',
+        ok: Boolean(json?.ok),
+        items: Array.isArray(json?.results) ? json.results : [],
+      });
+      if ((json?.executedCount || 0) > 0) {
+        toast.success(json.message);
+      } else {
+        toast.message(json?.message || 'مورد قابل‌اجرای جدیدی وجود نداشت.');
+      }
+      await loadStatus();
+    } catch {
+      toast.error('اجرای خودکار گروهی پیشنهادها ناموفق بود.');
+    } finally {
+      setExecutingAllRecs(false);
+    }
+  };
+
   const handleToggleEnabled = async (nextEnabled: boolean) => {
     if (!isOwner) return;
     setSavingCfg(true);
@@ -856,6 +960,7 @@ export function AdminKhimebanPanel({
   const pendingActions = actions.filter((a) => a.status === 'pending');
   const recs = (data?.recommendations || []).filter((r) => recFilter === 'all' || r.status === 'open');
   const openRecCount = (data?.recommendations || []).filter((r) => r.status === 'open').length;
+  const autoExecOpenRecCount = (data?.recommendations || []).filter((r) => r.status === 'open' && r.canAutoExecute).length;
 
   const tabs: Array<{ id: PanelTab; label: string; badge?: number; icon: React.ReactNode }> = [
     { id: 'overview', label: 'نمای کلی', icon: <Layers size={14} /> },
@@ -1071,7 +1176,8 @@ export function AdminKhimebanPanel({
                             onClick={() => void handleDecideAction(act.id, 'approve')}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-[11px] font-black disabled:opacity-40 cursor-pointer"
                           >
-                            <Check size={12} /> تأیید و اجرا
+                            {decidingId === act.id ? <Loader2 size={12} className="animate-spin" /> : <Zap size={12} />}
+                            <span>شروع کن (اجرا با خیمه‌بان)</span>
                           </button>
                         ) : null}
                         <button
@@ -1177,7 +1283,7 @@ export function AdminKhimebanPanel({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-400/35 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-100 text-xs font-black disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
                   {approvingAllSafe ? <Loader2 size={13} className="animate-spin" /> : <CheckCircle2 size={13} />}
-                  <span>تأیید و اجرای همه ایمن‌ها ({fmtFa(autoSafePendingCount)})</span>
+                  <span>شروع کن — اجرای خودکار همه ({fmtFa(autoSafePendingCount)})</span>
                 </button>
               ) : null}
               <button
@@ -1198,6 +1304,46 @@ export function AdminKhimebanPanel({
                 {aiActionsBanner.aiUsed ? 'جمع‌بندی هوش مصنوعی:' : 'وضعیت تحلیل:'}
               </span>
               {aiActionsBanner.text}
+            </div>
+          ) : null}
+
+          {lastActionReport ? (
+            <div className={`rounded-2xl border p-4 space-y-2.5 text-xs ${lastActionReport.ok ? 'border-emerald-400/35 bg-emerald-500/[0.09] text-emerald-50' : 'border-rose-400/35 bg-rose-500/[0.09] text-rose-50'}`}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-black">
+                  {lastActionReport.ok ? <CheckCircle2 size={15} className="text-emerald-300" /> : <AlertTriangle size={15} className="text-rose-300" />}
+                  <span>{lastActionReport.headline}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLastActionReport(null)}
+                  className="text-slate-300 hover:text-white cursor-pointer"
+                  aria-label="بستن گزارش"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              {lastActionReport.items.length > 0 ? (
+                <ul className="space-y-1.5">
+                  {lastActionReport.items.map((it, idx) => (
+                    <li key={idx} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-black/25 px-3 py-2 text-[11px]">
+                      <div>
+                        <span className="font-bold text-white">{it.title}: </span>
+                        <span className={it.ok ? 'text-emerald-200' : 'text-rose-200'}>{it.message}</span>
+                      </div>
+                      {it.id ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadActionReport(it.id!)}
+                          className="inline-flex items-center gap-1 text-teal-300 hover:text-teal-200 font-bold cursor-pointer shrink-0"
+                        >
+                          <Download size={12} /> دانلود گزارش (.md)
+                        </button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </div>
           ) : null}
 
@@ -1319,40 +1465,47 @@ export function AdminKhimebanPanel({
                     ) : null}
 
                     {act.status === 'pending' ? (
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        {act.canAutoExecute ? (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {act.canAutoExecute ? (
+                            <button
+                              type="button"
+                              disabled={!isOwner || decidingId === act.id}
+                              onClick={() => void handleDecideAction(act.id, 'approve')}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-45 cursor-pointer"
+                            >
+                              {decidingId === act.id ? <Loader2 size={13} className="animate-spin" /> : <Zap size={13} />}
+                              <span>شروع کن (انجام خودکار توسط خیمه‌بان)</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-amber-200 px-2">
+                              این مورد مشورتی/امنیتی است و اجرای خودکار ندارد.
+                            </span>
+                          )}
                           <button
                             type="button"
                             disabled={!isOwner || decidingId === act.id}
-                            onClick={() => void handleDecideAction(act.id, 'approve')}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-45 cursor-pointer"
+                            onClick={() => void handleDecideAction(act.id, 'manual')}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-sky-400/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-100 text-xs font-bold disabled:opacity-45 cursor-pointer"
                           >
-                            {decidingId === act.id ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-                            <span>تأیید و اعمال توسط خیمه‌بان</span>
+                            <UserCheck size={13} /> ثبت به‌عنوان انجام دستی (توسط مدیر)
                           </button>
-                        ) : (
-                          <span className="text-[11px] text-amber-200 px-2">
-                            پیشنهاد مشورتی (تغییر فقط با اقدام دستی شما انجام می‌شود)
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          disabled={!isOwner || decidingId === act.id}
-                          onClick={() => void handleDecideAction(act.id, 'manual')}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-sky-400/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-100 text-xs font-bold disabled:opacity-45 cursor-pointer"
-                        >
-                          <UserCheck size={13} /> خودم انجام می‌دم
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!isOwner || decidingId === act.id}
-                          onClick={() => void handleDecideAction(act.id, 'reject')}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/[0.1] text-slate-200 text-xs font-bold disabled:opacity-45 cursor-pointer"
-                        >
-                          <X size={13} /> رد
-                        </button>
+                          <button
+                            type="button"
+                            disabled={!isOwner || decidingId === act.id}
+                            onClick={() => void handleDecideAction(act.id, 'reject')}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/[0.1] text-slate-200 text-xs font-bold disabled:opacity-45 cursor-pointer"
+                          >
+                            <X size={13} /> رد
+                          </button>
+                        </div>
+                        {act.canAutoExecute ? (
+                          <p className="text-[11px] text-teal-200/80">
+                            با زدن «شروع کن»، خیمه‌بان همین تغییر را به‌صورت خودکار انجام می‌دهد و گزارش نتیجه را نمایش می‌دهد. در صورت تمایل، شما هم می‌توانید دستی انجام دهید.
+                          </p>
+                        ) : null}
                         {!isOwner ? (
-                          <span className="text-[11px] text-slate-500">تأیید اجرا فقط برای مالک فعال است.</span>
+                          <span className="text-[11px] text-slate-500">تأیید و شروع اجرا فقط برای مالک فعال است.</span>
                         ) : null}
                       </div>
                     ) : null}
@@ -2076,7 +2229,18 @@ export function AdminKhimebanPanel({
                   <ShieldCheck size={16} className="text-teal-400" />
                   پیشنهادها و هشدارها ({fmtFa(openRecCount)} باز)
                 </h4>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {isOwner && autoExecOpenRecCount > 0 ? (
+                    <button
+                      type="button"
+                      disabled={executingAllRecs}
+                      onClick={() => void handleExecuteAllRecs()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-[11px] font-black disabled:opacity-50 cursor-pointer"
+                    >
+                      {executingAllRecs ? <Loader2 size={12} className="animate-spin" /> : <Zap size={12} />}
+                      <span>شروع کن — انجام خودکار همه ({fmtFa(autoExecOpenRecCount)})</span>
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => setRecFilter(recFilter === 'open' ? 'all' : 'open')}
@@ -2099,6 +2263,30 @@ export function AdminKhimebanPanel({
                 </div>
               </div>
 
+              {lastRecReport ? (
+                <div className={`mx-4 mt-3 rounded-xl border p-3.5 text-xs space-y-2 ${lastRecReport.ok ? 'border-emerald-400/35 bg-emerald-500/[0.08] text-emerald-50' : 'border-rose-400/35 bg-rose-500/[0.08] text-rose-50'}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-black">
+                      {lastRecReport.ok ? <CheckCircle2 size={14} className="text-emerald-300" /> : <AlertTriangle size={14} className="text-rose-300" />}
+                      <span>{lastRecReport.headline}</span>
+                    </div>
+                    <button type="button" onClick={() => setLastRecReport(null)} className="text-slate-300 hover:text-white cursor-pointer" aria-label="بستن گزارش">
+                      <X size={13} />
+                    </button>
+                  </div>
+                  {lastRecReport.items.length > 0 ? (
+                    <ul className="space-y-1 text-[11px]">
+                      {lastRecReport.items.map((it, idx) => (
+                        <li key={idx} className="rounded-lg bg-black/25 px-2.5 py-1.5">
+                          <span className="font-bold text-white">{it.title}: </span>
+                          <span className={it.ok ? 'text-emerald-200' : 'text-rose-200'}>{it.message}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ) : null}
+
               <div className="divide-y divide-white/[0.05] max-h-[540px] overflow-y-auto custom-scrollbar">
                 {recs.length === 0 ? (
                   <div className="py-14 text-center text-xs text-slate-500">
@@ -2108,7 +2296,7 @@ export function AdminKhimebanPanel({
                   recs.map((rec) => {
                     const sm = SEV_META[rec.severity];
                     return (
-                      <div key={rec.id} className={`p-4 space-y-2 ${rec.status !== 'open' ? 'opacity-55' : ''}`}>
+                      <div key={rec.id} className={`p-4 space-y-2 ${rec.status !== 'open' ? 'opacity-65' : ''}`}>
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${sm.cls}`}>
@@ -2118,6 +2306,11 @@ export function AdminKhimebanPanel({
                             <span className="text-[10px] text-slate-500">
                               {rec.source === 'ai' ? 'تحلیل AI' : 'قانون محلی'}
                             </span>
+                            {rec.canAutoExecute && rec.status === 'open' ? (
+                              <span className="text-[10px] font-bold text-teal-300">
+                                قابل اجرای خودکار با خیمه‌بان
+                              </span>
+                            ) : null}
                           </div>
                           <span className="text-[10px] text-slate-500 tabular-nums">اطمینان: {fmtFa(rec.confidence)}%</span>
                         </div>
@@ -2130,21 +2323,38 @@ export function AdminKhimebanPanel({
                             ))}
                           </ul>
                         ) : null}
+                        {rec.executionNote ? (
+                          <div className="rounded-lg border border-emerald-400/25 bg-emerald-500/[0.08] px-3 py-2 text-[11px] text-emerald-100 leading-relaxed">
+                            <span className="font-bold text-emerald-300">گزارش اجرای خیمه‌بان: </span>
+                            {rec.executionNote}
+                          </div>
+                        ) : null}
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                           <span className="text-[11px] text-teal-300">{rec.actionHint}</span>
                           {rec.status === 'open' ? (
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              {rec.canAutoExecute && isOwner ? (
+                                <button
+                                  type="button"
+                                  disabled={executingRecId === rec.id || executingAllRecs}
+                                  onClick={() => void handleExecuteRec(rec)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-[11px] font-black disabled:opacity-50 cursor-pointer"
+                                >
+                                  {executingRecId === rec.id ? <Loader2 size={12} className="animate-spin" /> : <Zap size={12} />}
+                                  <span>شروع کن (انجام با خیمه‌بان)</span>
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
                                 onClick={() => void handleRecStatus(rec.id, 'resolved')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-bold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-bold cursor-pointer"
                               >
-                                <Check size={12} /> انجام شد
+                                <Check size={12} /> {rec.canAutoExecute ? 'من انجام دادم' : 'انجام شد'}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => void handleRecStatus(rec.id, 'dismissed')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 text-[11px] font-bold cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] text-slate-300 text-[11px] font-bold cursor-pointer"
                               >
                                 <X size={12} /> رد
                               </button>
@@ -2155,6 +2365,11 @@ export function AdminKhimebanPanel({
                             </span>
                           )}
                         </div>
+                        {rec.status === 'open' && rec.canAutoExecute ? (
+                          <p className="text-[10px] text-slate-400">
+                            خیمه‌بان با زدن «شروع کن» این مورد را خودکار انجام می‌دهد و گزارش می‌دهد؛ در صورت تمایل خودتان هم می‌توانید انجام دهید.
+                          </p>
+                        ) : null}
                       </div>
                     );
                   })

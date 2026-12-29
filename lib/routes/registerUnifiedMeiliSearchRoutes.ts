@@ -5,6 +5,12 @@ import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { recordProductEvent } from '../services/productAnalytics';
 import { searchLyricsLocally } from '../services/lyricsSearchFallback';
 import type { LyricsDoc } from '../services/lyricsStore';
+import {
+  highlightWholeTokensPersian,
+  parseSmartQuery,
+  scoreFieldAgainstQuery,
+  scoreTrackAgainstQuery,
+} from '../services/smartPersianSearch';
 
 function sanitizeSearchHit(hit: unknown): unknown {
   if (!hit || typeof hit !== 'object') return hit;
@@ -18,13 +24,20 @@ function sanitizeSearchHit(hit: unknown): unknown {
   return { ...row, _formatted: next };
 }
 
+function stripMarks(s: string): string {
+  return String(s || '').replace(/<\/?mark>/gi, '');
+}
+
 const searchCache = new Map<string, { data: unknown; ts: number }>();
 const SEARCH_TTL = 30_000;
 
 function getCached(key: string): unknown | null {
   const entry = searchCache.get(key);
   if (!entry) return null;
-  if (Date.now() - entry.ts > SEARCH_TTL) { searchCache.delete(key); return null; }
+  if (Date.now() - entry.ts > SEARCH_TTL) {
+    searchCache.delete(key);
+    return null;
+  }
   return entry.data;
 }
 
@@ -48,6 +61,54 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+/**
+ * Filters out Meilisearch typo/character-fragment noise (e.g. "ایران" -> "آی" / "ای آی")
+ * and re-highlights whole matched words cleanly.
+ */
+function filterAndRankMeiliTracks(hits: unknown[], rawQuery: string): Array<Record<string, unknown> & { _smartScore: number }> {
+  const parsed = parseSmartQuery(rawQuery);
+  if (!parsed.norm) return [];
+  const highlightTokens = Array.from(new Set([...parsed.rawTokens.filter((t) => t.length >= 2), ...parsed.coreTokens]));
+
+  const out: Array<Record<string, unknown> & { _smartScore: number }> = [];
+  for (const raw of hits) {
+    if (!raw || typeof raw !== 'object') continue;
+    const row = raw as Record<string, unknown>;
+    const formatted = (row._formatted && typeof row._formatted === 'object'
+      ? (row._formatted as Record<string, unknown>)
+      : {}) as Record<string, unknown>;
+    const rawSnippet = stripMarks(String(formatted.lyrics || ''));
+    const fullLyrics = String(row.lyrics || rawSnippet);
+
+    const trackMatch = scoreTrackAgainstQuery(row, parsed);
+    const lyricScore = scoreFieldAgainstQuery(fullLyrics, parsed, { allowTypo: false });
+
+    const allSigInLyrics =
+      parsed.significantTokens.length > 0 &&
+      lyricScore.matchedSignificantCount >= parsed.significantTokens.length;
+    const relevant = trackMatch.isStrong || lyricScore.exactPhrase || allSigInLyrics;
+    if (!relevant) continue;
+
+    const smartScore = Math.max(trackMatch.score, lyricScore.score);
+    if (smartScore < 32) continue;
+
+    const cleanSnippet = rawSnippet
+      ? highlightWholeTokensPersian(rawSnippet, highlightTokens)
+      : '';
+
+    out.push({
+      ...row,
+      _formatted: {
+        ...formatted,
+        lyrics: cleanSnippet,
+      },
+      _smartScore: smartScore,
+    });
+  }
+  out.sort((a, b) => b._smartScore - a._smartScore);
+  return out;
+}
+
 export type UnifiedMeiliSearchDeps = {
   getMusicIndex?: () => Record<string, unknown>[];
   loadLyricsDoc?: () => Promise<LyricsDoc>;
@@ -58,79 +119,94 @@ export function registerUnifiedMeiliSearchRoutes(
   store?: MontiboxDataStore,
   deps?: UnifiedMeiliSearchDeps,
 ) {
-  // Primary unified endpoint
+  // Primary unified adaptive search endpoint
   app.get('/api/search/meili', async (req, res) => {
     const q = String(req.query.q || '').trim();
-    if (!q || q.length < 2) {
+    const parsed = parseSmartQuery(q);
+    if (!parsed.norm || parsed.norm.length < 2) {
       return res.json({ tracks: [], artists: [], total: 0, query: q });
     }
 
     const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 50);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
     const type = String(req.query.type || 'all');
-    const cacheKey = `${q}:${limit}:${offset}:${type}`;
+    const cacheKey = `smart_v2:${q}:${limit}:${offset}:${type}`;
 
     const cached = getCached(cacheKey);
     if (cached) return res.json(cached);
 
-    let meiliTracks: unknown[] = [];
+    const searchPhrase = parsed.corePhrase || q;
+    let meiliTracks: Array<Record<string, unknown> & { _smartScore: number }> = [];
     let meiliArtists: unknown[] = [];
-    let meiliTotal = 0;
-    let meiliOk = false;
 
-    try {
-      const [trackResults, artistResults] = await withTimeout(
-        Promise.all([
-          type === 'artists'
-            ? Promise.resolve({ hits: [], estimatedTotalHits: 0 })
-            : meili.index(LYRICS_INDEX).search(q, {
-                limit,
-                offset,
-                attributesToSearchOn: ['title', 'artist', 'lyrics'],
-                attributesToHighlight: ['lyrics', 'title'],
-                highlightPreTag: '<mark>',
-                highlightPostTag: '</mark>',
-                attributesToCrop: ['lyrics'],
-                cropLength: 20,
-              }),
-          type === 'tracks'
-            ? Promise.resolve({ hits: [] })
-            : meili.index(ARTISTS_INDEX).search(q, { limit: 5 }),
-        ]),
-        750,
-      );
-      meiliTracks = (trackResults.hits || []).map(sanitizeSearchHit);
-      meiliArtists = artistResults.hits || [];
-      meiliTotal = (trackResults as { estimatedTotalHits?: number }).estimatedTotalHits ?? meiliTracks.length;
-      meiliOk = true;
-    } catch {
-      meiliOk = false;
+    // 1. Run strict whole-word local lyrics search in parallel with Meili (when available)
+    const localPromise =
+      type !== 'artists' && store
+        ? searchLyricsLocally({
+            query: q,
+            limit: Math.min(limit + offset + 20, 50),
+            offset: 0,
+            store,
+            musicIndex: deps?.getMusicIndex ? deps.getMusicIndex() : [],
+            loadLyricsDoc: deps?.loadLyricsDoc,
+          }).catch(() => ({ hits: [], total: 0 }))
+        : Promise.resolve({ hits: [], total: 0 });
+
+    const meiliPromise = withTimeout(
+      Promise.all([
+        type === 'artists'
+          ? Promise.resolve({ hits: [], estimatedTotalHits: 0 })
+          : meili.index(LYRICS_INDEX).search(searchPhrase, {
+              limit: Math.min(limit + 15, 50),
+              offset: 0,
+              attributesToSearchOn: ['title', 'artist', 'lyrics'],
+              attributesToHighlight: ['lyrics', 'title'],
+              highlightPreTag: '<mark>',
+              highlightPostTag: '</mark>',
+              attributesToCrop: ['lyrics'],
+              cropLength: 24,
+            }),
+        type === 'tracks'
+          ? Promise.resolve({ hits: [] })
+          : meili.index(ARTISTS_INDEX).search(searchPhrase, { limit: 8 }),
+      ]),
+      750,
+    ).catch(() => null);
+
+    const [localRes, meiliRes] = await Promise.all([localPromise, meiliPromise]);
+
+    if (meiliRes) {
+      meiliTracks = filterAndRankMeiliTracks(meiliRes[0].hits || [], q);
+      meiliArtists = (meiliRes[1].hits || []).filter((a) => {
+        if (!a || typeof a !== 'object') return false;
+        const row = a as Record<string, unknown>;
+        const label = String(row.displayName || row.stageName || row.name || row.username || '');
+        const sc = scoreFieldAgainstQuery(label, parsed);
+        return sc.score >= 32;
+      });
     }
 
-    let finalTracks = meiliTracks;
-    let finalTotal = meiliTotal;
-
-    // Seamless Persian-normalized local lyrics fallback whenever Meili is offline or returns no snippet hits
-    if (type !== 'artists' && store && (!meiliOk || meiliTracks.length === 0)) {
-      const local = await searchLyricsLocally({
-        query: q,
-        limit,
-        offset,
-        store,
-        musicIndex: deps?.getMusicIndex ? deps.getMusicIndex() : [],
-        loadLyricsDoc: deps?.loadLyricsDoc,
-      }).catch(() => ({ hits: [], total: 0 }));
-
-      if (local.hits.length > 0) {
-        finalTracks = local.hits.map(sanitizeSearchHit);
-        finalTotal = local.total;
-      }
+    // 2. Merge local exact whole-word hits (preferred for synced verse snippets) + validated Meili hits
+    const mergedByPath = new Map<string, Record<string, unknown>>();
+    for (const hit of localRes.hits) {
+      mergedByPath.set(hit.path, sanitizeSearchHit(hit) as Record<string, unknown>);
     }
+    for (const hit of meiliTracks) {
+      const p = String(hit.path || '');
+      if (!p || mergedByPath.has(p)) continue;
+      mergedByPath.set(p, sanitizeSearchHit(hit) as Record<string, unknown>);
+    }
+
+    const merged = Array.from(mergedByPath.values()).sort((a, b) => {
+      const sa = Number(a.score ?? a._smartScore ?? 0);
+      const sb = Number(b.score ?? b._smartScore ?? 0);
+      return sb - sa;
+    });
 
     const result = {
-      tracks: finalTracks,
-      artists: meiliArtists,
-      total: finalTotal,
+      tracks: merged.slice(offset, offset + limit),
+      artists: meiliArtists.slice(0, 5),
+      total: merged.length,
       query: q,
     };
     setCached(cacheKey, result);
@@ -150,26 +226,36 @@ export function registerUnifiedMeiliSearchRoutes(
     res.json(result);
   });
 
-  // Backward-compat alias — tracks only, with hits[] shape
+  // Backward-compat alias — tracks/lyrics only, with hits[] shape
   app.get('/api/search/lyrics', async (req, res) => {
     const q = String(req.query.q || '').trim();
-    if (!q || q.length < 2) return res.json({ hits: [], total: 0, query: q });
+    const parsed = parseSmartQuery(q);
+    if (!parsed.norm || parsed.norm.length < 2) return res.json({ hits: [], total: 0, query: q });
 
     const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 50);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
-    const cacheKey = `lyrics:${q}:${limit}:${offset}`;
+    const cacheKey = `lyrics_v2:${q}:${limit}:${offset}`;
 
     const cached = getCached(cacheKey);
     if (cached) return res.json(cached);
 
-    let hits: unknown[] = [];
-    let total = 0;
+    const searchPhrase = parsed.corePhrase || q;
 
-    try {
-      const results = await withTimeout(
-        meili.index(LYRICS_INDEX).search(q, {
-          limit,
-          offset,
+    const [localRes, meiliRes] = await Promise.all([
+      store
+        ? searchLyricsLocally({
+            query: q,
+            limit: Math.min(limit + offset + 20, 50),
+            offset: 0,
+            store,
+            musicIndex: deps?.getMusicIndex ? deps.getMusicIndex() : [],
+            loadLyricsDoc: deps?.loadLyricsDoc,
+          }).catch(() => ({ hits: [], total: 0 }))
+        : Promise.resolve({ hits: [], total: 0 }),
+      withTimeout(
+        meili.index(LYRICS_INDEX).search(searchPhrase, {
+          limit: Math.min(limit + 15, 50),
+          offset: 0,
           attributesToSearchOn: ['title', 'artist', 'lyrics'],
           attributesToHighlight: ['lyrics'],
           highlightPreTag: '<mark>',
@@ -178,27 +264,33 @@ export function registerUnifiedMeiliSearchRoutes(
           cropLength: 30,
         }),
         750,
-      );
-      hits = (results.hits || []).map(sanitizeSearchHit);
-      total = results.estimatedTotalHits ?? hits.length;
-    } catch {
-      hits = [];
+      ).catch(() => null),
+    ]);
+
+    const mergedByPath = new Map<string, Record<string, unknown>>();
+    for (const hit of localRes.hits) {
+      mergedByPath.set(hit.path, sanitizeSearchHit(hit) as Record<string, unknown>);
+    }
+    if (meiliRes) {
+      const validatedMeili = filterAndRankMeiliTracks(meiliRes.hits || [], q);
+      for (const hit of validatedMeili) {
+        const p = String(hit.path || '');
+        if (!p || mergedByPath.has(p)) continue;
+        mergedByPath.set(p, sanitizeSearchHit(hit) as Record<string, unknown>);
+      }
     }
 
-    if (hits.length === 0 && store) {
-      const local = await searchLyricsLocally({
-        query: q,
-        limit,
-        offset,
-        store,
-        musicIndex: deps?.getMusicIndex ? deps.getMusicIndex() : [],
-        loadLyricsDoc: deps?.loadLyricsDoc,
-      }).catch(() => ({ hits: [], total: 0 }));
-      hits = local.hits.map(sanitizeSearchHit);
-      total = local.total;
-    }
+    const merged = Array.from(mergedByPath.values()).sort((a, b) => {
+      const sa = Number(a.score ?? a._smartScore ?? 0);
+      const sb = Number(b.score ?? b._smartScore ?? 0);
+      return sb - sa;
+    });
 
-    const result = { hits, total, query: q };
+    const result = {
+      hits: merged.slice(offset, offset + limit),
+      total: merged.length,
+      query: q,
+    };
     setCached(cacheKey, result);
     res.json(result);
   });

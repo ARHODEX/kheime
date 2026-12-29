@@ -97,6 +97,8 @@ import { registerAdminUserReportsRoutes } from './lib/routes/registerAdminUserRe
 import { registerAdminBackupRoutes, startMongoBackupScheduler } from './lib/routes/registerAdminBackupRoutes';
 import { BackupPlatformService, getPlatformBackupDir } from './lib/services/backupPlatform';
 import { getMongoBackupDir } from './lib/services/mongoBackup';
+import { buildSimilarTracksRadio } from './lib/services/similarTracksRadio';
+import { notifyFollowersOfNewRelease } from './lib/services/artistReleaseNotifier';
 import {
     collectServerTelemetrySnapshot,
     initServerTelemetry,
@@ -3623,6 +3625,21 @@ async function startServer() {
         res.json({ genres });
     });
 
+    // ---------- /api/suggestions/radio ------------------------------------
+    // Smart endless similar-track radio seeded from any track path.
+    app.get('/api/suggestions/radio', async (req, res) => {
+        await reloadMusicIndexFromCacheIfStale();
+        const seedPath = String(req.query.path || '').trim();
+        const excludeRaw = String(req.query.exclude || '').trim();
+        const excludePaths = excludeRaw
+            ? excludeRaw.split('||').map((s) => s.trim()).filter(Boolean).slice(0, 80)
+            : [];
+        const limit = Math.max(4, Math.min(40, Number(req.query.limit) || 18));
+        const radio = buildSimilarTracksRadio(musicIndex, seedPath, { excludePaths, limit });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(radio);
+    });
+
     // ---------- /api/user/preferences -------------------------------------
     app.get('/api/user/preferences', authenticate, async (req, res) => {
         const username = req.session.user.username;
@@ -5378,6 +5395,21 @@ async function startServer() {
                 sizeBytes: stats.size,
             });
 
+            void notifyFollowersOfNewRelease({
+                store,
+                getMusicIndex: () => musicIndex as unknown as TrackMeta[],
+                uploaderUsername: username,
+                track: trackEntry,
+                emitSync: (event) => {
+                    if (Array.isArray(event.usernames)) {
+                        for (const uname of event.usernames) {
+                            io.to(`user-playback:${uname}`).emit('notification:new', { notification: event.notification });
+                            io.to(`user-playback:${uname}`).emit('notifications:sync', { at: Date.now() });
+                        }
+                    }
+                },
+            }).catch((err) => console.warn('[artist-release-notify]', err));
+
             res.json({
                 success: true,
                 track: trackEntry,
@@ -6230,6 +6262,29 @@ async function startServer() {
         rebuildMusicIndexPathMap,
         appendTrackToUploadedPlaylist,
         ensureUploadedMusicsPlaylist,
+        onArtistTrackPublished: (uploaderUsername, trackEntry) => {
+            void notifyFollowersOfNewRelease({
+                store,
+                getMusicIndex: () => musicIndex as unknown as TrackMeta[],
+                uploaderUsername,
+                track: {
+                    path: String(trackEntry.path || ''),
+                    title: typeof trackEntry.title === 'string' ? trackEntry.title : undefined,
+                    name: typeof trackEntry.name === 'string' ? trackEntry.name : undefined,
+                    artist: typeof trackEntry.artist === 'string' ? trackEntry.artist : undefined,
+                    hasCover: Boolean(trackEntry.hasCover),
+                    slug: typeof trackEntry.slug === 'string' ? trackEntry.slug : undefined,
+                },
+                emitSync: (event) => {
+                    if (Array.isArray(event.usernames)) {
+                        for (const uname of event.usernames) {
+                            io.to(`user-playback:${uname}`).emit('notification:new', { notification: event.notification });
+                            io.to(`user-playback:${uname}`).emit('notifications:sync', { at: Date.now() });
+                        }
+                    }
+                },
+            }).catch((err) => console.warn('[artist-release-notify]', err));
+        },
     });
 
     registerAdminArtistRoutes(app, {

@@ -164,12 +164,10 @@ import { HomeLikedSongsGrid } from './components/home/HomeLikedSongsGrid';
 import { HomeMyPlaylistsSection } from './components/home/HomeMyPlaylistsSection';
 import { GuestInstantListenHero } from './components/home/GuestInstantListenHero';
 import { GuestSignupNudgeBanner } from './components/home/GuestSignupNudgeBanner';
-import { HomeOccasionFilterBar } from './components/home/HomeOccasionFilterBar';
-import {
-  collectionMatchesOccasion,
-  trackMatchesOccasion,
-  type OccasionId,
-} from '../../shared/occasions';
+import { HomeQuickResumeSection } from './components/home/HomeQuickResumeSection';
+import { OfflineLibraryView } from './components/offline/OfflineLibraryView';
+import { PlaylistDownloadSheet } from './components/offline/PlaylistDownloadSheet';
+import { triggerHaptic } from '../../lib/haptics';
 import type { StoryShareTarget } from './components/StoryShareModal';
 const StoryShareModal = React.lazy(() =>
   import('./components/StoryShareModal').then((m) => ({ default: m.StoryShareModal })),
@@ -287,11 +285,15 @@ import { isBenignPlaybackError } from '../../lib/playbackErrors';
 import { preparePushAlerts, unsubscribePushAlerts } from '../../lib/pushAlerts';
 import { clearKhimeCaches } from '../../lib/cacheReset';
 import {
+  batchCacheTracks,
   cacheTrackAudio,
   dropCachedTrack,
   fetchOfflineTrackIds,
+  listLocalOfflineTracks,
   offlineObjectUrl,
   syncOfflineChange,
+  upsertLocalOfflineMeta,
+  type OfflineAudioQuality,
 } from '../../lib/offlineLibraryClient';
 import { applyCoverImageFallback } from '../../lib/coverFallback';
 import { HomePageSkeleton } from '../ui/Skeleton';
@@ -460,8 +462,27 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   );
 
   const [user, setUser] = useState<User | null>(() => readCachedUser());
-  const [offlineSaved, setOfflineSaved] = useState<string[]>([]);
+  const [offlineSaved, setOfflineSaved] = useState<string[]>(() => listLocalOfflineTracks().map((x) => x.trackId));
   const [offlineBusyPath, setOfflineBusyPath] = useState<string | null>(null);
+  const [playlistDownloadOpen, setPlaylistDownloadOpen] = useState(false);
+  const [playlistDownloadBusy, setPlaylistDownloadBusy] = useState(false);
+  const [playlistDownloadProgress, setPlaylistDownloadProgress] = useState<{
+    done: number;
+    total: number;
+    succeeded: number;
+    failed: number;
+    currentTitle: string;
+  } | null>(null);
+  const playlistDownloadAbortRef = useRef<AbortController | null>(null);
+  const [autoplayRadioEnabled, setAutoplayRadioEnabled] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem('khime_autoplay_radio');
+      return raw === null ? true : raw === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [notifFilter, setNotifFilter] = useState<'all' | 'releases'>('all');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -469,7 +490,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authFormError, setAuthFormError] = useState<string | null>(null);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
-  const [view, setView] = useState<'home' | 'playlist' | 'user' | 'favorites' | 'admin' | 'search' | 'stats' | 'genre' | 'artist' | 'category' | 'genres_list' | 'public_library' | 'trust' | 'namayeh' | 'artist_profile' | 'track' | 'jam' | 'profile'>(isAdminRoute ? 'admin' : 'home');
+  const [view, setView] = useState<'home' | 'playlist' | 'user' | 'favorites' | 'offline' | 'admin' | 'search' | 'stats' | 'genre' | 'artist' | 'category' | 'genres_list' | 'public_library' | 'trust' | 'namayeh' | 'artist_profile' | 'track' | 'jam' | 'profile'>(isAdminRoute ? 'admin' : 'home');
   // --- Telpat (real-time collaborative listening room) ---
   const telpatSocketRef = useRef<ReturnType<typeof createTelpatSocket> | null>(null);
   const [telpatConnState, setTelpatConnState] = useState<TelpatConnectionState>('disconnected');
@@ -782,7 +803,6 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     trackCount: number;
   } | null>(null);
   const [selectedGenre, setSelectedGenre] = useState<string | null>(null);
-  const [selectedOccasion, setSelectedOccasion] = useState<OccasionId>('all');
   const [dataSaverMode, setDataSaverModeState] = useState<DataSaverMode>(() => getDataSaverMode());
   const [dataSaverActive, setDataSaverActive] = useState<boolean>(() => isDataSaverActive());
   useEffect(() => {
@@ -922,24 +942,6 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   >(() => undefined);
   const goToArtistRef = useRef<(artist?: string | null, artistId?: string | null) => void>(() => undefined);
   const openArtistProfileRef = useRef<(username: string) => void>(() => undefined);
-  const occasionFilteredTracks = useMemo(() => {
-    if (selectedOccasion === 'all') return [] as Track[];
-    const seen = new Set<string>();
-    const pool: Track[] = [];
-    const pushTrack = (t: Track | undefined | null) => {
-      if (!t?.path || seen.has(t.path)) return;
-      seen.add(t.path);
-      if (trackMatchesOccasion(t, selectedOccasion)) {
-        pool.push(t);
-      }
-    };
-    topTracks.forEach((t) => pushTrack(t as Track));
-    latestUploadsPreview.forEach((t) => pushTrack(t as Track));
-    tracks.forEach((t) => pushTrack(t as Track));
-    dailySuggestions.forEach((ds) => ds.tracks?.forEach((t) => pushTrack(t)));
-    activeCalendarPlaylists.forEach((entry) => entry.playlist?.tracks?.forEach((t) => pushTrack(t)));
-    return pool;
-  }, [selectedOccasion, topTracks, latestUploadsPreview, tracks, dailySuggestions, activeCalendarPlaylists]);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -991,6 +993,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       document.title = `کاوش و مداحان | ${BRAND_NAME}`;
     } else if (view === 'search') {
       document.title = `جستجو | ${BRAND_NAME}`;
+    } else if (view === 'offline') {
+      document.title = `کتابخانه آفلاین | ${BRAND_NAME}`;
     } else if (view === 'namayeh') {
       document.title = `نمایه‌ها | ${BRAND_NAME}`;
     } else if (view === 'jam') {
@@ -2309,6 +2313,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       setSelectedUser(null);
     } else if (path === '/search') {
       setView('search');
+    } else if (path === '/offline') {
+      setView('offline');
     } else if (path === '/favorites') {
       if (!user) {
         toast.message('برای مشاهده نواهای پسندیده وارد حساب خود شوید.');
@@ -3038,16 +3044,22 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   }, [checkAuth]);
 
   useEffect(() => {
+    const localIds = listLocalOfflineTracks().map((x) => x.trackId);
     if (!user?.username) {
-      setOfflineSaved([]);
+      setOfflineSaved(localIds);
       return;
     }
     let cancelled = false;
     void fetchOfflineTrackIds()
       .then((ids) => {
-        if (!cancelled) setOfflineSaved(ids);
+        if (!cancelled) {
+          const merged = Array.from(new Set([...localIds, ...ids]));
+          setOfflineSaved(merged);
+        }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setOfflineSaved(localIds);
+      });
     return () => {
       cancelled = true;
     };
@@ -5121,14 +5133,12 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   );
 
   const toggleOfflineSave = async (track: Track) => {
-    if (!user?.username) {
-      toast.message('برای ذخیره آفلاین وارد حساب شوید');
-      return;
-    }
     const path = String(track.path || '').trim();
     if (!path || offlineBusyPath) return;
     const saved = offlineSaved.includes(path);
+    const chosenQuality: OfflineAudioQuality = dataSaverActive ? 'low' : 'original';
     setOfflineBusyPath(path);
+    triggerHaptic(10);
     const now = Date.now();
     const change = {
       trackId: path,
@@ -5144,25 +5154,71 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     };
     try {
       if (!saved) {
-        const cached = await cacheTrackAudio(path);
-        if (!cached) {
+        const cached = await cacheTrackAudio(path, chosenQuality);
+        if (!cached.ok) {
           toast.error('ذخیره فایل روی این دستگاه انجام نشد');
           return;
         }
+        change.catalogSize = cached.sizeBytes || change.catalogSize;
+        upsertLocalOfflineMeta({
+          trackId: path,
+          title: change.title,
+          artist: change.artist,
+          album: change.album,
+          durationSeconds: change.durationSeconds,
+          hasCover: change.hasCover,
+          quality: cached.quality,
+          sizeBytes: change.catalogSize,
+          savedAt: now,
+        });
+      } else {
+        await dropCachedTrack(path);
       }
-      const ok = await syncOfflineChange(change);
-      if (!ok) {
-        if (!saved) await dropCachedTrack(path);
-        toast.error('همگام‌سازی کتابخانه آفلاین ناموفق بود');
-        return;
+      if (user?.username) {
+        void syncOfflineChange(change);
       }
-      if (saved) await dropCachedTrack(path);
-      setOfflineSaved((prev) => (saved ? prev.filter((id) => id !== path) : [...prev, path]));
-      toast.success(saved ? 'از کتابخانه آفلاین برداشته شد' : 'برای پخش بدون اینترنت ذخیره شد');
+      setOfflineSaved((prev) => (saved ? prev.filter((id) => id !== path) : Array.from(new Set([...prev, path]))));
+      toast.success(
+        saved
+          ? 'از کتابخانه آفلاین برداشته شد'
+          : chosenQuality === 'low'
+            ? 'با کیفیت کم‌حجم (۶۴kbps) برای پخش آفلاین ذخیره شد'
+            : 'برای پخش بدون اینترنت ذخیره شد',
+      );
     } catch {
       toast.error('ذخیره آفلاین ناموفق بود');
     } finally {
       setOfflineBusyPath(null);
+    }
+  };
+
+  const handleStartPlaylistDownload = async (quality: OfflineAudioQuality) => {
+    if (!tracks.length || playlistDownloadBusy) return;
+    const ctrl = new AbortController();
+    playlistDownloadAbortRef.current = ctrl;
+    setPlaylistDownloadBusy(true);
+    setPlaylistDownloadProgress({ done: 0, total: tracks.length, succeeded: 0, failed: 0, currentTitle: '' });
+    triggerHaptic(12);
+    try {
+      const result = await batchCacheTracks(tracks, quality, {
+        signal: ctrl.signal,
+        onProgress: (info) => setPlaylistDownloadProgress(info),
+        onTrackSaved: (meta) => {
+          setOfflineSaved((prev) => (prev.includes(meta.trackId) ? prev : [...prev, meta.trackId]));
+        },
+      });
+      if (result.cancelled) {
+        toast.info(`دانلود متوقف شد (${result.succeeded.toLocaleString('fa-IR')} نوا ذخیره شد).`);
+      } else if (result.succeeded > 0) {
+        toast.success(`${result.succeeded.toLocaleString('fa-IR')} نوا برای پخش آفلاین ذخیره شد.`);
+      } else {
+        toast.error('ذخیره فایل‌های پلی‌لیست انجام نشد.');
+      }
+    } finally {
+      playlistDownloadAbortRef.current = null;
+      setPlaylistDownloadBusy(false);
+      setPlaylistDownloadOpen(false);
+      setPlaylistDownloadProgress(null);
     }
   };
 
@@ -5600,14 +5656,54 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     setQueue([]);
   };
 
-  // Auto-continue: when the current playlist runs out, hop to a related one.
-  const autoContinueFromExhaustedPlaylist = () => {
+  // Start endless similar-track radio seeded from any track (or top/current track)
+  const startSimilarRadio = async (seedTrack?: Track | null, opts?: { replaceCurrent?: boolean }) => {
+    const seed =
+      seedTrack ||
+      currentTrack ||
+      (topTracks[0] as Track | undefined) ||
+      (latestUploadsPreview[0] as Track | undefined) ||
+      (dailySuggestions[0]?.tracks?.[0] as Track | undefined) ||
+      null;
+    if (!seed?.path) {
+      toast.info('برای شروع رادیو مشابه ابتدا یک نوا پخش کنید.');
+      return;
+    }
+    triggerHaptic(10);
+    try {
+      const recentPaths = history.slice(-18).map((t) => t.path).filter(Boolean);
+      const exclude = Array.from(new Set([seed.path, ...recentPaths])).join('||');
+      const params = new URLSearchParams({ path: seed.path, limit: '18' });
+      if (exclude) params.set('exclude', exclude);
+      const res = await fetch(`/api/suggestions/radio?${params.toString()}`);
+      if (res.ok) {
+        const data = (await res.json()) as { label?: string; tracks?: Track[] };
+        const radioTracks = Array.isArray(data?.tracks) ? data.tracks.filter((t) => t?.path) : [];
+        if (radioTracks.length > 0) {
+          if (opts?.replaceCurrent === false) {
+            setQueue(radioTracks);
+          } else {
+            const first = radioTracks[0];
+            const rest = radioTracks.slice(1);
+            setQueue(rest);
+            void playTrack(first, radioTracks);
+          }
+          toast.message(data.label || 'رادیو هوشمند مشابه فعال شد');
+          return;
+        }
+      }
+    } catch {
+      /* fallback below */
+    }
+    autoContinueFromLocalCandidates();
+  };
+
+  const autoContinueFromLocalCandidates = () => {
     const candidates: { tracks: Track[]; name?: string }[] = [];
     if (forYou?.playlist?.tracks?.length) {
       candidates.push({ tracks: forYou.playlist.tracks, name: forYou.playlist.name });
     }
-    // Add Daily Suggestions as candidates for auto-continue high priority
-    dailySuggestions.forEach(ds => {
+    dailySuggestions.forEach((ds) => {
       if (ds.tracks.length > 0) {
         candidates.push({ tracks: ds.tracks, name: ds.name });
       }
@@ -5625,8 +5721,21 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     const first = choice.tracks[0];
     const rest = choice.tracks.slice(1);
     setQueue(rest);
-    playTrack(first, rest);
+    void playTrack(first, choice.tracks);
     toast.message(choice.name ? `ادامه با ${choice.name}` : 'ادامه با موسیقی مشابه');
+  };
+
+  // Auto-continue: when the current playlist runs out, launch smart similar-track radio.
+  const autoContinueFromExhaustedPlaylist = () => {
+    if (!autoplayRadioEnabled) {
+      setIsPlaying(false);
+      return;
+    }
+    if (currentTrack?.path) {
+      void startSimilarRadio(currentTrack, { replaceCurrent: true });
+      return;
+    }
+    autoContinueFromLocalCandidates();
   };
 
   const nextTrack = () => {
@@ -6692,6 +6801,24 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   </div>
                 </div>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    setView('offline');
+                    navigate('/offline');
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className="w-full min-h-[46px] flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 hover:bg-white/[0.08] transition cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5 text-sm font-bold">
+                    <HardDrive size={18} className="text-cyan-400" aria-hidden />
+                    کتابخانه آفلاین
+                  </span>
+                  <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                    {offlineSaved.length > 0 ? `${offlineSaved.length.toLocaleString('fa-IR')} نوا` : 'پخش بدون نت'}
+                  </span>
+                </button>
+
                 {!isPwaInstalled ? (
                   <button
                     type="button"
@@ -6746,27 +6873,48 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   </button>
                 )}
                 {libraryTab === 'all' && !libraryQuery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!requireAuth('برای مشاهده نواهای پسندیده وارد شوید.')) return;
-                      setView('favorites');
-                      navigate('/favorites');
-                      setIsMobileMenuOpen(false);
-                    }}
-                    className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
-                  >
-                    <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-purple-600 to-blue-500 flex items-center justify-center shrink-0 shadow-lg">
-                      <Heart size={18} fill="white" className="text-white" />
-                    </div>
-                    <div className="min-w-0 flex-1 text-right">
-                      <p className="font-bold text-sm truncate">نواهای پسندیده</p>
-                      <p className="text-[11px] text-gray-400">
-                        لیست پخش • {formatNoheCountMicro(favorites.length)}{' '}
-                        <span className="text-[9px] text-gray-500">نوحه / نوا</span>
-                      </p>
-                    </div>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!requireAuth('برای مشاهده نواهای پسندیده وارد شوید.')) return;
+                        setView('favorites');
+                        navigate('/favorites');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
+                    >
+                      <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-purple-600 to-blue-500 flex items-center justify-center shrink-0 shadow-lg">
+                        <Heart size={18} fill="white" className="text-white" />
+                      </div>
+                      <div className="min-w-0 flex-1 text-right">
+                        <p className="font-bold text-sm truncate">نواهای پسندیده</p>
+                        <p className="text-[11px] text-gray-400">
+                          لیست پخش • {formatNoheCountMicro(favorites.length)}{' '}
+                          <span className="text-[9px] text-gray-500">نوحه / نوا</span>
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setView('offline');
+                        navigate('/offline');
+                        setIsMobileMenuOpen(false);
+                      }}
+                      className="w-full text-right flex flex-row items-center gap-2.5 py-1.5 px-2 rounded-lg hover:bg-white/5 transition active:scale-[0.99]"
+                    >
+                      <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-700 to-teal-600 flex items-center justify-center shrink-0 shadow-lg">
+                        <HardDrive size={18} className="text-white" />
+                      </div>
+                      <div className="min-w-0 flex-1 text-right">
+                        <p className="font-bold text-sm truncate">کتابخانه آفلاین</p>
+                        <p className="text-[11px] text-gray-400 tabular-nums">
+                          {offlineSaved.length > 0 ? `${offlineSaved.length.toLocaleString('fa-IR')} نوا ذخیره شده` : 'پخش بدون اینترنت'}
+                        </p>
+                      </div>
+                    </button>
+                  </>
                 )}
                 {favoritePlaylists
                   .filter((p) => !libraryQuery || (p.name || '').toLowerCase().includes(libraryQuery.toLowerCase()))
@@ -6903,6 +7051,22 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             >
               <BarChart2 size={22} />
               <span className="font-bold text-sm">آمار و تحلیل</span>
+            </div>
+            <div 
+              onClick={() => {
+                setView('offline');
+                navigate('/offline');
+                setIsMobileMenuOpen(false);
+              }}
+              className={`flex items-center gap-3.5 transition-colors px-2 py-1 cursor-pointer ${view === 'offline' ? 'text-teal-400' : 'text-gray-400 hover:text-white'}`}
+            >
+              <HardDrive size={22} />
+              <span className="font-bold text-sm flex-1">کتابخانه آفلاین</span>
+              {offlineSaved.length > 0 ? (
+                <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                  {offlineSaved.length.toLocaleString('fa-IR')}
+                </span>
+              ) : null}
             </div>
             {navVisibility.explore ? (
               <div 
@@ -7339,59 +7503,105 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                                   پاک کردن همه
                                 </button>
                               </div>
+                              <div className="px-4 py-2.5 border-b border-white/[0.06] flex items-center gap-1.5 bg-black/30">
+                                <button
+                                  type="button"
+                                  onClick={() => setNotifFilter('all')}
+                                  className={`min-h-[34px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                    notifFilter === 'all' ? 'bg-teal-500/20 text-teal-200' : 'text-slate-400 hover:text-white hover:bg-white/5'
+                                  }`}
+                                >
+                                  همه اعلان‌ها
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setNotifFilter('releases')}
+                                  className={`min-h-[34px] px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                    notifFilter === 'releases' ? 'bg-teal-500/20 text-teal-200' : 'text-slate-400 hover:text-white hover:bg-white/5'
+                                  }`}
+                                >
+                                  انتشارهای جدید
+                                </button>
+                              </div>
                               <div className="flex-1 min-h-0 overflow-y-auto custom-scrollbar bg-gradient-to-b from-black/20 to-transparent">
-                                {notifsPanelLoading ? (
-                                  <div className="flex flex-col items-center justify-center gap-3 py-20 text-gray-500">
-                                    <Loader2 size={32} className="animate-spin text-teal-400" />
-                                    <p className="text-xs font-bold tracking-wide">در حال همگام‌سازی…</p>
-                                  </div>
-                                ) : notifications.length > 0 ? (
-                                  <div className="p-3 space-y-2.5">
-                                    {notifications.map((n) => {
-                                      const ring =
-                                        n.type === 'success'
-                                          ? 'ring-teal-500/25'
-                                          : n.type === 'warning'
-                                            ? 'ring-amber-500/25'
-                                            : n.type === 'error'
-                                              ? 'ring-red-500/25'
-                                              : 'ring-sky-500/25';
-                                      const dot =
-                                        n.type === 'success'
-                                          ? 'bg-teal-400'
-                                          : n.type === 'warning'
-                                            ? 'bg-amber-400'
-                                            : n.type === 'error'
-                                              ? 'bg-red-400'
-                                              : 'bg-sky-400';
-                                      return (
-                                        <article
-                                          key={n.id} 
-                                          className={`rounded-2xl border border-white/[0.06] bg-white/[0.03] p-4 shadow-sm ring-1 ${ring} ${!n.read ? 'bg-white/[0.055]' : ''}`}
-                                        >
-                                          <div className="flex gap-3">
-                                            <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dot} shadow-[0_0_12px_currentColor]`} aria-hidden />
-                                            <div className="flex-1 min-w-0">
-                                              <h4 className="text-[15px] font-black text-white leading-snug tracking-tight">{notificationDisplayTitle(n.title)}</h4>
-                                              <p className="text-[13px] text-gray-300/95 leading-relaxed mt-1.5">{notificationDisplayMessage(n.message)}</p>
-                                              <time className="text-[11px] text-gray-500 mt-2 block font-semibold tabular-nums">
-                                                {formatNotificationRelativeTime(n.timestamp)}
-                                              </time>
-                                            </div>
-                                          </div>
-                                        </article>
-                                      );
-                                    })}
-                                  </div>
-                                ) : (
-                                  <div className="px-8 py-16 text-center">
-                                    <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/[0.04] border border-white/10">
-                                      <Bell size={26} className="text-gray-500" />
+                                {(() => {
+                                  const visibleNotifs =
+                                    notifFilter === 'releases'
+                                      ? notifications.filter((n) => n.category === 'release')
+                                      : notifications;
+                                  if (notifsPanelLoading) {
+                                    return (
+                                      <div className="flex flex-col items-center justify-center gap-3 py-20 text-gray-500">
+                                        <Loader2 size={32} className="animate-spin text-teal-400" />
+                                        <p className="text-xs font-bold tracking-wide">در حال همگام‌سازی…</p>
+                                      </div>
+                                    );
+                                  }
+                                  if (visibleNotifs.length > 0) {
+                                    return (
+                                      <div className="p-3 space-y-2.5">
+                                        {visibleNotifs.map((n) => {
+                                          const targetLink = n.deepLink || n.actionUrl || null;
+                                          const isRelease = n.category === 'release';
+                                          return (
+                                            <article
+                                              key={n.id}
+                                              onClick={() => {
+                                                if (targetLink && typeof targetLink === 'string' && targetLink.startsWith('/')) {
+                                                  setIsNotificationsOpen(false);
+                                                  navigate(targetLink);
+                                                }
+                                              }}
+                                              className={`rounded-2xl border p-4 transition-colors ${
+                                                targetLink ? 'cursor-pointer hover:bg-white/[0.08]' : ''
+                                              } ${
+                                                isRelease
+                                                  ? 'border-teal-500/30 bg-teal-500/[0.06]'
+                                                  : 'border-white/[0.06] bg-white/[0.03]'
+                                              } ${!n.read ? 'ring-1 ring-teal-500/25' : ''}`}
+                                            >
+                                              <div className="flex gap-3 items-start">
+                                                {n.imageUrl ? (
+                                                  <img
+                                                    src={n.imageUrl}
+                                                    alt=""
+                                                    className="w-11 h-11 rounded-xl object-cover shrink-0 bg-[#1a2222]"
+                                                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                                                  />
+                                                ) : null}
+                                                <div className="flex-1 min-w-0">
+                                                  <p className="text-[11px] font-bold text-teal-300/90 mb-0.5">
+                                                    {isRelease ? 'انتشار جدید از مداح دنبال‌شده' : 'اطلاع‌رسانی'}
+                                                  </p>
+                                                  <h4 className="text-[14px] font-black text-white leading-snug">{notificationDisplayTitle(n.title)}</h4>
+                                                  <p className="text-[12px] text-gray-300/95 leading-relaxed mt-1">{notificationDisplayMessage(n.message)}</p>
+                                                  <time className="text-[11px] text-gray-500 mt-2 block font-semibold tabular-nums">
+                                                    {formatNotificationRelativeTime(n.timestamp)}
+                                                  </time>
+                                                </div>
+                                              </div>
+                                            </article>
+                                          );
+                                        })}
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <div className="px-8 py-16 text-center">
+                                      <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/[0.04] border border-white/10">
+                                        <Bell size={26} className="text-gray-500" />
+                                      </div>
+                                      <p className="text-base font-black text-white">
+                                        {notifFilter === 'releases' ? 'هنوز انتشار جدیدی نیست' : 'مورد جدیدی نیست'}
+                                      </p>
+                                      <p className="text-sm text-gray-500 mt-1.5">
+                                        {notifFilter === 'releases'
+                                          ? 'با دنبال‌کردن مداحان، نوای جدیدشان اینجا اعلان می‌شود.'
+                                          : 'وقتی خبری باشد اینجا نشان داده می‌شود.'}
+                                      </p>
                                     </div>
-                                    <p className="text-base font-black text-white">مورد جدیدی نیست</p>
-                                    <p className="text-sm text-gray-500 mt-1.5">وقتی خبری باشد اینجا نشان داده می‌شود.</p>
-                                  </div>
-                                )}
+                                  );
+                                })()}
                               </div>
                             </div>
                           </>,
@@ -7529,6 +7739,29 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   ) : null}
                   <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); setView('stats'); navigate('/stats'); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white">
                     <BarChart2 size={16} /> آمار و تحلیل
+                  </button>
+                  <button onClick={(e) => { e.stopPropagation(); setIsAppMenuOpen(false); setView('offline'); navigate('/offline'); }} className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white">
+                    <HardDrive size={16} className="text-cyan-400" /> کتابخانه آفلاین
+                    {offlineSaved.length > 0 ? (
+                      <span className="mr-auto text-[11px] font-bold text-slate-400 tabular-nums">{offlineSaved.length.toLocaleString('fa-IR')}</span>
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const next = !autoplayRadioEnabled;
+                      setAutoplayRadioEnabled(next);
+                      try { window.localStorage.setItem('khime_autoplay_radio', next ? '1' : '0'); } catch {}
+                      toast.info(next ? 'رادیو خودکار مشابه فعال شد' : 'رادیو خودکار مشابه غیرفعال شد');
+                    }}
+                    className="w-full text-right px-4 py-2.5 text-sm hover:bg-white/5 flex items-center gap-3 text-white cursor-pointer"
+                  >
+                    <Radio size={16} className={autoplayRadioEnabled ? 'text-teal-400' : 'text-slate-500'} />
+                    <span className="flex-1">رادیو خودکار مشابه</span>
+                    <span className={`text-[10px] font-bold ${autoplayRadioEnabled ? 'text-teal-300' : 'text-slate-500'}`}>
+                      {autoplayRadioEnabled ? 'روشن' : 'خاموش'}
+                    </span>
                   </button>
 
                   <p className="px-4 pt-4 pb-1.5 text-[10px] uppercase tracking-[0.25em] font-black text-gray-500">مصرف اینترنت</p>
@@ -7757,19 +7990,34 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 );
               })() : null}
 
-              <HomeOccasionFilterBar
-                selectedOccasion={selectedOccasion}
-                onSelectOccasion={setSelectedOccasion}
-                matchingTracks={occasionFilteredTracks}
-                currentTrackPath={currentTrack?.path}
-                isPlaying={isPlaying}
-                onPlayTrack={(track, list) => void playTrack(track, list)}
-                onPlayAllOccasion={(list) => {
-                  if (list.length > 0) {
-                    setQueue(list.slice(1));
-                    void playTrack(list[0], list);
+              <HomeQuickResumeSection
+                resumeTrack={currentTrack || (searchPlayedTracks[0] as unknown as Track) || null}
+                isCurrentPlaying={Boolean(currentTrack && isPlaying)}
+                offlineCount={offlineSaved.length}
+                favoritesCount={favorites.length}
+                isAuthenticated={Boolean(user)}
+                onResumePlay={() => {
+                  if (currentTrack) {
+                    togglePlay();
+                  } else if (searchPlayedTracks[0]) {
+                    void playTrack(searchPlayedTracks[0] as unknown as Track, searchPlayedTracks as unknown as Track[]);
                   }
                 }}
+                onOpenFavorites={() => {
+                  if (!requireAuth('برای مشاهده نواهای پسندیده وارد شوید.')) return;
+                  setView('favorites');
+                  navigate('/favorites');
+                }}
+                onOpenOffline={() => {
+                  setView('offline');
+                  navigate('/offline');
+                }}
+                onOpenVerseSearch={() => {
+                  setView('search');
+                  navigate('/search');
+                  window.setTimeout(() => searchInputRef.current?.focus(), 60);
+                }}
+                onStartQuickRadio={() => void startSimilarRadio()}
               />
 
               {/* Upcoming / Live Scheduled Mahfel Ceremony Banner (shown when live or within 2 hours) */}
@@ -7971,10 +8219,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     }
 
                     if (sec.kind === 'top_tracks') {
-                      const rawTop = topTracks.length > 0 ? topTracks : latestUploadsPreview;
-                      const listTop = selectedOccasion === 'all'
-                        ? rawTop
-                        : rawTop.filter((t) => trackMatchesOccasion(t, selectedOccasion));
+                      const listTop = topTracks.length > 0 ? topTracks : latestUploadsPreview;
                       if (listTop.length === 0) return null;
                       return (
                         <HomeCarouselRow
@@ -8043,9 +8288,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     }
 
                     if (sec.kind === 'new_releases') {
-                      const listNew = selectedOccasion === 'all'
-                        ? latestUploadsPreview
-                        : latestUploadsPreview.filter((t) => trackMatchesOccasion(t, selectedOccasion));
+                      const listNew = latestUploadsPreview;
                       if (listNew.length === 0) return null;
                       return (
                         <NewReleasesHorizontalSection
@@ -8066,9 +8309,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     }
 
                     if (sec.kind === 'top_collections') {
-                      const listCollections = selectedOccasion === 'all'
-                        ? dailySuggestions
-                        : dailySuggestions.filter((pl) => collectionMatchesOccasion(pl, selectedOccasion));
+                      const listCollections = dailySuggestions;
                       if (listCollections.length === 0) return null;
                       return (
                         <HomeCarouselRow
@@ -8096,9 +8337,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     }
 
                     if (sec.kind === 'artist_albums') {
-                      const listAlbums = selectedOccasion === 'all'
-                        ? artistAlbums
-                        : artistAlbums.filter((alb) => collectionMatchesOccasion(alb, selectedOccasion));
+                      const listAlbums = artistAlbums;
                       if (listAlbums.length === 0) return null;
                       return (
                         <HomeCarouselRow
@@ -9366,6 +9605,26 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 setView={setView}
               />
             </React.Suspense>
+          ) : view === 'offline' ? (
+            <OfflineLibraryView
+              currentTrackPath={currentTrack?.path}
+              isPlaying={isPlaying}
+              isAuthenticated={Boolean(user)}
+              onBack={() => {
+                setView('home');
+                navigate('/');
+              }}
+              onPlayTrack={(t, list) => void playTrack(t, list)}
+              onTogglePlay={togglePlay}
+              onTrackRemoved={(trackPath) => {
+                setOfflineSaved((prev) => prev.filter((id) => id !== trackPath));
+                toast.info('از کتابخانه آفلاین حذف شد');
+              }}
+              onAllCleared={() => {
+                setOfflineSaved([]);
+                toast.info('تمام فایل‌های آفلاین پاک شدند');
+              }}
+            />
           ) : view === 'favorites' ? (
             <div className="flex-1">
               {/* Hero — square cover, stacked on mobile */}
@@ -9644,6 +9903,29 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   >
                     <Shuffle size={22} />
                   </button>
+                  {tracks.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setPlaylistDownloadOpen(true)}
+                      className="h-10 px-3 rounded-full border border-white/15 bg-white/[0.06] hover:bg-white/10 text-gray-200 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap cursor-pointer"
+                      aria-label="دانلود آفلاین کل لیست پخش"
+                      title="دانلود آفلاین کل لیست پخش"
+                    >
+                      <HardDrive size={15} className="text-cyan-300" />
+                      <span className="hidden sm:inline">دانلود آفلاین</span>
+                    </button>
+                  ) : null}
+                  {tracks.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => void startSimilarRadio(tracks[0])}
+                      className="w-11 h-11 rounded-full flex items-center justify-center text-gray-400 hover:text-teal-300 transition-colors cursor-pointer"
+                      aria-label="رادیو مشابه این لیست"
+                      title="شروع رادیو مشابه"
+                    >
+                      <Radio size={21} />
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => setPlaylistMoreOpen(true)}
@@ -11050,6 +11332,18 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           onClose={() => setStoryShareTarget(null)}
         />
       </React.Suspense>
+      <PlaylistDownloadSheet
+        open={playlistDownloadOpen}
+        playlistName={stripPlaylistFlairFromName(currentPlaylist?.name || '') || 'لیست پخش'}
+        trackCount={tracks.length}
+        downloading={playlistDownloadBusy}
+        progress={playlistDownloadProgress}
+        onClose={() => {
+          if (!playlistDownloadBusy) setPlaylistDownloadOpen(false);
+        }}
+        onStart={(quality) => void handleStartPlaylistDownload(quality)}
+        onCancel={() => playlistDownloadAbortRef.current?.abort()}
+      />
     </div>
   );
 

@@ -1,6 +1,15 @@
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { catalogPathFromLyricsClientInput } from '../../src/shared/lyricsPath';
 import type { LyricsDoc, LyricsEntry } from './lyricsStore';
+import {
+  hasWholePhraseMatch,
+  highlightWholeTokensPersian,
+  isCloseTypo,
+  matchTokenInWords,
+  normalizeSmartText,
+  parseSmartQuery,
+  tokenizeSmartText,
+} from './smartPersianSearch';
 
 export type LocalLyricsSearchHit = {
   id: string;
@@ -16,58 +25,17 @@ export type LocalLyricsSearchHit = {
   score: number;
 };
 
-const ARABIC_DIACRITICS_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED]/g;
 const LRC_TIMESTAMP_RE = /\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g;
 
 export function normalizePersianSearchText(raw: string): string {
-  return String(raw || '')
-    .replace(ARABIC_DIACRITICS_RE, '')
-    .replace(/[\u064A\u0649]/g, 'ی')
-    .replace(/\u0643/g, 'ک')
-    .replace(/[\u0629\u06C0]/g, 'ه')
-    .replace(/[\u0622\u0623\u0625\u0671]/g, 'ا')
-    .replace(/\u0624/g, 'و')
-    .replace(/\u200c/g, ' ')
-    .replace(/[.,،؛:!?؟«»"'`()[\]{}\-_/\\]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .toLowerCase()
-    .trim();
-}
-
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function highlightLineSnippet(line: string, tokens: string[]): string {
-  const cleanLine = line.replace(LRC_TIMESTAMP_RE, '').trim();
-  if (!cleanLine) return '';
-  if (!tokens.length) return cleanLine;
-
-  // Build fuzzy Persian char patterns for each query token so original text highlights cleanly
-  const tokenPatterns = tokens
-    .filter((t) => t.length >= 2)
-    .slice(0, 6)
-    .map((t) =>
-      escapeRegExp(t)
-        .replace(/ی/g, '[یي]')
-        .replace(/ک/g, '[کك]')
-        .replace(/ه/g, '[هة]')
-        .replace(/ا/g, '[اآأإ]')
-        .replace(/ /g, '[\\s\\u200c]+'),
-    );
-
-  if (!tokenPatterns.length) return cleanLine;
-  try {
-    const re = new RegExp(`(${tokenPatterns.join('|')})`, 'gi');
-    return cleanLine.replace(re, '<mark>$1</mark>');
-  } catch {
-    return cleanLine;
-  }
+  return normalizeSmartText(raw);
 }
 
 type PreparedLyricsLine = {
   raw: string;
   norm: string;
+  rawTokens: string[];
+  mergedTokens: string[];
   timeSec: number | null;
 };
 
@@ -75,10 +43,16 @@ type PreparedLyricsRecord = {
   path: string;
   title: string;
   titleNorm: string;
+  titleRawTokens: string[];
+  titleMergedTokens: string[];
   artist: string;
   artistNorm: string;
+  artistRawTokens: string[];
+  artistMergedTokens: string[];
   coverUrl: string;
   fullLyricsNorm: string;
+  fullLyricsRawTokens: string[];
+  fullLyricsMergedTokens: string[];
   lines: PreparedLyricsLine[];
 };
 
@@ -93,13 +67,15 @@ function extractLines(entry: LyricsEntry | undefined): PreparedLyricsLine[] {
 
   if (Array.isArray(entry.syncedLines) && entry.syncedLines.length > 0) {
     for (const ln of entry.syncedLines) {
-      const raw = String(ln?.text || '').trim();
+      const raw = String(ln?.text || '').replace(LRC_TIMESTAMP_RE, '').trim();
       if (!raw) continue;
-      const norm = normalizePersianSearchText(raw);
-      if (!norm) continue;
+      const tok = tokenizeSmartText(raw);
+      if (!tok.norm) continue;
       out.push({
         raw,
-        norm,
+        norm: tok.norm,
+        rawTokens: tok.rawTokens,
+        mergedTokens: tok.mergedTokens,
         timeSec: typeof ln.time === 'number' && Number.isFinite(ln.time) ? Math.max(0, ln.time) : null,
       });
     }
@@ -109,9 +85,15 @@ function extractLines(entry: LyricsEntry | undefined): PreparedLyricsLine[] {
     for (const rawLine of entry.text.split(/\r?\n/)) {
       const raw = rawLine.replace(LRC_TIMESTAMP_RE, '').trim();
       if (!raw) continue;
-      const norm = normalizePersianSearchText(raw);
-      if (!norm) continue;
-      out.push({ raw, norm, timeSec: null });
+      const tok = tokenizeSmartText(raw);
+      if (!tok.norm) continue;
+      out.push({
+        raw,
+        norm: tok.norm,
+        rawTokens: tok.rawTokens,
+        mergedTokens: tok.mergedTokens,
+        timeSec: null,
+      });
     }
   }
   return out;
@@ -134,8 +116,6 @@ async function getPreparedRecords(
   }
 
   const next: PreparedLyricsRecord[] = [];
-  const seenPaths = new Set<string>();
-
   for (const track of musicIndex) {
     const rawPath = String(track.path || '').trim();
     if (!rawPath) continue;
@@ -144,17 +124,31 @@ async function getPreparedRecords(
     const lines = extractLines(entry);
     if (lines.length === 0) continue;
 
-    seenPaths.add(canonPath);
     const title = String(track.title || track.name || '');
     const artist = String(track.artist || '');
+    const tTok = tokenizeSmartText(title);
+    const aTok = tokenizeSmartText(artist);
+    const fullLyricsRawTokens: string[] = [];
+    const fullLyricsMergedTokens: string[] = [];
+    for (const ln of lines) {
+      fullLyricsRawTokens.push(...ln.rawTokens);
+      fullLyricsMergedTokens.push(...ln.mergedTokens);
+    }
+
     next.push({
       path: rawPath,
       title,
-      titleNorm: normalizePersianSearchText(title),
+      titleNorm: tTok.norm,
+      titleRawTokens: tTok.rawTokens,
+      titleMergedTokens: tTok.mergedTokens,
       artist,
-      artistNorm: normalizePersianSearchText(artist),
+      artistNorm: aTok.norm,
+      artistRawTokens: aTok.rawTokens,
+      artistMergedTokens: aTok.mergedTokens,
       coverUrl: String(track.coverUrl || `/api/cover?file=${encodeURIComponent(rawPath)}`),
       fullLyricsNorm: lines.map((l) => l.norm).join(' '),
+      fullLyricsRawTokens,
+      fullLyricsMergedTokens,
       lines,
     });
   }
@@ -173,63 +167,166 @@ export async function searchLyricsLocally(params: {
   musicIndex: Record<string, unknown>[];
   loadLyricsDoc?: () => Promise<LyricsDoc>;
 }): Promise<{ hits: LocalLyricsSearchHit[]; total: number }> {
-  const normQuery = normalizePersianSearchText(params.query);
-  if (!normQuery || normQuery.length < 2) {
+  const parsed = parseSmartQuery(params.query);
+  if (!parsed.norm || parsed.coreTokens.length === 0) {
     return { hits: [], total: 0 };
   }
 
-  const tokens = Array.from(new Set(normQuery.split(' ').filter((t) => t.length >= 2)));
-  if (tokens.length === 0) {
-    return { hits: [], total: 0 };
-  }
+  const coreTokens = parsed.coreTokens;
+  const sigTokens = parsed.significantTokens;
+  const highlightTokens = Array.from(new Set([...parsed.rawTokens.filter((t) => t.length >= 2), ...coreTokens]));
 
   const records = await getPreparedRecords(params.store, params.musicIndex, params.loadLyricsDoc);
   const scored: LocalLyricsSearchHit[] = [];
 
   for (const rec of records) {
-    const fullHaystack = `${rec.titleNorm} ${rec.artistNorm} ${rec.fullLyricsNorm}`;
-    const matchedTokens = tokens.filter((tok) => fullHaystack.includes(tok));
-    if (matchedTokens.length === 0) continue;
+    // 1. Check whole-phrase match in lyrics (strict word boundaries + ZWNJ/mis-space merging)
+    const hasExactPhraseInLyrics =
+      hasWholePhraseMatch(
+        parsed.corePhrase,
+        parsed.coreCompact,
+        rec.fullLyricsNorm,
+        rec.fullLyricsRawTokens,
+        rec.fullLyricsMergedTokens,
+      ) ||
+      (parsed.norm !== parsed.corePhrase &&
+        hasWholePhraseMatch(
+          parsed.norm,
+          parsed.fullCompact,
+          rec.fullLyricsNorm,
+          rec.fullLyricsRawTokens,
+          rec.fullLyricsMergedTokens,
+        ));
 
-    // For multi-word queries, require all tokens OR at least the exact query in lyrics/title
-    const hasExactPhraseInLyrics = rec.fullLyricsNorm.includes(normQuery);
-    const allTokensPresent = matchedTokens.length === tokens.length;
-    if (!hasExactPhraseInLyrics && !allTokensPresent) continue;
+    const hasExactPhraseInTitle =
+      hasWholePhraseMatch(
+        parsed.corePhrase,
+        parsed.coreCompact,
+        rec.titleNorm,
+        rec.titleRawTokens,
+        rec.titleMergedTokens,
+      );
 
+    // 2. Score every lyric line strictly by WHOLE WORDS (never arbitrary character substrings!)
     let bestLineIdx = -1;
     let bestLineScore = -1;
+    let bestLineMatchedSig = 0;
 
     for (let i = 0; i < rec.lines.length; i += 1) {
       const ln = rec.lines[i];
       let lineScore = 0;
-      if (ln.norm.includes(normQuery)) {
-        lineScore += 100;
-      } else {
-        let hitsInLine = 0;
-        for (const tok of tokens) {
-          if (ln.norm.includes(tok)) hitsInLine += 1;
-        }
-        if (hitsInLine > 0) {
-          lineScore += hitsInLine * 18 + (hitsInLine === tokens.length ? 35 : 0);
+      let lineExact = false;
+
+      if (
+        hasWholePhraseMatch(
+          parsed.corePhrase,
+          parsed.coreCompact,
+          ln.norm,
+          ln.rawTokens,
+          ln.mergedTokens,
+        )
+      ) {
+        lineScore += 220;
+        lineExact = true;
+      }
+
+      let hitsInLine = 0;
+      let sigHitsInLine = 0;
+      let qualitySum = 0;
+      for (const tok of coreTokens) {
+        const m = matchTokenInWords(tok, ln.rawTokens, ln.mergedTokens);
+        if (m.matched) {
+          hitsInLine += 1;
+          qualitySum += m.quality;
+          if (sigTokens.includes(tok)) sigHitsInLine += 1;
         }
       }
+
+      if (!lineExact && hitsInLine === 0) continue;
+
+      if (!lineExact) {
+        lineScore += Math.round(qualitySum * 28);
+        if (hitsInLine === coreTokens.length) lineScore += 65;
+        else if (sigHitsInLine === sigTokens.length && sigTokens.length > 0) lineScore += 45;
+      }
+
       if (lineScore > bestLineScore) {
         bestLineScore = lineScore;
         bestLineIdx = i;
+        bestLineMatchedSig = sigHitsInLine;
       }
     }
 
-    // Must match at least one token inside lyrics lines if the query has >= 2 tokens or didn't match title
-    if (bestLineScore <= 0 && !rec.titleNorm.includes(normQuery)) {
+    // 3. Check whole-word coverage across full track (title + artist + lyrics)
+    const combinedRaw = [...rec.titleRawTokens, ...rec.artistRawTokens, ...rec.fullLyricsRawTokens];
+    const combinedMerged = [...rec.titleMergedTokens, ...rec.artistMergedTokens, ...rec.fullLyricsMergedTokens];
+
+    let matchedCoreInLyrics = 0;
+    let matchedSigInLyrics = 0;
+    let matchedSigAll = 0;
+    let typoFallbackUsed = false;
+
+    for (const tok of coreTokens) {
+      const inLyrics = matchTokenInWords(tok, rec.fullLyricsRawTokens, rec.fullLyricsMergedTokens);
+      const inAll = inLyrics.matched ? inLyrics : matchTokenInWords(tok, combinedRaw, combinedMerged);
+
+      if (inLyrics.matched) {
+        matchedCoreInLyrics += 1;
+        if (sigTokens.includes(tok)) matchedSigInLyrics += 1;
+      }
+      if (inAll.matched) {
+        if (sigTokens.includes(tok)) matchedSigAll += 1;
+      } else if (tok.length >= 5) {
+        // Strict typo fallback ONLY for long (>=5 chars) misspelled words
+        const typoLineIdx = rec.lines.findIndex(
+          (ln) => ln.mergedTokens.some((w) => isCloseTypo(tok, w)) || ln.rawTokens.some((w) => isCloseTypo(tok, w)),
+        );
+        if (typoLineIdx >= 0) {
+          typoFallbackUsed = true;
+          matchedCoreInLyrics += 1;
+          if (sigTokens.includes(tok)) {
+            matchedSigInLyrics += 1;
+            matchedSigAll += 1;
+          }
+          if (bestLineIdx === -1) {
+            bestLineIdx = typoLineIdx;
+            bestLineScore = 18;
+          }
+        }
+      }
+    }
+
+    // 4. STRICT relevance gate — NO unrelated hits!
+    const allSigInLyrics = sigTokens.length > 0 && matchedSigInLyrics === sigTokens.length;
+    const allSigAcrossTrack = sigTokens.length > 0 && matchedSigAll === sigTokens.length;
+    const strongMultiWordInSingleLine =
+      sigTokens.length >= 3 && bestLineMatchedSig >= Math.ceil(sigTokens.length * 0.67);
+
+    if (
+      !hasExactPhraseInLyrics &&
+      !hasExactPhraseInTitle &&
+      !allSigInLyrics &&
+      !allSigAcrossTrack &&
+      !strongMultiWordInSingleLine
+    ) {
       continue;
     }
 
-    let score = bestLineScore;
-    if (hasExactPhraseInLyrics) score += 60;
-    if (rec.titleNorm.includes(normQuery)) score += 25;
-    if (rec.artistNorm.includes(normQuery)) score += 10;
+    // Must actually match inside lyrics (unless the title matched exactly as a whole phrase)
+    if (matchedCoreInLyrics === 0 && !hasExactPhraseInTitle) {
+      continue;
+    }
 
-    // Build readable 1-2 line context snippet around the matching verse
+    let score = Math.max(bestLineScore, 0);
+    if (hasExactPhraseInLyrics) score += 160;
+    if (allSigInLyrics) score += 80;
+    if (hasExactPhraseInTitle) score += 110;
+    if (matchedCoreInLyrics === coreTokens.length) score += 35;
+    if (typoFallbackUsed && !hasExactPhraseInLyrics && !hasExactPhraseInTitle) score -= 35;
+
+    if (score < 24) continue;
+
+    // 5. Build readable 1-2 line context snippet around the best matching verse
     const targetIdx = bestLineIdx >= 0 ? bestLineIdx : 0;
     const prevLine = targetIdx > 0 ? rec.lines[targetIdx - 1] : null;
     const mainLine = rec.lines[targetIdx];
@@ -237,12 +334,12 @@ export async function searchLyricsLocally(params: {
 
     const snippetParts: string[] = [];
     if (mainLine) {
-      snippetParts.push(highlightLineSnippet(mainLine.raw, tokens));
+      snippetParts.push(highlightWholeTokensPersian(mainLine.raw, highlightTokens));
     }
-    if (nextLine && snippetParts[0].length < 55) {
-      snippetParts.push(highlightLineSnippet(nextLine.raw, tokens));
-    } else if (prevLine && snippetParts[0].length < 40) {
-      snippetParts.unshift(highlightLineSnippet(prevLine.raw, tokens));
+    if (nextLine && snippetParts[0].length < 58) {
+      snippetParts.push(highlightWholeTokensPersian(nextLine.raw, highlightTokens));
+    } else if (prevLine && snippetParts[0].length < 42) {
+      snippetParts.unshift(highlightWholeTokensPersian(prevLine.raw, highlightTokens));
     }
 
     const snippet = snippetParts.filter(Boolean).join(' / ');

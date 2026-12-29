@@ -6,6 +6,12 @@ import { loadArtistIndex, searchArtistIndex } from './artistIndex';
 import { loadSuggestionsConfig, type ResolvedSuggestionsConfig } from '../services/suggestionsHelper';
 import { isArtistUser, isProfilePublic, isVerifiedArtist, publicStageName } from './namayehStore';
 import { paginateArray, parseListQuery } from '../utils/apiPagination';
+import {
+  parseSmartQuery,
+  scoreFieldAgainstQuery,
+  scoreTrackAgainstQuery,
+  type ParsedSmartQuery,
+} from './smartPersianSearch';
 
 const USERS_MUSICS_DIR = 'Users-Musics';
 
@@ -32,21 +38,21 @@ export type UnifiedSearchHit = {
   hasMore: boolean;
 };
 
-function normalizeQuery(raw: string): string {
-  return String(raw || '').trim().toLowerCase();
-}
-
-function matchesQuery(text: string, query: string): boolean {
-  if (!query) return false;
-  return String(text || '').toLowerCase().includes(query);
+function fieldMatchScore(text: string, parsed: ParsedSmartQuery): number {
+  const res = scoreFieldAgainstQuery(text, parsed);
+  if (res.score < 32) return 0;
+  if (!res.exactPhrase && parsed.significantTokens.length >= 2 && res.matchedSignificantCount < parsed.significantTokens.length) {
+    return 0;
+  }
+  return res.score;
 }
 
 async function searchCuratedPlaylists(
-  query: string,
+  parsed: ParsedSmartQuery,
   cfg: ResolvedSuggestionsConfig,
   playlistsDir: string,
 ): Promise<Array<{ id: string; name: string; path: string; cover?: string | null }>> {
-  const hits: Array<{ id: string; name: string; path: string; cover?: string | null }> = [];
+  const scoredHits: Array<{ score: number; item: { id: string; name: string; path: string; cover?: string | null } }> = [];
   const seen = new Set<string>();
 
   const tryAdd = (id: string, name: string, plPath: string, cover?: string | null) => {
@@ -54,9 +60,10 @@ async function searchCuratedPlaylists(
     if (id.includes('Users-Musics') || plPath.includes('Users-Musics')) return;
     const title = String(name || '').trim();
     if (!title) return;
-    if (query && !matchesQuery(title, query) && !matchesQuery(id, query)) return;
+    const score = Math.max(fieldMatchScore(title, parsed), Math.round(fieldMatchScore(id, parsed) * 0.7));
+    if (score <= 0) return;
     seen.add(id);
-    hits.push({ id, name: title, path: plPath, cover: cover ?? null });
+    scoredHits.push({ score, item: { id, name: title, path: plPath, cover: cover ?? null } });
   };
 
   if (fs.existsSync(playlistsDir)) {
@@ -84,7 +91,8 @@ async function searchCuratedPlaylists(
     }
   }
 
-  return hits.slice(0, 24);
+  scoredHits.sort((a, b) => b.score - a.score);
+  return scoredHits.slice(0, 24).map((x) => x.item);
 }
 
 export async function runUnifiedSearch(
@@ -96,10 +104,11 @@ export async function runUnifiedSearch(
     excludeUsername?: string;
   },
 ): Promise<UnifiedSearchHit> {
-  const query = normalizeQuery(String(req.query.q || ''));
+  const rawQuery = String(req.query.q || '').trim();
+  const parsed = parseSmartQuery(rawQuery);
   const listQuery = parseListQuery(req, { defaultLimit: 48, maxLimit: 100 });
 
-  if (!query) {
+  if (!parsed.norm) {
     return {
       tracks: [],
       playlists: [],
@@ -112,20 +121,38 @@ export async function runUnifiedSearch(
     };
   }
 
-  const trackResults = (deps.musicIndex as Array<Record<string, unknown>>).filter((track) =>
-    matchesQuery(String(track.name || ''), query) ||
-    matchesQuery(String(track.title || ''), query) ||
-    matchesQuery(String(track.titleEn || ''), query) ||
-    matchesQuery(String(track.artist || ''), query) ||
-    matchesQuery(String(track.album || ''), query),
+  // Adaptive whole-word ranked track search (handles descriptor prefixes like "نماهنگ", ZWNJ/mis-spaces, and drops irrelevant noise)
+  const scoredTracks: Array<{ score: number; isStrong: boolean; track: Record<string, unknown> }> = [];
+  for (const track of deps.musicIndex as Array<Record<string, unknown>>) {
+    const match = scoreTrackAgainstQuery(track, parsed);
+    if (match.score <= 0) continue;
+    scoredTracks.push({ score: match.score, isStrong: match.isStrong, track });
+  }
+  scoredTracks.sort((a, b) => {
+    if (a.isStrong !== b.isStrong) return a.isStrong ? -1 : 1;
+    return b.score - a.score;
+  });
+
+  // If strong exact/full-token hits exist, keep weak partial matches strictly at the end (and cap weak tail)
+  const strongCount = scoredTracks.filter((x) => x.isStrong).length;
+  const filteredTracks =
+    strongCount > 0
+      ? [
+          ...scoredTracks.filter((x) => x.isStrong),
+          ...scoredTracks.filter((x) => !x.isStrong && x.score >= 85).slice(0, 10),
+        ]
+      : scoredTracks;
+
+  const trackPage = paginateArray(
+    filteredTracks.map((x) => x.track),
+    { ...listQuery, q: '' },
   );
-  const trackPage = paginateArray(trackResults, { ...listQuery, q: '' });
 
   const cfg = await loadSuggestionsConfig(deps.store);
-  const playlistResults = await searchCuratedPlaylists(query, cfg, deps.playlistsDir);
+  const playlistResults = await searchCuratedPlaylists(parsed, cfg, deps.playlistsDir);
 
   const artistDoc = await loadArtistIndex(deps.store);
-  const artistHits = searchArtistIndex(artistDoc, query, { offset: 0, limit: 24 });
+  const artistHits = searchArtistIndex(artistDoc, parsed.corePhrase || rawQuery, { offset: 0, limit: 24 });
   const artists: UnifiedSearchHit['artists'] = [];
   const artistUsernames = new Set<string>();
 
@@ -155,7 +182,7 @@ export async function runUnifiedSearch(
     if (artists.length >= 12) break;
   }
 
-  const users: UnifiedSearchHit['users'] = [];
+  const usersScored: Array<{ score: number; item: UnifiedSearchHit['users'][number] }> = [];
   const names = await deps.store.listUsernames();
   for (const username of names) {
     if (deps.excludeUsername && username === deps.excludeUsername) continue;
@@ -166,15 +193,20 @@ export async function runUnifiedSearch(
     if (!isArtistUser(profile)) continue;
     if (!isProfilePublic(profile, username)) continue;
     const displayName = String(profile.displayName || username);
-    if (!matchesQuery(displayName, query) && !matchesQuery(username, query)) continue;
-    users.push({
-      username,
-      displayName,
-      profilePic: profile.profilePic ?? null,
-      profileColor: (profile.profileColor as string) || null,
+    const sc = Math.max(fieldMatchScore(displayName, parsed), fieldMatchScore(username, parsed));
+    if (sc <= 0) continue;
+    usersScored.push({
+      score: sc,
+      item: {
+        username,
+        displayName,
+        profilePic: profile.profilePic ?? null,
+        profileColor: (profile.profileColor as string) || null,
+      },
     });
-    if (users.length >= 12) break;
   }
+  usersScored.sort((a, b) => b.score - a.score);
+  const users = usersScored.slice(0, 12).map((u) => u.item);
 
   return {
     tracks: trackPage.items,

@@ -33,11 +33,18 @@ export async function indexAllLyricsToMeili(
 
   if (batch.length === 0) return { indexed: 0 };
 
-  // Configure settings first (idempotent)
+  // Configure settings first (idempotent): tighten typo tolerance so short Persian words never match random fragments
   await meili.index(LYRICS_INDEX).updateSettings({
     searchableAttributes: ['title', 'artist', 'lyrics'],
     displayedAttributes: ['path', 'title', 'artist', 'lyrics', 'coverUrl', 'createdDate'],
-    rankingRules: ['words', 'typo', 'proximity', 'attribute', 'sort', 'exactness'],
+    rankingRules: ['exactness', 'words', 'proximity', 'attribute', 'typo', 'sort'],
+    typoTolerance: {
+      enabled: true,
+      minWordSizeForTypos: {
+        oneTypo: 6,
+        twoTypos: 10,
+      },
+    },
   });
 
   const BATCH_SIZE = 200;

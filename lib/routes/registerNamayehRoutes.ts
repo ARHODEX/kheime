@@ -16,6 +16,7 @@ import {
   searchArtistIndex,
   upsertArtistIndexEntry,
 } from '../services/artistIndex';
+import { parseSmartQuery, scoreFieldAgainstQuery } from '../services/smartPersianSearch';
 import { trackBelongsToArtist } from '../services/artistAnalytics';
 import { syncArtistsForSingleTrack } from '../services/artistAutoSync';
 import { compareByTrackOrder } from '../services/smartAudioMetadata';
@@ -97,6 +98,7 @@ export type NamayehRouteDeps = {
   rebuildMusicIndexPathMap: () => void;
   appendTrackToUploadedPlaylist: (playlists: unknown[], username: string, track: Record<string, unknown>) => void;
   ensureUploadedMusicsPlaylist: (playlists: unknown[], username: string) => unknown;
+  onArtistTrackPublished?: (uploaderUsername: string, trackEntry: Record<string, unknown>) => void;
 };
 
 function safePath(storageDir: string, rel: string): string | null {
@@ -816,8 +818,15 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     }
 
     // 2. Catalog-only artists (not registered as Khime users)
+    const parsedArtistQ = parseSmartQuery(rawQ);
     for (const [key, { displayName, count }] of catalogArtistMap) {
-      if (low && !key.includes(low) && !displayName.toLowerCase().includes(low)) continue;
+      if (rawQ) {
+        const s = Math.max(
+          scoreFieldAgainstQuery(displayName, parsedArtistQ).score,
+          scoreFieldAgainstQuery(key, parsedArtistQ).score,
+        );
+        if (s < 32) continue;
+      }
       const registeredUsername = doc.byName[key];
       if (registeredUsername && seen.has(registeredUsername)) continue;
       if (seen.has(key)) continue;
@@ -1451,6 +1460,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
           row.playlists = playlists;
           await store.saveUserRow(row);
         }
+
+        deps.onArtistTrackPublished?.(username, trackEntry);
 
         res.json({ success: true, track: trackEntry });
       } catch (err) {

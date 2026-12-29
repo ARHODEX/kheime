@@ -2,6 +2,7 @@ import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { getArtistProfile, isArtistUser, publicStageName } from './namayehStore';
 import { isPhoneLikeHandle } from '../../src/shared/usernameValidation';
 import { toPhoneticTokenSkeletons } from './smartAudioMetadata';
+import { parseSmartQuery, scoreFieldAgainstQuery } from './smartPersianSearch';
 
 export type ArtistIndexDoc = {
   version: 1;
@@ -373,22 +374,42 @@ export function searchArtistIndex(
 ): { username: string; stageName: string }[] {
   const low = normalizeKey(q);
   const baseLow = normalizeArtistBaseKey(q);
+  const parsed = parseSmartQuery(baseLow || q);
   const phQ = artistPhoneticKey(q).slice(PHONETIC_KEY_PREFIX.length);
-  const seen = new Set<string>();
-  const matches: { username: string; stageName: string }[] = [];
+  const bestByUser = new Map<string, { score: number; username: string; stageName: string }>();
+
   for (const [nameKey, username] of Object.entries(doc.byName)) {
-    if (seen.has(username)) continue;
     const isPhEntry = nameKey.startsWith(PHONETIC_KEY_PREFIX);
-    const matchesText =
-      !low ||
-      (!isPhEntry &&
-        (nameKey.includes(low) ||
-          (baseLow && nameKey.includes(baseLow)) ||
-          username.toLowerCase().includes(low))) ||
-      (isPhEntry && phQ.length >= 3 && nameKey.slice(PHONETIC_KEY_PREFIX.length).includes(phQ));
-    if (!matchesText) continue;
-    seen.add(username);
-    matches.push({ username, stageName: isPhEntry ? username : nameKey });
+    let score = 0;
+
+    if (!low) {
+      score = 1;
+    } else if (!isPhEntry) {
+      if (nameKey === low || (baseLow && nameKey === baseLow) || username.toLowerCase() === low) {
+        score = 400;
+      } else {
+        const sName = scoreFieldAgainstQuery(nameKey, parsed);
+        const sUser = scoreFieldAgainstQuery(username, parsed);
+        const bestField = Math.max(sName.score, sUser.score);
+        if (bestField >= 32) {
+          score = bestField;
+        } else if (baseLow && baseLow.length >= 4 && nameKey.startsWith(baseLow)) {
+          score = 110;
+        }
+      }
+    } else if (phQ.length >= 4 && nameKey.slice(PHONETIC_KEY_PREFIX.length) === phQ) {
+      score = 95;
+    }
+
+    if (score <= 0) continue;
+    const prev = bestByUser.get(username);
+    if (!prev || score > prev.score) {
+      bestByUser.set(username, { score, username, stageName: isPhEntry ? username : nameKey });
+    }
   }
-  return matches.slice(query.offset, query.offset + query.limit);
+
+  const ranked = Array.from(bestByUser.values())
+    .sort((a, b) => b.score - a.score)
+    .map(({ username, stageName }) => ({ username, stageName }));
+  return ranked.slice(query.offset, query.offset + query.limit);
 }

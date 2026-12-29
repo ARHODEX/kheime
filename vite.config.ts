@@ -219,6 +219,13 @@ export default defineConfig(({ mode }) => {
               url: '/favorites',
               icons: [{ src: '/pwa-192.png', sizes: '192x192', type: 'image/png' }],
             },
+            {
+              name: 'کتابخانه آفلاین',
+              short_name: 'آفلاین',
+              description: 'پخش نواهای دانلود شده بدون اینترنت',
+              url: '/offline',
+              icons: [{ src: '/pwa-192.png', sizes: '192x192', type: 'image/png' }],
+            },
           ],
         },
       }),
