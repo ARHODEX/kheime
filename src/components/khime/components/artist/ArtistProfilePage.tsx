@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BarChart3,
   Camera,
   Disc3,
   Heart,
@@ -13,8 +14,10 @@ import {
   Shuffle,
   Video,
 } from 'lucide-react';
-import { encodeProfileId } from '../../../../features/khime/utils/artistNavigation';
 import { toast } from 'sonner';
+const ArtistAnalyticsPanel = React.lazy(() =>
+  import('./ArtistAnalyticsPanel').then((m) => ({ default: m.ArtistAnalyticsPanel })),
+);
 import {
   checkUsernameAvailability,
   fetchAlbumTracks,
@@ -119,6 +122,7 @@ export function ArtistProfilePage({
   const albumOverlayRef = useRef<HTMLDivElement>(null);
   const previewVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const [previewIndex, setPreviewIndex] = useState(0);
+  const [showAnalytics, setShowAnalytics] = useState(false);
   const [hoveredNamayehId, setHoveredNamayehId] = useState<string | null>(null);
   const [reducedMotion, setReducedMotion] = useState(false);
 
@@ -589,6 +593,20 @@ export function ArtistProfilePage({
               </>
             ) : null}
             {followButton}
+            {isOwnProfile ? (
+              <button
+                type="button"
+                onClick={() => setShowAnalytics((v) => !v)}
+                className={`inline-flex items-center justify-center gap-1.5 h-11 px-4 rounded-xl border text-sm font-bold transition cursor-pointer ${
+                  showAnalytics
+                    ? 'bg-teal-400 text-[#051412] border-teal-300'
+                    : 'bg-teal-500/12 hover:bg-teal-500/20 text-teal-200 border-teal-400/30'
+                }`}
+              >
+                <BarChart3 size={15} />
+                آمار من
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => void shareProfile()}
@@ -605,6 +623,18 @@ export function ArtistProfilePage({
 
       {/* Main Content */}
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-10">
+        {isOwnProfile && showAnalytics ? (
+          <React.Suspense
+            fallback={
+              <div className="rounded-2xl border border-white/10 bg-[#0f1616] py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+                <Loader2 size={16} className="animate-spin text-teal-400" />
+                در حال بارگذاری آمار شنیداری...
+              </div>
+            }
+          >
+            <ArtistAnalyticsPanel username={data.username || userId} />
+          </React.Suspense>
+        ) : null}
         {editing ? (
           <div className="max-w-2xl space-y-3 bg-[#141919] rounded-2xl border border-white/10 p-4 sm:p-5 min-w-0">
             <label className="block text-xs text-slate-400 min-w-0">

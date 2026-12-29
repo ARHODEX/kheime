@@ -228,12 +228,14 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       if (hit && hit.kind === 'track') {
         shareRecord = hit;
         const candidate = hit.trackId || hit.trackPath || hit.slug || '';
-        const byCodeTrack = lookupCatalogTrack(candidate) || matchTrackBySlugOrRef(getMusicIndex(), candidate);
+        const byCodeTrack = lookupCatalogTrack(candidate) || matchTrackBySlugOrRef(getMusicIndex(), candidate, { allowRawPath: true });
         if (byCodeTrack) return { track: byCodeTrack, shareRecord };
       }
     }
 
-    const direct = lookupCatalogTrack(clean) || matchTrackBySlugOrRef(getMusicIndex(), clean);
+    const direct =
+      (isTrackId(clean) || isMediaAssetId(clean) ? lookupCatalogTrack(clean) : null) ||
+      matchTrackBySlugOrRef(getMusicIndex(), clean);
     if (!direct) return null;
 
     // Look up existing shareRecord for this track if one exists
@@ -732,6 +734,92 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   });
 
   // =========================================================================
+  // 4b. GET /api/share/og/:ref — Rich 1200×630 OpenGraph Preview PNG (Telegram / Instagram)
+  // =========================================================================
+  app.get('/api/share/og/:ref', async (req, res) => {
+    try {
+      const rawParam = strField(req.params.ref, 240).replace(/\.png$/i, '');
+      if (!rawParam) return res.status(400).send('Missing ref');
+
+      const { parseClipWindow, renderShareOgPng } = await import('../services/shareOgImage');
+      const clip = parseClipWindow(req.query as Record<string, unknown>);
+      const settings = await loadSeoSettings(store).catch(() => null);
+      const origin = resolveSiteOrigin(req, settings);
+      const siteName = settings?.siteName || 'خیمه';
+
+      let title = siteName;
+      let artist = 'نوا و مداحی';
+      let shareUrl = `${origin}/s/${encodeURIComponent(rawParam)}`;
+      let coverFullPath: string | null = null;
+
+      const resolvedTrack = await resolveTrackByAnyRef(rawParam).catch(() => null);
+      if (resolvedTrack?.track) {
+        const t = resolvedTrack.track;
+        title = String(t.title || t.name || 'نوای خیمه').replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
+        artist = String(t.artist || 'مداح اهل‌بیت').trim();
+        const codeOrRef = resolvedTrack.shareRecord?.code || (isTrackId(t.trackId) ? String(t.trackId) : rawParam);
+        const qs = new URLSearchParams();
+        if (clip.start != null) qs.set('t', String(clip.start));
+        if (clip.end != null) qs.set('end', String(clip.end));
+        shareUrl = `${origin}/s/${encodeURIComponent(codeOrRef)}${qs.toString() ? `?${qs.toString()}` : ''}`;
+
+        if (t.path) {
+          const fullPath = containInsideStorage(storageDir, String(t.path));
+          if (fullPath && fs.existsSync(fullPath)) {
+            const ext = path.extname(fullPath).toLowerCase();
+            if (['.jpg', '.jpeg', '.png', '.webp', '.avif'].includes(ext)) {
+              coverFullPath = fullPath;
+            } else {
+              const dir = path.dirname(fullPath);
+              const base = path.basename(fullPath, ext);
+              for (const se of ['.cover.webp', '.cover.jpg', '.cover.png']) {
+                const candidate = path.join(dir, `${base}${se}`);
+                if (fs.existsSync(candidate)) {
+                  coverFullPath = candidate;
+                  break;
+                }
+              }
+              if (!coverFullPath) {
+                for (const cf of ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png', 'album.jpg', 'album.png']) {
+                  const candidate = path.join(dir, cf);
+                  if (fs.existsSync(candidate)) {
+                    coverFullPath = candidate;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else if (isShareCodeFormat(rawParam)) {
+        const map = await loadUniversalShareMap(store).catch(() => ({} as Record<string, UniversalShareRecord>));
+        const rec = map[rawParam.toUpperCase()];
+        if (rec) {
+          title = String(rec.title || siteName).trim();
+          artist = String(rec.subtitle || 'خیمه').trim();
+          shareUrl = `${origin}/s/${encodeURIComponent(rec.code)}`;
+        }
+      }
+
+      const png = await renderShareOgPng({
+        title,
+        artist,
+        shareUrl,
+        siteName,
+        coverFullPath,
+        clipStartSec: clip.start,
+        clipEndSec: clip.end,
+      });
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+      return res.status(200).send(png);
+    } catch (err) {
+      console.error('[GET /api/share/og/:ref]', err);
+      return res.status(404).send();
+    }
+  });
+
+  // =========================================================================
   // 5. Helper: Resolve any share payload to a rich unified JSON response
   // =========================================================================
   const buildUnifiedResolvedResponse = async (req: Request, record: UniversalShareRecord) => {
@@ -744,7 +832,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     if (record.kind === 'track') {
       await reloadMusicIndexFromCacheIfStale();
       const candidate = record.trackId || record.trackPath || record.slug || '';
-      const matched = lookupCatalogTrack(candidate) || matchTrackBySlugOrRef(getMusicIndex(), candidate);
+      const matched = lookupCatalogTrack(candidate) || matchTrackBySlugOrRef(getMusicIndex(), candidate, { allowRawPath: true });
       if (!matched) return null;
       const hydrated = await ensureTrackIdentity(matched);
       const basePayload = await buildPublicTrackPayload(hydrated);

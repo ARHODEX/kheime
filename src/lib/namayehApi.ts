@@ -36,6 +36,7 @@ export type NamayehFeedItem = {
 };
 
 export type ArtistProfileSummary = {
+  id?: string;
   username: string;
   displayName: string;
   profilePic: string | null;
@@ -193,7 +194,7 @@ export async function resolveArtistAccount(name: string) {
   const params = new URLSearchParams({ name: name.trim() });
   const res = await fetch(`/api/artists/resolve?${params}`, authCred());
   if (!res.ok) return null;
-  return res.json() as Promise<{ username: string; stageName: string; verified: boolean }>;
+  return res.json() as Promise<{ id?: string; username: string; stageName: string; verified: boolean }>;
 }
 
 /** @deprecated Use resolveArtistAccount */

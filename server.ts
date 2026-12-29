@@ -100,6 +100,12 @@ import { getMongoBackupDir } from './lib/services/mongoBackup';
 import { buildSimilarTracksRadio } from './lib/services/similarTracksRadio';
 import { notifyFollowersOfNewRelease } from './lib/services/artistReleaseNotifier';
 import {
+    deleteLongTrackProgress,
+    loadLongTrackProgressDoc,
+    upsertLongTrackProgress,
+} from './lib/services/longTrackProgress';
+import { recordDeepListenEvent } from './lib/services/deepListeningAnalytics';
+import {
     collectServerTelemetrySnapshot,
     initServerTelemetry,
     onActiveStreamsChanged,
@@ -6205,6 +6211,8 @@ async function startServer() {
             eventId?: string;
             eventType?: 'heartbeat' | 'play' | 'complete' | 'skip';
             trackDurationSec?: number;
+            positionSec?: number;
+            dataSaver?: boolean;
             artist?: string;
         };
         const songId = String(body.songId || '').trim();
@@ -6215,13 +6223,76 @@ async function startServer() {
         if (eventType === 'heartbeat' && (!Number.isFinite(duration) || duration <= 0)) {
             return res.status(400).json({ error: 'invalid duration' });
         }
-        await updateListeningDuration(username, songId, Number.isFinite(duration) && duration > 0 ? duration : 0, {
+        const safeDelta = Number.isFinite(duration) && duration > 0 ? duration : 0;
+        const safeTrackDur = Number.isFinite(Number(body.trackDurationSec)) ? Number(body.trackDurationSec) : undefined;
+        await updateListeningDuration(username, songId, safeDelta, {
             eventId: typeof body.eventId === 'string' ? body.eventId : undefined,
             eventType,
-            trackDurationSec: Number.isFinite(Number(body.trackDurationSec)) ? Number(body.trackDurationSec) : undefined,
+            trackDurationSec: safeTrackDur,
             artist: typeof body.artist === 'string' ? body.artist : undefined,
         });
+        const detected = detectClientDevice(req);
+        const clientHdr = String(req.get('X-Khime-Client') || '').toLowerCase();
+        const deepDevice: 'mobile' | 'desktop' | 'pwa' =
+            clientHdr === 'pwa' ? 'pwa'
+            : detected === 'ios' || detected === 'android' ? 'mobile'
+            : 'desktop';
+        void recordDeepListenEvent(store, {
+            songId,
+            artist: typeof body.artist === 'string' ? body.artist : undefined,
+            eventType,
+            deltaSeconds: safeDelta,
+            positionSec: Number.isFinite(Number(body.positionSec)) ? Number(body.positionSec) : undefined,
+            durationSec: safeTrackDur,
+            device: deepDevice,
+            dataSaver: body.dataSaver === true,
+        }).catch(() => undefined);
         res.json({ success: true });
+    });
+
+    app.get('/api/user/playback-progress', authenticate, async (req, res) => {
+        res.setHeader('Cache-Control', 'private, no-store');
+        try {
+            const username = req.session.user!.username;
+            const doc = await loadLongTrackProgressDoc(store, username);
+            res.json({ entries: doc.entries, updatedAt: doc.updatedAt });
+        } catch (err) {
+            console.error('[playback-progress GET]', err);
+            res.status(500).json({ error: 'playback_progress_load_failed' });
+        }
+    });
+
+    app.put('/api/user/playback-progress', authenticate, async (req, res) => {
+        try {
+            const username = req.session.user!.username;
+            const result = await upsertLongTrackProgress(store, username, req.body);
+            if (result.entry) {
+                void recordDeepListenEvent(store, {
+                    songId: result.entry.path,
+                    artist: result.entry.artist,
+                    eventType: 'heartbeat',
+                    positionSec: result.entry.positionSec,
+                    durationSec: result.entry.durationSec,
+                }).catch(() => undefined);
+            }
+            res.json({ success: true, ...result });
+        } catch (err) {
+            console.error('[playback-progress PUT]', err);
+            res.status(500).json({ error: 'playback_progress_save_failed' });
+        }
+    });
+
+    app.delete('/api/user/playback-progress/:key', authenticate, async (req, res) => {
+        try {
+            const username = req.session.user!.username;
+            const key = String(req.params.key || '').trim();
+            if (!key) return res.status(400).json({ error: 'key_required' });
+            const deleted = await deleteLongTrackProgress(store, username, key);
+            res.json({ success: true, deleted });
+        } catch (err) {
+            console.error('[playback-progress DELETE]', err);
+            res.status(500).json({ error: 'playback_progress_delete_failed' });
+        }
     });
 
     app.get('/api/admin/request-metrics', adminAuthenticate, async (req, res) => {

@@ -178,49 +178,12 @@ function legacyFolderSlug(track: SeoTrackLike): string {
   return `${fSlug}-${id8}`;
 }
 
-export function tryDecodeBase64UrlToUtf8(token: string): string | null {
-  const raw = String(token || '').trim();
-  if (!raw || raw.length < 4 || !/^[A-Za-z0-9+/_=-]+$/.test(raw)) {
-    return null;
-  }
-  try {
-    const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
-    const padLen = (4 - (b64.length % 4)) % 4;
-    const padded = b64 + '='.repeat(padLen);
-    if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
-      const decoded = Buffer.from(padded, 'base64').toString('utf8');
-      if (decoded && !/\uFFFD/.test(decoded)) return decoded;
-    } else if (typeof atob === 'function') {
-      const bin = atob(padded);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-      const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
-      if (decoded && !/\uFFFD/.test(decoded)) return decoded;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-export function encodeTrackBase64Ref(trackPath: string): string {
-  const s = String(trackPath || '');
-  if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
-    return Buffer.from(s, 'utf8')
-      .toString('base64')
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/g, '');
-  }
-  const bytes = new TextEncoder().encode(s);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
+const RAW_AUDIO_EXT_RE = /\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i;
 
 export function matchTrackBySlugOrRef<T extends SeoTrackLike>(
   tracks: T[],
   rawSlugOrRef: string,
+  opts?: { allowRawPath?: boolean },
 ): T | null {
   if (!Array.isArray(tracks) || tracks.length === 0) return null;
   let clean = String(rawSlugOrRef || '').trim();
@@ -231,6 +194,10 @@ export function matchTrackBySlugOrRef<T extends SeoTrackLike>(
   }
   clean = clean.replace(/\.html$/i, '').trim();
   if (!clean) return null;
+  const allowRawPath = opts?.allowRawPath === true;
+  if (!allowRawPath && (/[\\/]/.test(clean) || RAW_AUDIO_EXT_RE.test(clean))) {
+    return null;
+  }
   const lower = clean.toLowerCase();
 
   // 0. Exact canonical trackId (trk_...) or mediaAssetId (med_...) match
@@ -259,9 +226,11 @@ export function matchTrackBySlugOrRef<T extends SeoTrackLike>(
   );
   if (exactGenerated) return exactGenerated;
 
-  // 3. Direct path match (if passed directly)
-  const exactPath = tracks.find((t) => t.path === clean);
-  if (exactPath) return exactPath;
+  // 3. Direct path match ONLY when explicitly allowed for internal server-stored records
+  if (allowRawPath) {
+    const exactPath = tracks.find((t) => t.path === clean);
+    if (exactPath) return exactPath;
+  }
 
   // 4. Trailing deterministic hash match (-xxxxxx) or pure 6-char hash
   const hashMatch = lower.match(/(?:^|-)([0-9a-z]{6})$/);
@@ -275,14 +244,7 @@ export function matchTrackBySlugOrRef<T extends SeoTrackLike>(
   const byLegacyFolder = tracks.find((t) => legacyFolderSlug(t) === lower);
   if (byLegacyFolder) return byLegacyFolder;
 
-  // 6. Legacy base64 / base64url track path encoding
-  const decodedPath = tryDecodeBase64UrlToUtf8(clean);
-  if (decodedPath) {
-    const byDecoded = tracks.find((t) => t.path === decodedPath);
-    if (byDecoded) return byDecoded;
-  }
-
-  // 7. Match by clean filename stem if unambiguous
+  // 6. Match by clean filename stem if unambiguous
   const byStem = tracks.find(
     (t) => slugifySeoSegment(extractTitlePart(t), 56) === lower,
   );

@@ -739,6 +739,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     const profile = row.profile as Record<string, unknown>;
     if (!isArtistUser(profile)) return res.status(404).json({ error: 'not_found' });
     res.json({
+      id: row.id || undefined,
       username: safePublicUsername(profile, username),
       stageName: publicStageName(profile, username),
       verified: isVerifiedArtist(profile, username),
@@ -757,6 +758,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     const profile = row.profile as Record<string, unknown>;
     if (!isArtistUser(profile)) return res.status(404).json({ error: 'not_found' });
     res.json({
+      id: row.id || undefined,
       username: safePublicUsername(profile, username),
       stageName: publicStageName(profile, username),
       verified: isVerifiedArtist(profile, username),
@@ -918,6 +920,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     const follow = await followState(store, username, viewer);
 
     res.json({
+      id: row.id || undefined,
       username: publicHandle,
       displayName: String(profile.displayName || publicHandle),
       profilePic: profile.profilePic || null,
@@ -1164,6 +1167,33 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       return pb - pa;
     });
     res.json({ tracks: sorted.slice(0, limit) });
+  });
+
+  // ── GET /api/artists/:username/analytics (owner or admin only) ──────
+  app.get('/api/artists/:username/analytics', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const viewer = getRequestUser(req);
+    const isAdmin = Boolean(req.session?.adminRole || viewer?.username === 'admin');
+    if (!viewer && !isAdmin) {
+      return res.status(401).json({ error: 'unauthorized' });
+    }
+    const rawUsername = String(req.params.username || '').trim();
+    const row = await resolveUserRowByIdentifier(store, rawUsername);
+    if (!row) return res.status(404).json({ error: 'not_found' });
+    if (!isAdmin && viewer?.username !== row.username) {
+      return res.status(403).json({ error: 'forbidden' });
+    }
+    try {
+      const days = Math.min(90, Math.max(7, Number(req.query.days) || 30));
+      const profile = row.profile as Record<string, unknown>;
+      const allTracks = await mergeArtistTracks(row.username, profile, row);
+      const { getArtistDeepAnalytics } = await import('../services/deepListeningAnalytics');
+      const report = await getArtistDeepAnalytics(store, allTracks, days);
+      res.json(report);
+    } catch (err) {
+      console.error('[artists/analytics]', err);
+      res.status(500).json({ error: 'artist_analytics_failed' });
+    }
   });
 
   // ── GET /api/artists/:username/albums ────────────────────────────────

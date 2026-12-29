@@ -14,6 +14,7 @@ import {
 } from '../services/campaignAnalytics';
 import { detectClientDevice } from '../services/analyticsDevice';
 import { summarizePlatformAnalytics } from '../services/platformAnalytics';
+import { getAdminDeepListeningReport } from '../services/deepListeningAnalytics';
 
 type Deps = {
   store: MontiboxDataStore;
@@ -178,6 +179,22 @@ export function registerAdminAnalyticsRoutes(app: Express, deps: Deps) {
     } catch (e) {
       console.error('[admin/analytics]', e);
       res.status(500).json({ error: 'analytics_failed' });
+    }
+  });
+
+  app.get('/api/admin/analytics/deep-listening', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const days = Math.min(90, Math.max(7, Number(req.query.days) || 30));
+      const report = await getAdminDeepListeningReport(
+        store,
+        getMusicIndex() as Array<Record<string, unknown>>,
+        days,
+      );
+      res.json(report);
+    } catch (e) {
+      console.error('[admin/analytics/deep-listening]', e);
+      res.status(500).json({ error: 'deep_listening_failed' });
     }
   });
 }

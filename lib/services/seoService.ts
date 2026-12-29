@@ -2,10 +2,10 @@ import type { Request } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import {
   buildTrackSeoSlug,
+  isPhoneLikeHandle,
   matchTrackBySlugOrRef,
   safeSeoHandle,
   trackPublicRef,
-  tryDecodeBase64UrlToUtf8,
   type SeoTrackLike,
 } from '../../src/shared/seoSlug';
 import {
@@ -222,11 +222,10 @@ export function buildLyricsSnippet(lyricsText: string, maxLen = 150): string {
   return `${joined.slice(0, maxLen).trim()}…`;
 }
 
-function decodeOpaqueProfileParam(rawParam: string): string {
+function normalizeOpaqueProfileParam(rawParam: string): string {
   const p = String(rawParam || '').trim();
-  if (!p.startsWith('u_')) return p;
-  const decoded = tryDecodeBase64UrlToUtf8(p.slice(2));
-  return decoded || p;
+  if (!p || isPhoneLikeHandle(p) || /[/?#\\]/.test(p)) return '';
+  return p;
 }
 
 export interface SsrSeoMeta {
@@ -300,7 +299,7 @@ export async function resolveSsrSeoMeta(
       sharedCodeRecord = shareMap[rawRef.toUpperCase()] || null;
       if (sharedCodeRecord?.kind === 'track') {
         const candidate = sharedCodeRecord.trackId || sharedCodeRecord.trackPath || sharedCodeRecord.slug || '';
-        sharedMatchedTrack = matchTrackBySlugOrRef(tracks, candidate);
+        sharedMatchedTrack = matchTrackBySlugOrRef(tracks, candidate, { allowRawPath: true });
       }
     }
     if (!sharedCodeRecord && rawRef) {
@@ -376,9 +375,26 @@ export async function resolveSsrSeoMeta(
       const uniqueArtistNames = [...new Set(rawArtistNames)];
       const artistName = uniqueArtistNames.length ? uniqueArtistNames.join('، ') : String(matched.artist || 'مداح').trim();
       const canonicalUrl = `${origin}/track/${encodeURIComponent(slug)}`;
-      const coverUrl = matched.hasCover
-        ? `${origin}/api/share/cover/${encodeURIComponent(safeRef)}`
-        : defaultOg;
+      const rawT = req.query?.t ?? req.query?.start;
+      const rawEnd = req.query?.end;
+      const clipStartNum = rawT != null && rawT !== '' ? Number(rawT) : NaN;
+      const clipEndNum = rawEnd != null && rawEnd !== '' ? Number(rawEnd) : NaN;
+      const hasClip = Number.isFinite(clipStartNum) && clipStartNum >= 0 && clipStartNum <= 14400;
+      const clipStartSec = hasClip ? Math.round(clipStartNum) : null;
+      const clipEndSec =
+        hasClip && Number.isFinite(clipEndNum) && clipEndNum > clipStartSec! && clipEndNum - clipStartSec! <= 300
+          ? Math.round(clipEndNum)
+          : null;
+      const fmtSec = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      const ogRef = sharedCodeRecord?.code || safeRef;
+      const ogQs = new URLSearchParams();
+      if (clipStartSec != null) ogQs.set('t', String(clipStartSec));
+      if (clipEndSec != null) ogQs.set('end', String(clipEndSec));
+      const coverUrl = ogRef
+        ? `${origin}/api/share/og/${encodeURIComponent(ogRef)}.png${ogQs.toString() ? `?${ogQs.toString()}` : ''}`
+        : matched.hasCover
+          ? `${origin}/api/share/cover/${encodeURIComponent(safeRef)}`
+          : defaultOg;
 
       const lyricsDoc = await deps.loadLyricsDoc().catch(() => ({ entries: {} as Record<string, { text?: string }> }));
       const lyricsEntry =
@@ -401,19 +417,27 @@ export async function resolveSsrSeoMeta(
       }
 
       const customDesc = typeof matched.seoDescription === 'string' ? matched.seoDescription.trim() : '';
-      const title = applySeoTemplate(settings.trackTitleTemplate, {
+      const baseTitle = applySeoTemplate(settings.trackTitleTemplate, {
         trackName,
         artistName,
         siteName,
       });
+      const clipPrefix =
+        clipStartSec != null
+          ? clipEndSec != null
+            ? `کات ویژه (${fmtSec(clipStartSec)} تا ${fmtSec(clipEndSec)}) · `
+            : `شروع از ${fmtSec(clipStartSec)} · `
+          : '';
+      const title = clipPrefix ? `${clipPrefix}${baseTitle}` : baseTitle;
       const description =
-        customDesc ||
-        applySeoTemplate(settings.trackDescriptionTemplate, {
-          trackName,
-          artistName,
-          siteName,
-          snippet: snippet ? `بخشی از متن: ${snippet}` : '',
-        });
+        (clipPrefix ? `${clipPrefix}` : '') +
+        (customDesc ||
+          applySeoTemplate(settings.trackDescriptionTemplate, {
+            trackName,
+            artistName,
+            siteName,
+            snippet: snippet ? `بخشی از متن: ${snippet}` : '',
+          }));
 
       const primaryCredit = resolvedCredits[0];
       const artistUrl = primaryCredit?.url;
@@ -494,8 +518,8 @@ export async function resolveSsrSeoMeta(
         return part;
       }
     })();
-    const candidate = decodeOpaqueProfileParam(decodedSeg);
-    let row = await resolveUserRowByIdentifier(deps.store, candidate).catch(() => null);
+    const candidate = normalizeOpaqueProfileParam(decodedSeg);
+    let row = candidate ? await resolveUserRowByIdentifier(deps.store, candidate).catch(() => null) : null;
     if (!row && candidate) {
       const viaArtistIdx = await resolveArtistUsername(deps.store, candidate).catch(() => null);
       if (viaArtistIdx) {
@@ -506,7 +530,7 @@ export async function resolveSsrSeoMeta(
     if (row) {
       const profile = (row.profile || {}) as Record<string, unknown>;
       const publicHandle = safePublicUsername(profile, row.username);
-      const safeHandle = safeSeoHandle(publicHandle) || encodeURIComponent(publicHandle);
+      const safeHandle = safeSeoHandle(publicHandle) || (row.id && !isPhoneLikeHandle(row.id) ? String(row.id) : 'artist');
       const stageName = publicStageName(profile, publicHandle);
       const ap = getArtistProfile(profile);
       const ver = getArtistVerification(profile);
@@ -624,13 +648,13 @@ export async function resolveSsrSeoMeta(
         return part;
       }
     })();
-    const candidate = decodeOpaqueProfileParam(decodedSeg);
-    const row = await resolveUserRowByIdentifier(deps.store, candidate).catch(() => null);
+    const candidate = normalizeOpaqueProfileParam(decodedSeg);
+    const row = candidate ? await resolveUserRowByIdentifier(deps.store, candidate).catch(() => null) : null;
     if (row) {
       const profile = (row.profile || {}) as Record<string, unknown>;
       const publicEnabled = isProfilePublic(profile, row.username);
       const publicHandle = safePublicUsername(profile, row.username);
-      const safeHandle = safeSeoHandle(publicHandle) || publicHandle;
+      const safeHandle = safeSeoHandle(publicHandle) || (row.id && !isPhoneLikeHandle(row.id) ? String(row.id) : 'user');
       if (!publicEnabled) {
         return {
           title: `پروفایل کاربری | ${siteName}`,

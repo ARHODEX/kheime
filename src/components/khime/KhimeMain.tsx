@@ -240,6 +240,13 @@ import { playlistLibrarySubtitle } from '../../lib/playlistLabels';
 import { isKhimeHomePath } from '../../lib/khimeRoutes';
 import { buildTrackSeoSlug, buildLyricsSeoSlug, safeSeoHandle, trackPublicRef } from '../../shared/seoSlug';
 import { createUniversalShareLink, triggerNativeOrClipboardShare } from '../../lib/shareClient';
+import {
+  clearLongTrackProgress,
+  formatResumeTime,
+  getLongTrackProgress,
+  hydrateLongTrackProgressFromServer,
+  saveLongTrackProgress,
+} from '../../lib/longTrackResume';
 import { parseAuthErrorResponse, validateAuthForm } from '../../lib/authApi';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { toast, Toaster } from 'sonner';
@@ -1148,6 +1155,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   function handleTrackEnded() {
     const tr = trackingTrackRef.current;
     if (tr?.path) {
+      clearLongTrackProgress(tr, { authenticated: Boolean(sessionUserRef.current) });
       trackAnalyticsEvent({
         event: 'playback_completed',
         entityId: tr.path,
@@ -1163,6 +1171,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   useEffect(() => {
     if (!user || isAuthLoading) return;
+    void hydrateLongTrackProgressFromServer();
     try {
       if (localStorage.getItem('khime:afterRegister') !== '1') return;
       localStorage.removeItem('khime:afterRegister');
@@ -1841,13 +1850,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }
   };
 
-  const openArtistProfile = useCallback((username: string) => {
+  const openArtistProfile = useCallback((username: string, opaqueId?: string | null) => {
     const u = username.trim();
     if (!u) return;
     setArtistProfileId(u); // internal id stays the real username — API calls unchanged
     setView('artist_profile');
     const h = safeSeoHandle(u);
-    navigate(h ? `/artist/${encodeURIComponent(h)}` : `/creator/${encodeProfileId(u)}`);
+    const pid = encodeProfileId(u, opaqueId);
+    if (h) navigate(`/artist/${encodeURIComponent(h)}`);
+    else if (pid) navigate(`/creator/${encodeURIComponent(pid)}`);
   }, [navigate]);
 
   openArtistProfileRef.current = openArtistProfile;
@@ -2143,6 +2154,23 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 relatedTracks: Array.isArray(data.relatedTracks) ? data.relatedTracks : undefined,
               });
               setView('track');
+              const qp = new URLSearchParams(location.search);
+              const rawT = qp.get('t') ?? qp.get('start');
+              const rawEnd = qp.get('end');
+              const clipStart = rawT != null && rawT !== '' ? Number(rawT) : NaN;
+              const clipEnd = rawEnd != null && rawEnd !== '' ? Number(rawEnd) : NaN;
+              if (Number.isFinite(clipStart) && clipStart >= 0 && clipStart <= 14400) {
+                const startSec = Math.round(clipStart);
+                const endSec = Number.isFinite(clipEnd) && clipEnd > startSec && clipEnd - startSec <= 300 ? Math.round(clipEnd) : null;
+                toast.message(
+                  endSec != null
+                    ? `بخش ویژه: ${formatResumeTime(startSec)} تا ${formatResumeTime(endSec)}`
+                    : `شروع پخش از ${formatResumeTime(startSec)}`,
+                );
+                window.setTimeout(() => {
+                  void playTrackRef.current?.(data.track, [], { startAtSec: startSec, disableAutoResume: true });
+                }, 120);
+              }
               navigate(`${canonicalPath}${location.search}`, {
                 replace: true,
                 state: { autoPlayTrack: data.track },
@@ -2365,8 +2393,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         if (h) {
           navigate(`/artist/${encodeURIComponent(h)}`, { replace: true });
         } else if (!isEncodedProfileId(raw)) {
-          navigate(`/creator/${encodeProfileId(u)}`, { replace: true });
+          navigate('/', { replace: true });
         }
+      } else {
+        setView('home');
+        navigate('/', { replace: true });
       }
     } else if (path.startsWith('/genre/')) {
       const g = pathnameRouteParam(path, '/genre/');
@@ -2380,8 +2411,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             setArtistProfileId(u);
             setView('artist_profile');
             const h = safeSeoHandle(u);
-            const expected = h ? `/artist/${encodeURIComponent(h)}` : `/creator/${encodeProfileId(u)}`;
-            if (path !== expected) navigate(expected, { replace: true });
+            const pid = encodeProfileId(u, hit?.id);
+            const expected = h ? `/artist/${encodeURIComponent(h)}` : pid ? `/creator/${encodeURIComponent(pid)}` : '';
+            if (expected && path !== expected) navigate(expected, { replace: true });
           } else {
             void browseArtist(a, { syncFromUrl: true });
           }
@@ -2396,12 +2428,12 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           ? (path.slice('/u/'.length).split('/')[0] || '')
           : (path.split('/')[2] || ''),
       );
-      const username = path.startsWith('/user/') ? decodeProfileId(rawUserParam) : rawUserParam;
+      const username = path.startsWith('/user/') ? decodeProfileId(rawUserParam) : decodeProfileId(rawUserParam);
       if (username) {
         setView('user');
         const h = safeSeoHandle(username);
-        if (path.startsWith('/user/')) {
-          navigate(h ? `/u/${encodeURIComponent(h)}` : `/user/${encodeProfileId(username)}`, { replace: true });
+        if (path.startsWith('/user/') && h) {
+          navigate(`/u/${encodeURIComponent(h)}`, { replace: true });
         }
         const foundUser = allUsers.find((u) => u.username === username);
         if (foundUser) setSelectedUser(foundUser);
@@ -3922,25 +3954,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   void buildShareUrl;
 
   const shareTrack = (track: Track) => {
-    void (async () => {
-      try {
-        const result = await createUniversalShareLink({
-          kind: 'track',
-          trackId: track.trackId,
-          path: track.path,
-          slug: track.slug || buildTrackSeoSlug(track),
-          title: track.title || track.name,
-          artist: track.artist,
-        });
-        await triggerNativeOrClipboardShare(
-          result,
-          () => toast.success('لینک امن اشتراک‌گذاری در کلیپ‌بورد کپی شد'),
-          () => toast.message(`لینک اشتراک‌گذاری: ${result.shareUrl}`),
-        );
-      } catch {
-        toast.error('خطا در ساخت لینک اشتراک');
-      }
-    })();
+    setStoryShareTarget({ kind: 'track', track });
   };
   // System-generated playlists (daily picks / Khime-Suggested / Picked-for-you)
   // are computed per-user per-day and have no stable public URL, so we don't
@@ -4597,7 +4611,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       if (updatedUsername && prevUsername && updatedUsername !== prevUsername && view === 'artist_profile' && artistProfileId === prevUsername) {
         setArtistProfileId(updatedUsername);
         const h = safeSeoHandle(updatedUsername);
-        navigate(h ? `/artist/${encodeURIComponent(h)}` : `/creator/${encodeProfileId(updatedUsername)}`, { replace: true });
+        const pid = encodeProfileId(updatedUsername, typeof data.user?.id === 'string' ? data.user.id : null);
+        if (h) navigate(`/artist/${encodeURIComponent(h)}`, { replace: true });
+        else if (pid) navigate(`/creator/${encodeURIComponent(pid)}`, { replace: true });
       }
       setIsProfileModalOpen(false);
       toast.success('پروفایل ذخیره شد');
@@ -4792,7 +4808,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     setSelectedUser(u);
     setView('user');
     const h = safeSeoHandle(u.username);
-    navigate(h ? `/u/${encodeURIComponent(h)}` : `/user/${encodeProfileId(u.username)}`);
+    const pid = encodeProfileId(u.username, (u as { id?: string }).id);
+    if (h) navigate(`/u/${encodeURIComponent(h)}`);
+    else if (pid) navigate(`/user/${encodeURIComponent(pid)}`);
   };
 
   const searchDebounceRef = useRef<number | null>(null);
@@ -5222,7 +5240,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }
   };
 
-  const playTrack = async (track: Track, _newQueue?: Track[], opts?: { allowInNamayeh?: boolean }) => {
+  const playTrack = async (
+    track: Track,
+    _newQueue?: Track[],
+    opts?: { allowInNamayeh?: boolean; startAtSec?: number; disableAutoResume?: boolean },
+  ) => {
     if (view === 'namayeh' && !opts?.allowInNamayeh) return;
 
     if (currentTrack) {
@@ -5277,6 +5299,49 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         }
       }
       
+      // Apply explicit clip start OR automatic long-track resume
+      const targetStartSec =
+        typeof opts?.startAtSec === 'number' && Number.isFinite(opts.startAtSec) && opts.startAtSec > 0
+          ? opts.startAtSec
+          : switchingTrack && !opts?.disableAutoResume
+            ? getLongTrackProgress(track)?.positionSec ?? null
+            : null;
+      if (targetStartSec != null && targetStartSec > 2 && audioRef.current) {
+        const isAutoResume = opts?.startAtSec == null;
+        const a = audioRef.current;
+        const applySeek = () => {
+          try {
+            if (trackingTrackRef.current?.path === track.path) {
+              a.currentTime = targetStartSec;
+              syncPlaybackClock(targetStartSec);
+              lastEmittedTimeRef.current = Math.floor(targetStartSec);
+            }
+          } catch {
+            /* ignore */
+          }
+        };
+        if (a.readyState >= HTMLMediaElement.HAVE_METADATA) {
+          window.setTimeout(applySeek, 60);
+        } else {
+          a.addEventListener('loadedmetadata', applySeek, { once: true });
+        }
+        if (isAutoResume) {
+          toast.message(`ادامه از ${formatResumeTime(targetStartSec)}`, {
+            action: {
+              label: 'از ابتدا',
+              onClick: () => {
+                clearLongTrackProgress(track, { authenticated: Boolean(sessionUserRef.current) });
+                if (audioRef.current) {
+                  audioRef.current.currentTime = 0;
+                  syncPlaybackClock(0);
+                  lastEmittedTimeRef.current = 0;
+                }
+              },
+            },
+          });
+        }
+      }
+
       // Attempt to unlock by calling play() immediately. 
       // If src is empty or not loaded, it will reject, but the element will be marked as user-activated!
       void audioRef.current.play().catch(() => {});
@@ -5502,6 +5567,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       }
       if (currentTrack && view !== 'namayeh') {
         persistPlaybackSession(currentTrack, currentTime, isPlaying);
+        if (currentTrack.path && Number.isFinite(dur) && dur >= 180) {
+          saveLongTrackProgress(currentTrack, currentTime, dur, {
+            authenticated: Boolean(sessionUserRef.current),
+          });
+        }
         if (!sessionUserRef.current && !guestNudgeEligible && currentTrack.path) {
           const prev = guestLastTimeTrackRef.current;
           if (prev && prev.path === currentTrack.path) {
@@ -7990,35 +8060,50 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 );
               })() : null}
 
-              <HomeQuickResumeSection
-                resumeTrack={currentTrack || (searchPlayedTracks[0] as unknown as Track) || null}
-                isCurrentPlaying={Boolean(currentTrack && isPlaying)}
-                offlineCount={offlineSaved.length}
-                favoritesCount={favorites.length}
-                isAuthenticated={Boolean(user)}
-                onResumePlay={() => {
-                  if (currentTrack) {
-                    togglePlay();
-                  } else if (searchPlayedTracks[0]) {
-                    void playTrack(searchPlayedTracks[0] as unknown as Track, searchPlayedTracks as unknown as Track[]);
-                  }
-                }}
-                onOpenFavorites={() => {
-                  if (!requireAuth('برای مشاهده نواهای پسندیده وارد شوید.')) return;
-                  setView('favorites');
-                  navigate('/favorites');
-                }}
-                onOpenOffline={() => {
-                  setView('offline');
-                  navigate('/offline');
-                }}
-                onOpenVerseSearch={() => {
-                  setView('search');
-                  navigate('/search');
-                  window.setTimeout(() => searchInputRef.current?.focus(), 60);
-                }}
-                onStartQuickRadio={() => void startSimilarRadio()}
-              />
+              {(() => {
+                const rt = currentTrack || (searchPlayedTracks[0] as unknown as Track) || null;
+                const savedResume = rt ? getLongTrackProgress(rt) : null;
+                return (
+                  <HomeQuickResumeSection
+                    resumeTrack={rt}
+                    isCurrentPlaying={Boolean(currentTrack && isPlaying)}
+                    resumeProgressSec={savedResume?.positionSec ?? null}
+                    resumeDurationSec={savedResume?.durationSec ?? rt?.duration ?? null}
+                    offlineCount={offlineSaved.length}
+                    favoritesCount={favorites.length}
+                    isAuthenticated={Boolean(user)}
+                    onResumePlay={() => {
+                      if (currentTrack) {
+                        togglePlay();
+                      } else if (searchPlayedTracks[0]) {
+                        void playTrack(searchPlayedTracks[0] as unknown as Track, searchPlayedTracks as unknown as Track[]);
+                      }
+                    }}
+                    onRestartResumeTrack={() => {
+                      if (!rt) return;
+                      clearLongTrackProgress(rt, { authenticated: Boolean(sessionUserRef.current) });
+                      void playTrack(rt, currentTrack ? undefined : (searchPlayedTracks as unknown as Track[]), {
+                        disableAutoResume: true,
+                      });
+                    }}
+                    onOpenFavorites={() => {
+                      if (!requireAuth('برای مشاهده نواهای پسندیده وارد شوید.')) return;
+                      setView('favorites');
+                      navigate('/favorites');
+                    }}
+                    onOpenOffline={() => {
+                      setView('offline');
+                      navigate('/offline');
+                    }}
+                    onOpenVerseSearch={() => {
+                      setView('search');
+                      navigate('/search');
+                      window.setTimeout(() => searchInputRef.current?.focus(), 60);
+                    }}
+                    onStartQuickRadio={() => void startSimilarRadio()}
+                  />
+                );
+              })()}
 
               {/* Upcoming / Live Scheduled Mahfel Ceremony Banner (shown when live or within 2 hours) */}
               {(() => {
@@ -8624,7 +8709,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     });
                     setArtistProfileId(newUname);
                     const h = safeSeoHandle(newUname);
-                    navigate(h ? `/artist/${encodeURIComponent(h)}` : `/creator/${encodeProfileId(newUname)}`, { replace: true });
+                    const pid = encodeProfileId(newUname, (user as { id?: string } | null)?.id);
+                    if (h) navigate(`/artist/${encodeURIComponent(h)}`, { replace: true });
+                    else if (pid) navigate(`/creator/${encodeURIComponent(pid)}`, { replace: true });
                   }}
                 />
               </React.Suspense>

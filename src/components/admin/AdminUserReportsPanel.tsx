@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { safeSeoHandle } from '../../shared/seoSlug';
 
 type ReportRow = {
   id: string;
@@ -204,15 +205,21 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
                         </div>
                       </td>
                       <td className="p-3 text-xs min-w-[150px]" onClick={(e) => e.stopPropagation()}>
-                        <a
-                          href={`/user/${encodeURIComponent(r.username)}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          dir="ltr"
-                          className="text-teal-300 font-mono hover:text-teal-100 underline underline-offset-2 decoration-teal-500/30 block w-fit"
-                        >
-                          {r.username}
-                        </a>
+                        {safeSeoHandle(r.username) ? (
+                          <a
+                            href={`/u/${encodeURIComponent(safeSeoHandle(r.username))}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            dir="ltr"
+                            className="text-teal-300 font-mono hover:text-teal-100 underline underline-offset-2 decoration-teal-500/30 block w-fit"
+                          >
+                            {r.username}
+                          </a>
+                        ) : (
+                          <span dir="ltr" className="text-teal-300 font-mono block w-fit">
+                            {r.username}
+                          </span>
+                        )}
                         <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-1">
                           <MonitorSmartphone size={12} className="text-slate-500 shrink-0" />
                           <span>{sysParts.length ? sysParts.join(' · ') : 'نامشخص'}</span>
@@ -301,15 +308,21 @@ export function AdminUserReportsPanel({ adminFetch }: Props) {
 
                 <div className="rounded-xl bg-white/[0.03] border border-white/8 p-3 space-y-1">
                   <span className="text-slate-400 block">گزارش‌دهنده و زمان</span>
-                  <a
-                    href={`/user/${encodeURIComponent(selectedReport.username)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    dir="ltr"
-                    className="font-mono font-bold text-teal-300 hover:text-teal-200 inline-block"
-                  >
-                    @{selectedReport.username}
-                  </a>
+                  {safeSeoHandle(selectedReport.username) ? (
+                    <a
+                      href={`/u/${encodeURIComponent(safeSeoHandle(selectedReport.username))}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      dir="ltr"
+                      className="font-mono font-bold text-teal-300 hover:text-teal-200 inline-block"
+                    >
+                      @{safeSeoHandle(selectedReport.username)}
+                    </a>
+                  ) : (
+                    <span dir="ltr" className="font-mono font-bold text-teal-300 inline-block">
+                      {selectedReport.username}
+                    </span>
+                  )}
                   <p className="text-slate-400 tabular-nums">{formatFaDate(selectedReport.at)}</p>
                 </div>
 

@@ -1,42 +1,35 @@
 import { resolveArtistAccount } from '../../../lib/namayehApi';
+import { isPhoneLikeHandle, safeSeoHandle } from '../../../shared/seoSlug';
 
 // ── Opaque profile ids ──────────────────────────────────────────────────────
-// Usernames are frequently phone numbers, which must never appear in a profile
-// URL. We show an opaque, reversible token in the address bar instead, while all
-// API calls keep using the real username (so no backend endpoint changes).
-const CREATOR_ID_PREFIX = 'u_';
+// Phone numbers must never appear in a profile URL — neither raw nor encoded
+// with reversible Base64. Prefer a server-issued opaque id (UUID / usr_...) or
+// a non-phone public handle.
+const OPAQUE_ID_RE = /^[a-zA-Z0-9_-]{3,80}$/;
 
-/** Encode a username into the opaque token shown in `/creator/…` and `/user/…` URLs. */
-export function encodeProfileId(username: string): string {
-  const u = String(username ?? '').trim();
-  if (!u) return u;
-  try {
-    const b64 = btoa(unescape(encodeURIComponent(u)))
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '');
-    return CREATOR_ID_PREFIX + b64;
-  } catch {
-    return u;
+/** Return an opaque server id or safe non-phone handle for profile URLs (never encodes phone numbers). */
+export function encodeProfileId(username: string, opaqueId?: string | null): string {
+  const oid = String(opaqueId ?? '').trim();
+  if (oid && !isPhoneLikeHandle(oid) && OPAQUE_ID_RE.test(oid)) {
+    return oid;
   }
+  const safe = safeSeoHandle(username);
+  if (safe) return safe;
+  return '';
 }
 
-/** Decode an opaque token back to the username. Legacy raw usernames pass through. */
+/** Pass through opaque ids and handles without reversible Base64 decoding of phone numbers. */
 export function decodeProfileId(param: string): string {
   const p = String(param ?? '').trim();
-  if (!p.startsWith(CREATOR_ID_PREFIX)) return p; // legacy raw username (already decoded by caller)
-  try {
-    let b64 = p.slice(CREATOR_ID_PREFIX.length).replace(/-/g, '+').replace(/_/g, '/');
-    while (b64.length % 4) b64 += '=';
-    return decodeURIComponent(escape(atob(b64)));
-  } catch {
-    return p;
-  }
+  if (!p || isPhoneLikeHandle(p)) return '';
+  if (/[/?#\\]/.test(p)) return '';
+  return p;
 }
 
-/** True when a URL param is already an opaque token (not a raw username). */
+/** True when a URL param is already a safe non-phone opaque id or handle. */
 export function isEncodedProfileId(param: string): boolean {
-  return String(param ?? '').trim().startsWith(CREATOR_ID_PREFIX);
+  const p = String(param ?? '').trim();
+  return Boolean(p && !isPhoneLikeHandle(p) && OPAQUE_ID_RE.test(p));
 }
 
 /** First path segment after a prefix, e.g. `/creator/foo` + `/creator/` → `foo`. */

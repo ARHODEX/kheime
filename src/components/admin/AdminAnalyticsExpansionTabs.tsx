@@ -29,12 +29,16 @@ import {
 } from 'recharts';
 import type { ProductAnalyticsOverviewReport } from '../../shared/analyticsEvents';
 import { AdminIntelligenceTab } from './AdminIntelligenceTab';
+const AdminDeepListeningTab = React.lazy(() =>
+  import('./AdminDeepListeningTab').then((m) => ({ default: m.AdminDeepListeningTab })),
+);
 
 export type AnalyticsSubTab =
   | 'overview'
   | 'google'
   | 'audience'
   | 'listening'
+  | 'deep_listening'
   | 'intelligence'
   | 'search'
   | 'content'
@@ -233,6 +237,7 @@ export const ANALYTICS_SUB_TABS: Array<{ id: AnalyticsSubTab; label: string }> =
   { id: 'google', label: 'گوگل و سئو' },
   { id: 'audience', label: 'مخاطبان' },
   { id: 'listening', label: 'پخش و شنیدن' },
+  { id: 'deep_listening', label: 'ماندگاری و ریزش' },
   { id: 'intelligence', label: 'هوش شنیداری و علایق' },
   { id: 'search', label: 'جستجو' },
   { id: 'content', label: 'محتوا و متن' },
@@ -437,6 +442,21 @@ export function AdminAnalyticsExpansionView({
       setGoogleSyncing(false);
     }
   };
+
+  if (tab === 'deep_listening') {
+    return (
+      <React.Suspense
+        fallback={
+          <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-400">
+            <Loader2 size={16} className="animate-spin text-teal-400" />
+            در حال بارگذاری تحلیل ماندگاری...
+          </div>
+        }
+      >
+        <AdminDeepListeningTab adminFetch={adminFetch} />
+      </React.Suspense>
+    );
+  }
 
   if (tab === 'intelligence') {
     return <AdminIntelligenceTab adminFetch={adminFetch} />;
