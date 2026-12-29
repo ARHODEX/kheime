@@ -12,6 +12,8 @@ export interface LyricsHtmlTemplateData {
   siteOrigin?: string;
   siteName?: string;
   albumName?: string;
+  ogImageUrl?: string;
+  storyCardUrl?: string;
 }
 
 export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
@@ -24,6 +26,16 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
   const coverAbsolute = coverRelative.startsWith('http')
     ? coverRelative
     : `${siteOrigin}${coverRelative.startsWith('/') ? coverRelative : `/${coverRelative}`}`;
+  const ogImageAbsolute = data.ogImageUrl
+    ? data.ogImageUrl.startsWith('http')
+      ? data.ogImageUrl
+      : `${siteOrigin}${data.ogImageUrl.startsWith('/') ? data.ogImageUrl : `/${data.ogImageUrl}`}`
+    : coverAbsolute;
+  const storyCardAbsolute = data.storyCardUrl
+    ? data.storyCardUrl.startsWith('http')
+      ? data.storyCardUrl
+      : `${siteOrigin}${data.storyCardUrl.startsWith('/') ? data.storyCardUrl : `/${data.storyCardUrl}`}`
+    : undefined;
 
   const canonicalUrl = `${siteOrigin}/lyrics/${encodeURIComponent(cleanSlug)}`;
   const listenHref = `/track/${encodeURIComponent(trackSlug)}?autoplay=1&source=lyrics`;
@@ -54,7 +66,14 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
     '@type': 'MusicRecording',
     name: data.trackName,
     url: listenAbsolute,
-    image: coverAbsolute,
+    thumbnailUrl: ogImageAbsolute,
+    image: [
+      { '@type': 'ImageObject', url: ogImageAbsolute, width: 1200, height: 630, caption: `${data.trackName} — ${artistDisplayText}` },
+      ...(storyCardAbsolute
+        ? [{ '@type': 'ImageObject', url: storyCardAbsolute, width: 1080, height: 1920, caption: `کارت استوری ${data.trackName}` }]
+        : []),
+      coverAbsolute,
+    ],
     byArtist: byArtistSchema.length === 1 ? byArtistSchema[0] : byArtistSchema,
     ...(data.albumName ? { inAlbum: { '@type': 'MusicAlbum', name: data.albumName } } : {}),
     lyrics: {
@@ -114,11 +133,16 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
   <meta property="og:title" content="${escapeAttr(titleText)}">
   <meta property="og:description" content="${escapeAttr(descriptionText)}">
   <meta property="og:type" content="music.song">
-  <meta property="og:image" content="${escapeAttr(coverAbsolute)}">
+  <meta property="og:image" content="${escapeAttr(ogImageAbsolute)}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="${escapeAttr(`${data.trackName} — ${artistDisplayText} | ${siteName}`)}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="${escapeAttr(titleText)}">
   <meta name="twitter:description" content="${escapeAttr(descriptionText)}">
-  <meta name="twitter:image" content="${escapeAttr(coverAbsolute)}">
+  <meta name="twitter:image" content="${escapeAttr(ogImageAbsolute)}">
+  <meta name="twitter:image:alt" content="${escapeAttr(`${data.trackName} — ${artistDisplayText} | ${siteName}`)}">
 
   <script type="application/ld+json">
 ${safeJsonLd(musicJsonLd)}

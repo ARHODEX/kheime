@@ -623,6 +623,10 @@ async function startServer() {
                 p.startsWith('/api/music/download') ||
                 p.startsWith('/api/cover') ||
                 p.startsWith('/api/share/cover') ||
+                p.startsWith('/api/share/og') ||
+                p.startsWith('/api/share/story') ||
+                p.startsWith('/api/share/card') ||
+                p.startsWith('/api/share/qr') ||
                 p.startsWith('/api/playlist/cover') ||
                 p.startsWith('/api/artist/banner') ||
                 p.startsWith('/api/artist-banner') ||

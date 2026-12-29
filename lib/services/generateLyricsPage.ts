@@ -110,6 +110,7 @@ export async function renderLyricsHtmlForTrack(
     }
   }
 
+  const trackRef = typeof track.trackId === 'string' && track.trackId.trim() ? track.trackId.trim() : trackSlug;
   const html = buildLyricsHtml({
     trackName,
     artistName,
@@ -122,6 +123,8 @@ export async function renderLyricsHtmlForTrack(
     siteOrigin,
     siteName,
     albumName: typeof track.album === 'string' && track.album.trim() ? track.album.trim() : undefined,
+    ogImageUrl: `${siteOrigin}/api/share/og/${encodeURIComponent(trackRef)}.png`,
+    storyCardUrl: `${siteOrigin}/api/share/story/${encodeURIComponent(trackRef)}.png`,
   });
 
   const filePath = path.join(publicLyricsDir, `${slug}.html`);

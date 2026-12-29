@@ -647,6 +647,11 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           ...(record.duration !== undefined ? { duration: record.duration } : {}),
           ...(record.hasCover !== undefined ? { hasCover: record.hasCover } : {}),
           ...(links.coverUrl ? { coverUrl: links.coverUrl } : {}),
+          ogImageUrl: links.ogImageUrl,
+          storyCardUrl: links.storyCardUrl,
+          storyCardSquareUrl: links.storyCardSquareUrl,
+          storyCardLandscapeUrl: links.storyCardLandscapeUrl,
+          qrCodeUrl: links.qrCodeUrl,
         },
       });
     } catch (err) {
@@ -760,93 +765,339 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   });
 
   // =========================================================================
-  // 4b. GET /api/share/og/:ref — Clean 1200×630 OpenGraph Cover Showcase PNG
+  // 4b. Shared Visual Asset Resolver for OG Showcase, Story Cards & Khime QR
   // =========================================================================
-  app.get('/api/share/og/:ref', async (req, res) => {
+  const extractCoverFromTrackPathSafe = async (
+    relTrackPath: string,
+  ): Promise<{ coverFullPath: string | null; coverBuffer: Buffer | null }> => {
+    let coverFullPath: string | null = null;
+    let coverBuffer: Buffer | null = null;
+    const fullPath = containInsideStorage(storageDir, relTrackPath);
+    if (!fullPath || !fs.existsSync(fullPath)) return { coverFullPath, coverBuffer };
+    const ext = path.extname(fullPath).toLowerCase();
+    if (['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif'].includes(ext)) {
+      return { coverFullPath: fullPath, coverBuffer: null };
+    }
+    const dir = path.dirname(fullPath);
+    const base = path.basename(fullPath, ext);
+    for (const se of ['.cover.webp', '.cover.jpg', '.cover.png']) {
+      const candidate = path.join(dir, `${base}${se}`);
+      if (fs.existsSync(candidate)) {
+        return { coverFullPath: candidate, coverBuffer: null };
+      }
+    }
     try {
-      const rawParam = strField(req.params.ref, 240).replace(/\.png$/i, '');
-      if (!rawParam) return res.status(400).send('Missing ref');
+      const metadata = await parseFile(fullPath);
+      const picture = metadata.common.picture?.[0];
+      if (picture && picture.data && picture.data.length > 0) {
+        coverBuffer = Buffer.from(picture.data);
+        return { coverFullPath: null, coverBuffer };
+      }
+    } catch {
+      /* ignore parse errors */
+    }
+    for (const cf of ['cover.jpg', 'cover.png', 'cover.webp', 'folder.jpg', 'folder.png', 'album.jpg', 'album.png']) {
+      const candidate = path.join(dir, cf);
+      if (fs.existsSync(candidate)) {
+        coverFullPath = candidate;
+        return { coverFullPath, coverBuffer: null };
+      }
+    }
+    return { coverFullPath: null, coverBuffer: null };
+  };
 
-      const { renderShareOgPng } = await import('../services/shareOgImage');
-
-      let coverFullPath: string | null = null;
-      let coverBuffer: Buffer | null = null;
-      let cacheKey = `og:${rawParam}`;
-
-      const extractCoverFromTrackPath = async (relTrackPath: string): Promise<void> => {
-        const fullPath = containInsideStorage(storageDir, relTrackPath);
-        if (!fullPath || !fs.existsSync(fullPath)) return;
-        const ext = path.extname(fullPath).toLowerCase();
-        if (['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif'].includes(ext)) {
-          coverFullPath = fullPath;
-          return;
+  const resolveCoverFromApiPath = async (rawCoverUrl: string | undefined): Promise<{ coverFullPath: string | null; coverBuffer: Buffer | null }> => {
+    const raw = String(rawCoverUrl || '').trim();
+    if (!raw) return { coverFullPath: null, coverBuffer: null };
+    if (raw.includes('file=')) {
+      try {
+        const u = new URL(raw, 'http://local');
+        const fp = containInsideStorage(storageDir, u.searchParams.get('file') || '');
+        if (fp && fs.existsSync(fp)) {
+          return { coverFullPath: fp, coverBuffer: null };
         }
-        const dir = path.dirname(fullPath);
-        const base = path.basename(fullPath, ext);
-        // 1. Sidecar cover takes highest priority
-        for (const se of ['.cover.webp', '.cover.jpg', '.cover.png']) {
-          const candidate = path.join(dir, `${base}${se}`);
-          if (fs.existsSync(candidate)) {
-            coverFullPath = candidate;
-            return;
+      } catch {
+        /* ignore */
+      }
+    }
+    return { coverFullPath: null, coverBuffer: null };
+  };
+
+  const extractFirstCoupleOfLyrics = async (trackPath: string, trackId?: string): Promise<string[]> => {
+    try {
+      const doc = await store.loadAppDocument<{ entries: Record<string, { text?: string }> }>('lyrics');
+      const entry = doc?.entries?.[trackPath] || (trackId ? doc?.entries?.[trackId] : undefined);
+      const rawText = String(entry?.text || '').trim();
+      if (!rawText) return [];
+      return rawText
+        .split(/\r?\n/)
+        .map((l) => l.replace(/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/g, '').trim())
+        .filter((l) => l.length > 3 && l.length < 90)
+        .slice(0, 2);
+    } catch {
+      return [];
+    }
+  };
+
+  const resolveVisualShareEntity = async (
+    req: Request,
+    rawParam: string,
+    includeLyric = false,
+  ): Promise<{
+    cacheKey: string;
+    kind: UniversalShareKind;
+    title: string;
+    subtitle: string;
+    shareUrl: string;
+    siteName: string;
+    coverFullPath: string | null;
+    coverBuffer: Buffer | null;
+    lyricLines: string[];
+  }> => {
+    const settings = await loadSeoSettings(store).catch(() => null);
+    const origin = resolveSiteOrigin(req, settings);
+    const siteName = settings?.siteName || 'خیمه';
+    let cacheKey = `vis:${rawParam}`;
+    let kind: UniversalShareKind = 'track';
+    let title = siteName;
+    let subtitle = `شنیدن در ${siteName}`;
+    let shareUrl = `${origin}/`;
+    let coverFullPath: string | null = null;
+    let coverBuffer: Buffer | null = null;
+    let lyricLines: string[] = [];
+
+    const cleanParam = strField(rawParam, 400);
+
+    // 1. Try Share Code first (tracks, playlists, albums, artists, namayehs)
+    if (isShareCodeFormat(cleanParam)) {
+      const map = await loadUniversalShareMap(store).catch(() => ({} as Record<string, UniversalShareRecord>));
+      const rec = map[cleanParam.toUpperCase()];
+      if (rec) {
+        kind = rec.kind;
+        cacheKey = `vis:code:${rec.code}`;
+        shareUrl = `${origin}/s/${encodeURIComponent(rec.code)}`;
+        title = String(rec.title || siteName).trim() || siteName;
+        subtitle = String(rec.subtitle || siteName).trim() || siteName;
+
+        if (rec.kind === 'track' && rec.trackPath) {
+          const cov = await extractCoverFromTrackPathSafe(rec.trackPath);
+          coverFullPath = cov.coverFullPath;
+          coverBuffer = cov.coverBuffer;
+          if (includeLyric) {
+            lyricLines = await extractFirstCoupleOfLyrics(rec.trackPath, rec.trackId);
           }
+          return { cacheKey, kind, title, subtitle, shareUrl, siteName, coverFullPath, coverBuffer, lyricLines };
         }
-        // 2. Embedded ID3 picture inside the audio file
-        try {
-          const metadata = await parseFile(fullPath);
-          const picture = metadata.common.picture?.[0];
-          if (picture && picture.data && picture.data.length > 0) {
-            coverBuffer = Buffer.from(picture.data);
-            return;
+        if (rec.kind === 'artist' && rec.artistUsername) {
+          const row = await resolveUserRowByIdentifier(store, rec.artistUsername).catch(() => null);
+          const profile = (row?.profile || {}) as Record<string, unknown>;
+          if (row) {
+            title = publicStageName(profile, rec.artistUsername);
+            subtitle = `آثار رسمی در ${siteName}`;
           }
-        } catch {
-          // ignore parse errors, try folder cover below
+          const pic = String(profile.profilePic || '').trim();
+          const cov = await resolveCoverFromApiPath(pic);
+          coverFullPath = cov.coverFullPath;
+          coverBuffer = cov.coverBuffer;
+          return { cacheKey, kind, title, subtitle, shareUrl, siteName, coverFullPath, coverBuffer, lyricLines };
         }
-        // 3. Folder-level artwork fallback
-        for (const cf of ['cover.jpg', 'cover.png', 'cover.webp', 'folder.jpg', 'folder.png', 'album.jpg', 'album.png']) {
-          const candidate = path.join(dir, cf);
-          if (fs.existsSync(candidate)) {
-            coverFullPath = candidate;
-            return;
-          }
-        }
-      };
-
-      const resolvedTrack = await resolveTrackByAnyRef(rawParam).catch(() => null);
-      if (resolvedTrack?.track?.path) {
-        await extractCoverFromTrackPath(String(resolvedTrack.track.path));
-        cacheKey = `og:track:${resolvedTrack.track.trackId || resolvedTrack.track.path}`;
-      } else if (isShareCodeFormat(rawParam)) {
-        const map = await loadUniversalShareMap(store).catch(() => ({} as Record<string, UniversalShareRecord>));
-        const rec = map[rawParam.toUpperCase()];
-        if (rec) {
-          cacheKey = `og:code:${rec.code}`;
-          if (rec.kind === 'track' && rec.trackPath) {
-            await extractCoverFromTrackPath(rec.trackPath);
-          } else if (rec.kind === 'artist' && rec.artistUsername) {
-            const row = await resolveUserRowByIdentifier(store, rec.artistUsername).catch(() => null);
-            const pic = String((row?.profile as Record<string, unknown> | undefined)?.profilePic || '').trim();
-            if (pic.includes('file=')) {
-              try {
-                const u = new URL(pic, 'http://local');
-                const fp = containInsideStorage(storageDir, u.searchParams.get('file') || '');
-                if (fp && fs.existsSync(fp)) coverFullPath = fp;
-              } catch { /* ignore */ }
+        if (rec.kind === 'playlist' || rec.kind === 'album') {
+          let cov = await resolveCoverFromApiPath(rec.coverUrl);
+          if (!cov.coverFullPath && !cov.coverBuffer) {
+            const pl = await resolvePlaylistForShare({
+              scope: rec.playlistScope || (rec.kind === 'album' ? 'album' : 'public'),
+              owner: rec.playlistOwner || (rec.kind === 'album' ? 'public-album' : 'public'),
+              playlistId: rec.playlistId || rec.albumName || rec.playlistName || rec.code,
+              name: rec.playlistName || rec.albumName || rec.title,
+              allowPrivateUnlisted: Boolean(rec.createdBy),
+            }).catch(() => ({ status: 'not_found' as const }));
+            if (pl.status === 'ok') {
+              if (pl.cover) cov = await resolveCoverFromApiPath(pl.cover);
+              if (!cov.coverFullPath && !cov.coverBuffer) {
+                for (const t of pl.tracks.slice(0, 4)) {
+                  if (t?.path) {
+                    const tc = await extractCoverFromTrackPathSafe(String(t.path));
+                    if (tc.coverFullPath || tc.coverBuffer) {
+                      cov = tc;
+                      break;
+                    }
+                  }
+                }
+              }
             }
-          } else if ((rec.kind === 'playlist' || rec.kind === 'album') && rec.coverUrl?.includes('file=')) {
-            try {
-              const u = new URL(rec.coverUrl, 'http://local');
-              const fp = containInsideStorage(storageDir, u.searchParams.get('file') || '');
-              if (fp && fs.existsSync(fp)) coverFullPath = fp;
-            } catch { /* ignore */ }
+          }
+          coverFullPath = cov.coverFullPath;
+          coverBuffer = cov.coverBuffer;
+          return { cacheKey, kind, title, subtitle, shareUrl, siteName, coverFullPath, coverBuffer, lyricLines };
+        }
+        if (rec.kind === 'namayeh' && rec.namayehId) {
+          const catalog = await loadNamayehCatalog(store).catch(() => ({ items: [] as any[] }));
+          const item = (catalog.items || []).find((v: any) => String(v?.id || '') === rec.namayehId);
+          if (item?.thumbnailPath) {
+            const cov = await extractCoverFromTrackPathSafe(String(item.thumbnailPath));
+            coverFullPath = cov.coverFullPath;
+            coverBuffer = cov.coverBuffer;
+          }
+          return { cacheKey, kind, title, subtitle, shareUrl, siteName, coverFullPath, coverBuffer, lyricLines };
+        }
+      }
+    }
+
+    // 2. Explicit prefixed refs for SEO / OG / Story routes (artist:, album:, playlist:, namayeh:)
+    if (cleanParam.startsWith('artist:')) {
+      const uname = cleanParam.slice('artist:'.length);
+      kind = 'artist';
+      cacheKey = `vis:artist:${uname.toLowerCase()}`;
+      let row = await resolveUserRowByIdentifier(store, uname).catch(() => null);
+      if (!row) {
+        const mapped = await resolveArtistUsername(store, uname).catch(() => null);
+        if (mapped) row = await resolveUserRowByIdentifier(store, mapped).catch(() => null);
+      }
+      if (row) {
+        const profile = (row.profile || {}) as Record<string, unknown>;
+        const handle = safeSeoHandle(safePublicUsername(profile, row.username)) || uname;
+        title = publicStageName(profile, handle);
+        subtitle = `پروفایل رسمی در ${siteName}`;
+        shareUrl = `${origin}/artist/${encodeURIComponent(handle)}`;
+        const cov = await resolveCoverFromApiPath(String(profile.profilePic || ''));
+        coverFullPath = cov.coverFullPath;
+        coverBuffer = cov.coverBuffer;
+        if (!coverFullPath && !coverBuffer) {
+          const tracks = getMusicIndex() || [];
+          const tMatch = tracks.find(
+            (t) => String(t.artist || '').trim().toLowerCase() === title.trim().toLowerCase(),
+          );
+          if (tMatch?.path) {
+            const tc = await extractCoverFromTrackPathSafe(String(tMatch.path));
+            coverFullPath = tc.coverFullPath;
+            coverBuffer = tc.coverBuffer;
+          }
+        }
+      } else {
+        title = uname;
+        subtitle = `آثار و نواها در ${siteName}`;
+        shareUrl = `${origin}/artist/${encodeURIComponent(uname)}`;
+      }
+      return { cacheKey, kind, title, subtitle, shareUrl, siteName, coverFullPath, coverBuffer, lyricLines };
+    }
+
+    if (cleanParam.startsWith('album:')) {
+      const alb = cleanParam.slice('album:'.length);
+      kind = 'album';
+      cacheKey = `vis:album:${alb}`;
+      title = alb;
+      subtitle = `آلبوم منتخب · ${siteName}`;
+      shareUrl = `${origin}/album/${encodeURIComponent(alb)}`;
+      const pl = await resolvePlaylistForShare({ scope: 'album', owner: 'public-album', playlistId: alb, name: alb }).catch(() => ({ status: 'not_found' as const }));
+      if (pl.status === 'ok') {
+        title = pl.name || alb;
+        if (pl.cover) {
+          const cov = await resolveCoverFromApiPath(pl.cover);
+          coverFullPath = cov.coverFullPath;
+          coverBuffer = cov.coverBuffer;
+        }
+        if (!coverFullPath && !coverBuffer) {
+          for (const t of pl.tracks.slice(0, 4)) {
+            if (t?.path) {
+              const tc = await extractCoverFromTrackPathSafe(String(t.path));
+              if (tc.coverFullPath || tc.coverBuffer) {
+                coverFullPath = tc.coverFullPath;
+                coverBuffer = tc.coverBuffer;
+                break;
+              }
+            }
           }
         }
       }
+      return { cacheKey, kind, title, subtitle, shareUrl, siteName, coverFullPath, coverBuffer, lyricLines };
+    }
+
+    if (cleanParam.startsWith('playlist:')) {
+      const rest = cleanParam.slice('playlist:'.length);
+      const colonIdx = rest.indexOf(':');
+      const owner = colonIdx >= 0 ? rest.slice(0, colonIdx) : 'public';
+      const pid = colonIdx >= 0 ? rest.slice(colonIdx + 1) : rest;
+      kind = 'playlist';
+      cacheKey = `vis:playlist:${owner}:${pid}`;
+      title = pid;
+      subtitle = `گلچین نوا · ${siteName}`;
+      shareUrl = `${origin}/playlist/${encodeURIComponent(owner)}/${encodeURIComponent(pid)}`;
+      const pl = await resolvePlaylistForShare({
+        scope: owner === 'public-album' ? 'album' : SYSTEM_PLAYLIST_OWNERS.has(owner) ? 'public' : 'user',
+        owner,
+        playlistId: pid,
+        name: pid,
+      }).catch(() => ({ status: 'not_found' as const }));
+      if (pl.status === 'ok') {
+        title = pl.name || pid;
+        if (pl.tracks.length > 0) subtitle = `${pl.tracks.length.toLocaleString('fa-IR')} نوا · ${siteName}`;
+        if (pl.cover) {
+          const cov = await resolveCoverFromApiPath(pl.cover);
+          coverFullPath = cov.coverFullPath;
+          coverBuffer = cov.coverBuffer;
+        }
+        if (!coverFullPath && !coverBuffer) {
+          for (const t of pl.tracks.slice(0, 4)) {
+            if (t?.path) {
+              const tc = await extractCoverFromTrackPathSafe(String(t.path));
+              if (tc.coverFullPath || tc.coverBuffer) {
+                coverFullPath = tc.coverFullPath;
+                coverBuffer = tc.coverBuffer;
+                break;
+              }
+            }
+          }
+        }
+      }
+      return { cacheKey, kind, title, subtitle, shareUrl, siteName, coverFullPath, coverBuffer, lyricLines };
+    }
+
+    // 3. Direct Track lookup (trackId, mediaAssetId, SEO slug, or shareCode fallback)
+    const resolvedTrack = await resolveTrackByAnyRef(cleanParam).catch(() => null);
+    if (resolvedTrack?.track) {
+      const t = resolvedTrack.track;
+      const tid = isTrackId(t.trackId) ? String(t.trackId) : undefined;
+      const slug = buildTrackSeoSlug(t);
+      cacheKey = `vis:track:${tid || t.path}`;
+      kind = 'track';
+      title = String(t.title || t.name || 'نوا').replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '').trim() || 'نوا';
+      subtitle = String(t.artist || 'مداح اهل‌بیت').trim() || siteName;
+      shareUrl = resolvedTrack.shareRecord?.code
+        ? `${origin}/s/${encodeURIComponent(resolvedTrack.shareRecord.code)}`
+        : tid
+          ? `${origin}/s/${encodeURIComponent(tid)}`
+          : `${origin}/track/${encodeURIComponent(slug)}`;
+      if (t.path) {
+        const cov = await extractCoverFromTrackPathSafe(String(t.path));
+        coverFullPath = cov.coverFullPath;
+        coverBuffer = cov.coverBuffer;
+        if (includeLyric) {
+          lyricLines = await extractFirstCoupleOfLyrics(String(t.path), tid);
+        }
+      }
+      return { cacheKey, kind, title, subtitle, shareUrl, siteName, coverFullPath, coverBuffer, lyricLines };
+    }
+
+    return { cacheKey, kind, title, subtitle, shareUrl, siteName, coverFullPath, coverBuffer, lyricLines };
+  };
+
+  // =========================================================================
+  // 4c. GET /api/share/og/:ref — Clean 1200×630 OpenGraph Cover Showcase PNG
+  // =========================================================================
+  app.get('/api/share/og/:ref', async (req, res) => {
+    try {
+      const rawParam = strField(req.params.ref, 300).replace(/\.png$/i, '');
+      if (!rawParam) return res.status(400).send('Missing ref');
+
+      const [{ renderShareOgPng }, resolved] = await Promise.all([
+        import('../services/shareOgImage'),
+        resolveVisualShareEntity(req, rawParam, false),
+      ]);
 
       const png = await renderShareOgPng({
-        cacheKey,
-        coverBuffer,
-        coverFullPath,
+        cacheKey: `og:${resolved.cacheKey}`,
+        coverBuffer: resolved.coverBuffer,
+        coverFullPath: resolved.coverFullPath,
       });
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
@@ -854,6 +1105,373 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     } catch (err) {
       console.error('[GET /api/share/og/:ref]', err);
       return res.status(404).send();
+    }
+  });
+
+  // =========================================================================
+  // 4d. GET /api/share/qr/:ref — Custom Khime-Branded QR Code with Center Logo
+  //     Supports PNG (default) & SVG (?format=svg or .svg), themes & sizes
+  // =========================================================================
+  app.get('/api/share/qr/:ref', async (req, res) => {
+    try {
+      const rawParam = strField(req.params.ref, 300);
+      if (!rawParam) return sendApiError(res, 400, 'bad_request', 'Share reference required');
+
+      const isSvg =
+        rawParam.toLowerCase().endsWith('.svg') ||
+        String(req.query.format || '').trim().toLowerCase() === 'svg';
+      const cleanRef = rawParam.replace(/\.(png|svg)$/i, '');
+
+      const [{ clampQrSize, normalizeCardTheme, renderKhimeQrPng, renderKhimeQrSvg }, resolved] = await Promise.all([
+        import('../services/khimeQrCode'),
+        resolveVisualShareEntity(req, cleanRef, false),
+      ]);
+
+      const theme = normalizeCardTheme(req.query.theme);
+      const size = clampQrSize(req.query.size, 512);
+
+      if (isSvg) {
+        const svg = await renderKhimeQrSvg({ url: resolved.shareUrl, size, theme, withFrame: true });
+        res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+        return res.status(200).send(svg);
+      }
+
+      const png = await renderKhimeQrPng({ url: resolved.shareUrl, size, theme, withFrame: true });
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+      return res.status(200).send(png);
+    } catch (err) {
+      console.error('[GET /api/share/qr/:ref]', err);
+      return sendApiError(res, 500, 'internal', 'Failed to generate Khime QR code');
+    }
+  });
+
+  // =========================================================================
+  // 4e. GET /api/share/story/:ref & /api/share/card/:ref
+  //     Server-rendered Story Card PNG (9:16, 1:1 square, 16:9 landscape)
+  //     with Khime-branded QR + center logo in exact card placement
+  // =========================================================================
+  const handleRenderStoryCard = async (req: Request, res: Response) => {
+    try {
+      const rawParam = strField(req.params.ref, 300).replace(/\.png$/i, '');
+      if (!rawParam) return sendApiError(res, 400, 'bad_request', 'Share reference required');
+
+      const includeLyric = String(req.query.lyric || '') === '1' || String(req.query.lyric || '').toLowerCase() === 'true';
+      const includeQr = String(req.query.qr || '1') !== '0' && String(req.query.qr || 'true').toLowerCase() !== 'false';
+
+      const [{ normalizeCardTheme }, { normalizeStoryFormat, renderShareStoryCardPng }, resolved] = await Promise.all([
+        import('../services/khimeQrCode'),
+        import('../services/shareStoryCard'),
+        resolveVisualShareEntity(req, rawParam, includeLyric),
+      ]);
+
+      const format = normalizeStoryFormat(req.query.format);
+      const theme = normalizeCardTheme(req.query.theme);
+
+      const png = await renderShareStoryCardPng({
+        cacheKey: `${resolved.cacheKey}:${includeLyric ? resolved.lyricLines.join('|') : 'no_lyric'}`,
+        format,
+        theme,
+        title: resolved.title,
+        subtitle: resolved.subtitle,
+        shareUrl: resolved.shareUrl,
+        siteName: resolved.siteName,
+        includeQr,
+        lyricLines: resolved.lyricLines,
+        coverBuffer: resolved.coverBuffer,
+        coverFullPath: resolved.coverFullPath,
+      });
+
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+      if (String(req.query.download || '') === '1') {
+        const safeSlug = rawParam.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 36) || 'khime';
+        res.setHeader('Content-Disposition', `attachment; filename="khime-${format}-${safeSlug}.png"`);
+      }
+      return res.status(200).send(png);
+    } catch (err) {
+      console.error('[GET /api/share/story/:ref]', err);
+      return sendApiError(res, 500, 'internal', 'Failed to render story card');
+    }
+  };
+
+  app.get('/api/share/story/:ref', handleRenderStoryCard);
+  app.get('/api/share/card/:ref', handleRenderStoryCard);
+
+  // =========================================================================
+  // 4f. POST /api/share/story — One-Shot Mobile Share Button Endpoint
+  //     Mints/reuses share link AND returns server-rendered Story Card + QR URLs
+  //     (or returns PNG directly when responseType === 'image' or ?raw=image)
+  // =========================================================================
+  app.post('/api/share/story', shareCreateLimiter, async (req, res) => {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const rawKind = strField(body.kind, 32).toLowerCase();
+      const rawTrackId = strField(body.trackId, 128);
+      const rawRef = strField(body.ref, 600);
+      const rawPath = strField(body.path, 600);
+      const rawSlug = strField(body.slug, 200);
+      const rawOwner = strField(body.owner, 128);
+      const rawPlaylistId = strField(body.id || body.playlistId, 200);
+      const rawPlaylistName = strField(body.name || body.playlistName, 200);
+      const rawScope = strField(body.scope, 32).toLowerCase();
+      const rawAlbum = strField(body.album || body.albumName, 200);
+      const rawArtist = strField(body.username || body.artist, 200);
+      const rawNamayehId = strField(body.namayehId || body.videoId, 128);
+      const autoplay = body.autoplay === true || body.autoplay === '1';
+
+      const [{ normalizeCardTheme }, { normalizeStoryFormat, renderShareStoryCardPng }] = await Promise.all([
+        import('../services/khimeQrCode'),
+        import('../services/shareStoryCard'),
+      ]);
+      const format = normalizeStoryFormat(body.format || req.query.format);
+      const theme = normalizeCardTheme(body.theme || req.query.theme);
+      const includeQr = body.includeQr !== false && body.qr !== false;
+      const includeLyric = body.includeLyric === true || body.lyric === true;
+      const wantsImage =
+        String(req.query.raw || '').toLowerCase() === 'image' ||
+        String(body.responseType || '').toLowerCase() === 'image';
+
+      let targetRef = rawRef || rawTrackId || rawSlug || rawPlaylistId || rawAlbum || rawArtist || rawNamayehId;
+      let kind: UniversalShareKind = 'track';
+      if (rawKind === 'track' || rawKind === 'playlist' || rawKind === 'album' || rawKind === 'artist' || rawKind === 'namayeh') {
+        kind = rawKind;
+      } else if (rawNamayehId) {
+        kind = 'namayeh';
+      } else if (rawArtist && !rawTrackId && !rawPath && !rawSlug) {
+        kind = 'artist';
+      } else if (rawAlbum && !rawTrackId && !rawPath && !rawSlug) {
+        kind = 'album';
+      } else if ((rawPlaylistId || rawPlaylistName || rawOwner) && !rawTrackId && !rawPath && !rawSlug) {
+        kind = 'playlist';
+      }
+
+      const settings = await loadSeoSettings(store).catch(() => null);
+      const origin = resolveSiteOrigin(req, settings);
+      const siteName = settings?.siteName || 'خیمه';
+      const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
+      const actor = authUser?.username || req.session?.user?.username || undefined;
+      const sourcePlatform = normalizeSharePlatform(body.platform || req.get('X-Khime-Client'));
+      const map = await loadUniversalShareMap(store);
+
+      let record: UniversalShareRecord | null = null;
+      if (targetRef && isShareCodeFormat(targetRef) && map[targetRef.toUpperCase()]) {
+        record = map[targetRef.toUpperCase()];
+      } else if (kind === 'track') {
+        const cand = rawTrackId || rawRef || rawSlug || rawPath;
+        if (cand) {
+          await reloadMusicIndexFromCacheIfStale();
+          const found = lookupCatalogTrack(cand) || matchTrackBySlugOrRef(getMusicIndex(), cand);
+          if (found) {
+            const bundle = await buildTrackShareBundle(req, found, null, autoplay);
+            record = bundle.record;
+          }
+        }
+      } else if (kind === 'playlist') {
+        const pidInput = rawPlaylistId || rawPlaylistName || rawRef;
+        if (pidInput) {
+          const ownerInput = rawOwner || (rawScope === 'album' ? 'public-album' : 'public');
+          const inferredScope: 'public' | 'album' | 'user' =
+            rawScope === 'album' || ownerInput === 'public-album' || pidInput.startsWith('Albums/')
+              ? 'album'
+              : rawScope === 'user' || (ownerInput && !SYSTEM_PLAYLIST_OWNERS.has(ownerInput) && !pidInput.startsWith('Playlists/') && !pidInput.startsWith('daily:'))
+                ? 'user'
+                : 'public';
+          const resolvedPl = await resolvePlaylistForShare({
+            scope: inferredScope,
+            owner: ownerInput,
+            playlistId: pidInput,
+            name: rawPlaylistName || pidInput,
+            viewerUsername: actor,
+            isAdmin: Boolean(req.session?.adminRole),
+          });
+          if (resolvedPl.status === 'forbidden') {
+            return sendApiError(res, 403, 'forbidden', 'این پلی‌لیست خصوصی است و فقط مالک آن می‌تواند کارت اشتراک بسازد.');
+          }
+          if (resolvedPl.status === 'ok') {
+            const targetKey = buildCanonicalTargetKey({
+              kind: 'playlist',
+              playlistScope: resolvedPl.scope,
+              playlistOwner: resolvedPl.owner,
+              playlistId: resolvedPl.playlistId,
+            });
+            record = findShareByTargetKey(map, targetKey);
+            if (!record) {
+              let code = generateUniversalShareCode();
+              while (map[code]) code = generateUniversalShareCode();
+              record = {
+                code,
+                targetKey,
+                kind: 'playlist',
+                playlistOwner: resolvedPl.owner,
+                playlistId: resolvedPl.playlistId,
+                playlistScope: resolvedPl.scope,
+                playlistName: resolvedPl.name,
+                curatorId: resolvedPl.curatorId,
+                coverUrl: resolvedPl.cover || undefined,
+                trackCount: resolvedPl.tracks.length,
+                title: resolvedPl.name,
+                subtitle: resolvedPl.scope === 'album' ? 'آلبوم' : 'پلی‌لیست',
+                createdAt: Date.now(),
+                createdBy: actor,
+                sourcePlatform,
+                clicks: 0,
+              };
+              map[code] = record;
+              await saveUniversalShareMap(store, map);
+            }
+          }
+        }
+      } else if (kind === 'album') {
+        const albName = rawAlbum || rawPlaylistName || rawRef;
+        if (albName) {
+          const targetKey = buildCanonicalTargetKey({ kind: 'album', albumName: albName });
+          record = findShareByTargetKey(map, targetKey);
+          if (!record) {
+            const resolvedAlb = await resolvePlaylistForShare({ scope: 'album', owner: 'public-album', playlistId: albName, name: albName });
+            let code = generateUniversalShareCode();
+            while (map[code]) code = generateUniversalShareCode();
+            record = {
+              code,
+              targetKey,
+              kind: 'album',
+              albumName: resolvedAlb.status === 'ok' ? resolvedAlb.name : albName,
+              coverUrl: resolvedAlb.status === 'ok' ? resolvedAlb.cover || undefined : undefined,
+              trackCount: resolvedAlb.status === 'ok' ? resolvedAlb.tracks.length : undefined,
+              title: resolvedAlb.status === 'ok' ? resolvedAlb.name : albName,
+              subtitle: 'آلبوم',
+              createdAt: Date.now(),
+              createdBy: actor,
+              sourcePlatform,
+              clicks: 0,
+            };
+            map[code] = record;
+            await saveUniversalShareMap(store, map);
+          }
+        }
+      } else if (kind === 'artist') {
+        const artistRef = rawArtist || rawRef;
+        if (artistRef) {
+          let handle = artistRef;
+          let displayName = artistRef;
+          const row = await resolveUserRowByIdentifier(store, artistRef).catch(() => null);
+          if (row) {
+            const prof = (row.profile || {}) as Record<string, unknown>;
+            handle = safeSeoHandle(safePublicUsername(prof, row.username)) || row.username;
+            displayName = publicStageName(prof, handle);
+          }
+          const targetKey = buildCanonicalTargetKey({ kind: 'artist', artistUsername: handle });
+          record = findShareByTargetKey(map, targetKey);
+          if (!record) {
+            let code = generateUniversalShareCode();
+            while (map[code]) code = generateUniversalShareCode();
+            record = {
+              code,
+              targetKey,
+              kind: 'artist',
+              artistUsername: handle,
+              title: displayName,
+              subtitle: 'صفحه مداح',
+              createdAt: Date.now(),
+              createdBy: actor,
+              sourcePlatform,
+              clicks: 0,
+            };
+            map[code] = record;
+            await saveUniversalShareMap(store, map);
+          }
+        }
+      } else if (kind === 'namayeh') {
+        const nid = rawNamayehId || rawRef;
+        if (nid) {
+          const catalog = await loadNamayehCatalog(store).catch(() => ({ items: [] as any[] }));
+          const item = (catalog.items || []).find((v: any) => String(v?.id || '') === nid);
+          if (item && (!item.status || item.status === 'published' || req.session?.adminRole)) {
+            const targetKey = buildCanonicalTargetKey({ kind: 'namayeh', namayehId: String(item.id) });
+            record = findShareByTargetKey(map, targetKey);
+            if (!record) {
+              let code = generateUniversalShareCode();
+              while (map[code]) code = generateUniversalShareCode();
+              record = {
+                code,
+                targetKey,
+                kind: 'namayeh',
+                namayehId: String(item.id),
+                title: String(item.title || 'نمایه'),
+                subtitle: String(item.artistName || item.artistUsername || ''),
+                createdAt: Date.now(),
+                createdBy: actor,
+                sourcePlatform,
+                clicks: 0,
+              };
+              map[code] = record;
+              await saveUniversalShareMap(store, map);
+            }
+          }
+        }
+      }
+
+      if (!record) {
+        return sendApiError(res, 404, 'not_found', 'محتوای مورد نظر برای ساخت کارت استوری یافت نشد.');
+      }
+
+      const links = buildUniversalShareLinks({ origin, record, autoplay });
+      const shareText = formatUniversalShareText(record, links.shareUrl, siteName);
+      const queryParams = new URLSearchParams({
+        format,
+        theme,
+        ...(includeQr ? {} : { qr: '0' }),
+        ...(includeLyric ? { lyric: '1' } : {}),
+      }).toString();
+      const customizedStoryCardUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${queryParams}`;
+      const customizedQrCodeUrl = `${origin}/api/share/qr/${encodeURIComponent(record.code)}.png?theme=${encodeURIComponent(theme)}`;
+
+      if (wantsImage) {
+        const resolved = await resolveVisualShareEntity(req, record.code, includeLyric);
+        const png = await renderShareStoryCardPng({
+          cacheKey: `${resolved.cacheKey}:${includeLyric ? resolved.lyricLines.join('|') : 'no_lyric'}`,
+          format,
+          theme,
+          title: resolved.title,
+          subtitle: resolved.subtitle,
+          shareUrl: resolved.shareUrl,
+          siteName: resolved.siteName,
+          includeQr,
+          lyricLines: resolved.lyricLines,
+          coverBuffer: resolved.coverBuffer,
+          coverFullPath: resolved.coverFullPath,
+        });
+        res.setHeader('Content-Type', 'image/png');
+        res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+        return res.status(200).send(png);
+      }
+
+      return sendApiOk(res, {
+        success: true,
+        code: record.code,
+        shareCode: record.code,
+        kind: record.kind,
+        format,
+        theme,
+        ...links,
+        storyCardUrl: customizedStoryCardUrl,
+        qrCodeUrl: customizedQrCodeUrl,
+        shareText,
+        preview: {
+          title: record.title || '',
+          subtitle: record.subtitle || '',
+          ...(record.duration !== undefined ? { duration: record.duration } : {}),
+          ...(record.hasCover !== undefined ? { hasCover: record.hasCover } : {}),
+          ...(links.coverUrl ? { coverUrl: links.coverUrl } : {}),
+          ogImageUrl: links.ogImageUrl,
+          storyCardUrl: customizedStoryCardUrl,
+          qrCodeUrl: customizedQrCodeUrl,
+        },
+      });
+    } catch (err) {
+      console.error('[POST /api/share/story]', err);
+      return sendApiError(res, 500, 'internal', 'خطا در ساخت کارت استوری اشتراک‌گذاری.');
     }
   });
 

@@ -51,6 +51,11 @@ export type UniversalShareLinksBundle = {
   androidIntentUri: string;
   streamUrl?: string;
   coverUrl?: string;
+  ogImageUrl: string;
+  storyCardUrl: string;
+  storyCardSquareUrl: string;
+  storyCardLandscapeUrl: string;
+  qrCodeUrl: string;
 };
 
 const SHARE_DOC_ID = 'universal_share_links';
@@ -219,6 +224,13 @@ export function buildUniversalShareLinks(params: {
 
   const pkg = getAndroidPackageName();
   const androidIntentUri = `intent://s/${encodeURIComponent(rec.code)}${querySuffix}#Intent;scheme=https;host=${host};package=${pkg};S.browser_fallback_url=${encodeURIComponent(shareUrl)};end`;
+  const shareRefEncoded = encodeURIComponent(rec.code);
+  const ogRefEncoded = encodeURIComponent(rec.kind === 'track' ? (rec.code || rec.trackId || '') : rec.code);
+  const ogImageUrl = `${origin}/api/share/og/${ogRefEncoded}.png`;
+  const storyCardUrl = `${origin}/api/share/story/${shareRefEncoded}.png`;
+  const storyCardSquareUrl = `${origin}/api/share/story/${shareRefEncoded}.png?format=square`;
+  const storyCardLandscapeUrl = `${origin}/api/share/story/${shareRefEncoded}.png?format=landscape`;
+  const qrCodeUrl = `${origin}/api/share/qr/${shareRefEncoded}.png`;
 
   return {
     shareUrl,
@@ -229,6 +241,11 @@ export function buildUniversalShareLinks(params: {
     androidIntentUri,
     ...(streamUrl ? { streamUrl } : {}),
     ...(coverUrl ? { coverUrl } : {}),
+    ogImageUrl,
+    storyCardUrl,
+    storyCardSquareUrl,
+    storyCardLandscapeUrl,
+    qrCodeUrl,
   };
 }
 

@@ -18,6 +18,7 @@ import { BRAND_NAME } from '../../../lib/brand';
 import { createUniversalShareLink } from '../../../lib/shareClient';
 import { fetchLyricsForPath, lyricsDisplayText } from '../../../lib/lyricsApi';
 import { buildTrackSeoSlug } from '../../../shared/seoSlug';
+import { buildKhimeBrandedQrSvg, type KhimeCardThemeId } from '../../../shared/khimeQrSvg';
 
 export type StoryShareTarget =
   | { kind: 'track'; track: Track }
@@ -165,15 +166,41 @@ function loadDataUrlAsImage(dataUrl: string): Promise<HTMLImageElement | null> {
   });
 }
 
-async function loadQrDataUrl(text: string, width = 420): Promise<string | null> {
+let cachedClientLogoDataUri: string | null = null;
+
+async function getClientKhimeLogoDataUri(): Promise<string | null> {
+  if (cachedClientLogoDataUri) return cachedClientLogoDataUri;
+  const img = await loadImageSafe('/khime.png?v=0.4.6');
+  if (!img || typeof document === 'undefined') return null;
   try {
-    const QRCode = await import('qrcode');
-    return await QRCode.toDataURL(text, {
-      width,
-      margin: 1,
-      errorCorrectionLevel: 'M',
-      color: { dark: '#081112', light: '#ffffff' },
+    const c = document.createElement('canvas');
+    c.width = 140;
+    c.height = 140;
+    const g = c.getContext('2d');
+    if (!g) return null;
+    g.drawImage(img, 0, 0, 140, 140);
+    cachedClientLogoDataUri = c.toDataURL('image/png');
+    return cachedClientLogoDataUri;
+  } catch {
+    return null;
+  }
+}
+
+async function loadKhimeQrDataUrl(
+  text: string,
+  size = 512,
+  theme: KhimeCardThemeId = 'emerald',
+): Promise<string | null> {
+  try {
+    const logoUri = await getClientKhimeLogoDataUri();
+    const svg = buildKhimeBrandedQrSvg({
+      url: text,
+      size,
+      theme,
+      centerLogoDataUri: logoUri,
+      withFrame: false,
     });
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   } catch {
     return null;
   }
@@ -352,7 +379,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
     };
   }, [target]);
 
-  // Generate clean opaque short link + QR code
+  // Generate clean opaque short link
   useEffect(() => {
     if (!target) return;
     let cancelled = false;
@@ -384,8 +411,6 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
         if (!cancelled) {
           setShareUrl(res.shareUrl);
           setShareText(res.shareText);
-          const qr = await loadQrDataUrl(res.shareUrl, 480);
-          if (!cancelled) setQrDataUrl(qr);
         }
       } catch {
         /* ignore */
@@ -395,6 +420,21 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
       cancelled = true;
     };
   }, [target]);
+
+  // Render Khime-branded QR with center Khime logo matching the active theme
+  useEffect(() => {
+    if (!shareUrl) {
+      setQrDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    void loadKhimeQrDataUrl(shareUrl, 512, themeId).then((qr) => {
+      if (!cancelled) setQrDataUrl(qr);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [shareUrl, themeId]);
 
   const theme = useMemo(
     () => THEMES.find((t) => t.id === themeId) || THEMES[0],
@@ -762,12 +802,51 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
     toast.success('کارت تصویر با کیفیت اصلی ذخیره شد');
   };
 
-  const handleDownloadQr = () => {
-    if (!qrDataUrl || !meta) return;
+  const handleDownloadQr = async () => {
+    if (!shareUrl || !meta) return;
     const safeName = meta.title.replace(/[^\u0600-\u06FF\w-]+/g, '-').slice(0, 32) || 'khime';
+    try {
+      const logoUri = await getClientKhimeLogoDataUri();
+      const svg = buildKhimeBrandedQrSvg({
+        url: shareUrl,
+        size: 1024,
+        theme: themeId,
+        centerLogoDataUri: logoUri,
+        withFrame: true,
+      });
+      const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+      const img = await loadDataUrlAsImage(svgUrl);
+      if (img) {
+        const c = document.createElement('canvas');
+        c.width = 1024;
+        c.height = 1024;
+        const g = c.getContext('2d');
+        if (g) {
+          g.drawImage(img, 0, 0, 1024, 1024);
+          const pngBlob = await new Promise<Blob | null>((resolve) =>
+            c.toBlob((blob) => resolve(blob), 'image/png', 1),
+          );
+          if (pngBlob) {
+            const url = URL.createObjectURL(pngBlob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `khime-qr-${safeName}.png`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+            toast.success('کد کیوآر اختصاصی خیمه دانلود شد');
+            return;
+          }
+        }
+      }
+    } catch {
+      /* fallback below */
+    }
+    if (!qrDataUrl) return;
     const a = document.createElement('a');
     a.href = qrDataUrl;
-    a.download = `khime-qr-${safeName}.png`;
+    a.download = `khime-qr-${safeName}.svg`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -999,8 +1078,8 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                   ) : (
                     <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-5 flex flex-col items-center gap-3 text-center">
                       {qrDataUrl ? (
-                        <div className="p-3 bg-white rounded-2xl shadow-xl">
-                          <img src={qrDataUrl} alt="کد کیوآر اشتراک‌گذاری" className="w-44 h-44 object-contain" />
+                        <div className="p-3 bg-white rounded-2xl shadow-xl ring-1 ring-teal-400/30">
+                          <img src={qrDataUrl} alt="کد کیوآر اختصاصی خیمه" className="w-44 h-44 object-contain rounded-xl" />
                         </div>
                       ) : (
                         <div className="w-44 h-44 rounded-2xl bg-white/5 flex items-center justify-center">
@@ -1008,11 +1087,11 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                         </div>
                       )}
                       <p className="text-xs text-slate-300">
-                        برای باز کردن سریع نوا در موبایل اسکن کنید
+                        کد کیوآر اختصاصی خیمه — برای باز کردن سریع در موبایل اسکن کنید
                       </p>
                       <button
                         type="button"
-                        onClick={handleDownloadQr}
+                        onClick={() => void handleDownloadQr()}
                         disabled={!qrDataUrl}
                         className="min-h-[44px] px-5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
                       >

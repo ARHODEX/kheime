@@ -1558,6 +1558,23 @@ Fields: `video`, `title`, `description`, `linkedTrackPath`, optional `trimStartS
 
 **Response:** `{ "code": "ABC123", "scope": "public", "name": "…" }`
 
+### 14.3 Server-Side Story Cards & Branded Khime QR (`POST /api/share`, `POST /api/share/story`, `GET /api/share/story/:ref`, `GET /api/share/qr/:ref`)
+
+Mobile apps should **not** render story cards or QR codes locally — request them directly from the server so cards, Khime-themed QR codes with the center Khime logo, and short links remain consistent and fast even on older devices.
+
+1. **`POST /api/share`** (returns all links in one call):
+   - Now includes `storyCardUrl` (9:16 default), `storyCardSquareUrl` (1:1), `storyCardLandscapeUrl` (16:9), `qrCodeUrl`, and `ogImageUrl` inside both top-level links and `preview`.
+2. **`POST /api/share/story`** (one-shot mobile Share button endpoint):
+   - Accepts `{ kind, trackId | ref | slug | id | username | album | namayehId, format: "story" | "square" | "landscape", theme: "emerald" | "obsidian" | "gold", includeQr: true, includeLyric: false, responseType: "json" | "image" }`.
+   - Returns full share metadata + customized `storyCardUrl` & `qrCodeUrl` (or direct `image/png` when `responseType: "image"` or `?raw=image`).
+3. **`GET /api/share/story/:ref`** (alias `/api/share/card/:ref`):
+   - Public cached PNG (`image/png`). Supports `?format=story|square|landscape`, `?theme=emerald|obsidian|gold`, `?qr=1|0`, `?lyric=1|0`, `?download=1`.
+   - Renders the Khime-branded QR code (Error Correction `H`, centered Khime logo medallion) in the exact dock placement.
+4. **`GET /api/share/qr/:ref`**:
+   - Returns the Khime-branded QR code with the center Khime logo (`image/png` default, or `?format=svg` / `.svg`), supporting `?theme=emerald|obsidian|gold` and `?size=160..1024`.
+5. **`GET /api/share/og/:ref`**:
+   - 1200×630 OpenGraph showcase PNG also powering track, artist (`artist:<handle>`), playlist (`playlist:<owner>:<id>`), album (`album:<name>`), and lyrics SEO tags (`og:image`, `twitter:image`, Schema.org `ImageObject`, and Google Image sitemaps).
+
 ---
 
 ## 15. Notifications & realtime

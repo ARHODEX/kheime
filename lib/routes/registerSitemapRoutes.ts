@@ -156,7 +156,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
       }
 
       const lyricsDoc = await loadLyricsDoc().catch(() => ({ entries: {} as Record<string, { text?: string; updatedAt?: number }> }));
-      const urlItems: Array<{ slug: string; lastmod: string }> = [];
+      const urlItems: Array<{ slug: string; lastmod: string; ogRef: string; title: string }> = [];
       const seen = new Set<string>();
 
       for (const [trackPath, entry] of Object.entries(lyricsDoc.entries || {})) {
@@ -165,7 +165,13 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
         const slug = buildLyricsSeoSlug(matched);
         if (!slug || seen.has(slug)) continue;
         seen.add(slug);
-        urlItems.push({ slug, lastmod: formatW3cDate(entry.updatedAt) });
+        const ogRef = encodeURIComponent(
+          typeof (matched as Record<string, unknown>)?.trackId === 'string' && (matched as Record<string, unknown>).trackId
+            ? String((matched as Record<string, unknown>).trackId)
+            : buildTrackSeoSlug(matched) || slug,
+        );
+        const imgTitle = String(matched?.title || matched?.name || slug).replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
+        urlItems.push({ slug, lastmod: formatW3cDate(entry.updatedAt), ogRef, title: imgTitle });
       }
 
       // Also include any static html files present on disk that weren't matched in entries
@@ -177,7 +183,13 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
           const slug = f.replace(/\.html$/i, '');
           if (slug && !seen.has(slug)) {
             seen.add(slug);
-            urlItems.push({ slug, lastmod: formatW3cDate(Date.now()) });
+            const fallbackTrackSlug = slug.replace(/-lyrics$/i, '');
+            urlItems.push({
+              slug,
+              lastmod: formatW3cDate(Date.now()),
+              ogRef: encodeURIComponent(fallbackTrackSlug || slug),
+              title: fallbackTrackSlug || slug,
+            });
           }
         }
       } catch {
@@ -191,11 +203,15 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
     <lastmod>${item.lastmod}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>
+    <image:image>
+      <image:loc>${escapeHtml(origin)}/api/share/og/${escapeHtml(item.ogRef)}.png</image:loc>
+      <image:title>${escapeHtml(`متن ${item.title}`)}</image:title>
+    </image:image>
   </url>`,
         )
         .join('\n');
 
-      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>`;
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urlsXml}\n</urlset>`;
       setCached(cacheKey, xml);
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.send(xml);
@@ -226,15 +242,21 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
         if (!slug || seen.has(slug)) continue;
         seen.add(slug);
         const mod = typeof t.createdDate === 'number' ? formatW3cDate(t.createdDate) : formatW3cDate(Date.now());
+        const ogRef = encodeURIComponent(typeof t.trackId === 'string' && t.trackId ? t.trackId : slug);
+        const trackTitle = String(t.title || t.name || slug).replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
         items.push(`  <url>
     <loc>${escapeHtml(origin)}/track/${escapeHtml(encodeURIComponent(slug))}</loc>
     <lastmod>${mod}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
+    <image:image>
+      <image:loc>${escapeHtml(origin)}/api/share/og/${escapeHtml(ogRef)}.png</image:loc>
+      <image:title>${escapeHtml(trackTitle)}</image:title>
+    </image:image>
   </url>`);
       }
 
-      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${items.join('\n')}\n</urlset>`;
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${items.join('\n')}\n</urlset>`;
       setCached(cacheKey, xml);
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.send(xml);
@@ -273,11 +295,17 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
         seenHandles.add(handle.toLowerCase());
 
         if (artist) {
+          const ogRef = encodeURIComponent(`artist:${handle}`);
+          const displayName = String(profile.displayName || handle);
           items.push(`  <url>
     <loc>${escapeHtml(origin)}/artist/${escapeHtml(encodeURIComponent(handle))}</loc>
     <lastmod>${today}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.75</priority>
+    <image:image>
+      <image:loc>${escapeHtml(origin)}/api/share/og/${escapeHtml(ogRef)}.png</image:loc>
+      <image:title>${escapeHtml(displayName)}</image:title>
+    </image:image>
   </url>`);
         } else {
           items.push(`  <url>
@@ -289,7 +317,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
         }
       }
 
-      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${items.join('\n')}\n</urlset>`;
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${items.join('\n')}\n</urlset>`;
       setCached(cacheKey, xml);
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.send(xml);

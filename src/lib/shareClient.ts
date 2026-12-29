@@ -39,6 +39,11 @@ export type UniversalShareResult = {
   canonicalUrl: string;
   shareText: string;
   title: string;
+  storyCardUrl?: string;
+  storyCardSquareUrl?: string;
+  storyCardLandscapeUrl?: string;
+  qrCodeUrl?: string;
+  ogImageUrl?: string;
 };
 
 function fallbackShareUrl(input: ShareRequestInput): UniversalShareResult {
@@ -142,6 +147,11 @@ export async function createUniversalShareLink(input: ShareRequestInput): Promis
         canonicalUrl: String(data.canonicalUrl || data.shareUrl),
         shareText: String(data.shareText || fb.shareText),
         title: String(data.preview?.title || fb.title),
+        ...(data.storyCardUrl ? { storyCardUrl: String(data.storyCardUrl) } : {}),
+        ...(data.storyCardSquareUrl ? { storyCardSquareUrl: String(data.storyCardSquareUrl) } : {}),
+        ...(data.storyCardLandscapeUrl ? { storyCardLandscapeUrl: String(data.storyCardLandscapeUrl) } : {}),
+        ...(data.qrCodeUrl ? { qrCodeUrl: String(data.qrCodeUrl) } : {}),
+        ...(data.ogImageUrl ? { ogImageUrl: String(data.ogImageUrl) } : {}),
       };
     }
     return fb;

@@ -236,6 +236,10 @@ export interface SsrSeoMeta {
   robots: string;
   ogType: string;
   ogImage: string;
+  ogImageAlt?: string;
+  ogImageWidth?: number;
+  ogImageHeight?: number;
+  storyCardUrl?: string;
   siteName: string;
   googleSiteVerification?: string;
   bingSiteVerification?: string;
@@ -315,20 +319,21 @@ export async function resolveSsrSeoMeta(
           ? ` (${sharedCodeRecord.trackCount} نوا)`
           : '';
       const desc = `مشاهده و پخش آنلاین «${titleLabel}»${countPart} در ${siteName}`;
-      const rawCover = String(sharedCodeRecord.coverUrl || '').trim();
-      const ogCover = rawCover
-        ? rawCover.startsWith('http://') || rawCover.startsWith('https://')
-          ? rawCover
-          : `${origin}${rawCover.startsWith('/') ? '' : '/'}${rawCover}`
-        : defaultOg;
+      const codeEncoded = encodeURIComponent(sharedCodeRecord.code);
+      const ogCover = `${origin}/api/share/og/${codeEncoded}.png`;
+      const storyCardUrl = `${origin}/api/share/story/${codeEncoded}.png`;
       return {
         title: fullTitle,
         description: desc,
         keywords: `${titleLabel}, ${settings.defaultKeywords}`,
         canonicalUrl: `${origin}${pathname}`,
-        robots: 'noindex, follow',
+        robots: 'noindex, follow, max-image-preview:large',
         ogType: sharedCodeRecord.kind === 'playlist' || sharedCodeRecord.kind === 'album' ? 'music.playlist' : 'website',
         ogImage: ogCover,
+        ogImageAlt: `${titleLabel} | ${siteName}`,
+        ogImageWidth: 1200,
+        ogImageHeight: 630,
+        storyCardUrl,
         siteName,
         googleSiteVerification: settings.googleSiteVerification || undefined,
         bingSiteVerification: settings.bingSiteVerification || undefined,
@@ -424,12 +429,23 @@ export async function resolveSsrSeoMeta(
         name: c.name,
         ...(c.url ? { url: c.url } : {}),
       }));
+      const storyCardUrl = ogRef ? `${origin}/api/share/story/${encodeURIComponent(ogRef)}.png` : undefined;
+      const squareCardUrl = ogRef ? `${origin}/api/share/story/${encodeURIComponent(ogRef)}.png?format=square` : undefined;
       const musicSchema: Record<string, unknown> = {
         '@context': 'https://schema.org',
         '@type': 'MusicRecording',
         name: trackName,
         url: canonicalUrl,
-        image: coverUrl,
+        thumbnailUrl: coverUrl,
+        image: [
+          { '@type': 'ImageObject', url: coverUrl, width: 1200, height: 630, caption: `${trackName} — ${artistName}` },
+          ...(squareCardUrl
+            ? [{ '@type': 'ImageObject', url: squareCardUrl, width: 1080, height: 1080, caption: trackName }]
+            : []),
+          ...(storyCardUrl
+            ? [{ '@type': 'ImageObject', url: storyCardUrl, width: 1080, height: 1920, caption: `کارت استوری ${trackName}` }]
+            : []),
+        ],
         byArtist: byArtistNodes.length === 1 ? byArtistNodes[0] : byArtistNodes,
         ...(matched.album ? { inAlbum: { '@type': 'MusicAlbum', name: String(matched.album) } } : {}),
         ...(lyricsText
@@ -467,6 +483,10 @@ export async function resolveSsrSeoMeta(
         robots: 'index, follow, max-image-preview:large',
         ogType: 'music.song',
         ogImage: coverUrl,
+        ogImageAlt: `${trackName} — ${artistName} | ${siteName}`,
+        ogImageWidth: ogRef ? 1200 : undefined,
+        ogImageHeight: ogRef ? 630 : undefined,
+        storyCardUrl,
         siteName,
         googleSiteVerification: settings.googleSiteVerification || undefined,
         bingSiteVerification: settings.bingSiteVerification || undefined,
@@ -544,13 +564,22 @@ export async function resolveSsrSeoMeta(
           siteName,
         });
 
+      const artistOgUrl = `${origin}/api/share/og/${encodeURIComponent(`artist:${safeHandle}`)}.png`;
+      const artistStoryUrl = `${origin}/api/share/story/${encodeURIComponent(`artist:${safeHandle}`)}.png`;
+      const artistSquareUrl = `${origin}/api/share/story/${encodeURIComponent(`artist:${safeHandle}`)}.png?format=square`;
+
       const personSchema: Record<string, unknown> = {
         '@context': 'https://schema.org',
         '@type': 'Person',
         name: stageName,
         alternateName: `@${safeHandle}`,
         url: canonicalUrl,
-        image: picUrl,
+        thumbnailUrl: artistOgUrl,
+        image: [
+          { '@type': 'ImageObject', url: artistOgUrl, width: 1200, height: 630, caption: stageName },
+          { '@type': 'ImageObject', url: artistSquareUrl, width: 1080, height: 1080, caption: stageName },
+          ...(picUrl !== defaultOg ? [picUrl] : []),
+        ],
         ...(bio ? { description: bio } : {}),
         ...(ver ? { additionalType: 'VerifiedArtist' } : {}),
       };
@@ -570,7 +599,11 @@ export async function resolveSsrSeoMeta(
         canonicalUrl,
         robots: isArtistUser(profile) || trackCount > 0 ? 'index, follow, max-image-preview:large' : 'noindex, nofollow',
         ogType: 'profile',
-        ogImage: picUrl,
+        ogImage: artistOgUrl,
+        ogImageAlt: `${stageName} | ${siteName}`,
+        ogImageWidth: 1200,
+        ogImageHeight: 630,
+        storyCardUrl: artistStoryUrl,
         siteName,
         googleSiteVerification: settings.googleSiteVerification || undefined,
         bingSiteVerification: settings.bingSiteVerification || undefined,
@@ -591,14 +624,21 @@ export async function resolveSsrSeoMeta(
       });
       if (matches.length > 0) {
         const canonicalUrl = `${origin}/artist/${encodeURIComponent(candidate)}`;
+        const artistOgRef = encodeURIComponent(`artist:${candidate}`);
+        const artistOgUrl = `${origin}/api/share/og/${artistOgRef}.png`;
+        const artistStoryUrl = `${origin}/api/share/story/${artistOgRef}.png`;
         return {
           title: `${candidate} — آثار و نواها | ${siteName}`,
           description: `مجموعه ${matches.length} اثر منتشر شده از ${candidate} در ${siteName}`,
           keywords: `${candidate}, نوحه ${candidate}, ${settings.defaultKeywords}`,
           canonicalUrl,
-          robots: 'index, follow',
+          robots: 'index, follow, max-image-preview:large',
           ogType: 'music.musician',
-          ogImage: defaultOg,
+          ogImage: artistOgUrl,
+          ogImageAlt: `${candidate} | ${siteName}`,
+          ogImageWidth: 1200,
+          ogImageHeight: 630,
+          storyCardUrl: artistStoryUrl,
           siteName,
           googleSiteVerification: settings.googleSiteVerification || undefined,
           bingSiteVerification: settings.bingSiteVerification || undefined,
@@ -608,6 +648,11 @@ export async function resolveSsrSeoMeta(
               '@type': 'MusicGroup',
               name: candidate,
               url: canonicalUrl,
+              thumbnailUrl: artistOgUrl,
+              image: [
+                { '@type': 'ImageObject', url: artistOgUrl, width: 1200, height: 630, caption: candidate },
+                { '@type': 'ImageObject', url: artistStoryUrl, width: 1080, height: 1920, caption: candidate },
+              ],
             },
           ],
         };
@@ -689,11 +734,13 @@ export async function resolveSsrSeoMeta(
     pathname.startsWith('/album/')
   ) {
     let plTitle = 'پلی‌لیست';
+    let visualRef = '';
     const canonicalUrl = `${origin}${pathname}`;
     if (pathname.startsWith('/p/')) {
       const shortId = pathname.slice('/p/'.length).split('/').filter(Boolean)[0] || '';
       const target = await resolvePlaylistShortLink(deps.store, shortId).catch(() => null);
       if (target) {
+        visualRef = `playlist:${target.owner}:${target.id}`;
         const ownerRow = await resolveUserRowByIdentifier(deps.store, target.owner).catch(() => null);
         const foundPl = (ownerRow?.playlists as Array<Record<string, unknown>> | undefined)?.find(
           (p) => String(p.id || '') === target.id || String(p.name || '') === target.id,
@@ -709,23 +756,36 @@ export async function resolveSsrSeoMeta(
       } catch {
         plTitle = albSeg || 'آلبوم';
       }
+      if (plTitle) visualRef = `album:${plTitle}`;
     } else {
-      const lastSeg = pathname.split('/').filter(Boolean).pop() || '';
+      const segs = pathname.split('/').filter(Boolean);
+      const lastSeg = segs[segs.length - 1] || '';
+      const ownerSeg = segs.length >= 3 ? segs[segs.length - 2] : 'public';
       try {
         plTitle = decodeURIComponent(lastSeg);
+        const decodedOwner = decodeURIComponent(ownerSeg);
+        if (plTitle) visualRef = `playlist:${decodedOwner}:${plTitle}`;
       } catch {
         plTitle = lastSeg || 'پلی‌لیست';
       }
     }
+
+    const plOgUrl = visualRef ? `${origin}/api/share/og/${encodeURIComponent(visualRef)}.png` : defaultOg;
+    const plStoryUrl = visualRef ? `${origin}/api/share/story/${encodeURIComponent(visualRef)}.png` : undefined;
+    const plSquareUrl = visualRef ? `${origin}/api/share/story/${encodeURIComponent(visualRef)}.png?format=square` : undefined;
 
     return {
       title: `${plTitle} | ${siteName}`,
       description: `شنیدن آنلاین و اشتراک‌گذاری «${plTitle}» در رسانه مذهبی ${siteName}`,
       keywords: `${plTitle}, پلی‌لیست نوحه, ${settings.defaultKeywords}`,
       canonicalUrl,
-      robots: 'index, follow',
+      robots: 'index, follow, max-image-preview:large',
       ogType: 'music.playlist',
-      ogImage: defaultOg,
+      ogImage: plOgUrl,
+      ogImageAlt: `${plTitle} | ${siteName}`,
+      ogImageWidth: visualRef ? 1200 : undefined,
+      ogImageHeight: visualRef ? 630 : undefined,
+      storyCardUrl: plStoryUrl,
       siteName,
       googleSiteVerification: settings.googleSiteVerification || undefined,
       bingSiteVerification: settings.bingSiteVerification || undefined,
@@ -735,6 +795,20 @@ export async function resolveSsrSeoMeta(
           '@type': 'MusicPlaylist',
           name: plTitle,
           url: canonicalUrl,
+          thumbnailUrl: plOgUrl,
+          ...(visualRef
+            ? {
+                image: [
+                  { '@type': 'ImageObject', url: plOgUrl, width: 1200, height: 630, caption: plTitle },
+                  ...(plSquareUrl
+                    ? [{ '@type': 'ImageObject', url: plSquareUrl, width: 1080, height: 1080, caption: plTitle }]
+                    : []),
+                  ...(plStoryUrl
+                    ? [{ '@type': 'ImageObject', url: plStoryUrl, width: 1080, height: 1920, caption: plTitle }]
+                    : []),
+                ],
+              }
+            : {}),
         },
       ],
     };
@@ -813,16 +887,24 @@ export function injectSeoIntoHtml(html: string, meta: SsrSeoMeta): string {
     `<meta name="keywords" content="${escapeAttr(meta.keywords)}" />`,
     `<meta name="robots" content="${escapeAttr(meta.robots)}" />`,
     `<link rel="canonical" href="${escapeAttr(meta.canonicalUrl)}" />`,
+    ...(meta.storyCardUrl
+      ? [`<link rel="alternate" type="image/png" title="${escapeAttr(`کارت استوری ${meta.siteName}`)}" href="${escapeAttr(meta.storyCardUrl)}" />`]
+      : []),
     `<meta property="og:site_name" content="${escapeAttr(meta.siteName)}" />`,
     `<meta property="og:type" content="${escapeAttr(meta.ogType)}" />`,
     `<meta property="og:title" content="${escapeAttr(meta.title)}" />`,
     `<meta property="og:description" content="${escapeAttr(meta.description)}" />`,
     `<meta property="og:url" content="${escapeAttr(meta.canonicalUrl)}" />`,
     `<meta property="og:image" content="${escapeAttr(meta.ogImage)}" />`,
+    `<meta property="og:image:type" content="image/png" />`,
+    ...(meta.ogImageWidth ? [`<meta property="og:image:width" content="${meta.ogImageWidth}" />`] : []),
+    ...(meta.ogImageHeight ? [`<meta property="og:image:height" content="${meta.ogImageHeight}" />`] : []),
+    ...(meta.ogImageAlt ? [`<meta property="og:image:alt" content="${escapeAttr(meta.ogImageAlt)}" />`] : []),
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:title" content="${escapeAttr(meta.title)}" />`,
     `<meta name="twitter:description" content="${escapeAttr(meta.description)}" />`,
     `<meta name="twitter:image" content="${escapeAttr(meta.ogImage)}" />`,
+    ...(meta.ogImageAlt ? [`<meta name="twitter:image:alt" content="${escapeAttr(meta.ogImageAlt)}" />`] : []),
   ];
 
   if (meta.appLinks?.androidUrl) {
