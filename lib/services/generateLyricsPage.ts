@@ -123,8 +123,8 @@ export async function renderLyricsHtmlForTrack(
     siteOrigin,
     siteName,
     albumName: typeof track.album === 'string' && track.album.trim() ? track.album.trim() : undefined,
-    ogImageUrl: `${siteOrigin}/api/share/og/${encodeURIComponent(trackRef)}.png`,
-    storyCardUrl: `${siteOrigin}/api/share/story/${encodeURIComponent(trackRef)}.png`,
+    ogImageUrl: `${siteOrigin}/api/share/og/${encodeURIComponent(trackRef)}.png?v=2`,
+    storyCardUrl: `${siteOrigin}/api/share/story/${encodeURIComponent(trackRef)}.png?v=2`,
   });
 
   const filePath = path.join(publicLyricsDir, `${slug}.html`);

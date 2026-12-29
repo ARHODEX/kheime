@@ -158,7 +158,7 @@ export function buildKhimeBrandedQrSvg(opts: KhimeQrSvgOptions): string {
 
   // Safe center cavity strictly inside EC-H 30% tolerance (~15% radius from center)
   const centerIdx = n / 2;
-  const cutoutRadius = Math.max(3.4, n * 0.155);
+  const cutoutRadius = Math.max(3.6, n * 0.162);
   const cutoutR2 = cutoutRadius * cutoutRadius;
 
   const isDataOn = (r: number, c: number): boolean => {
@@ -308,11 +308,11 @@ export function buildKhimeBrandedQrSvg(opts: KhimeQrSvgOptions): string {
   }
 
   const cardRx = +(size * 0.092).toFixed(2);
-  const frameInset = +(size * 0.028).toFixed(2);
+  const frameInset = +(size * 0.026).toFixed(2);
   const frameW = +(size - frameInset * 2).toFixed(2);
   const frameRx = +Math.max(4, cardRx - frameInset * 0.65).toFixed(2);
-  const frameStrokeW = +Math.max(1.8, size * 0.0062).toFixed(2);
-  const blurStd = +Math.max(1.2, size * 0.008).toFixed(2);
+  const frameStrokeW = +Math.max(2.2, size * 0.0078).toFixed(2);
+  const blurStd = +Math.max(1.4, size * 0.009).toFixed(2);
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" shape-rendering="geometricPrecision">
   <defs>

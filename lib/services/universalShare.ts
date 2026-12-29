@@ -226,11 +226,11 @@ export function buildUniversalShareLinks(params: {
   const androidIntentUri = `intent://s/${encodeURIComponent(rec.code)}${querySuffix}#Intent;scheme=https;host=${host};package=${pkg};S.browser_fallback_url=${encodeURIComponent(shareUrl)};end`;
   const shareRefEncoded = encodeURIComponent(rec.code);
   const ogRefEncoded = encodeURIComponent(rec.kind === 'track' ? (rec.code || rec.trackId || '') : rec.code);
-  const ogImageUrl = `${origin}/api/share/og/${ogRefEncoded}.png`;
-  const storyCardUrl = `${origin}/api/share/story/${shareRefEncoded}.png`;
-  const storyCardSquareUrl = `${origin}/api/share/story/${shareRefEncoded}.png?format=square`;
-  const storyCardLandscapeUrl = `${origin}/api/share/story/${shareRefEncoded}.png?format=landscape`;
-  const qrCodeUrl = `${origin}/api/share/qr/${shareRefEncoded}.png`;
+  const ogImageUrl = `${origin}/api/share/og/${ogRefEncoded}.png?v=2`;
+  const storyCardUrl = `${origin}/api/share/story/${shareRefEncoded}.png?v=2`;
+  const storyCardSquareUrl = `${origin}/api/share/story/${shareRefEncoded}.png?format=square&v=2`;
+  const storyCardLandscapeUrl = `${origin}/api/share/story/${shareRefEncoded}.png?format=landscape&v=2`;
+  const qrCodeUrl = `${origin}/api/share/qr/${shareRefEncoded}.png?v=2`;
 
   return {
     shareUrl,

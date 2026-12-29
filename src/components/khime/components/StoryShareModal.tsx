@@ -1075,11 +1075,13 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                   ) : (
                     <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-3 flex flex-col items-center gap-2.5 text-center">
                       {qrDataUrl ? (
-                        <div className="p-1 bg-[#03090a] rounded-2xl shadow-xl">
-                          <img src={qrDataUrl} alt="کد کیوآر اختصاصی خیمه" className="w-48 h-48 object-contain rounded-xl block" />
-                        </div>
+                        <img
+                          src={qrDataUrl}
+                          alt="کد کیوآر اختصاصی خیمه"
+                          className="w-52 h-52 object-contain rounded-2xl shadow-2xl block"
+                        />
                       ) : (
-                        <div className="w-48 h-48 rounded-2xl bg-white/5 flex items-center justify-center">
+                        <div className="w-52 h-52 rounded-2xl bg-white/5 flex items-center justify-center">
                           <Loader2 size={24} className="animate-spin text-teal-400" />
                         </div>
                       )}

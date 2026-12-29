@@ -1107,7 +1107,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         coverFullPath: resolved.coverFullPath,
       });
       res.setHeader('Content-Type', 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+      res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=86400');
       return res.status(200).send(png);
     } catch (err) {
       console.error('[GET /api/share/og/:ref]', err);
@@ -1140,13 +1140,13 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       if (isSvg) {
         const svg = await renderKhimeQrSvg({ url: resolved.shareUrl, size, theme, withFrame: true });
         res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
-        res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+        res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=86400');
         return res.status(200).send(svg);
       }
 
       const png = await renderKhimeQrPng({ url: resolved.shareUrl, size, theme, withFrame: true });
       res.setHeader('Content-Type', 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+      res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=86400');
       return res.status(200).send(png);
     } catch (err) {
       console.error('[GET /api/share/qr/:ref]', err);
@@ -1430,9 +1430,10 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         theme,
         ...(includeQr ? {} : { qr: '0' }),
         ...(includeLyric ? { lyric: '1' } : {}),
+        v: '2',
       }).toString();
       const customizedStoryCardUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${queryParams}`;
-      const customizedQrCodeUrl = `${origin}/api/share/qr/${encodeURIComponent(record.code)}.png?theme=${encodeURIComponent(theme)}`;
+      const customizedQrCodeUrl = `${origin}/api/share/qr/${encodeURIComponent(record.code)}.png?theme=${encodeURIComponent(theme)}&v=2`;
 
       if (wantsImage) {
         const resolved = await resolveVisualShareEntity(req, record.code, includeLyric);

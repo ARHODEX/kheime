@@ -310,7 +310,7 @@ export async function resolveSsrSeoMeta(
       sharedMatchedTrack = matchTrackBySlugOrRef(tracks, rawRef);
     }
 
-    if (sharedCodeRecord && sharedCodeRecord.kind !== 'track') {
+    if (sharedCodeRecord && (sharedCodeRecord.kind !== 'track' || !sharedMatchedTrack)) {
       const titleLabel = String(sharedCodeRecord.title || siteName).trim();
       const subtitleLabel = String(sharedCodeRecord.subtitle || '').trim();
       const fullTitle = subtitleLabel ? `${titleLabel} — ${subtitleLabel} | ${siteName}` : `${titleLabel} | ${siteName}`;
@@ -318,17 +318,25 @@ export async function resolveSsrSeoMeta(
         typeof sharedCodeRecord.trackCount === 'number' && sharedCodeRecord.trackCount > 0
           ? ` (${sharedCodeRecord.trackCount} نوا)`
           : '';
-      const desc = `مشاهده و پخش آنلاین «${titleLabel}»${countPart} در ${siteName}`;
+      const desc =
+        sharedCodeRecord.kind === 'track'
+          ? `شنیدن آنلاین نوای «${titleLabel}»${subtitleLabel ? ` با صدای ${subtitleLabel}` : ''} در ${siteName}`
+          : `مشاهده و پخش آنلاین «${titleLabel}»${countPart} در ${siteName}`;
       const codeEncoded = encodeURIComponent(sharedCodeRecord.code);
-      const ogCover = `${origin}/api/share/og/${codeEncoded}.png`;
-      const storyCardUrl = `${origin}/api/share/story/${codeEncoded}.png`;
+      const ogCover = `${origin}/api/share/og/${codeEncoded}.png?v=2`;
+      const storyCardUrl = `${origin}/api/share/story/${codeEncoded}.png?v=2`;
       return {
         title: fullTitle,
         description: desc,
         keywords: `${titleLabel}, ${settings.defaultKeywords}`,
         canonicalUrl: `${origin}${pathname}`,
         robots: 'noindex, follow, max-image-preview:large',
-        ogType: sharedCodeRecord.kind === 'playlist' || sharedCodeRecord.kind === 'album' ? 'music.playlist' : 'website',
+        ogType:
+          sharedCodeRecord.kind === 'playlist' || sharedCodeRecord.kind === 'album'
+            ? 'music.playlist'
+            : sharedCodeRecord.kind === 'track'
+              ? 'music.song'
+              : 'website',
         ogImage: ogCover,
         ogImageAlt: `${titleLabel} | ${siteName}`,
         ogImageWidth: 1920,
@@ -382,7 +390,7 @@ export async function resolveSsrSeoMeta(
       const canonicalUrl = `${origin}/track/${encodeURIComponent(slug)}`;
       const ogRef = sharedCodeRecord?.code || safeRef;
       const coverUrl = ogRef
-        ? `${origin}/api/share/og/${encodeURIComponent(ogRef)}.png`
+        ? `${origin}/api/share/og/${encodeURIComponent(ogRef)}.png?v=2`
         : matched.hasCover
           ? `${origin}/api/share/cover/${encodeURIComponent(safeRef)}`
           : defaultOg;
@@ -429,8 +437,8 @@ export async function resolveSsrSeoMeta(
         name: c.name,
         ...(c.url ? { url: c.url } : {}),
       }));
-      const storyCardUrl = ogRef ? `${origin}/api/share/story/${encodeURIComponent(ogRef)}.png` : undefined;
-      const squareCardUrl = ogRef ? `${origin}/api/share/story/${encodeURIComponent(ogRef)}.png?format=square` : undefined;
+      const storyCardUrl = ogRef ? `${origin}/api/share/story/${encodeURIComponent(ogRef)}.png?v=2` : undefined;
+      const squareCardUrl = ogRef ? `${origin}/api/share/story/${encodeURIComponent(ogRef)}.png?format=square&v=2` : undefined;
       const musicSchema: Record<string, unknown> = {
         '@context': 'https://schema.org',
         '@type': 'MusicRecording',
@@ -564,9 +572,9 @@ export async function resolveSsrSeoMeta(
           siteName,
         });
 
-      const artistOgUrl = `${origin}/api/share/og/${encodeURIComponent(`artist:${safeHandle}`)}.png`;
-      const artistStoryUrl = `${origin}/api/share/story/${encodeURIComponent(`artist:${safeHandle}`)}.png`;
-      const artistSquareUrl = `${origin}/api/share/story/${encodeURIComponent(`artist:${safeHandle}`)}.png?format=square`;
+      const artistOgUrl = `${origin}/api/share/og/${encodeURIComponent(`artist:${safeHandle}`)}.png?v=2`;
+      const artistStoryUrl = `${origin}/api/share/story/${encodeURIComponent(`artist:${safeHandle}`)}.png?v=2`;
+      const artistSquareUrl = `${origin}/api/share/story/${encodeURIComponent(`artist:${safeHandle}`)}.png?format=square&v=2`;
 
       const personSchema: Record<string, unknown> = {
         '@context': 'https://schema.org',
@@ -625,8 +633,8 @@ export async function resolveSsrSeoMeta(
       if (matches.length > 0) {
         const canonicalUrl = `${origin}/artist/${encodeURIComponent(candidate)}`;
         const artistOgRef = encodeURIComponent(`artist:${candidate}`);
-        const artistOgUrl = `${origin}/api/share/og/${artistOgRef}.png`;
-        const artistStoryUrl = `${origin}/api/share/story/${artistOgRef}.png`;
+        const artistOgUrl = `${origin}/api/share/og/${artistOgRef}.png?v=2`;
+        const artistStoryUrl = `${origin}/api/share/story/${artistOgRef}.png?v=2`;
         return {
           title: `${candidate} — آثار و نواها | ${siteName}`,
           description: `مجموعه ${matches.length} اثر منتشر شده از ${candidate} در ${siteName}`,
@@ -770,9 +778,9 @@ export async function resolveSsrSeoMeta(
       }
     }
 
-    const plOgUrl = visualRef ? `${origin}/api/share/og/${encodeURIComponent(visualRef)}.png` : defaultOg;
-    const plStoryUrl = visualRef ? `${origin}/api/share/story/${encodeURIComponent(visualRef)}.png` : undefined;
-    const plSquareUrl = visualRef ? `${origin}/api/share/story/${encodeURIComponent(visualRef)}.png?format=square` : undefined;
+    const plOgUrl = visualRef ? `${origin}/api/share/og/${encodeURIComponent(visualRef)}.png?v=2` : defaultOg;
+    const plStoryUrl = visualRef ? `${origin}/api/share/story/${encodeURIComponent(visualRef)}.png?v=2` : undefined;
+    const plSquareUrl = visualRef ? `${origin}/api/share/story/${encodeURIComponent(visualRef)}.png?format=square&v=2` : undefined;
 
     return {
       title: `${plTitle} | ${siteName}`,
