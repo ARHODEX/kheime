@@ -78,6 +78,53 @@ npm run openapi
 
 مستندات کامل پیاده‌سازی اندروید (Kotlin / Retrofit / App Links / ExoPlayer): **[ANDROID_SHARE_INTEGRATION.md](ANDROID_SHARE_INTEGRATION.md)**
 
+## متن نوحه و لیریکس همگام با زمان (Time-Synced Lyrics)
+
+پشتیبانی کامل از متن ساده (`plain`) و لیریکس زمان‌بندی‌شده (`synced` / LRC) — بدون نیاز به مسیر `.mp3`:
+
+- **اندپوینت پیشنهادی موبایل (با `trackId`، `shareCode`، `slug` یا `mediaAssetId`):**
+  - `GET /api/lyrics/track/:ref`
+  - مثال: `GET https://web.khime.app/api/lyrics/track/trk_9f4b2c1a-7e31-4d8a-92a1-5c8e0f123456`
+- **اندپوینت جایگزین با Query Parameter (سازگار با `trackId`، `ref`، `slug` یا `path`):**
+  - `GET /api/lyrics?trackId=trk_...` (یا `?path=...`)
+  - `GET /api/lyrics/by-path?trackId=trk_...&name=...` (اگر نباشد ۴۰۴ می‌دهد)
+- همچنین `GET /api/share/track/:ref` و `GET /api/share/:ref` نیز فیلدهای `lyricsKind`, `isSyncedLyrics`, `syncedLines`, `lyricsLines`, `rawLrc`, `lyricsText` را همزمان برمی‌گردانند.
+
+### ساختار پاسخ `GET /api/lyrics/track/:ref`
+
+```json
+{
+  "success": true,
+  "trackId": "trk_9f4b2c1a-7e31-4d8a-92a1-5c8e0f123456",
+  "slug": "mahdi-rasouli-azaye-hazrate-zeinab-1a2b3c",
+  "title": "عزای حضرت زینب",
+  "artist": "مهدی رسولی",
+  "hasLyrics": true,
+  "kind": "synced",
+  "isSynced": true,
+  "synced": true,
+  "source": "lrclib",
+  "text": "خط اول شعر\nخط دوم شعر",
+  "rawLrc": "[00:12.34] خط اول شعر\n[00:18.90] خط دوم شعر",
+  "syncedLines": [
+    { "time": 12.34, "timeMs": 12340, "text": "خط اول شعر" },
+    { "time": 18.9, "timeMs": 18900, "text": "خط دوم شعر" }
+  ],
+  "lines": [
+    { "time": 12.34, "timeMs": 12340, "text": "خط اول شعر" },
+    { "time": 18.9, "timeMs": 18900, "text": "خط دوم شعر" }
+  ],
+  "lrclibId": 123456,
+  "updatedAt": 1735488000000
+}
+```
+
+- `time`: زمان شروع خط به **ثانیه** (`double`، مناسب Web/AVPlayer)
+- `timeMs`: زمان شروع خط به **میلی‌ثانیه** (`int`، مناسب ExoPlayer / JustAudio)
+- `rawLrc`: متن استاندارد فرمت LRC (`[mm:ss.xx] ...`)
+- اگر فقط متن ساده موجود باشد: `kind: "plain"`, `isSynced: false`, `syncedLines: null`, `lines: []`, `rawLrc: null` و متن در `text`.
+- اگر ترک هیچ متنی نداشته باشد: HTTP `200` با `hasLyrics: false`, `isSynced: false`, `text: ""`, `lines: []`.
+
 ## آمار کمپین (اجباری برای iOS/Android)
 
 برای تفکیک دستگاه، لایو «در حال پخش»، و رتبه‌بندی زمان گوش دادن:

@@ -492,6 +492,7 @@ Regenerate route index: `npm run openapi`
 |--------|------|--------|
 | `GET` | `/api/cover` | `lib/routes/registerFileManagerRoutes.ts` |
 | `GET` | `/api/lyrics/by-path` | `server.ts` |
+| `GET` | `/api/lyrics/track/:ref` | `server.ts` |
 | `GET` | `/api/lyrics` | `server.ts` |
 | `GET` | `/api/music/download` | `server.ts` |
 | `GET` | `/api/stream` | `lib/routes/registerFileManagerRoutes.ts` |

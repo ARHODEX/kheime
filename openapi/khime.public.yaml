@@ -2690,16 +2690,27 @@ paths:
   /api/lyrics:
     get:
       tags: [Public]
-      summary: دریافت متن نوحه
+      summary: دریافت متن نوحه (ساده یا همگام با زمان)
       description: |
-        بدون نیاز به احراز هویت. اگر متنی ثبت نشده باشد، `text` خالی و سایر فیلدها `null` برمی‌گردد.
+        بدون نیاز به احراز هویت. می‌توانید با `trackId`، `ref` (کد اشتراک یا slug)، یا `path` متن ساده و زمان‌بندی‌شده (`syncedLines` با `time` بر حسب ثانیه و `timeMs` بر حسب میلی‌ثانیه + `rawLrc`) را دریافت کنید.
+        اگر متنی ثبت نشده باشد، `text` خالی و `hasLyrics: false` برمی‌گردد.
       operationId: lyricsGet
       parameters:
+        - name: trackId
+          in: query
+          required: false
+          schema: { type: string }
+          description: شناسه یکتای ترک (`trk_...`) — توصیه‌شده برای موبایل
+        - name: ref
+          in: query
+          required: false
+          schema: { type: string }
+          description: کد اشتراک، `trackId`، `slug` یا `mediaAssetId`
         - name: path
           in: query
-          required: true
+          required: false
           schema: { type: string }
-          description: مسیر نسبی فایل صوتی در کاتالوگ (همان مقدار `path` روی Track)
+          description: مسیر نسبی فایل صوتی در کاتالوگ (در صورت نداشتن `trackId`)
           example: "Playlists/حسین طاهری/song.mp3"
       responses:
         '200':
@@ -2709,15 +2720,22 @@ paths:
               schema:
                 type: object
                 properties:
+                  trackId: { type: string, nullable: true }
+                  title: { type: string, nullable: true }
+                  artist: { type: string, nullable: true }
                   text: { type: string }
+                  hasLyrics: { type: boolean }
                   kind:
                     type: string
                     enum: [plain, synced]
                     description: "`plain` = متن ساده، `synced` = همزمان با موسیقی"
+                  isSynced: { type: boolean }
+                  synced: { type: boolean }
                   source:
                     type: string
                     nullable: true
                     description: منبع — `manual`, `lrclib`, `lyrics.ovh`
+                  rawLrc: { type: string, nullable: true, description: متن استاندارد با فرمت LRC }
                   syncedLines:
                     type: array
                     nullable: true
@@ -2726,7 +2744,18 @@ paths:
                       type: object
                       properties:
                         time: { type: number, description: زمان به ثانیه }
+                        timeMs: { type: integer, description: زمان به میلی‌ثانیه }
                         text: { type: string }
+                  lines:
+                    type: array
+                    description: آرایه خطوط همزمان‌شده (در حالت ساده آرایه خالی `[]`)
+                    items:
+                      type: object
+                      properties:
+                        time: { type: number }
+                        timeMs: { type: integer }
+                        text: { type: string }
+                  lrclibId: { type: integer, nullable: true }
                   updatedBy: { type: string, nullable: true }
                   updatedAt: { type: integer, nullable: true, description: Unix ms }
         '400':
@@ -2770,21 +2799,88 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /api/lyrics/track/{ref}:
+    get:
+      tags: [Public]
+      summary: دریافت متن و لیریکس همگام با زمان برای موبایل با شناسه ترک
+      description: |
+        اندپوینت اختصاصی و امن موبایل بدون افشای مسیر فایل `.mp3`.
+        مقدار `{ref}` می‌تواند `trackId` (`trk_...`)، `shareCode`، `slug` یا `mediaAssetId` باشد.
+      operationId: lyricsByTrackRef
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema: { type: string }
+          description: شناسه ترک (`trk_...`)، کد اشتراک، یا `slug`
+          example: "trk_9f4b2c1a-7e31-4d8a-92a1-5c8e0f123456"
+      responses:
+        '200':
+          description: پاسخ استاندارد لیریکس ساده و زمان‌بندی‌شده
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  trackId: { type: string, nullable: true }
+                  slug: { type: string, nullable: true }
+                  title: { type: string }
+                  artist: { type: string }
+                  hasLyrics: { type: boolean }
+                  kind: { type: string, enum: [plain, synced] }
+                  isSynced: { type: boolean }
+                  synced: { type: boolean }
+                  source: { type: string, nullable: true }
+                  text: { type: string }
+                  rawLrc: { type: string, nullable: true }
+                  syncedLines:
+                    type: array
+                    nullable: true
+                    items:
+                      type: object
+                      properties:
+                        time: { type: number, description: زمان به ثانیه }
+                        timeMs: { type: integer, description: زمان به میلی‌ثانیه }
+                        text: { type: string }
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        time: { type: number }
+                        timeMs: { type: integer }
+                        text: { type: string }
+                  lrclibId: { type: integer, nullable: true }
+                  updatedAt: { type: integer, nullable: true }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /api/lyrics/by-path:
     get:
       tags: [User]
-      summary: دریافت متن شعر یک نوا با مسیر فایل
+      summary: دریافت متن شعر یک نوا با مسیر فایل یا trackId
       description: |
         بدون نیاز به احراز هویت. اگر شعری ثبت نشده باشد، خطای ۴۰۴ برمی‌گردد.
-        در صورت عدم تطابق `path`، می‌توان با `name` جستجوی جایگزین انجام داد.
+        در صورت عدم تطابق `path`، می‌توان با `trackId`، `ref` یا `name` جستجو کرد.
       operationId: lyricsByPath
       parameters:
         - name: path
           in: query
-          required: true
+          required: false
           schema: { type: string }
           description: مسیر نسبی فایل صوتی در کاتالوگ (همان مقدار `path` روی Track)
           example: "stode/10705-track.mp3"
+        - name: trackId
+          in: query
+          required: false
+          schema: { type: string }
+          description: شناسه ترک (`trk_...`)
+        - name: ref
+          in: query
+          required: false
+          schema: { type: string }
+          description: کد اشتراک یا `slug`
         - name: name
           in: query
           required: false
@@ -2800,12 +2896,16 @@ paths:
                 type: object
                 properties:
                   path: { type: string, description: مسیر قطعی نوا در کاتالوگ }
+                  trackId: { type: string, nullable: true }
                   title: { type: string, description: عنوان نوا }
                   artist: { type: string, description: نام هنرمند }
                   text: { type: string, description: متن کامل شعر }
+                  kind: { type: string, enum: [plain, synced] }
+                  isSynced: { type: boolean }
                   synced:
                     type: boolean
                     description: "`true` اگر خطوط زمان‌بندی‌شده موجود باشد"
+                  rawLrc: { type: string, nullable: true }
                   lines:
                     type: array
                     description: خطوط زمان‌بندی‌شده (فقط وقتی synced=true)
@@ -2813,6 +2913,7 @@ paths:
                       type: object
                       properties:
                         time: { type: number, description: زمان به ثانیه }
+                        timeMs: { type: integer, description: زمان به میلی‌ثانیه }
                         text: { type: string }
         '400':
           $ref: '#/components/responses/BadRequest'
