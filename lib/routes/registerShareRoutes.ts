@@ -1330,22 +1330,54 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         String(req.query.format || '').trim().toLowerCase() === 'svg';
       const cleanRef = rawParam.replace(/\.(png|svg)$/i, '');
 
-      const [{ clampQrSize, normalizeCardTheme, renderKhimeQrPng, renderKhimeQrSvg }, resolved] = await Promise.all([
+      const [
+        { clampQrSize, normalizeCardTheme, normalizeQrSurface, renderKhimeQrPng, renderKhimeQrSvg },
+        resolved,
+      ] = await Promise.all([
         import('../services/khimeQrCode'),
         resolveVisualShareEntity(req, cleanRef, false),
       ]);
 
       const theme = normalizeCardTheme(req.query.theme);
       const size = clampQrSize(req.query.size, 512);
+      const withFrame =
+        String(req.query.frame ?? '1').trim().toLowerCase() !== '0' &&
+        String(req.query.frame ?? 'true').trim().toLowerCase() !== 'false';
+      const defaultSurface = theme === 'pearl' ? 'light' : 'light';
+      const surface = normalizeQrSurface(req.query.surface, defaultSurface);
+      const showCaption =
+        withFrame &&
+        surface !== 'transparent' &&
+        String(req.query.caption ?? '1').trim().toLowerCase() !== '0' &&
+        String(req.query.caption ?? 'true').trim().toLowerCase() !== 'false';
+      const displayHost = resolved.shareUrl.replace(/^https?:\/\//i, '').split('?')[0].slice(0, 32);
+      const caption = showCaption ? `${resolved.siteName} · اسکن برای شنیدن` : null;
+      const subcaption = showCaption ? displayHost : null;
 
       if (isSvg) {
-        const svg = await renderKhimeQrSvg({ url: resolved.shareUrl, size, theme, withFrame: true });
+        const svg = await renderKhimeQrSvg({
+          url: resolved.shareUrl,
+          size,
+          theme,
+          withFrame,
+          surface,
+          caption,
+          subcaption,
+        });
         res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
         res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=86400');
         return res.status(200).send(svg);
       }
 
-      const png = await renderKhimeQrPng({ url: resolved.shareUrl, size, theme, withFrame: true });
+      const png = await renderKhimeQrPng({
+        url: resolved.shareUrl,
+        size,
+        theme,
+        withFrame,
+        surface,
+        caption,
+        subcaption,
+      });
       res.setHeader('Content-Type', 'image/png');
       res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=86400');
       return res.status(200).send(png);

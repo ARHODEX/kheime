@@ -18,7 +18,11 @@ import { BRAND_NAME } from '../../../lib/brand';
 import { createUniversalShareLink } from '../../../lib/shareClient';
 import { fetchLyricsForPath, lyricsDisplayText } from '../../../lib/lyricsApi';
 import { buildTrackSeoSlug } from '../../../shared/seoSlug';
-import { buildKhimeBrandedQrSvg, type KhimeCardThemeId } from '../../../shared/khimeQrSvg';
+import {
+  buildKhimeBrandedQrSvg,
+  type KhimeCardThemeId,
+  type KhimeQrSurface,
+} from '../../../shared/khimeQrSvg';
 
 export type StoryShareTarget =
   | { kind: 'track'; track: Track }
@@ -26,53 +30,149 @@ export type StoryShareTarget =
 
 type StudioTab = 'card' | 'qr';
 type CardFormat = 'story' | 'square' | 'landscape';
-type ThemeId = 'emerald' | 'obsidian' | 'gold';
+type ThemeId = KhimeCardThemeId;
 
 type ThemePreset = {
   id: ThemeId;
   label: string;
+  swatchClass: string;
+  isLight: boolean;
   bgBase: string;
-  glowA: string;
-  glowB: string;
-  accent: string;
-  overlayTop: string;
-  overlayBottom: string;
   coverBlurAlpha: number;
+  coverSaturation: number;
+  overlayTop: string;
+  overlayMid: string;
+  overlayBottom: string;
+  ambientWash: string;
+  ambientSecondary: string;
+  titleColor: string;
+  subtitleColor: string;
+  brandColor: string;
+  lyricColor: string;
+  hostColor: string;
+  accentBar: string;
+  hairline: string;
+  artRim: string;
+  artShadowColor: string;
+  dockBg: string;
+  dockBorder: string;
+  qrSurface: KhimeQrSurface;
+  fallbackCardStart: string;
+  fallbackCardEnd: string;
 };
 
 const THEMES: ThemePreset[] = [
   {
     id: 'emerald',
     label: 'زمردی خیمه',
-    bgBase: '#050c0d',
-    glowA: 'rgba(45, 212, 191, 0.28)',
-    glowB: 'rgba(13, 148, 136, 0.16)',
-    accent: '#5eead4',
-    overlayTop: 'rgba(4, 10, 11, 0.36)',
-    overlayBottom: 'rgba(3, 8, 9, 0.80)',
-    coverBlurAlpha: 0.44,
+    swatchClass: 'bg-teal-300',
+    isLight: false,
+    bgBase: '#060e0e',
+    coverBlurAlpha: 0.34,
+    coverSaturation: 1.15,
+    overlayTop: 'rgba(5, 12, 12, 0.56)',
+    overlayMid: 'rgba(5, 12, 12, 0.28)',
+    overlayBottom: 'rgba(4, 10, 10, 0.86)',
+    ambientWash: 'rgba(20, 148, 134, 0.22)',
+    ambientSecondary: 'rgba(10, 62, 60, 0.28)',
+    titleColor: '#F8FAFA',
+    subtitleColor: '#7CE4D6',
+    brandColor: 'rgba(241, 247, 246, 0.90)',
+    lyricColor: 'rgba(232, 240, 239, 0.92)',
+    hostColor: '#7CE4D6',
+    accentBar: '#5EEAD4',
+    hairline: 'rgba(255, 255, 255, 0.14)',
+    artRim: 'rgba(255, 255, 255, 0.16)',
+    artShadowColor: 'rgba(0, 0, 0, 0.58)',
+    dockBg: 'rgba(8, 18, 18, 0.54)',
+    dockBorder: 'rgba(255, 255, 255, 0.12)',
+    qrSurface: 'light',
+    fallbackCardStart: '#122424',
+    fallbackCardEnd: '#091212',
   },
   {
     id: 'obsidian',
     label: 'مشکی مخملی',
-    bgBase: '#08080a',
-    glowA: 'rgba(255, 255, 255, 0.10)',
-    glowB: 'rgba(148, 163, 184, 0.08)',
-    accent: '#f1f5f9',
-    overlayTop: 'rgba(6, 6, 8, 0.46)',
-    overlayBottom: 'rgba(4, 4, 6, 0.86)',
-    coverBlurAlpha: 0.26,
+    swatchClass: 'bg-slate-200',
+    isLight: false,
+    bgBase: '#0a0b0d',
+    coverBlurAlpha: 0.22,
+    coverSaturation: 0.55,
+    overlayTop: 'rgba(8, 9, 11, 0.62)',
+    overlayMid: 'rgba(8, 9, 11, 0.36)',
+    overlayBottom: 'rgba(7, 8, 10, 0.90)',
+    ambientWash: 'rgba(255, 255, 255, 0.06)',
+    ambientSecondary: 'rgba(100, 116, 139, 0.10)',
+    titleColor: '#FFFFFF',
+    subtitleColor: '#CBD5E1',
+    brandColor: 'rgba(244, 246, 248, 0.88)',
+    lyricColor: 'rgba(229, 234, 240, 0.92)',
+    hostColor: '#E2E8F0',
+    accentBar: '#E2E8F0',
+    hairline: 'rgba(255, 255, 255, 0.13)',
+    artRim: 'rgba(255, 255, 255, 0.14)',
+    artShadowColor: 'rgba(0, 0, 0, 0.64)',
+    dockBg: 'rgba(14, 16, 20, 0.58)',
+    dockBorder: 'rgba(255, 255, 255, 0.11)',
+    qrSurface: 'light',
+    fallbackCardStart: '#1C1F26',
+    fallbackCardEnd: '#0D0F13',
   },
   {
     id: 'gold',
     label: 'طلایی حرم',
-    bgBase: '#0d0905',
-    glowA: 'rgba(245, 190, 96, 0.26)',
-    glowB: 'rgba(180, 110, 32, 0.16)',
-    accent: '#fcd385',
-    overlayTop: 'rgba(12, 8, 4, 0.38)',
-    overlayBottom: 'rgba(7, 5, 2, 0.84)',
-    coverBlurAlpha: 0.38,
+    swatchClass: 'bg-amber-300',
+    isLight: false,
+    bgBase: '#100b06',
+    coverBlurAlpha: 0.32,
+    coverSaturation: 1.05,
+    overlayTop: 'rgba(14, 9, 5, 0.56)',
+    overlayMid: 'rgba(14, 9, 5, 0.28)',
+    overlayBottom: 'rgba(10, 6, 3, 0.88)',
+    ambientWash: 'rgba(217, 155, 68, 0.20)',
+    ambientSecondary: 'rgba(120, 74, 26, 0.22)',
+    titleColor: '#FFFBF2',
+    subtitleColor: '#ECC784',
+    brandColor: 'rgba(255, 246, 228, 0.90)',
+    lyricColor: 'rgba(247, 236, 214, 0.92)',
+    hostColor: '#ECC784',
+    accentBar: '#E8B85B',
+    hairline: 'rgba(255, 232, 192, 0.16)',
+    artRim: 'rgba(255, 236, 204, 0.18)',
+    artShadowColor: 'rgba(0, 0, 0, 0.62)',
+    dockBg: 'rgba(20, 14, 8, 0.58)',
+    dockBorder: 'rgba(245, 200, 120, 0.16)',
+    qrSurface: 'light',
+    fallbackCardStart: '#2A1E11',
+    fallbackCardEnd: '#120C06',
+  },
+  {
+    id: 'pearl',
+    label: 'روشن مرواریدی',
+    swatchClass: 'bg-white border border-slate-300',
+    isLight: true,
+    bgBase: '#f5f6f4',
+    coverBlurAlpha: 0.18,
+    coverSaturation: 0.45,
+    overlayTop: 'rgba(248, 249, 247, 0.84)',
+    overlayMid: 'rgba(245, 246, 244, 0.74)',
+    overlayBottom: 'rgba(242, 244, 241, 0.94)',
+    ambientWash: 'rgba(15, 118, 110, 0.08)',
+    ambientSecondary: 'rgba(20, 83, 76, 0.05)',
+    titleColor: '#0E1C1B',
+    subtitleColor: '#0F766E',
+    brandColor: '#1E3331',
+    lyricColor: '#233533',
+    hostColor: '#0F766E',
+    accentBar: '#0F766E',
+    hairline: 'rgba(14, 28, 27, 0.12)',
+    artRim: 'rgba(14, 28, 27, 0.09)',
+    artShadowColor: 'rgba(11, 29, 27, 0.22)',
+    dockBg: 'rgba(255, 255, 255, 0.78)',
+    dockBorder: 'rgba(14, 28, 27, 0.09)',
+    qrSurface: 'light',
+    fallbackCardStart: '#E2EBE9',
+    fallbackCardEnd: '#D3E0DD',
   },
 ];
 
@@ -80,6 +180,12 @@ const FORMAT_OPTIONS: Array<{ id: CardFormat; label: string; ratio: string }> = 
   { id: 'story', label: 'استوری', ratio: '۹:۱۶' },
   { id: 'square', label: 'مربعی', ratio: '۱:۱' },
   { id: 'landscape', label: 'افقی', ratio: '۱۶:۹' },
+];
+
+const QR_SURFACE_OPTIONS: Array<{ id: KhimeQrSurface; label: string }> = [
+  { id: 'light', label: 'روشن' },
+  { id: 'dark', label: 'تیره' },
+  { id: 'transparent', label: 'شفاف' },
 ];
 
 function roundedRectPath(
@@ -166,6 +272,24 @@ function loadDataUrlAsImage(dataUrl: string): Promise<HTMLImageElement | null> {
   });
 }
 
+let fontsLoadedPromise: Promise<void> | null = null;
+
+function ensureVazirmatnLoaded(): Promise<void> {
+  if (typeof document === 'undefined' || !document.fonts) return Promise.resolve();
+  if (!fontsLoadedPromise) {
+    fontsLoadedPromise = Promise.allSettled([
+      document.fonts.load('400 28px Vazirmatn'),
+      document.fonts.load('500 28px Vazirmatn'),
+      document.fonts.load('600 32px Vazirmatn'),
+      document.fonts.load('700 32px Vazirmatn'),
+      document.fonts.load('800 42px Vazirmatn'),
+      document.fonts.load('900 64px Vazirmatn'),
+      document.fonts.ready,
+    ]).then(() => undefined);
+  }
+  return fontsLoadedPromise;
+}
+
 let cachedClientLogoDataUri: string | null = null;
 
 async function getClientKhimeLogoDataUri(): Promise<string | null> {
@@ -174,33 +298,13 @@ async function getClientKhimeLogoDataUri(): Promise<string | null> {
   if (!img || typeof document === 'undefined') return null;
   try {
     const c = document.createElement('canvas');
-    c.width = 140;
-    c.height = 140;
+    c.width = 160;
+    c.height = 160;
     const g = c.getContext('2d');
     if (!g) return null;
-    g.drawImage(img, 0, 0, 140, 140);
+    g.drawImage(img, 0, 0, 160, 160);
     cachedClientLogoDataUri = c.toDataURL('image/png');
     return cachedClientLogoDataUri;
-  } catch {
-    return null;
-  }
-}
-
-async function loadKhimeQrDataUrl(
-  text: string,
-  size = 512,
-  theme: KhimeCardThemeId = 'emerald',
-): Promise<string | null> {
-  try {
-    const logoUri = await getClientKhimeLogoDataUri();
-    const svg = buildKhimeBrandedQrSvg({
-      url: text,
-      size,
-      theme,
-      centerLogoDataUri: logoUri,
-      withFrame: true,
-    });
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   } catch {
     return null;
   }
@@ -219,7 +323,7 @@ function drawAmbientBackdrop(
   if (coverImg) {
     ctx.save();
     ctx.globalAlpha = theme.coverBlurAlpha;
-    ctx.filter = 'blur(90px) saturate(1.35)';
+    ctx.filter = `blur(96px) saturate(${theme.coverSaturation})`;
     const scale = Math.max(W / coverImg.width, H / coverImg.height) * 1.24;
     const dw = coverImg.width * scale;
     const dh = coverImg.height * scale;
@@ -227,21 +331,21 @@ function drawAmbientBackdrop(
     ctx.restore();
   }
 
-  const gA = ctx.createRadialGradient(W * 0.78, H * 0.2, 20, W * 0.78, H * 0.2, Math.max(W, H) * 0.68);
-  gA.addColorStop(0, theme.glowA);
+  const gA = ctx.createRadialGradient(W * 0.8, H * 0.18, 20, W * 0.8, H * 0.18, Math.max(W, H) * 0.68);
+  gA.addColorStop(0, theme.ambientWash);
   gA.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = gA;
   ctx.fillRect(0, 0, W, H);
 
-  const gB = ctx.createRadialGradient(W * 0.2, H * 0.82, 20, W * 0.2, H * 0.82, Math.max(W, H) * 0.62);
-  gB.addColorStop(0, theme.glowB);
+  const gB = ctx.createRadialGradient(W * 0.18, H * 0.84, 20, W * 0.18, H * 0.84, Math.max(W, H) * 0.62);
+  gB.addColorStop(0, theme.ambientSecondary);
   gB.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = gB;
   ctx.fillRect(0, 0, W, H);
 
   const shade = ctx.createLinearGradient(0, 0, 0, H);
   shade.addColorStop(0, theme.overlayTop);
-  shade.addColorStop(0.5, 'rgba(0,0,0,0.16)');
+  shade.addColorStop(0.46, theme.overlayMid);
   shade.addColorStop(1, theme.overlayBottom);
   ctx.fillStyle = shade;
   ctx.fillRect(0, 0, W, H);
@@ -257,17 +361,15 @@ function drawHeroCover(
   logoImg: HTMLImageElement | null,
   theme: ThemePreset,
 ) {
-  // Multi-layer soft luxury elevation shadow
   ctx.save();
-  ctx.shadowColor = 'rgba(0,0,0,0.62)';
-  ctx.shadowBlur = Math.round(size * 0.14);
-  ctx.shadowOffsetY = Math.round(size * 0.045);
+  ctx.shadowColor = theme.artShadowColor;
+  ctx.shadowBlur = Math.round(size * 0.13);
+  ctx.shadowOffsetY = Math.round(size * 0.042);
   roundedRectPath(ctx, x, y, size, size, radius);
-  ctx.fillStyle = '#0d1314';
+  ctx.fillStyle = theme.bgBase;
   ctx.fill();
   ctx.restore();
 
-  // Artwork fill
   ctx.save();
   roundedRectPath(ctx, x, y, size, size, radius);
   ctx.clip();
@@ -278,13 +380,13 @@ function drawHeroCover(
     ctx.drawImage(coverImg, x + (size - iw) / 2, y + (size - ih) / 2, iw, ih);
   } else {
     const fg = ctx.createLinearGradient(x, y, x + size, y + size);
-    fg.addColorStop(0, '#122123');
-    fg.addColorStop(1, '#091112');
+    fg.addColorStop(0, theme.fallbackCardStart);
+    fg.addColorStop(1, theme.fallbackCardEnd);
     ctx.fillStyle = fg;
     ctx.fillRect(x, y, size, size);
 
-    const orb = ctx.createRadialGradient(x + size / 2, y + size / 2, 10, x + size / 2, y + size / 2, size * 0.5);
-    orb.addColorStop(0, theme.glowA);
+    const orb = ctx.createRadialGradient(x + size / 2, y + size * 0.48, 10, x + size / 2, y + size * 0.48, size * 0.52);
+    orb.addColorStop(0, theme.ambientWash);
     orb.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = orb;
     ctx.fillRect(x, y, size, size);
@@ -296,11 +398,10 @@ function drawHeroCover(
   }
   ctx.restore();
 
-  // Subtle glass edge hairline highlight
   ctx.save();
   roundedRectPath(ctx, x + 0.75, y + 0.75, size - 1.5, size - 1.5, radius);
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = theme.artRim;
   ctx.stroke();
   ctx.restore();
 }
@@ -319,9 +420,13 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
   const [includeLyric, setIncludeLyric] = useState(false);
   const [couplets, setCouplets] = useState<string[]>([]);
   const [coupletIdx, setCoupletIdx] = useState(0);
+  const [qrWithFrame, setQrWithFrame] = useState(true);
+  const [qrSurface, setQrSurface] = useState<KhimeQrSurface>('light');
   const [shareUrl, setShareUrl] = useState('');
   const [shareText, setShareText] = useState('');
-  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [cardQrDataUrl, setCardQrDataUrl] = useState<string | null>(null);
+  const [standaloneQrSvg, setStandaloneQrSvg] = useState<string | null>(null);
+  const [standaloneQrUrl, setStandaloneQrUrl] = useState<string | null>(null);
   const [rendering, setRendering] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -353,6 +458,20 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
       coverUrl: p.cover || null,
     };
   }, [target]);
+
+  const theme = useMemo(
+    () => THEMES.find((t) => t.id === themeId) || THEMES[0],
+    [themeId],
+  );
+
+  const displayHost = useMemo(
+    () =>
+      (shareUrl || (typeof window !== 'undefined' ? window.location.origin : 'web.khime.app'))
+        .replace(/^https?:\/\//i, '')
+        .split('?')[0]
+        .slice(0, 32),
+    [shareUrl],
+  );
 
   // Load lyrics couplets when a track is selected
   useEffect(() => {
@@ -421,32 +540,75 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
     };
   }, [target]);
 
-  // Render Khime-branded QR with center Khime logo matching the active theme
+  // Embedded crisp high-contrast QR for Story Cards
   useEffect(() => {
     if (!shareUrl) {
-      setQrDataUrl(null);
+      setCardQrDataUrl(null);
       return;
     }
     let cancelled = false;
-    void loadKhimeQrDataUrl(shareUrl, 512, themeId).then((qr) => {
-      if (!cancelled) setQrDataUrl(qr);
+    void getClientKhimeLogoDataUri().then((logoUri) => {
+      if (cancelled) return;
+      try {
+        const svg = buildKhimeBrandedQrSvg({
+          url: shareUrl,
+          size: 320,
+          theme: themeId,
+          centerLogoDataUri: logoUri,
+          withFrame: false,
+          surface: theme.qrSurface,
+        });
+        setCardQrDataUrl(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+      } catch {
+        setCardQrDataUrl(null);
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [shareUrl, themeId]);
+  }, [shareUrl, themeId, theme.qrSurface]);
 
-  const theme = useMemo(
-    () => THEMES.find((t) => t.id === themeId) || THEMES[0],
-    [themeId],
-  );
+  // Standalone QR preview (supports Framed Card vs Minimal Standalone + Light/Dark/Transparent)
+  useEffect(() => {
+    if (!shareUrl) {
+      setStandaloneQrSvg(null);
+      setStandaloneQrUrl(null);
+      return;
+    }
+    let cancelled = false;
+    void getClientKhimeLogoDataUri().then((logoUri) => {
+      if (cancelled) return;
+      try {
+        const showCaption = qrWithFrame && qrSurface !== 'transparent';
+        const svg = buildKhimeBrandedQrSvg({
+          url: shareUrl,
+          size: 640,
+          theme: themeId,
+          centerLogoDataUri: logoUri,
+          withFrame: qrWithFrame,
+          surface: qrSurface,
+          caption: showCaption ? `${BRAND_NAME} · اسکن برای شنیدن` : null,
+          subcaption: showCaption ? displayHost : null,
+          captionFontFamily: "'Vazirmatn', system-ui, sans-serif",
+        });
+        setStandaloneQrSvg(svg);
+        setStandaloneQrUrl(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+      } catch {
+        setStandaloneQrSvg(null);
+        setStandaloneQrUrl(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [shareUrl, themeId, qrWithFrame, qrSurface, displayHost]);
 
   const activeLyric = useMemo(() => {
     if (!includeLyric || couplets.length === 0) return '';
     return couplets[coupletIdx % couplets.length] || '';
   }, [includeLyric, couplets, coupletIdx]);
 
-  // High-resolution luxury editorial canvas renderer (9:16, 1:1, 16:9)
+  // Studio-grade editorial Canvas renderer with authentic Vazirmatn typography
   useEffect(() => {
     if (!target || !meta) return;
     let cancelled = false;
@@ -454,13 +616,11 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
 
     void (async () => {
       try {
-        if (typeof document !== 'undefined' && document.fonts?.ready) {
-          await document.fonts.ready;
-        }
+        await ensureVazirmatnLoaded();
         const [coverImg, logoImg, qrImg] = await Promise.all([
           meta.coverUrl ? loadImageSafe(meta.coverUrl) : Promise.resolve(null),
           loadImageSafe('/khime.png?v=0.4.6'),
-          includeQr && qrDataUrl ? loadDataUrlAsImage(qrDataUrl) : Promise.resolve(null),
+          includeQr && cardQrDataUrl ? loadDataUrlAsImage(cardQrDataUrl) : Promise.resolve(null),
         ]);
         if (cancelled) return;
 
@@ -474,109 +634,107 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        // 1. Seamless full-bleed ambient cover backdrop
         drawAmbientBackdrop(ctx, W, H, coverImg, theme);
 
-        const displayHost = (shareUrl || (typeof window !== 'undefined' ? window.location.origin : 'khime.ir'))
-          .replace(/^https?:\/\//i, '')
-          .split('?')[0]
-          .slice(0, 34);
-
         if (format === 'story') {
-          // ── 9:16 STORY (1080 × 1920) ────────────────────────────────────
           const hasLyric = Boolean(activeLyric);
           const artSize = hasLyric ? 760 : 840;
           const artX = (W - artSize) / 2;
-          const artY = hasLyric ? 220 : 285;
+          const artY = hasLyric ? 226 : 292;
+          const artRadius = 38;
 
-          // Subtle top wordmark centered
+          // Subtle centered brand lockup
           ctx.save();
           ctx.direction = 'rtl';
-          const topY = hasLyric ? 124 : 162;
-          const logoSz = 48;
-          ctx.font = '800 32px Vazirmatn, sans-serif';
+          const topY = hasLyric ? 132 : 168;
+          const logoSz = 42;
+          ctx.font = '700 31px Vazirmatn, sans-serif';
           const brandW = ctx.measureText(BRAND_NAME).width;
-          const groupW = brandW + (logoImg ? logoSz + 14 : 0);
+          const groupW = brandW + (logoImg ? logoSz + 12 : 0);
           const gx = (W - groupW) / 2;
           if (logoImg) {
-            ctx.drawImage(logoImg, gx + brandW + 14, topY - logoSz / 2, logoSz, logoSz);
+            ctx.drawImage(logoImg, gx + brandW + 12, topY - logoSz / 2, logoSz, logoSz);
           }
-          ctx.fillStyle = 'rgba(248,250,252,0.92)';
+          ctx.fillStyle = theme.brandColor;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
           ctx.fillText(BRAND_NAME, gx, topY + 2);
           ctx.restore();
 
-          // Hero Cover
-          drawHeroCover(ctx, artX, artY, artSize, 44, coverImg, logoImg, theme);
+          drawHeroCover(ctx, artX, artY, artSize, artRadius, coverImg, logoImg, theme);
 
-          // Bold Typography anchored cleanly beneath artwork
-          const titleTop = artY + artSize + (hasLyric ? 76 : 92);
+          // Title & artist in authentic multi-weight Vazirmatn
+          const titleTop = artY + artSize + (hasLyric ? 78 : 96);
           ctx.save();
           ctx.direction = 'rtl';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'top';
 
-          ctx.fillStyle = '#ffffff';
           ctx.font = '900 66px Vazirmatn, sans-serif';
-          const titleLines = wrapTextLines(ctx, meta.title, 880, 2);
+          let titleLines = wrapTextLines(ctx, meta.title, 880, 2);
+          if (titleLines.length > 1) {
+            ctx.font = '900 58px Vazirmatn, sans-serif';
+            titleLines = wrapTextLines(ctx, meta.title, 880, 2);
+          }
+          const titleLineH = titleLines.length > 1 ? 82 : 88;
+          ctx.fillStyle = theme.titleColor;
           titleLines.forEach((line, i) => {
-            ctx.fillText(line, W / 2, titleTop + i * 86);
+            ctx.fillText(line, W / 2, titleTop + i * titleLineH);
           });
 
-          const artistY = titleTop + titleLines.length * 86 + 18;
-          ctx.fillStyle = theme.accent;
-          ctx.font = '700 38px Vazirmatn, sans-serif';
+          const artistY = titleTop + titleLines.length * titleLineH + 22;
+          ctx.fillStyle = theme.subtitleColor;
+          ctx.font = '600 36px Vazirmatn, sans-serif';
           const subLines = wrapTextLines(ctx, meta.subtitle, 820, 1);
           if (subLines[0]) ctx.fillText(subLines[0], W / 2, artistY);
 
-          // Optional translucent lyric quote
+          // Minimal hairline-framed lyric couplet (no boxy card-inside-card)
           if (hasLyric) {
-            const qY = artistY + 86;
-            const qW = 860;
-            const qH = 188;
-            const qX = (W - qW) / 2;
-            roundedRectPath(ctx, qX, qY, qW, qH, 30);
-            ctx.fillStyle = 'rgba(255,255,255,0.065)';
-            ctx.fill();
+            const qCenterY = artistY + 148;
+            const ruleW = 140;
+            ctx.strokeStyle = theme.hairline;
             ctx.lineWidth = 1.5;
-            ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+            ctx.beginPath();
+            ctx.moveTo(W / 2 - ruleW / 2, qCenterY - 78);
+            ctx.lineTo(W / 2 + ruleW / 2, qCenterY - 78);
+            ctx.moveTo(W / 2 - ruleW / 2, qCenterY + 78);
+            ctx.lineTo(W / 2 + ruleW / 2, qCenterY + 78);
             ctx.stroke();
 
-            ctx.fillStyle = 'rgba(241,245,249,0.95)';
-            ctx.font = '600 32px Vazirmatn, sans-serif';
+            ctx.fillStyle = theme.lyricColor;
+            ctx.font = '500 31px Vazirmatn, sans-serif';
             ctx.textBaseline = 'middle';
             const parts = activeLyric.split('\n').slice(0, 2);
             if (parts.length === 2) {
-              ctx.fillText(wrapTextLines(ctx, parts[0], qW - 72, 1)[0] || '', W / 2, qY + qH * 0.36);
-              ctx.fillText(wrapTextLines(ctx, parts[1], qW - 72, 1)[0] || '', W / 2, qY + qH * 0.68);
+              ctx.fillText(wrapTextLines(ctx, parts[0], 820, 1)[0] || '', W / 2, qCenterY - 24);
+              ctx.fillText(wrapTextLines(ctx, parts[1], 820, 1)[0] || '', W / 2, qCenterY + 28);
             } else {
-              ctx.fillText(wrapTextLines(ctx, parts[0], qW - 72, 1)[0] || '', W / 2, qY + qH / 2);
+              ctx.fillText(wrapTextLines(ctx, parts[0], 820, 1)[0] || '', W / 2, qCenterY);
             }
           }
           ctx.restore();
 
-          // Sleek floating bottom dock (no dead empty space)
-          const dockW = 840;
-          const dockH = qrImg ? 168 : 112;
+          // Quiet minimalist bottom dock
+          const dockW = 860;
+          const dockH = qrImg ? 168 : 108;
           const dockX = (W - dockW) / 2;
-          const dockY = H - dockH - 118;
+          const dockY = H - dockH - 112;
 
           ctx.save();
-          roundedRectPath(ctx, dockX, dockY, dockW, dockH, 34);
-          ctx.fillStyle = 'rgba(6,12,13,0.62)';
+          roundedRectPath(ctx, dockX, dockY, dockW, dockH, 28);
+          ctx.fillStyle = theme.dockBg;
           ctx.fill();
           ctx.lineWidth = 1.5;
-          ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+          ctx.strokeStyle = theme.dockBorder;
           ctx.stroke();
           ctx.restore();
 
           if (qrImg) {
-            const qrSize = 124;
-            const qrX = dockX + 24;
+            const qrSize = 128;
+            const qrX = dockX + 20;
             const qrY = dockY + (dockH - qrSize) / 2;
             ctx.save();
-            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 16);
+            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 18);
             ctx.clip();
             ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
             ctx.restore();
@@ -585,179 +743,173 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
             ctx.direction = 'rtl';
             ctx.textAlign = 'right';
             ctx.textBaseline = 'middle';
-            ctx.fillStyle = '#f8fafc';
-            ctx.font = '800 30px Vazirmatn, sans-serif';
-            ctx.fillText(`شنیدن در ${BRAND_NAME}`, dockX + dockW - 38, dockY + dockH * 0.36);
+            ctx.fillStyle = theme.titleColor;
+            ctx.font = '700 30px Vazirmatn, sans-serif';
+            ctx.fillText(`شنیدن در ${BRAND_NAME}`, dockX + dockW - 36, dockY + dockH * 0.38);
 
             ctx.direction = 'ltr';
-            ctx.fillStyle = theme.accent;
-            ctx.font = '600 24px monospace';
-            ctx.fillText(displayHost, dockX + dockW - 38, dockY + dockH * 0.68);
+            ctx.fillStyle = theme.hostColor;
+            ctx.font = '500 22px Vazirmatn, sans-serif';
+            ctx.fillText(displayHost, dockX + dockW - 36, dockY + dockH * 0.68);
             ctx.restore();
           } else {
             ctx.save();
             ctx.direction = 'rtl';
             ctx.textAlign = 'right';
             ctx.textBaseline = 'middle';
-            ctx.fillStyle = '#f8fafc';
-            ctx.font = '800 28px Vazirmatn, sans-serif';
-            ctx.fillText(`پخش آنلاین در ${BRAND_NAME}`, dockX + dockW - 40, dockY + dockH / 2);
+            ctx.fillStyle = theme.titleColor;
+            ctx.font = '700 28px Vazirmatn, sans-serif';
+            ctx.fillText(`پخش آنلاین در ${BRAND_NAME}`, dockX + dockW - 36, dockY + dockH / 2);
 
             ctx.direction = 'ltr';
             ctx.textAlign = 'left';
-            ctx.fillStyle = theme.accent;
-            ctx.font = '600 23px monospace';
-            ctx.fillText(displayHost, dockX + 40, dockY + dockH / 2);
+            ctx.fillStyle = theme.hostColor;
+            ctx.font = '500 22px Vazirmatn, sans-serif';
+            ctx.fillText(displayHost, dockX + 36, dockY + dockH / 2);
             ctx.restore();
           }
         } else if (format === 'square') {
-          // ── 1:1 SQUARE POST (1080 × 1080) ───────────────────────────────
-          const artSize = 600;
+          const artSize = 588;
           const artX = (W - artSize) / 2;
           const artY = 92;
-          drawHeroCover(ctx, artX, artY, artSize, 36, coverImg, logoImg, theme);
+          drawHeroCover(ctx, artX, artY, artSize, 32, coverImg, logoImg, theme);
 
-          // Title & artist tight beneath cover
           ctx.save();
           ctx.direction = 'rtl';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'top';
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '900 50px Vazirmatn, sans-serif';
+          ctx.fillStyle = theme.titleColor;
+          ctx.font = '900 46px Vazirmatn, sans-serif';
           const titleLines = wrapTextLines(ctx, meta.title, 900, 1);
           if (titleLines[0]) ctx.fillText(titleLines[0], W / 2, artY + artSize + 44);
 
-          ctx.fillStyle = theme.accent;
-          ctx.font = '700 30px Vazirmatn, sans-serif';
+          ctx.fillStyle = theme.subtitleColor;
+          ctx.font = '600 28px Vazirmatn, sans-serif';
           const subLines = wrapTextLines(ctx, meta.subtitle, 820, 1);
           if (subLines[0]) ctx.fillText(subLines[0], W / 2, artY + artSize + 114);
           ctx.restore();
 
-          // Sleek edge-balanced bottom bar
-          const dockX = 76;
+          const dockX = 78;
           const dockW = W - dockX * 2;
-          const dockH = qrImg ? 118 : 84;
+          const dockH = qrImg ? 124 : 86;
           const dockY = H - dockH - 64;
 
           ctx.save();
-          roundedRectPath(ctx, dockX, dockY, dockW, dockH, 26);
-          ctx.fillStyle = 'rgba(6,12,13,0.62)';
+          roundedRectPath(ctx, dockX, dockY, dockW, dockH, 24);
+          ctx.fillStyle = theme.dockBg;
           ctx.fill();
           ctx.lineWidth = 1.5;
-          ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+          ctx.strokeStyle = theme.dockBorder;
           ctx.stroke();
           ctx.restore();
 
           if (logoImg) {
-            ctx.drawImage(logoImg, dockX + dockW - 76, dockY + (dockH - 46) / 2, 46, 46);
+            ctx.drawImage(logoImg, dockX + dockW - 72, dockY + (dockH - 44) / 2, 44, 44);
           }
 
           ctx.save();
           ctx.direction = 'rtl';
           ctx.textAlign = 'right';
           ctx.textBaseline = 'middle';
-          const textX = dockX + dockW - (logoImg ? 94 : 34);
-          ctx.fillStyle = '#f8fafc';
-          ctx.font = '800 26px Vazirmatn, sans-serif';
-          ctx.fillText(BRAND_NAME, textX, dockY + dockH * 0.36);
+          const textX = dockX + dockW - (logoImg ? 92 : 32);
+          ctx.fillStyle = theme.titleColor;
+          ctx.font = '700 25px Vazirmatn, sans-serif';
+          ctx.fillText(BRAND_NAME, textX, dockY + dockH * 0.37);
 
           ctx.direction = 'ltr';
-          ctx.fillStyle = theme.accent;
-          ctx.font = '600 20px monospace';
+          ctx.fillStyle = theme.hostColor;
+          ctx.font = '500 19px Vazirmatn, sans-serif';
           ctx.fillText(displayHost, textX, dockY + dockH * 0.69);
           ctx.restore();
 
           if (qrImg) {
-            const qrSize = 90;
+            const qrSize = 96;
             const qrX = dockX + 14;
             const qrY = dockY + (dockH - qrSize) / 2;
             ctx.save();
-            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 12);
+            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 14);
             ctx.clip();
             ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
             ctx.restore();
           }
         } else {
-          // ── 16:9 LANDSCAPE (1920 × 1080) ────────────────────────────────
+          // 16:9 LANDSCAPE (1920 × 1080)
           const artSize = 740;
-          const artX = W - artSize - 126;
+          const artX = W - artSize - 124;
           const artY = Math.round((H - artSize) / 2);
-          drawHeroCover(ctx, artX, artY, artSize, 42, coverImg, logoImg, theme);
+          drawHeroCover(ctx, artX, artY, artSize, 38, coverImg, logoImg, theme);
 
-          // Left editorial typography column (right-aligned RTL facing cover)
           const colRight = artX - 96;
-          const colMaxW = colRight - 110;
+          const colMaxW = colRight - 116;
 
-          // Brand eyebrow
           ctx.save();
           ctx.direction = 'rtl';
           ctx.textAlign = 'right';
           ctx.textBaseline = 'middle';
           if (logoImg) {
-            ctx.drawImage(logoImg, colRight - 52, 168, 52, 52);
+            ctx.drawImage(logoImg, colRight - 50, 168, 50, 50);
           }
-          ctx.fillStyle = 'rgba(248,250,252,0.92)';
-          ctx.font = '800 34px Vazirmatn, sans-serif';
-          ctx.fillText(BRAND_NAME, colRight - (logoImg ? 70 : 0), 196);
+          ctx.fillStyle = theme.brandColor;
+          ctx.font = '700 33px Vazirmatn, sans-serif';
+          ctx.fillText(BRAND_NAME, colRight - (logoImg ? 66 : 0), 196);
 
-          // Hairline accent rule
-          ctx.fillStyle = theme.accent;
-          roundedRectPath(ctx, colRight - 88, 260, 88, 5, 3);
+          ctx.fillStyle = theme.accentBar;
+          roundedRectPath(ctx, colRight - 72, 258, 72, 4, 2);
           ctx.fill();
 
-          // Hero Title
           ctx.textBaseline = 'top';
-          ctx.fillStyle = '#ffffff';
+          ctx.fillStyle = theme.titleColor;
           ctx.font = '900 74px Vazirmatn, sans-serif';
-          const titleLines = wrapTextLines(ctx, meta.title, colMaxW, 2);
+          let titleLines = wrapTextLines(ctx, meta.title, colMaxW, 2);
+          if (titleLines.length > 1) {
+            ctx.font = '900 64px Vazirmatn, sans-serif';
+            titleLines = wrapTextLines(ctx, meta.title, colMaxW, 2);
+          }
           titleLines.forEach((line, i) => {
-            ctx.fillText(line, colRight, 316 + i * 96);
+            ctx.fillText(line, colRight, 318 + i * 96);
           });
 
-          // Artist
-          const artistY = 316 + titleLines.length * 96 + 24;
-          ctx.fillStyle = theme.accent;
-          ctx.font = '700 42px Vazirmatn, sans-serif';
+          const artistY = 318 + titleLines.length * 96 + 22;
+          ctx.fillStyle = theme.subtitleColor;
+          ctx.font = '600 40px Vazirmatn, sans-serif';
           const subLines = wrapTextLines(ctx, meta.subtitle, colMaxW, 1);
           if (subLines[0]) ctx.fillText(subLines[0], colRight, artistY);
 
-          // Optional single lyric couplet
           if (activeLyric) {
-            ctx.fillStyle = 'rgba(226,232,240,0.88)';
-            ctx.font = '500 30px Vazirmatn, sans-serif';
+            ctx.fillStyle = theme.lyricColor;
+            ctx.font = '400 29px Vazirmatn, sans-serif';
             const parts = activeLyric.split('\n').slice(0, 2);
             parts.forEach((line, idx) => {
               const wrapped = wrapTextLines(ctx, line, colMaxW, 1);
-              if (wrapped[0]) ctx.fillText(wrapped[0], colRight, artistY + 88 + idx * 48);
+              if (wrapped[0]) ctx.fillText(wrapped[0], colRight, artistY + 88 + idx * 50);
             });
           }
 
-          // Subtle footer bar aligned to left column bottom
-          const footY = artY + artSize - (qrImg ? 128 : 60);
-          ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+          const footY = artY + artSize - (qrImg ? 132 : 58);
+          ctx.strokeStyle = theme.hairline;
           ctx.lineWidth = 1.5;
           ctx.beginPath();
-          ctx.moveTo(116, footY - 28);
-          ctx.lineTo(colRight, footY - 28);
+          ctx.moveTo(116, footY - 30);
+          ctx.lineTo(colRight, footY - 30);
           ctx.stroke();
 
           ctx.textBaseline = 'middle';
-          ctx.fillStyle = 'rgba(241,245,249,0.92)';
-          ctx.font = '700 28px Vazirmatn, sans-serif';
-          ctx.fillText('پخش آنلاین و باکیفیت', colRight, footY + (qrImg ? 38 : 2));
+          ctx.fillStyle = theme.titleColor;
+          ctx.font = '700 27px Vazirmatn, sans-serif';
+          ctx.fillText(`شنیدن آنلاین در ${BRAND_NAME}`, colRight, footY + (qrImg ? 40 : 4));
 
           ctx.direction = 'ltr';
-          ctx.fillStyle = theme.accent;
-          ctx.font = '600 25px monospace';
-          ctx.fillText(displayHost, colRight, footY + (qrImg ? 84 : 42));
+          ctx.fillStyle = theme.hostColor;
+          ctx.font = '500 23px Vazirmatn, sans-serif';
+          ctx.fillText(displayHost, colRight, footY + (qrImg ? 84 : 44));
           ctx.restore();
 
           if (qrImg) {
-            const qrSize = 126;
+            const qrSize = 132;
             const qrX = 116;
             const qrY = artY + artSize - qrSize;
             ctx.save();
-            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 16);
+            roundedRectPath(ctx, qrX, qrY, qrSize, qrSize, 18);
             ctx.clip();
             ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize);
             ctx.restore();
@@ -771,7 +923,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
     return () => {
       cancelled = true;
     };
-  }, [target, meta, format, theme, activeLyric, shareUrl, includeQr, qrDataUrl]);
+  }, [target, meta, format, theme, activeLyric, displayHost, includeQr, cardQrDataUrl]);
 
   const exportBlob = useCallback(async (): Promise<Blob | null> => {
     const canvas = canvasRef.current;
@@ -799,27 +951,33 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
     toast.success('کارت تصویر با کیفیت اصلی ذخیره شد');
   };
 
-  const handleDownloadQr = async () => {
+  const handleDownloadQrPng = async () => {
     if (!shareUrl || !meta) return;
     const safeName = meta.title.replace(/[^\u0600-\u06FF\w-]+/g, '-').slice(0, 32) || 'khime';
     try {
+      await ensureVazirmatnLoaded();
       const logoUri = await getClientKhimeLogoDataUri();
+      const showCaption = qrWithFrame && qrSurface !== 'transparent';
       const svg = buildKhimeBrandedQrSvg({
         url: shareUrl,
         size: 1024,
         theme: themeId,
         centerLogoDataUri: logoUri,
-        withFrame: true,
+        withFrame: qrWithFrame,
+        surface: qrSurface,
+        caption: showCaption ? `${BRAND_NAME} · اسکن برای شنیدن` : null,
+        subcaption: showCaption ? displayHost : null,
+        captionFontFamily: "'Vazirmatn', system-ui, sans-serif",
       });
       const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
       const img = await loadDataUrlAsImage(svgUrl);
       if (img) {
         const c = document.createElement('canvas');
-        c.width = 1024;
-        c.height = 1024;
+        c.width = img.naturalWidth || 1024;
+        c.height = img.naturalHeight || 1024;
         const g = c.getContext('2d');
         if (g) {
-          g.drawImage(img, 0, 0, 1024, 1024);
+          g.drawImage(img, 0, 0, c.width, c.height);
           const pngBlob = await new Promise<Blob | null>((resolve) =>
             c.toBlob((blob) => resolve(blob), 'image/png', 1),
           );
@@ -827,12 +985,12 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
             const url = URL.createObjectURL(pngBlob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `khime-qr-${safeName}.png`;
+            a.download = `khime-qr-${qrWithFrame ? 'card' : 'clean'}-${safeName}.png`;
             document.body.appendChild(a);
             a.click();
             a.remove();
             window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-            toast.success('کد کیوآر اختصاصی خیمه دانلود شد');
+            toast.success('کد کیوآر با کیفیت بالا ذخیره شد');
             return;
           }
         }
@@ -840,14 +998,22 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
     } catch {
       /* fallback below */
     }
-    if (!qrDataUrl) return;
+    handleDownloadQrSvg();
+  };
+
+  const handleDownloadQrSvg = () => {
+    if (!standaloneQrSvg || !meta) return;
+    const safeName = meta.title.replace(/[^\u0600-\u06FF\w-]+/g, '-').slice(0, 32) || 'khime';
+    const blob = new Blob([standaloneQrSvg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = qrDataUrl;
-    a.download = `khime-qr-${safeName}.svg`;
+    a.href = url;
+    a.download = `khime-qr-${qrWithFrame ? 'card' : 'clean'}-${safeName}.svg`;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    toast.success('کد کیوآر دانلود شد');
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast.success('فایل برداری کد کیوآر (SVG) ذخیره شد');
   };
 
   const handleNativeFileShare = async () => {
@@ -905,20 +1071,20 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
             exit={{ opacity: 0, scale: 0.97, y: 18 }}
             transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-3xl rounded-t-3xl sm:rounded-2xl border border-white/12 bg-[#0d1212] shadow-2xl overflow-hidden my-auto max-h-[94vh] flex flex-col"
+            className="w-full max-w-3xl rounded-t-3xl sm:rounded-2xl border border-white/10 bg-[#0d1212] shadow-2xl overflow-hidden my-auto max-h-[94vh] flex flex-col"
           >
             {/* Header */}
-            <div className="flex items-center justify-between gap-3 px-3.5 sm:px-4 py-3 border-b border-white/[0.08] shrink-0">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/[0.07] shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-teal-500/15 border border-teal-400/25 text-teal-300 flex items-center justify-center shrink-0">
+                <span className="w-9 h-9 rounded-xl bg-teal-500/12 border border-teal-400/20 text-teal-300 flex items-center justify-center shrink-0">
                   <Share2 size={17} />
                 </span>
                 <div className="min-w-0">
-                  <h3 className="text-sm sm:text-base font-black text-white truncate">
+                  <h3 className="text-sm sm:text-base font-bold text-white truncate">
                     اشتراک‌گذاری «{meta.title}»
                   </h3>
                   <p className="text-[11px] text-slate-400 truncate">
-                    کارت استوری، مربعی، افقی و کد کیوآر
+                    کارت تصویر و کد کیوآر اختصاصی
                   </p>
                 </div>
               </div>
@@ -932,13 +1098,13 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
               </button>
             </div>
 
-            {/* 2 Clean Tabs */}
-            <div className="px-3 sm:px-4 pt-2.5 shrink-0">
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white/[0.04] border border-white/[0.08]">
+            {/* Clean Segmented Tabs */}
+            <div className="px-4 pt-3 shrink-0">
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/[0.04]">
                 <button
                   type="button"
                   onClick={() => setActiveTab('card')}
-                  className={`min-h-[40px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-[40px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                     activeTab === 'card' ? 'bg-teal-400 text-[#051412]' : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -948,7 +1114,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                 <button
                   type="button"
                   onClick={() => setActiveTab('qr')}
-                  className={`min-h-[40px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  className={`min-h-[40px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                     activeTab === 'qr' ? 'bg-teal-400 text-[#051412]' : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -959,11 +1125,11 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
             </div>
 
             {/* Body */}
-            <div className="p-2.5 sm:p-3.5 overflow-y-auto flex-1">
-              <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-3 sm:gap-4 items-start">
-                {/* Live Canvas Preview — tight outer frame hugging the card */}
+            <div className="p-3.5 sm:p-4 overflow-y-auto flex-1">
+              <div className="grid grid-cols-1 md:grid-cols-[auto_1fr] gap-4 items-start">
+                {/* Live Canvas Preview */}
                 <div
-                  className={`flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-black/55 p-1 relative w-fit mx-auto ${
+                  className={`flex flex-col items-center justify-center rounded-2xl bg-black/45 p-1.5 relative w-fit mx-auto ${
                     activeTab === 'qr' ? 'hidden md:flex' : ''
                   }`}
                 >
@@ -971,10 +1137,10 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                     ref={canvasRef}
                     className={`rounded-xl shadow-2xl border border-white/10 transition-all block ${
                       format === 'story'
-                        ? 'w-[216px] sm:w-[224px] aspect-[9/16]'
+                        ? 'w-[216px] sm:w-[228px] aspect-[9/16]'
                         : format === 'square'
-                          ? 'w-[244px] sm:w-[252px] aspect-square'
-                          : 'w-full max-w-[288px] aspect-video'
+                          ? 'w-[244px] sm:w-[260px] aspect-square'
+                          : 'w-full max-w-[292px] aspect-video'
                     }`}
                   />
                   {rendering ? (
@@ -990,7 +1156,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                   {activeTab === 'card' ? (
                     <div className="space-y-4">
                       <div>
-                        <p className="text-xs font-bold text-slate-300 mb-2">ابعاد کارت</p>
+                        <p className="text-xs font-semibold text-slate-300 mb-2">ابعاد کارت</p>
                         <div className="grid grid-cols-3 gap-2">
                           {FORMAT_OPTIONS.map((opt) => (
                             <button
@@ -999,8 +1165,8 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                               onClick={() => setFormat(opt.id)}
                               className={`min-h-[48px] px-2 py-2 rounded-xl border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-0.5 ${
                                 format === opt.id
-                                  ? 'border-teal-400 bg-teal-400/15 text-white'
-                                  : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]'
+                                  ? 'border-teal-400 bg-teal-400/12 text-white'
+                                  : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07]'
                               }`}
                             >
                               <span className="text-xs font-bold">{opt.label}</span>
@@ -1011,20 +1177,20 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                       </div>
 
                       <div>
-                        <p className="text-xs font-bold text-slate-300 mb-2">حس و حال رنگ</p>
-                        <div className="grid grid-cols-3 gap-2">
+                        <p className="text-xs font-semibold text-slate-300 mb-2">رنگ و فضا</p>
+                        <div className="grid grid-cols-2 gap-2">
                           {THEMES.map((t) => (
                             <button
                               key={t.id}
                               type="button"
                               onClick={() => setThemeId(t.id)}
-                              className={`min-h-[44px] px-2 py-2 rounded-xl border text-[11px] font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                              className={`min-h-[42px] px-3 py-2 rounded-xl border text-[11.5px] font-bold transition-all cursor-pointer flex items-center gap-2 ${
                                 themeId === t.id
-                                  ? 'border-teal-400 bg-teal-500/15 text-white'
-                                  : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]'
+                                  ? 'border-teal-400 bg-teal-500/12 text-white'
+                                  : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07]'
                               }`}
                             >
-                              <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: t.accent }} />
+                              <span className={`w-3 h-3 rounded-full shrink-0 ${t.swatchClass}`} />
                               <span className="truncate">{t.label}</span>
                             </button>
                           ))}
@@ -1035,9 +1201,9 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                         <button
                           type="button"
                           onClick={() => setIncludeQr((v) => !v)}
-                          className={`min-h-[42px] px-3.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                             includeQr
-                              ? 'border-teal-400/50 bg-teal-500/15 text-teal-200'
+                              ? 'border-teal-400/50 bg-teal-500/12 text-teal-200'
                               : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
                           }`}
                         >
@@ -1050,9 +1216,9 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                             <button
                               type="button"
                               onClick={() => setIncludeLyric((v) => !v)}
-                              className={`min-h-[42px] px-3.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                              className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold border inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                                 includeLyric
-                                  ? 'border-teal-400/50 bg-teal-500/15 text-teal-200'
+                                  ? 'border-teal-400/50 bg-teal-500/12 text-teal-200'
                                   : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
                               }`}
                             >
@@ -1063,7 +1229,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                               <button
                                 type="button"
                                 onClick={() => setCoupletIdx((i) => (i + 1) % couplets.length)}
-                                className="min-h-[42px] px-3 rounded-xl text-xs font-bold border border-white/10 bg-white/[0.04] hover:bg-white/[0.1] text-slate-200 cursor-pointer"
+                                className="min-h-[40px] px-3 rounded-xl text-xs font-bold border border-white/10 bg-white/[0.04] hover:bg-white/[0.09] text-slate-200 cursor-pointer"
                               >
                                 بیت بعدی
                               </button>
@@ -1073,37 +1239,114 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                       </div>
                     </div>
                   ) : (
-                    <div className="rounded-2xl border border-white/[0.08] bg-white/[0.03] p-3 flex flex-col items-center gap-2.5 text-center">
-                      {qrDataUrl ? (
-                        <img
-                          src={qrDataUrl}
-                          alt="کد کیوآر اختصاصی خیمه"
-                          className="w-52 h-52 object-contain rounded-2xl shadow-2xl block"
-                        />
-                      ) : (
-                        <div className="w-52 h-52 rounded-2xl bg-white/5 flex items-center justify-center">
-                          <Loader2 size={24} className="animate-spin text-teal-400" />
-                        </div>
-                      )}
-                      <p className="text-xs text-slate-300">
-                        کد کیوآر اختصاصی خیمه — برای باز کردن سریع در موبایل اسکن کنید
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void handleDownloadQr()}
-                        disabled={!qrDataUrl}
-                        className="min-h-[44px] px-5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                    <div className="space-y-3.5">
+                      <div
+                        className={`rounded-2xl p-5 flex flex-col items-center justify-center ${
+                          qrSurface === 'transparent'
+                            ? 'bg-[repeating-conic-gradient(#1f2937_0%_25%,#111827_0%_50%)] bg-[length:18px_18px]'
+                            : qrSurface === 'dark'
+                              ? 'bg-[#070c0c]'
+                              : 'bg-[#eef1f0]'
+                        }`}
                       >
-                        <Download size={15} />
-                        <span>دانلود تصویر کد کیوآر</span>
-                      </button>
+                        {standaloneQrUrl ? (
+                          <img
+                            src={standaloneQrUrl}
+                            alt="کد کیوآر اختصاصی خیمه"
+                            className="w-48 sm:w-52 h-auto object-contain rounded-xl shadow-lg block"
+                          />
+                        ) : (
+                          <div className="w-48 h-48 rounded-xl bg-white/10 flex items-center justify-center">
+                            <Loader2 size={24} className="animate-spin text-teal-400" />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Standalone vs Framed Toggle */}
+                      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/[0.04]">
+                        <button
+                          type="button"
+                          onClick={() => setQrWithFrame(true)}
+                          className={`min-h-[38px] rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                            qrWithFrame ? 'bg-white/12 text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          با قاب خیمه
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setQrWithFrame(false)}
+                          className={`min-h-[38px] rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                            !qrWithFrame ? 'bg-white/12 text-white' : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          تکی بدون قاب
+                        </button>
+                      </div>
+
+                      {/* Surface & Color Theme */}
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {QR_SURFACE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setQrSurface(opt.id)}
+                            className={`min-h-[38px] rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                              qrSurface === opt.id
+                                ? 'border-teal-400 bg-teal-500/12 text-white'
+                                : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {THEMES.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setThemeId(t.id)}
+                            className={`min-h-[38px] px-2.5 rounded-xl border text-[11px] font-bold transition-colors cursor-pointer flex items-center gap-2 ${
+                              themeId === t.id
+                                ? 'border-teal-400 bg-teal-500/12 text-white'
+                                : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07]'
+                            }`}
+                          >
+                            <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${t.swatchClass}`} />
+                            <span className="truncate">{t.label}</span>
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadQrPng()}
+                          disabled={!standaloneQrUrl}
+                          className="min-h-[42px] px-3 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/12 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Download size={14} />
+                          <span>دانلود PNG</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDownloadQrSvg}
+                          disabled={!standaloneQrSvg}
+                          className="min-h-[42px] px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 disabled:opacity-50 text-slate-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Download size={14} />
+                          <span>دانلود SVG</span>
+                        </button>
+                      </div>
                     </div>
                   )}
 
-                  {/* Short Link + Primary Actions (No Telegram Button) */}
+                  {/* Short Link + Primary Actions */}
                   <div className="space-y-2.5 pt-3 border-t border-white/[0.07]">
                     {shareUrl ? (
-                      <div dir="ltr" className="rounded-xl bg-black/45 border border-white/[0.08] px-3 py-2.5 text-[11.5px] font-mono text-teal-300 truncate text-center">
+                      <div dir="ltr" className="rounded-xl bg-black/45 px-3 py-2.5 text-xs font-medium text-teal-300 truncate text-center">
                         {shareUrl}
                       </div>
                     ) : null}
@@ -1111,7 +1354,7 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                     <button
                       type="button"
                       onClick={() => void handleCopyLink()}
-                      className="w-full min-h-[48px] px-4 rounded-xl bg-teal-400 hover:bg-teal-300 active:scale-[0.98] text-[#051412] text-xs sm:text-sm font-black inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
+                      className="w-full min-h-[46px] px-4 rounded-xl bg-teal-400 hover:bg-teal-300 active:scale-[0.98] text-[#051412] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
                     >
                       {copiedLink ? <Check size={17} /> : <Copy size={16} />}
                       <span>{copiedLink ? 'لینک کپی شد' : 'کپی لینک کوتاه'}</span>
@@ -1122,16 +1365,16 @@ export const StoryShareModal: React.FC<StoryShareModalProps> = ({ target, onClos
                         type="button"
                         disabled={rendering}
                         onClick={() => void handleDownloadCard()}
-                        className="min-h-[44px] px-3 rounded-xl border border-white/12 bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="min-h-[42px] px-3 rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Download size={15} />
-                        <span>ذخیره تصویر</span>
+                        <span>ذخیره کارت</span>
                       </button>
                       <button
                         type="button"
                         disabled={rendering}
                         onClick={() => void handleNativeFileShare()}
-                        className="min-h-[44px] px-3 rounded-xl border border-white/12 bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="min-h-[42px] px-3 rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Share2 size={15} />
                         <span>{canShareFiles ? 'اشتراک تصویر' : 'دانلود کارت'}</span>

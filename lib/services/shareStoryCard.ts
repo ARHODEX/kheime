@@ -20,42 +20,146 @@ export interface ShareStoryCardOptions {
 }
 
 type ThemePalette = {
+  isLight: boolean;
   bgRgb: { r: number; g: number; b: number };
   bgHex: string;
-  glowA: string;
-  glowB: string;
-  accent: string;
+  coverBlurBrightness: number;
+  coverBlurSaturation: number;
   overlayTop: string;
+  overlayMid: string;
   overlayBottom: string;
+  ambientWash: string;
+  ambientSecondary: string;
+  titleColor: string;
+  subtitleColor: string;
+  brandColor: string;
+  lyricColor: string;
+  mutedColor: string;
+  hostColor: string;
+  accentBar: string;
+  hairline: string;
+  artRim: string;
+  artShadowColor: string;
+  artShadowOpacity: number;
+  dockBg: string;
+  dockBorder: string;
+  qrSurface: 'light' | 'dark';
+  fallbackCardStart: string;
+  fallbackCardEnd: string;
 };
 
 const THEME_PALETTES: Record<KhimeCardThemeId, ThemePalette> = {
   emerald: {
-    bgRgb: { r: 5, g: 12, b: 13 },
-    bgHex: '#050c0d',
-    glowA: 'rgba(45, 212, 191, 0.28)',
-    glowB: 'rgba(13, 148, 136, 0.16)',
-    accent: '#5eead4',
-    overlayTop: 'rgba(4, 10, 11, 0.36)',
-    overlayBottom: 'rgba(3, 8, 9, 0.82)',
+    isLight: false,
+    bgRgb: { r: 6, g: 14, b: 14 },
+    bgHex: '#060e0e',
+    coverBlurBrightness: 0.34,
+    coverBlurSaturation: 1.15,
+    overlayTop: 'rgba(5, 12, 12, 0.56)',
+    overlayMid: 'rgba(5, 12, 12, 0.28)',
+    overlayBottom: 'rgba(4, 10, 10, 0.86)',
+    ambientWash: 'rgba(20, 148, 134, 0.22)',
+    ambientSecondary: 'rgba(10, 62, 60, 0.28)',
+    titleColor: '#F8FAFA',
+    subtitleColor: '#7CE4D6',
+    brandColor: 'rgba(241, 247, 246, 0.90)',
+    lyricColor: 'rgba(232, 240, 239, 0.92)',
+    mutedColor: 'rgba(182, 204, 201, 0.78)',
+    hostColor: '#7CE4D6',
+    accentBar: '#5EEAD4',
+    hairline: 'rgba(255, 255, 255, 0.14)',
+    artRim: 'rgba(255, 255, 255, 0.16)',
+    artShadowColor: '#000000',
+    artShadowOpacity: 0.58,
+    dockBg: 'rgba(8, 18, 18, 0.54)',
+    dockBorder: 'rgba(255, 255, 255, 0.12)',
+    qrSurface: 'light',
+    fallbackCardStart: '#122424',
+    fallbackCardEnd: '#091212',
   },
   obsidian: {
-    bgRgb: { r: 8, g: 8, b: 10 },
-    bgHex: '#08080a',
-    glowA: 'rgba(255, 255, 255, 0.10)',
-    glowB: 'rgba(148, 163, 184, 0.08)',
-    accent: '#f1f5f9',
-    overlayTop: 'rgba(6, 6, 8, 0.46)',
-    overlayBottom: 'rgba(4, 4, 6, 0.88)',
+    isLight: false,
+    bgRgb: { r: 10, g: 11, b: 13 },
+    bgHex: '#0a0b0d',
+    coverBlurBrightness: 0.22,
+    coverBlurSaturation: 0.55,
+    overlayTop: 'rgba(8, 9, 11, 0.62)',
+    overlayMid: 'rgba(8, 9, 11, 0.36)',
+    overlayBottom: 'rgba(7, 8, 10, 0.90)',
+    ambientWash: 'rgba(255, 255, 255, 0.06)',
+    ambientSecondary: 'rgba(100, 116, 139, 0.10)',
+    titleColor: '#FFFFFF',
+    subtitleColor: '#CBD5E1',
+    brandColor: 'rgba(244, 246, 248, 0.88)',
+    lyricColor: 'rgba(229, 234, 240, 0.92)',
+    mutedColor: 'rgba(168, 178, 192, 0.78)',
+    hostColor: '#E2E8F0',
+    accentBar: '#E2E8F0',
+    hairline: 'rgba(255, 255, 255, 0.13)',
+    artRim: 'rgba(255, 255, 255, 0.14)',
+    artShadowColor: '#000000',
+    artShadowOpacity: 0.64,
+    dockBg: 'rgba(14, 16, 20, 0.58)',
+    dockBorder: 'rgba(255, 255, 255, 0.11)',
+    qrSurface: 'light',
+    fallbackCardStart: '#1C1F26',
+    fallbackCardEnd: '#0D0F13',
   },
   gold: {
-    bgRgb: { r: 13, g: 9, b: 5 },
-    bgHex: '#0d0905',
-    glowA: 'rgba(245, 190, 96, 0.26)',
-    glowB: 'rgba(180, 110, 32, 0.16)',
-    accent: '#fcd385',
-    overlayTop: 'rgba(12, 8, 4, 0.38)',
-    overlayBottom: 'rgba(7, 5, 2, 0.86)',
+    isLight: false,
+    bgRgb: { r: 16, g: 11, b: 6 },
+    bgHex: '#100b06',
+    coverBlurBrightness: 0.32,
+    coverBlurSaturation: 1.05,
+    overlayTop: 'rgba(14, 9, 5, 0.56)',
+    overlayMid: 'rgba(14, 9, 5, 0.28)',
+    overlayBottom: 'rgba(10, 6, 3, 0.88)',
+    ambientWash: 'rgba(217, 155, 68, 0.20)',
+    ambientSecondary: 'rgba(120, 74, 26, 0.22)',
+    titleColor: '#FFFBF2',
+    subtitleColor: '#ECC784',
+    brandColor: 'rgba(255, 246, 228, 0.90)',
+    lyricColor: 'rgba(247, 236, 214, 0.92)',
+    mutedColor: 'rgba(208, 186, 150, 0.80)',
+    hostColor: '#ECC784',
+    accentBar: '#E8B85B',
+    hairline: 'rgba(255, 232, 192, 0.16)',
+    artRim: 'rgba(255, 236, 204, 0.18)',
+    artShadowColor: '#000000',
+    artShadowOpacity: 0.62,
+    dockBg: 'rgba(20, 14, 8, 0.58)',
+    dockBorder: 'rgba(245, 200, 120, 0.16)',
+    qrSurface: 'light',
+    fallbackCardStart: '#2A1E11',
+    fallbackCardEnd: '#120C06',
+  },
+  pearl: {
+    isLight: true,
+    bgRgb: { r: 245, g: 246, b: 244 },
+    bgHex: '#f5f6f4',
+    coverBlurBrightness: 1.15,
+    coverBlurSaturation: 0.35,
+    overlayTop: 'rgba(248, 249, 247, 0.86)',
+    overlayMid: 'rgba(245, 246, 244, 0.78)',
+    overlayBottom: 'rgba(242, 244, 241, 0.94)',
+    ambientWash: 'rgba(15, 118, 110, 0.08)',
+    ambientSecondary: 'rgba(20, 83, 76, 0.05)',
+    titleColor: '#0E1C1B',
+    subtitleColor: '#0F766E',
+    brandColor: '#1E3331',
+    lyricColor: '#233533',
+    mutedColor: '#566C69',
+    hostColor: '#0F766E',
+    accentBar: '#0F766E',
+    hairline: 'rgba(14, 28, 27, 0.12)',
+    artRim: 'rgba(14, 28, 27, 0.09)',
+    artShadowColor: '#0B1D1B',
+    artShadowOpacity: 0.18,
+    dockBg: 'rgba(255, 255, 255, 0.78)',
+    dockBorder: 'rgba(14, 28, 27, 0.09)',
+    qrSurface: 'light',
+    fallbackCardStart: '#E2EBE9',
+    fallbackCardEnd: '#D3E0DD',
   },
 };
 
@@ -82,45 +186,75 @@ export const STORY_FORMAT_PRESETS: StoryFormatPreset[] = [
 ];
 
 export const STORY_THEME_PRESETS: StoryThemePreset[] = [
-  { id: 'emerald', label: 'زمردی خیمه', bgHex: '#050c0d', accentHex: '#5eead4', glowHex: '#2dd4bf' },
-  { id: 'obsidian', label: 'مشکی مخملی', bgHex: '#08080a', accentHex: '#f1f5f9', glowHex: '#94a3b8' },
-  { id: 'gold', label: 'طلایی حرم', bgHex: '#0d0905', accentHex: '#fcd385', glowHex: '#f5be60' },
+  { id: 'emerald', label: 'زمردی خیمه', bgHex: '#060e0e', accentHex: '#5eead4', glowHex: '#149486' },
+  { id: 'obsidian', label: 'مشکی مخملی', bgHex: '#0a0b0d', accentHex: '#e2e8f0', glowHex: '#64748b' },
+  { id: 'gold', label: 'طلایی حرم', bgHex: '#100b06', accentHex: '#e8b85b', glowHex: '#d99b44' },
+  { id: 'pearl', label: 'روشن مرواریدی', bgHex: '#f5f6f4', accentHex: '#0f766e', glowHex: '#0d9488' },
 ];
 
 const STORY_CACHE_MAX = 80;
 const STORY_CACHE_TTL_MS = 15 * 60 * 1000;
 const storyCache = new Map<string, { buf: Buffer; at: number }>();
 
-const FONT_FAMILY = "'KhimeVazir', 'Noto Sans Arabic', 'Vazir', 'DejaVu Sans', sans-serif";
-const MONO_FAMILY = "'DejaVu Sans Mono', monospace";
+/**
+ * librsvg collapses multiple @font-face rules with the same family into just Regular/Bold.
+ * Registering each static Vazirmatn TTF under its own family alias guarantees genuine
+ * 400 / 500 / 600 / 700 / 800 / 900 weight hierarchy on server-rendered PNG cards.
+ */
+const FONT_WEIGHT_FILES: Array<[number, string, string]> = [
+  [400, 'KhimeVazir400', 'Vazirmatn-Regular.ttf'],
+  [500, 'KhimeVazir500', 'Vazirmatn-Medium.ttf'],
+  [600, 'KhimeVazir600', 'Vazirmatn-SemiBold.ttf'],
+  [700, 'KhimeVazir700', 'Vazirmatn-Bold.ttf'],
+  [800, 'KhimeVazir800', 'Vazirmatn-ExtraBold.ttf'],
+  [900, 'KhimeVazir900', 'Vazirmatn-Black.ttf'],
+];
 
 let cachedEmbeddedFontCss: string | null = null;
+let loadedWeightAliases: Set<number> = new Set();
 
-function getEmbeddedPersianFontCss(): string {
+function getEmbeddedVazirmatnCss(): string {
   if (cachedEmbeddedFontCss !== null) return cachedEmbeddedFontCss;
-  const candidates = [
-    path.resolve(process.cwd(), 'assets', 'Vazir-Bold.ttf'),
-    path.resolve(process.cwd(), 'public', 'fonts', 'Vazir-Bold.ttf'),
-  ];
-  for (const fp of candidates) {
-    try {
-      if (fs.existsSync(fp)) {
-        const b64 = fs.readFileSync(fp).toString('base64');
-        cachedEmbeddedFontCss = `<style>@font-face { font-family: 'KhimeVazir'; src: url('data:font/ttf;base64,${b64}') format('truetype'); font-weight: 400 900; font-style: normal; }</style>`;
-        return cachedEmbeddedFontCss;
+  const rules: string[] = [];
+  const loaded = new Set<number>();
+
+  for (const [weight, family, fileName] of FONT_WEIGHT_FILES) {
+    const candidates = [
+      path.resolve(process.cwd(), 'public', 'fonts', fileName),
+      path.resolve(process.cwd(), 'dist', 'fonts', fileName),
+      path.resolve(process.cwd(), 'assets', fileName),
+    ];
+    for (const fp of candidates) {
+      try {
+        if (fs.existsSync(fp)) {
+          const b64 = fs.readFileSync(fp).toString('base64');
+          rules.push(
+            `@font-face { font-family: '${family}'; src: url('data:font/ttf;base64,${b64}') format('truetype'); font-weight: ${weight}; font-style: normal; }`,
+          );
+          loaded.add(weight);
+          break;
+        }
+      } catch {
+        /* try next candidate */
       }
-    } catch {
-      /* try next font candidate */
     }
   }
-  cachedEmbeddedFontCss = '';
-  return '';
+
+  loadedWeightAliases = loaded;
+  cachedEmbeddedFontCss = rules.length > 0 ? `<style>${rules.join('\n')}</style>` : '';
+  return cachedEmbeddedFontCss;
+}
+
+function vazirFontAttrs(weight: 400 | 500 | 600 | 700 | 800 | 900): string {
+  if (loadedWeightAliases.has(weight)) {
+    return `font-family="KhimeVazir${weight}" font-weight="${weight}"`;
+  }
+  return `font-family="Vazirmatn, sans-serif" font-weight="${weight}"`;
 }
 
 function cleanDisplayText(raw: unknown): string {
   return String(raw ?? '')
     .normalize('NFC')
-    // Strip directional isolate / bidi control chars (e.g. U+200E, U+2068, U+2069) that can break librsvg text layout
     .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
     .trim();
@@ -185,7 +319,7 @@ async function buildHeroCoverComposite(
   radius: number,
   coverBytes: Buffer | null,
   logoBuf: Buffer | null,
-  glowA: string,
+  palette: ThemePalette,
 ): Promise<Buffer> {
   const maskSvg = Buffer.from(
     `<svg width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">
@@ -212,11 +346,11 @@ async function buildHeroCoverComposite(
     `<svg width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient id="fg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#122123"/>
-          <stop offset="100%" stop-color="#091112"/>
+          <stop offset="0%" stop-color="${palette.fallbackCardStart}"/>
+          <stop offset="100%" stop-color="${palette.fallbackCardEnd}"/>
         </linearGradient>
-        <radialGradient id="orb" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stop-color="${glowA}"/>
+        <radialGradient id="orb" cx="50%" cy="48%" r="52%">
+          <stop offset="0%" stop-color="${palette.ambientWash}"/>
           <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
         </radialGradient>
       </defs>
@@ -240,7 +374,7 @@ async function buildHeroCoverComposite(
   }
 
   const base = await sharp({
-    create: { width: size, height: size, channels: 4, background: { r: 9, g: 17, b: 18, alpha: 1 } },
+    create: { width: size, height: size, channels: 4, background: { ...palette.bgRgb, alpha: 1 } },
   })
     .png()
     .toBuffer();
@@ -253,25 +387,35 @@ async function buildHeroCoverComposite(
     .toBuffer();
 }
 
+async function roundPngBuffer(input: Buffer, size: number, radius: number): Promise<Buffer> {
+  const mask = Buffer.from(
+    `<svg width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">
+      <rect width="${size}" height="${size}" rx="${radius}" ry="${radius}" fill="#ffffff"/>
+    </svg>`,
+  );
+  const resized = await sharp(input).resize(size, size).png().toBuffer();
+  return sharp(resized).composite([{ input: mask, blend: 'dest-in' }]).png().toBuffer();
+}
+
 /**
  * Generates server-rendered 9:16 Story / 1:1 Square / 16:9 Landscape editorial share cards
- * matching the client StoryShareModal layout & exact QR placement, complete with the
- * Khime-branded QR code with center logo.
+ * with authentic multi-weight Persian Vazirmatn typography, calm tonal atmosphere,
+ * balanced spacing, and crisp scannable Khime QR codes.
  */
 export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Promise<Buffer> {
   const format = opts.format || 'story';
-  const theme: KhimeCardThemeId = opts.theme || 'emerald';
+  const theme: KhimeCardThemeId = opts.theme && opts.theme in THEME_PALETTES ? opts.theme : 'emerald';
   const includeQr = opts.includeQr !== false;
   const normalizedLyrics = Array.isArray(opts.lyricLines)
     ? opts.lyricLines.map((l) => cleanDisplayText(l)).filter(Boolean).slice(0, 2)
     : [];
-  const fullKey = `${opts.cacheKey}:${format}:${theme}:qr=${includeQr ? 1 : 0}:lyric=${normalizedLyrics.join('|')}`;
+  const fullKey = `v3:${opts.cacheKey}:${format}:${theme}:qr=${includeQr ? 1 : 0}:lyric=${normalizedLyrics.join('|')}`;
   const hit = storyCache.get(fullKey);
   if (hit && Date.now() - hit.at < STORY_CACHE_TTL_MS) {
     return hit.buf;
   }
 
-  const embeddedFontStyle = getEmbeddedPersianFontCss();
+  const embeddedFontStyle = getEmbeddedVazirmatnCss();
   const palette = THEME_PALETTES[theme];
   const W = format === 'landscape' ? 1920 : 1080;
   const H = format === 'story' ? 1920 : 1080;
@@ -282,19 +426,19 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
   const displayHost = String(opts.shareUrl || 'https://web.khime.app')
     .replace(/^https?:\/\//i, '')
     .split('?')[0]
-    .slice(0, 34);
+    .slice(0, 32);
 
   const coverBytes = readCoverBytes(opts.coverBuffer, opts.coverFullPath);
   const logoBuf = await loadKhimeLogoBuffer();
 
-  // Base blurred ambient canvas
+  // Calm full-bleed ambient canvas derived gently from cover artwork
   let baseBuffer: Buffer;
   if (coverBytes) {
     try {
       baseBuffer = await sharp(coverBytes)
         .resize(W, H, { fit: 'cover', position: 'center' })
-        .blur(54)
-        .modulate({ brightness: 0.42, saturation: 1.3 })
+        .blur(72)
+        .modulate({ brightness: palette.coverBlurBrightness, saturation: palette.coverBlurSaturation })
         .png()
         .toBuffer();
     } catch {
@@ -315,102 +459,102 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
   const composites: OverlayOptions[] = [];
 
   if (format === 'story') {
-    const lyricLines = normalizedLyrics;
-    const hasLyric = lyricLines.length > 0;
+    const hasLyric = normalizedLyrics.length > 0;
     const artSize = hasLyric ? 760 : 840;
     const artX = Math.round((W - artSize) / 2);
-    const artY = hasLyric ? 220 : 285;
+    const artY = hasLyric ? 226 : 292;
+    const artRadius = 38;
 
-    const titleTop = artY + artSize + (hasLyric ? 72 : 88);
-    const titleLines = wrapEditorialLines(title, 24, 2);
-    const artistY = titleTop + titleLines.length * 86 + 18;
+    const titleLines = wrapEditorialLines(title, 22, 2);
+    const titleSize = titleLines.length > 1 ? 58 : 66;
+    const titleLineH = titleLines.length > 1 ? 82 : 88;
+    const titleTop = artY + artSize + (hasLyric ? 78 : 96);
+    const artistY = titleTop + titleLines.length * titleLineH + 22;
     const subLines = wrapEditorialLines(subtitle, 34, 1);
 
-    // Same exact dock position & QR box placement as StoryShareModal.tsx
-    const dockW = 840;
-    const dockH = includeQr ? 168 : 112;
+    const dockW = 860;
+    const dockH = includeQr ? 168 : 108;
     const dockX = Math.round((W - dockW) / 2);
-    const dockY = H - dockH - 118;
-    const qrBoxSize = 124;
-    const qrX = dockX + 24;
+    const dockY = H - dockH - 112;
+    const qrBoxSize = 128;
+    const qrX = dockX + 20;
     const qrY = Math.round(dockY + (dockH - qrBoxSize) / 2);
 
-    const logoTopSz = 48;
-    const topY = hasLyric ? 124 : 162;
+    const logoTopSz = 42;
+    const topY = hasLyric ? 132 : 168;
 
     let lyricSvg = '';
     if (hasLyric) {
-      const qY = artistY + 76;
-      const qW = 860;
-      const qH = 188;
-      const qX = Math.round((W - qW) / 2);
-      const l1 = wrapEditorialLines(lyricLines[0] || '', 40, 1)[0] || '';
-      const l2 = lyricLines[1] ? wrapEditorialLines(lyricLines[1], 40, 1)[0] || '' : '';
+      const qCenterY = artistY + 148;
+      const lineW = 140;
+      const l1 = wrapEditorialLines(normalizedLyrics[0] || '', 38, 1)[0] || '';
+      const l2 = normalizedLyrics[1] ? wrapEditorialLines(normalizedLyrics[1], 38, 1)[0] || '' : '';
       lyricSvg = `
-        <rect x="${qX}" y="${qY}" width="${qW}" height="${qH}" rx="30" fill="rgba(255,255,255,0.065)" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+        <line x1="${W / 2 - lineW / 2}" y1="${qCenterY - 78}" x2="${W / 2 + lineW / 2}" y2="${qCenterY - 78}" stroke="${palette.hairline}" stroke-width="1.5"/>
         ${
           l2
-            ? `<text x="${W / 2}" y="${Math.round(qY + qH * 0.4)}" text-anchor="middle" direction="rtl" font-family="${FONT_FAMILY}" font-size="30" font-weight="600" fill="rgba(241,245,249,0.95)">${escapeXml(l1)}</text>
-               <text x="${W / 2}" y="${Math.round(qY + qH * 0.72)}" text-anchor="middle" direction="rtl" font-family="${FONT_FAMILY}" font-size="30" font-weight="600" fill="rgba(241,245,249,0.95)">${escapeXml(l2)}</text>`
-            : `<text x="${W / 2}" y="${Math.round(qY + qH * 0.56)}" text-anchor="middle" direction="rtl" font-family="${FONT_FAMILY}" font-size="30" font-weight="600" fill="rgba(241,245,249,0.95)">${escapeXml(l1)}</text>`
-        }`;
+            ? `<text x="${W / 2}" y="${qCenterY - 22}" text-anchor="middle" direction="rtl" ${vazirFontAttrs(500)} font-size="31" fill="${palette.lyricColor}">${escapeXml(l1)}</text>
+               <text x="${W / 2}" y="${qCenterY + 30}" text-anchor="middle" direction="rtl" ${vazirFontAttrs(500)} font-size="31" fill="${palette.lyricColor}">${escapeXml(l2)}</text>`
+            : `<text x="${W / 2}" y="${qCenterY + 4}" text-anchor="middle" direction="rtl" ${vazirFontAttrs(500)} font-size="32" fill="${palette.lyricColor}">${escapeXml(l1)}</text>`
+        }
+        <line x1="${W / 2 - lineW / 2}" y1="${qCenterY + 78}" x2="${W / 2 + lineW / 2}" y2="${qCenterY + 78}" stroke="${palette.hairline}" stroke-width="1.5"/>`;
     }
 
     const bgAndTextSvg = Buffer.from(
       `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
+        ${embeddedFontStyle}
         <defs>
-          ${embeddedFontStyle}
-          <radialGradient id="gA" cx="78%" cy="20%" r="65%">
-            <stop offset="0%" stop-color="${palette.glowA}"/>
+          <radialGradient id="gA" cx="80%" cy="18%" r="68%">
+            <stop offset="0%" stop-color="${palette.ambientWash}"/>
             <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
           </radialGradient>
-          <radialGradient id="gB" cx="20%" cy="82%" r="60%">
-            <stop offset="0%" stop-color="${palette.glowB}"/>
+          <radialGradient id="gB" cx="18%" cy="84%" r="62%">
+            <stop offset="0%" stop-color="${palette.ambientSecondary}"/>
             <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
           </radialGradient>
           <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="${palette.overlayTop}"/>
-            <stop offset="50%" stop-color="rgba(0,0,0,0.18)"/>
+            <stop offset="46%" stop-color="${palette.overlayMid}"/>
             <stop offset="100%" stop-color="${palette.overlayBottom}"/>
           </linearGradient>
-          <filter id="heroShadow" x="-20%" y="-20%" width="140%" height="140%">
-            <feDropShadow dx="0" dy="36" stdDeviation="44" flood-color="#000000" flood-opacity="0.65"/>
+          <filter id="heroShadow" x="-22%" y="-22%" width="144%" height="144%">
+            <feDropShadow dx="0" dy="30" stdDeviation="38" flood-color="${palette.artShadowColor}" flood-opacity="${palette.artShadowOpacity}"/>
           </filter>
         </defs>
         <rect width="${W}" height="${H}" fill="url(#gA)"/>
         <rect width="${W}" height="${H}" fill="url(#gB)"/>
         <rect width="${W}" height="${H}" fill="url(#shade)"/>
-        <text x="${W / 2 - (logoBuf ? 26 : 0)}" y="${topY + 10}" text-anchor="middle" direction="rtl" font-family="${FONT_FAMILY}" font-size="34" font-weight="800" fill="rgba(248,250,252,0.92)">${escapeXml(siteName)}</text>
-        <rect x="${artX}" y="${artY}" width="${artSize}" height="${artSize}" rx="44" fill="#0d1314" filter="url(#heroShadow)"/>
+        <text x="${W / 2 - (logoBuf ? 2 : 0)}" y="${topY + 11}" text-anchor="${logoBuf ? 'start' : 'middle'}" direction="rtl" ${vazirFontAttrs(700)} font-size="31" fill="${palette.brandColor}">${escapeXml(siteName)}</text>
+        <rect x="${artX}" y="${artY}" width="${artSize}" height="${artSize}" rx="${artRadius}" fill="${palette.bgHex}" filter="url(#heroShadow)"/>
         ${titleLines
           .map(
             (line, idx) =>
-              `<text x="${W / 2}" y="${titleTop + 56 + idx * 86}" text-anchor="middle" direction="rtl" font-family="${FONT_FAMILY}" font-size="60" font-weight="900" fill="#ffffff">${escapeXml(line)}</text>`,
+              `<text x="${W / 2}" y="${titleTop + 56 + idx * titleLineH}" text-anchor="middle" direction="rtl" ${vazirFontAttrs(900)} font-size="${titleSize}" fill="${palette.titleColor}">${escapeXml(line)}</text>`,
           )
           .join('')}
         ${
           subLines[0]
-            ? `<text x="${W / 2}" y="${artistY + 34}" text-anchor="middle" direction="rtl" font-family="${FONT_FAMILY}" font-size="36" font-weight="700" fill="${palette.accent}">${escapeXml(subLines[0])}</text>`
+            ? `<text x="${W / 2}" y="${artistY + 34}" text-anchor="middle" direction="rtl" ${vazirFontAttrs(600)} font-size="36" fill="${palette.subtitleColor}">${escapeXml(subLines[0])}</text>`
             : ''
         }
         ${lyricSvg}
-        <rect x="${dockX}" y="${dockY}" width="${dockW}" height="${dockH}" rx="34" fill="rgba(6,12,13,0.66)" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
+        <rect x="${dockX}" y="${dockY}" width="${dockW}" height="${dockH}" rx="28" fill="${palette.dockBg}" stroke="${palette.dockBorder}" stroke-width="1.5"/>
         ${
           includeQr
-            ? `<text x="${dockX + dockW - 38}" y="${Math.round(dockY + dockH * 0.42)}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="29" font-weight="800" fill="#f8fafc">${escapeXml(`شنیدن در ${siteName}`)}</text>
-               <text x="${dockX + dockW - 38}" y="${Math.round(dockY + dockH * 0.72)}" text-anchor="end" font-family="${MONO_FAMILY}" font-size="22" font-weight="600" fill="${palette.accent}">${escapeXml(displayHost)}</text>`
-            : `<text x="${dockX + dockW - 40}" y="${Math.round(dockY + dockH * 0.56)}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="28" font-weight="800" fill="#f8fafc">${escapeXml(`پخش آنلاین در ${siteName}`)}</text>
-               <text x="${dockX + 40}" y="${Math.round(dockY + dockH * 0.56)}" text-anchor="start" font-family="${MONO_FAMILY}" font-size="22" font-weight="600" fill="${palette.accent}">${escapeXml(displayHost)}</text>`
+            ? `<text x="${dockX + dockW - 36}" y="${Math.round(dockY + dockH * 0.42)}" text-anchor="start" direction="rtl" ${vazirFontAttrs(700)} font-size="30" fill="${palette.titleColor}">${escapeXml(`شنیدن در ${siteName}`)}</text>
+               <text x="${dockX + dockW - 36}" y="${Math.round(dockY + dockH * 0.72)}" text-anchor="end" direction="ltr" ${vazirFontAttrs(500)} font-size="22" fill="${palette.hostColor}">${escapeXml(displayHost)}</text>`
+            : `<text x="${dockX + dockW - 36}" y="${Math.round(dockY + dockH * 0.56)}" text-anchor="start" direction="rtl" ${vazirFontAttrs(700)} font-size="28" fill="${palette.titleColor}">${escapeXml(`پخش آنلاین در ${siteName}`)}</text>
+               <text x="${dockX + 36}" y="${Math.round(dockY + dockH * 0.56)}" text-anchor="start" direction="ltr" ${vazirFontAttrs(500)} font-size="22" fill="${palette.hostColor}">${escapeXml(displayHost)}</text>`
         }
       </svg>`,
     );
 
     const [heroCover, hairlineSvg, topLogoResized, qrPng] = await Promise.all([
-      buildHeroCoverComposite(artSize, 44, coverBytes, logoBuf, palette.glowA),
+      buildHeroCoverComposite(artSize, artRadius, coverBytes, logoBuf, palette),
       Promise.resolve(
         Buffer.from(
           `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
-            <rect x="${artX + 0.75}" y="${artY + 0.75}" width="${artSize - 1.5}" height="${artSize - 1.5}" rx="44" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>
+            <rect x="${artX + 0.75}" y="${artY + 0.75}" width="${artSize - 1.5}" height="${artSize - 1.5}" rx="${artRadius}" fill="none" stroke="${palette.artRim}" stroke-width="1.5"/>
           </svg>`,
         ),
       ),
@@ -421,7 +565,13 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
             .toBuffer()
         : Promise.resolve(null),
       includeQr
-        ? renderKhimeQrPng({ url: opts.shareUrl, size: 256, theme, withFrame: true })
+        ? renderKhimeQrPng({
+            url: opts.shareUrl,
+            size: 280,
+            theme,
+            withFrame: false,
+            surface: palette.qrSurface,
+          })
         : Promise.resolve(null),
     ]);
 
@@ -430,91 +580,97 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
       composites.push({
         input: topLogoResized,
         top: Math.round(topY - logoTopSz / 2),
-        left: Math.round(W / 2 + 54),
+        left: Math.round(W / 2 + 16),
       });
     }
     composites.push({ input: heroCover, top: artY, left: artX });
     composites.push({ input: hairlineSvg, top: 0, left: 0 });
     if (qrPng && includeQr) {
-      const qrResized = await sharp(qrPng).resize(qrBoxSize, qrBoxSize).png().toBuffer();
-      composites.push({ input: qrResized, top: qrY, left: qrX });
+      const qrRounded = await roundPngBuffer(qrPng, qrBoxSize, 18);
+      composites.push({ input: qrRounded, top: qrY, left: qrX });
     }
   } else if (format === 'square') {
-    const artSize = 600;
+    const artSize = 588;
     const artX = Math.round((W - artSize) / 2);
     const artY = 92;
+    const artRadius = 32;
 
-    const titleLines = wrapEditorialLines(title, 30, 1);
-    const subLines = wrapEditorialLines(subtitle, 40, 1);
+    const titleLines = wrapEditorialLines(title, 28, 1);
+    const subLines = wrapEditorialLines(subtitle, 38, 1);
 
-    // Same exact dock position & QR box placement as StoryShareModal.tsx square
-    const dockX = 76;
+    const dockX = 78;
     const dockW = W - dockX * 2;
-    const dockH = includeQr ? 118 : 84;
+    const dockH = includeQr ? 124 : 86;
     const dockY = H - dockH - 64;
-    const qrBoxSize = 90;
+    const qrBoxSize = 96;
     const qrX = dockX + 14;
     const qrY = Math.round(dockY + (dockH - qrBoxSize) / 2);
-    const textX = dockX + dockW - (logoBuf ? 94 : 34);
+    const textX = dockX + dockW - (logoBuf ? 92 : 32);
 
     const bgAndTextSvg = Buffer.from(
       `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
+        ${embeddedFontStyle}
         <defs>
-          ${embeddedFontStyle}
-          <radialGradient id="gA" cx="78%" cy="20%" r="65%">
-            <stop offset="0%" stop-color="${palette.glowA}"/>
+          <radialGradient id="gA" cx="80%" cy="18%" r="68%">
+            <stop offset="0%" stop-color="${palette.ambientWash}"/>
             <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
           </radialGradient>
-          <radialGradient id="gB" cx="20%" cy="82%" r="60%">
-            <stop offset="0%" stop-color="${palette.glowB}"/>
+          <radialGradient id="gB" cx="18%" cy="84%" r="62%">
+            <stop offset="0%" stop-color="${palette.ambientSecondary}"/>
             <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
           </radialGradient>
           <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="${palette.overlayTop}"/>
-            <stop offset="50%" stop-color="rgba(0,0,0,0.18)"/>
+            <stop offset="46%" stop-color="${palette.overlayMid}"/>
             <stop offset="100%" stop-color="${palette.overlayBottom}"/>
           </linearGradient>
-          <filter id="heroShadow" x="-20%" y="-20%" width="140%" height="140%">
-            <feDropShadow dx="0" dy="26" stdDeviation="32" flood-color="#000000" flood-opacity="0.62"/>
+          <filter id="heroShadow" x="-22%" y="-22%" width="144%" height="144%">
+            <feDropShadow dx="0" dy="24" stdDeviation="30" flood-color="${palette.artShadowColor}" flood-opacity="${palette.artShadowOpacity}"/>
           </filter>
         </defs>
         <rect width="${W}" height="${H}" fill="url(#gA)"/>
         <rect width="${W}" height="${H}" fill="url(#gB)"/>
         <rect width="${W}" height="${H}" fill="url(#shade)"/>
-        <rect x="${artX}" y="${artY}" width="${artSize}" height="${artSize}" rx="36" fill="#0d1314" filter="url(#heroShadow)"/>
+        <rect x="${artX}" y="${artY}" width="${artSize}" height="${artSize}" rx="${artRadius}" fill="${palette.bgHex}" filter="url(#heroShadow)"/>
         ${
           titleLines[0]
-            ? `<text x="${W / 2}" y="${artY + artSize + 92}" text-anchor="middle" direction="rtl" font-family="${FONT_FAMILY}" font-size="46" font-weight="900" fill="#ffffff">${escapeXml(titleLines[0])}</text>`
+            ? `<text x="${W / 2}" y="${artY + artSize + 92}" text-anchor="middle" direction="rtl" ${vazirFontAttrs(900)} font-size="46" fill="${palette.titleColor}">${escapeXml(titleLines[0])}</text>`
             : ''
         }
         ${
           subLines[0]
-            ? `<text x="${W / 2}" y="${artY + artSize + 148}" text-anchor="middle" direction="rtl" font-family="${FONT_FAMILY}" font-size="28" font-weight="700" fill="${palette.accent}">${escapeXml(subLines[0])}</text>`
+            ? `<text x="${W / 2}" y="${artY + artSize + 148}" text-anchor="middle" direction="rtl" ${vazirFontAttrs(600)} font-size="28" fill="${palette.subtitleColor}">${escapeXml(subLines[0])}</text>`
             : ''
         }
-        <rect x="${dockX}" y="${dockY}" width="${dockW}" height="${dockH}" rx="26" fill="rgba(6,12,13,0.66)" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
-        <text x="${textX}" y="${Math.round(dockY + dockH * 0.42)}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="25" font-weight="800" fill="#f8fafc">${escapeXml(siteName)}</text>
-        <text x="${textX}" y="${Math.round(dockY + dockH * 0.74)}" text-anchor="end" font-family="${MONO_FAMILY}" font-size="19" font-weight="600" fill="${palette.accent}">${escapeXml(displayHost)}</text>
+        <rect x="${dockX}" y="${dockY}" width="${dockW}" height="${dockH}" rx="24" fill="${palette.dockBg}" stroke="${palette.dockBorder}" stroke-width="1.5"/>
+        <text x="${textX}" y="${Math.round(dockY + dockH * 0.43)}" text-anchor="start" direction="rtl" ${vazirFontAttrs(700)} font-size="25" fill="${palette.titleColor}">${escapeXml(siteName)}</text>
+        <text x="${textX}" y="${Math.round(dockY + dockH * 0.74)}" text-anchor="end" direction="ltr" ${vazirFontAttrs(500)} font-size="19" fill="${palette.hostColor}">${escapeXml(displayHost)}</text>
       </svg>`,
     );
 
     const [heroCover, hairlineSvg, dockLogoResized, qrPng] = await Promise.all([
-      buildHeroCoverComposite(artSize, 36, coverBytes, logoBuf, palette.glowA),
+      buildHeroCoverComposite(artSize, artRadius, coverBytes, logoBuf, palette),
       Promise.resolve(
         Buffer.from(
           `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
-            <rect x="${artX + 0.75}" y="${artY + 0.75}" width="${artSize - 1.5}" height="${artSize - 1.5}" rx="36" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>
+            <rect x="${artX + 0.75}" y="${artY + 0.75}" width="${artSize - 1.5}" height="${artSize - 1.5}" rx="${artRadius}" fill="none" stroke="${palette.artRim}" stroke-width="1.5"/>
           </svg>`,
         ),
       ),
       logoBuf
         ? sharp(logoBuf)
-            .resize(46, 46, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+            .resize(44, 44, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
             .png()
             .toBuffer()
         : Promise.resolve(null),
       includeQr
-        ? renderKhimeQrPng({ url: opts.shareUrl, size: 220, theme, withFrame: true })
+        ? renderKhimeQrPng({
+            url: opts.shareUrl,
+            size: 240,
+            theme,
+            withFrame: false,
+            surface: palette.qrSurface,
+          })
         : Promise.resolve(null),
     ]);
 
@@ -524,110 +680,117 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
     if (dockLogoResized) {
       composites.push({
         input: dockLogoResized,
-        top: Math.round(dockY + (dockH - 46) / 2),
-        left: dockX + dockW - 76,
+        top: Math.round(dockY + (dockH - 44) / 2),
+        left: dockX + dockW - 72,
       });
     }
     if (qrPng && includeQr) {
-      const qrResized = await sharp(qrPng).resize(qrBoxSize, qrBoxSize).png().toBuffer();
-      composites.push({ input: qrResized, top: qrY, left: qrX });
+      const qrRounded = await roundPngBuffer(qrPng, qrBoxSize, 14);
+      composites.push({ input: qrRounded, top: qrY, left: qrX });
     }
   } else {
     // ── 16:9 LANDSCAPE (1920 × 1080) ────────────────────────────────
     const artSize = 740;
-    const artX = W - artSize - 126;
+    const artX = W - artSize - 124;
     const artY = Math.round((H - artSize) / 2);
+    const artRadius = 38;
     const colRight = artX - 96;
 
     const titleLines = wrapEditorialLines(title, 20, 2);
-    const artistY = 316 + titleLines.length * 96 + 24;
+    const titleSize = titleLines.length > 1 ? 64 : 74;
+    const artistY = 318 + titleLines.length * 96 + 22;
     const subLines = wrapEditorialLines(subtitle, 30, 1);
-    const lyricLines = normalizedLyrics;
 
-    const footY = artY + artSize - (includeQr ? 128 : 60);
-    const qrBoxSize = 126;
+    const footY = artY + artSize - (includeQr ? 132 : 58);
+    const qrBoxSize = 132;
     const qrX = 116;
     const qrY = artY + artSize - qrBoxSize;
 
     const bgAndTextSvg = Buffer.from(
       `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
+        ${embeddedFontStyle}
         <defs>
-          ${embeddedFontStyle}
-          <radialGradient id="gA" cx="78%" cy="20%" r="65%">
-            <stop offset="0%" stop-color="${palette.glowA}"/>
+          <radialGradient id="gA" cx="80%" cy="18%" r="68%">
+            <stop offset="0%" stop-color="${palette.ambientWash}"/>
             <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
           </radialGradient>
-          <radialGradient id="gB" cx="20%" cy="82%" r="60%">
-            <stop offset="0%" stop-color="${palette.glowB}"/>
+          <radialGradient id="gB" cx="18%" cy="84%" r="62%">
+            <stop offset="0%" stop-color="${palette.ambientSecondary}"/>
             <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
           </radialGradient>
           <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="${palette.overlayTop}"/>
-            <stop offset="50%" stop-color="rgba(0,0,0,0.18)"/>
+            <stop offset="46%" stop-color="${palette.overlayMid}"/>
             <stop offset="100%" stop-color="${palette.overlayBottom}"/>
           </linearGradient>
-          <filter id="heroShadow" x="-20%" y="-20%" width="140%" height="140%">
-            <feDropShadow dx="0" dy="30" stdDeviation="36" flood-color="#000000" flood-opacity="0.64"/>
+          <filter id="heroShadow" x="-22%" y="-22%" width="144%" height="144%">
+            <feDropShadow dx="0" dy="28" stdDeviation="34" flood-color="${palette.artShadowColor}" flood-opacity="${palette.artShadowOpacity}"/>
           </filter>
         </defs>
         <rect width="${W}" height="${H}" fill="url(#gA)"/>
         <rect width="${W}" height="${H}" fill="url(#gB)"/>
         <rect width="${W}" height="${H}" fill="url(#shade)"/>
-        <rect x="${artX}" y="${artY}" width="${artSize}" height="${artSize}" rx="42" fill="#0d1314" filter="url(#heroShadow)"/>
-        <text x="${colRight - (logoBuf ? 70 : 0)}" y="204" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="34" font-weight="800" fill="rgba(248,250,252,0.92)">${escapeXml(siteName)}</text>
-        <rect x="${colRight - 88}" y="260" width="88" height="5" rx="3" fill="${palette.accent}"/>
+        <rect x="${artX}" y="${artY}" width="${artSize}" height="${artSize}" rx="${artRadius}" fill="${palette.bgHex}" filter="url(#heroShadow)"/>
+        <text x="${colRight - (logoBuf ? 66 : 0)}" y="204" text-anchor="start" direction="rtl" ${vazirFontAttrs(700)} font-size="33" fill="${palette.brandColor}">${escapeXml(siteName)}</text>
+        <rect x="${colRight - 72}" y="258" width="72" height="4" rx="2" fill="${palette.accentBar}"/>
         ${titleLines
           .map(
             (line, idx) =>
-              `<text x="${colRight}" y="${378 + idx * 96}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="66" font-weight="900" fill="#ffffff">${escapeXml(line)}</text>`,
+              `<text x="${colRight}" y="${378 + idx * 96}" text-anchor="start" direction="rtl" ${vazirFontAttrs(900)} font-size="${titleSize}" fill="${palette.titleColor}">${escapeXml(line)}</text>`,
           )
           .join('')}
         ${
           subLines[0]
-            ? `<text x="${colRight}" y="${artistY + 40}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="40" font-weight="700" fill="${palette.accent}">${escapeXml(subLines[0])}</text>`
+            ? `<text x="${colRight}" y="${artistY + 40}" text-anchor="start" direction="rtl" ${vazirFontAttrs(600)} font-size="40" fill="${palette.subtitleColor}">${escapeXml(subLines[0])}</text>`
             : ''
         }
-        ${lyricLines
+        ${normalizedLyrics
           .map(
             (l, idx) =>
-              `<text x="${colRight}" y="${artistY + 114 + idx * 48}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="28" font-weight="500" fill="rgba(226,232,240,0.88)">${escapeXml(wrapEditorialLines(l, 42, 1)[0] || '')}</text>`,
+              `<text x="${colRight}" y="${artistY + 116 + idx * 50}" text-anchor="start" direction="rtl" ${vazirFontAttrs(400)} font-size="29" fill="${palette.lyricColor}">${escapeXml(wrapEditorialLines(l, 42, 1)[0] || '')}</text>`,
           )
           .join('')}
-        <line x1="116" y1="${footY - 28}" x2="${colRight}" y2="${footY - 28}" stroke="rgba(255,255,255,0.14)" stroke-width="1.5"/>
-        <text x="${colRight}" y="${footY + (includeQr ? 44 : 10)}" text-anchor="start" direction="rtl" font-family="${FONT_FAMILY}" font-size="27" font-weight="700" fill="rgba(241,245,249,0.92)">پخش آنلاین و باکیفیت</text>
-        <text x="${colRight}" y="${footY + (includeQr ? 88 : 48)}" text-anchor="end" font-family="${MONO_FAMILY}" font-size="23" font-weight="600" fill="${palette.accent}">${escapeXml(displayHost)}</text>
+        <line x1="116" y1="${footY - 30}" x2="${colRight}" y2="${footY - 30}" stroke="${palette.hairline}" stroke-width="1.5"/>
+        <text x="${colRight}" y="${footY + (includeQr ? 44 : 10)}" text-anchor="start" direction="rtl" ${vazirFontAttrs(700)} font-size="27" fill="${palette.titleColor}">شنیدن آنلاین در ${escapeXml(siteName)}</text>
+        <text x="${colRight}" y="${footY + (includeQr ? 88 : 50)}" text-anchor="end" direction="ltr" ${vazirFontAttrs(500)} font-size="23" fill="${palette.hostColor}">${escapeXml(displayHost)}</text>
       </svg>`,
     );
 
     const [heroCover, hairlineSvg, topLogoResized, qrPng] = await Promise.all([
-      buildHeroCoverComposite(artSize, 42, coverBytes, logoBuf, palette.glowA),
+      buildHeroCoverComposite(artSize, artRadius, coverBytes, logoBuf, palette),
       Promise.resolve(
         Buffer.from(
           `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
-            <rect x="${artX + 0.75}" y="${artY + 0.75}" width="${artSize - 1.5}" height="${artSize - 1.5}" rx="42" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="2"/>
+            <rect x="${artX + 0.75}" y="${artY + 0.75}" width="${artSize - 1.5}" height="${artSize - 1.5}" rx="${artRadius}" fill="none" stroke="${palette.artRim}" stroke-width="1.5"/>
           </svg>`,
         ),
       ),
       logoBuf
         ? sharp(logoBuf)
-            .resize(52, 52, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
+            .resize(50, 50, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
             .png()
             .toBuffer()
         : Promise.resolve(null),
       includeQr
-        ? renderKhimeQrPng({ url: opts.shareUrl, size: 256, theme, withFrame: true })
+        ? renderKhimeQrPng({
+            url: opts.shareUrl,
+            size: 280,
+            theme,
+            withFrame: false,
+            surface: palette.qrSurface,
+          })
         : Promise.resolve(null),
     ]);
 
     composites.push({ input: bgAndTextSvg, top: 0, left: 0 });
     if (topLogoResized) {
-      composites.push({ input: topLogoResized, top: 168, left: colRight - 52 });
+      composites.push({ input: topLogoResized, top: 168, left: colRight - 50 });
     }
     composites.push({ input: heroCover, top: artY, left: artX });
     composites.push({ input: hairlineSvg, top: 0, left: 0 });
     if (qrPng && includeQr) {
-      const qrResized = await sharp(qrPng).resize(qrBoxSize, qrBoxSize).png().toBuffer();
-      composites.push({ input: qrResized, top: qrY, left: qrX });
+      const qrRounded = await roundPngBuffer(qrPng, qrBoxSize, 18);
+      composites.push({ input: qrRounded, top: qrY, left: qrX });
     }
   }
 
