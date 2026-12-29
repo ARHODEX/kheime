@@ -4,7 +4,7 @@
 
 **OpenAPI (mobile/public):** `/api/docs/openapi.yaml`
 
-**Full route index:** `/api/docs/routes.json` (534 endpoints)
+**Full route index:** `/api/docs/routes.json` (538 endpoints)
 
 **Auth:** Cookie session (`connect.sid` with `credentials: include`) OR Mobile/API Bearer token (`Authorization: Bearer khm_...`).
 
@@ -508,6 +508,7 @@ Regenerate route index: `npm run openapi`
 | `GET` | `/api/playlist/cover/:username/:playlistId` | `lib/routes/registerFileManagerRoutes.ts` |
 | `GET` | `/api/playlist/cover/curated/:curatorId` | `lib/routes/registerFileManagerRoutes.ts` |
 | `GET` | `/api/playlist/resolve/:shortId` | `lib/routes/registerPlaylistShortLinkRoutes.ts` |
+| `GET` | `/api/playlist/short-link` | `lib/routes/registerPlaylistShortLinkRoutes.ts` |
 | `GET` | `/api/playlists/play-count` | `lib/routes/registerPlaylistPlayRoutes.ts` |
 | `GET` | `/api/playlists/playlists` | `server.ts` |
 | `GET` | `/api/playlists/tracks` | `server.ts` |
@@ -574,11 +575,14 @@ Regenerate route index: `npm run openapi`
 | `GET` | `/api/share/cover/:ref` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/og/:ref` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/playlist/:ref` | `lib/routes/registerShareRoutes.ts` |
+| `GET` | `/api/share/playlist` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/qr/:ref` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/resolve` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/story/:ref` | `lib/routes/registerShareRoutes.ts` |
+| `GET` | `/api/share/story` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/stream/:ref` | `lib/routes/registerShareRoutes.ts` |
 | `GET` | `/api/share/track/:ref` | `lib/routes/registerShareRoutes.ts` |
+| `GET` | `/api/share` | `lib/routes/registerShareRoutes.ts` |
 | `POST` | `/api/share/playlist` | `lib/routes/registerShareRoutes.ts` |
 | `POST` | `/api/share/story` | `lib/routes/registerShareRoutes.ts` |
 | `POST` | `/api/share` | `lib/routes/registerShareRoutes.ts` |

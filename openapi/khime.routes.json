@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-29T10:17:39.649Z",
+  "generatedAt": "2026-12-29T15:54:42.881Z",
   "publicSpec": "/api/docs/openapi.yaml",
-  "count": 534,
+  "count": 538,
   "routes": [
     {
       "method": "GET",
@@ -2596,6 +2596,12 @@
       "tag": "Playlists"
     },
     {
+      "method": "GET",
+      "path": "/api/playlist/short-link",
+      "file": "lib/routes/registerPlaylistShortLinkRoutes.ts",
+      "tag": "Playlists"
+    },
+    {
       "method": "POST",
       "path": "/api/playlist/short-link",
       "file": "lib/routes/registerPlaylistShortLinkRoutes.ts",
@@ -2704,6 +2710,12 @@
       "tag": "Catalog"
     },
     {
+      "method": "GET",
+      "path": "/api/share",
+      "file": "lib/routes/registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
       "method": "POST",
       "path": "/api/share",
       "file": "lib/routes/registerShareRoutes.ts",
@@ -2734,6 +2746,12 @@
       "tag": "Share"
     },
     {
+      "method": "GET",
+      "path": "/api/share/playlist",
+      "file": "lib/routes/registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
       "method": "POST",
       "path": "/api/share/playlist",
       "file": "lib/routes/registerShareRoutes.ts",
@@ -2754,6 +2772,12 @@
     {
       "method": "GET",
       "path": "/api/share/resolve",
+      "file": "lib/routes/registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
+      "method": "GET",
+      "path": "/api/share/story",
       "file": "lib/routes/registerShareRoutes.ts",
       "tag": "Share"
     },

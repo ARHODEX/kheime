@@ -324,13 +324,15 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   //  are mounted at the very top of server.ts before middleware for <1ms 200 OK delivery)
 
   // =========================================================================
-  // 2. POST /api/share — Universal Cross-Platform Share Link Generator
+  // 2. GET /api/share & POST /api/share — Universal Cross-Platform Share Link Generator
   //    Supports: track (via trackId / ref / slug / path), playlist, album,
   //    artist, namayeh. Never exposes raw .mp3 paths in generated links.
+  //    Supports BOTH POST (JSON body) and GET (query params) so restrictive CDNs
+  //    never block sharing with 400 Http_Method.
   // =========================================================================
-  app.post('/api/share', shareCreateLimiter, async (req, res) => {
+  const handleUniversalShareCreate = async (req: Request, res: Response, rawInput: Record<string, unknown>) => {
     try {
-      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const body = rawInput;
       const rawKind = strField(body.kind, 32).toLowerCase();
       const rawTrackId = strField(body.trackId, 128);
       const rawRef = strField(body.ref, 600);
@@ -631,6 +633,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const links = buildUniversalShareLinks({ origin, record, autoplay });
       const shareText = formatUniversalShareText(record, links.shareUrl, siteName);
 
+      res.setHeader('Cache-Control', 'no-store');
       return sendApiOk(res, {
         success: true,
         code: record.code,
@@ -655,9 +658,19 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         },
       });
     } catch (err) {
-      console.error('[POST /api/share]', err);
+      console.error('[share create]', err);
       return sendApiError(res, 500, 'internal', 'خطایی در ایجاد لینک اشتراک‌گذاری رخ داد.');
     }
+  };
+
+  app.post('/api/share', shareCreateLimiter, async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    return handleUniversalShareCreate(req, res, body);
+  });
+
+  app.get('/api/share', shareCreateLimiter, async (req, res) => {
+    const queryPayload = (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>;
+    return handleUniversalShareCreate(req, res, queryPayload);
   });
 
   // =========================================================================
@@ -1155,65 +1168,15 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   });
 
   // =========================================================================
-  // 4e. GET /api/share/story/:ref & /api/share/card/:ref
-  //     Server-rendered Story Card PNG (9:16, 1:1 square, 16:9 landscape)
-  //     with Khime-branded QR + center logo in exact card placement
-  // =========================================================================
-  const handleRenderStoryCard = async (req: Request, res: Response) => {
-    try {
-      const rawParam = strField(req.params.ref, 300).replace(/\.png$/i, '');
-      if (!rawParam) return sendApiError(res, 400, 'bad_request', 'Share reference required');
-
-      const includeLyric = String(req.query.lyric || '') === '1' || String(req.query.lyric || '').toLowerCase() === 'true';
-      const includeQr = String(req.query.qr || '1') !== '0' && String(req.query.qr || 'true').toLowerCase() !== 'false';
-
-      const [{ normalizeCardTheme }, { normalizeStoryFormat, renderShareStoryCardPng }, resolved] = await Promise.all([
-        import('../services/khimeQrCode'),
-        import('../services/shareStoryCard'),
-        resolveVisualShareEntity(req, rawParam, includeLyric),
-      ]);
-
-      const format = normalizeStoryFormat(req.query.format);
-      const theme = normalizeCardTheme(req.query.theme);
-
-      const png = await renderShareStoryCardPng({
-        cacheKey: `${resolved.cacheKey}:${includeLyric ? resolved.lyricLines.join('|') : 'no_lyric'}`,
-        format,
-        theme,
-        title: resolved.title,
-        subtitle: resolved.subtitle,
-        shareUrl: resolved.shareUrl,
-        siteName: resolved.siteName,
-        includeQr,
-        lyricLines: resolved.lyricLines,
-        coverBuffer: resolved.coverBuffer,
-        coverFullPath: resolved.coverFullPath,
-      });
-
-      res.setHeader('Content-Type', 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
-      if (String(req.query.download || '') === '1') {
-        const safeSlug = rawParam.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 36) || 'khime';
-        res.setHeader('Content-Disposition', `attachment; filename="khime-${format}-${safeSlug}.png"`);
-      }
-      return res.status(200).send(png);
-    } catch (err) {
-      console.error('[GET /api/share/story/:ref]', err);
-      return sendApiError(res, 500, 'internal', 'Failed to render story card');
-    }
-  };
-
-  app.get('/api/share/story/:ref', handleRenderStoryCard);
-  app.get('/api/share/card/:ref', handleRenderStoryCard);
-
-  // =========================================================================
-  // 4f. POST /api/share/story — One-Shot Mobile Share Button Endpoint
+  // 4e. GET /api/share/story & POST /api/share/story
+  //     One-Shot Mobile/Web Share Button Endpoint (supports BOTH GET & POST so
+  //     restrictive CDN edges never block with 400/Http_Method).
   //     Mints/reuses share link AND returns server-rendered Story Card + QR URLs
   //     (or returns PNG directly when responseType === 'image' or ?raw=image)
   // =========================================================================
-  app.post('/api/share/story', shareCreateLimiter, async (req, res) => {
+  const handleStorySharePayload = async (req: Request, res: Response, rawInput: Record<string, unknown>) => {
     try {
-      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const body = rawInput;
       const rawKind = strField(body.kind, 32).toLowerCase();
       const rawTrackId = strField(body.trackId, 128);
       const rawRef = strField(body.ref, 600);
@@ -1234,11 +1197,23 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       ]);
       const format = normalizeStoryFormat(body.format || req.query.format);
       const theme = normalizeCardTheme(body.theme || req.query.theme);
-      const includeQr = body.includeQr !== false && body.qr !== false;
-      const includeLyric = body.includeLyric === true || body.lyric === true;
+      const includeQr =
+        body.includeQr !== false &&
+        body.includeQr !== 'false' &&
+        body.includeQr !== '0' &&
+        body.qr !== false &&
+        body.qr !== 'false' &&
+        body.qr !== '0';
+      const includeLyric =
+        body.includeLyric === true ||
+        body.includeLyric === 'true' ||
+        body.includeLyric === '1' ||
+        body.lyric === true ||
+        body.lyric === 'true' ||
+        body.lyric === '1';
       const wantsImage =
         String(req.query.raw || '').toLowerCase() === 'image' ||
-        String(body.responseType || '').toLowerCase() === 'image';
+        String(body.responseType || req.query.responseType || '').toLowerCase() === 'image';
 
       let targetRef = rawRef || rawTrackId || rawSlug || rawPlaylistId || rawAlbum || rawArtist || rawNamayehId;
       let kind: UniversalShareKind = 'track';
@@ -1425,14 +1400,18 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
 
       const links = buildUniversalShareLinks({ origin, record, autoplay });
       const shareText = formatUniversalShareText(record, links.shareUrl, siteName);
-      const queryParams = new URLSearchParams({
-        format,
+      const commonFlags = {
         theme,
         ...(includeQr ? {} : { qr: '0' }),
         ...(includeLyric ? { lyric: '1' } : {}),
         v: '2',
-      }).toString();
+      };
+      const queryParams = new URLSearchParams({ format, ...commonFlags }).toString();
+      const squareParams = new URLSearchParams({ format: 'square', ...commonFlags }).toString();
+      const landscapeParams = new URLSearchParams({ format: 'landscape', ...commonFlags }).toString();
       const customizedStoryCardUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${queryParams}`;
+      const customizedStorySquareUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${squareParams}`;
+      const customizedStoryLandscapeUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${landscapeParams}`;
       const customizedQrCodeUrl = `${origin}/api/share/qr/${encodeURIComponent(record.code)}.png?theme=${encodeURIComponent(theme)}&v=2`;
 
       if (wantsImage) {
@@ -1451,10 +1430,11 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           coverFullPath: resolved.coverFullPath,
         });
         res.setHeader('Content-Type', 'image/png');
-        res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+        res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=86400');
         return res.status(200).send(png);
       }
 
+      res.setHeader('Cache-Control', 'no-store');
       return sendApiOk(res, {
         success: true,
         code: record.code,
@@ -1464,6 +1444,8 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         theme,
         ...links,
         storyCardUrl: customizedStoryCardUrl,
+        storyCardSquareUrl: customizedStorySquareUrl,
+        storyCardLandscapeUrl: customizedStoryLandscapeUrl,
         qrCodeUrl: customizedQrCodeUrl,
         shareText,
         preview: {
@@ -1474,15 +1456,121 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           ...(links.coverUrl ? { coverUrl: links.coverUrl } : {}),
           ogImageUrl: links.ogImageUrl,
           storyCardUrl: customizedStoryCardUrl,
+          storyCardSquareUrl: customizedStorySquareUrl,
+          storyCardLandscapeUrl: customizedStoryLandscapeUrl,
           qrCodeUrl: customizedQrCodeUrl,
         },
       });
     } catch (err) {
-      console.error('[POST /api/share/story]', err);
+      console.error('[story share]', err);
       return sendApiError(res, 500, 'internal', 'خطا در ساخت کارت استوری اشتراک‌گذاری.');
     }
+  };
+
+  app.post('/api/share/story', shareCreateLimiter, async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    return handleStorySharePayload(req, res, body);
   });
 
+  app.get('/api/share/story', shareCreateLimiter, async (req, res) => {
+    const queryPayload = (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>;
+    return handleStorySharePayload(req, res, queryPayload);
+  });
+
+  // =========================================================================
+  // 4f. GET /api/share/story/:ref & /api/share/card/:ref
+  //     Server-rendered Story Card PNG (9:16, 1:1 square, 16:9 landscape)
+  //     with Khime-branded QR + center logo in exact card placement
+  //     Also supports ?meta=1 or ?responseType=json to return JSON metadata over GET
+  // =========================================================================
+  const handleRenderStoryCard = async (req: Request, res: Response) => {
+    try {
+      const rawParam = strField(req.params.ref, 300).replace(/\.png$/i, '');
+      if (!rawParam) return sendApiError(res, 400, 'bad_request', 'Share reference required');
+
+      const includeLyric = String(req.query.lyric || '') === '1' || String(req.query.lyric || '').toLowerCase() === 'true';
+      const includeQr = String(req.query.qr || '1') !== '0' && String(req.query.qr || 'true').toLowerCase() !== 'false';
+
+      const [{ normalizeCardTheme }, { normalizeStoryFormat, renderShareStoryCardPng }, resolved] = await Promise.all([
+        import('../services/khimeQrCode'),
+        import('../services/shareStoryCard'),
+        resolveVisualShareEntity(req, rawParam, includeLyric),
+      ]);
+
+      const format = normalizeStoryFormat(req.query.format);
+      const theme = normalizeCardTheme(req.query.theme);
+
+      const wantsMeta =
+        String(req.query.meta || '') === '1' ||
+        String(req.query.responseType || '').toLowerCase() === 'json';
+      if (wantsMeta) {
+        const settings = await loadSeoSettings(store).catch(() => null);
+        const origin = resolveSiteOrigin(req, settings);
+        const refEnc = encodeURIComponent(rawParam);
+        const queryParams = new URLSearchParams({
+          format,
+          theme,
+          ...(includeQr ? {} : { qr: '0' }),
+          ...(includeLyric ? { lyric: '1' } : {}),
+          v: '2',
+        }).toString();
+        const storyCardUrl = `${origin}/api/share/story/${refEnc}.png?${queryParams}`;
+        const storyCardSquareUrl = `${origin}/api/share/story/${refEnc}.png?format=square&theme=${encodeURIComponent(theme)}&v=2`;
+        const storyCardLandscapeUrl = `${origin}/api/share/story/${refEnc}.png?format=landscape&theme=${encodeURIComponent(theme)}&v=2`;
+        const qrCodeUrl = `${origin}/api/share/qr/${refEnc}.png?theme=${encodeURIComponent(theme)}&v=2`;
+        const ogImageUrl = `${origin}/api/share/og/${refEnc}.png?v=2`;
+        res.setHeader('Cache-Control', 'no-store');
+        return sendApiOk(res, {
+          success: true,
+          kind: resolved.kind,
+          format,
+          theme,
+          shareUrl: resolved.shareUrl,
+          shareText: `${resolved.title} · ${resolved.subtitle}\nشنیدن در ${resolved.siteName}:\n${resolved.shareUrl}`,
+          ogImageUrl,
+          storyCardUrl,
+          storyCardSquareUrl,
+          storyCardLandscapeUrl,
+          qrCodeUrl,
+          preview: {
+            title: resolved.title,
+            subtitle: resolved.subtitle,
+            ogImageUrl,
+            storyCardUrl,
+            qrCodeUrl,
+          },
+        });
+      }
+
+      const png = await renderShareStoryCardPng({
+        cacheKey: `${resolved.cacheKey}:${includeLyric ? resolved.lyricLines.join('|') : 'no_lyric'}`,
+        format,
+        theme,
+        title: resolved.title,
+        subtitle: resolved.subtitle,
+        shareUrl: resolved.shareUrl,
+        siteName: resolved.siteName,
+        includeQr,
+        lyricLines: resolved.lyricLines,
+        coverBuffer: resolved.coverBuffer,
+        coverFullPath: resolved.coverFullPath,
+      });
+
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=600, stale-while-revalidate=86400');
+      if (String(req.query.download || '') === '1') {
+        const safeSlug = rawParam.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 36) || 'khime';
+        res.setHeader('Content-Disposition', `attachment; filename="khime-${format}-${safeSlug}.png"`);
+      }
+      return res.status(200).send(png);
+    } catch (err) {
+      console.error('[GET /api/share/story/:ref]', err);
+      return sendApiError(res, 500, 'internal', 'Failed to render story card');
+    }
+  };
+
+  app.get('/api/share/story/:ref', handleRenderStoryCard);
+  app.get('/api/share/card/:ref', handleRenderStoryCard);
   // =========================================================================
   // 5. Helper: Resolve any share payload to a rich unified JSON response
   // =========================================================================
@@ -2022,17 +2110,35 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   });
 
   // =========================================================================
-  // 8. POST /api/share/playlist — Legacy Playlist Share Code (kept for compatibility)
+  // 8. POST /api/share/playlist & GET /api/share/playlist — Legacy Playlist Share Code (public/album open)
   // =========================================================================
-  app.post('/api/share/playlist', authenticate, async (req, res) => {
-    const body = (req.body || {}) as { owner?: string; id?: string; name?: string; path?: string; scope?: string };
+  const handleLegacyPlaylistShare = async (
+    req: Request,
+    res: Response,
+    body: { owner?: unknown; id?: unknown; name?: unknown; path?: unknown; scope?: unknown },
+  ) => {
     const owner = String(body.owner || '').trim();
     const name = String(body.name || body.id || '').trim();
     if (!name) return res.status(400).json({ error: 'Playlist name required' });
 
     let scope: 'public' | 'album' | 'user' = 'public';
     if (body.scope === 'album' || owner === 'public-album') scope = 'album';
-    else if (owner && owner !== 'public' && owner !== 'montify' && owner !== 'public-album') scope = 'user';
+    else if (owner && !SYSTEM_PLAYLIST_OWNERS.has(owner)) scope = 'user';
+
+    const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
+    if (scope === 'user') {
+      const resolvedPl = await resolvePlaylistForShare({
+        scope: 'user',
+        owner,
+        playlistId: String(body.id || name),
+        name,
+        viewerUsername: authUser?.username,
+        isAdmin: Boolean(req.session?.adminRole),
+      }).catch(() => ({ status: 'not_found' as const }));
+      if (resolvedPl.status === 'forbidden') {
+        return res.status(authUser?.username ? 403 : 401).json({ error: 'Authentication required for private playlist share' });
+      }
+    }
 
     const { generatePlaylistShareCode } = await import('../services/playlistShare');
     const map = await loadPlaylistShareMap();
@@ -2047,10 +2153,19 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       owner: owner || undefined,
       playlistId: body.id ? String(body.id) : undefined,
       createdAt: Date.now(),
-      createdBy: req.session.user!.username,
+      createdBy: authUser?.username || 'guest',
     };
     await savePlaylistShareMap(map);
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ code, scope, name });
+  };
+
+  app.post('/api/share/playlist', shareCreateLimiter, async (req, res) => {
+    return handleLegacyPlaylistShare(req, res, (req.body || {}) as Record<string, unknown>);
+  });
+
+  app.get('/api/share/playlist', shareCreateLimiter, async (req, res) => {
+    return handleLegacyPlaylistShare(req, res, (req.query || {}) as Record<string, unknown>);
   });
 
   // =========================================================================

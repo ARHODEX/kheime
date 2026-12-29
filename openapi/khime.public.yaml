@@ -2187,6 +2187,50 @@ paths:
           $ref: '#/components/responses/Unauthorized'
 
   /api/share:
+    get:
+      tags: [Public]
+      summary: ساخت لینک اشتراک‌گذاری با GET (مناسب عبور از CDNهای محدودکننده POST)
+      operationId: shareCreateGet
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: kind
+          in: query
+          schema: { type: string, enum: [track, playlist, album, artist, namayeh], default: track }
+        - name: trackId
+          in: query
+          schema: { type: string }
+        - name: ref
+          in: query
+          schema: { type: string }
+        - name: owner
+          in: query
+          schema: { type: string }
+        - name: id
+          in: query
+          schema: { type: string }
+        - name: name
+          in: query
+          schema: { type: string }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [public, album, user] }
+        - name: username
+          in: query
+          schema: { type: string }
+        - name: namayehId
+          in: query
+          schema: { type: string }
+        - name: album
+          in: query
+          schema: { type: string }
+        - name: platform
+          in: query
+          schema: { type: string, enum: [android, ios, web, telegram, api] }
+      responses:
+        '200':
+          description: لینک اشتراک‌گذاری ساخته شد (دارای Cache-Control no-store)
+        '400':
+          $ref: '#/components/responses/BadRequest'
     post:
       tags: [Public]
       summary: ساخت لینک امن و یکپارچه اشتراک‌گذاری (وب، اندروید، iOS)
@@ -2409,13 +2453,67 @@ paths:
           in: query
           required: false
           schema: { type: string, enum: ['1', '0'], default: '0' }
+        - name: meta
+          in: query
+          required: false
+          description: "در صورت ارسال 1 یا responseType=json خروجی JSON شامل لینک کارت استوری و QR بدون نیاز به POST برمی‌گردد."
+          schema: { type: string, enum: ['1', '0'], default: '0' }
+        - name: responseType
+          in: query
+          required: false
+          schema: { type: string, enum: [image, json], default: image }
       responses:
         '200':
-          description: تصویر PNG کارت اشتراک‌گذاری
+          description: تصویر PNG کارت اشتراک‌گذاری (یا JSON هنگام meta=1 / responseType=json)
         '400':
           $ref: '#/components/responses/BadRequest'
 
   /api/share/story:
+    get:
+      tags: [Public]
+      summary: اندپوینت یکپارچه دکمه اشتراک‌گذاری موبایل با GET (بدون مسدودشدن توسط CDN)
+      operationId: shareStoryCardGetOneShot
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: kind
+          in: query
+          schema: { type: string, enum: [track, playlist, album, artist, namayeh], default: track }
+        - name: trackId
+          in: query
+          schema: { type: string }
+        - name: ref
+          in: query
+          schema: { type: string }
+        - name: owner
+          in: query
+          schema: { type: string }
+        - name: id
+          in: query
+          schema: { type: string }
+        - name: album
+          in: query
+          schema: { type: string }
+        - name: username
+          in: query
+          schema: { type: string }
+        - name: format
+          in: query
+          schema: { type: string, enum: [story, square, landscape], default: story }
+        - name: theme
+          in: query
+          schema: { type: string, enum: [emerald, obsidian, gold], default: emerald }
+        - name: includeQr
+          in: query
+          schema: { type: boolean, default: true }
+        - name: includeLyric
+          in: query
+          schema: { type: boolean, default: false }
+        - name: responseType
+          in: query
+          schema: { type: string, enum: [json, image], default: json }
+      responses:
+        '200':
+          description: پاسخ کامل لینک کارت استوری و QR یا خروجی مستقیم PNG
     post:
       tags: [Public]
       summary: اندپوینت یکپارچه دکمه اشتراک‌گذاری موبایل (ساخت لینک + لینک کارت استوری + QR اختصاصی)
@@ -2504,11 +2602,34 @@ paths:
           description: آیتم یافت نشد
 
   /api/share/playlist:
+    get:
+      tags: [Public]
+      summary: ایجاد لینک اشتراک‌گذاری پلی‌لیست با GET (پلی‌لیست عمومی و گلچین بدون نیاز به لاگین)
+      operationId: sharePlaylistGet
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
+      parameters:
+        - name: owner
+          in: query
+          required: true
+          schema: { type: string }
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: name
+          in: query
+          schema: { type: string }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [public, album, user] }
+      responses:
+        '200':
+          description: لینک ساخته شد
     post:
-      tags: [User]
-      summary: ایجاد لینک اشتراک‌گذاری پلی‌لیست (نسخه سازگار قدیمی)
+      tags: [Public]
+      summary: ایجاد لینک اشتراک‌گذاری پلی‌لیست (پلی‌لیست عمومی/گلچین بدون لاگین؛ پلی‌لیست خصوصی کاربر با احراز هویت)
       operationId: sharePlaylist
-      security: [{ bearerToken: [] }, { sessionCookie: [] }]
+      security: [{ bearerToken: [] }, { sessionCookie: [] }, {}]
       requestBody:
         required: true
         content:
@@ -2521,7 +2642,7 @@ paths:
                 id: { type: string }
                 name: { type: string }
                 path: { type: string }
-                scope: { type: string, enum: [user, curated] }
+                scope: { type: string, enum: [user, public, album, curated] }
       responses:
         '200':
           description: لینک ساخته شد
