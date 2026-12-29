@@ -2420,6 +2420,32 @@ paths:
         '200':
           description: تصویر PNG کارت استوری افقی با ابعاد 1920×1080
 
+  /api/share/story/options:
+    get:
+      tags: [Public]
+      summary: دریافت تنظیمات، قالب‌ها و تم‌های استودیو کارت استوری موبایل
+      description: |
+        اطلاعات کامل قالب‌ها (استوری 9:16، مربعی 1:1، افقی 16:9)، تم‌ها (زمردی، مشکی مخملی، طلایی حرم)،
+        کدهای رنگی، و در صورت ارسال ?ref= یا ?trackId= یا ?path= لیست بیت‌های شعر همراه با coupletIndex
+        جهت پیمایش در اپلیکیشن موبایل را برمی‌گرداند.
+      operationId: shareStoryOptionsGet
+      parameters:
+        - name: ref
+          in: query
+          required: false
+          schema: { type: string }
+        - name: trackId
+          in: query
+          required: false
+          schema: { type: string }
+        - name: path
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: تنظیمات کامل استودیو کارت استوری موبایل
+
   /api/share/story/{ref}:
     get:
       tags: [Public]
@@ -2449,6 +2475,11 @@ paths:
           in: query
           required: false
           schema: { type: string, enum: ['1', '0'], default: '0' }
+        - name: couplet
+          in: query
+          required: false
+          description: "اندیس بیت انتخابی شعر (0، 1، 2، ...) برای پیمایش بین ابیات شعر روی کارت"
+          schema: { type: integer, default: 0 }
         - name: download
           in: query
           required: false

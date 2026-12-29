@@ -59,12 +59,72 @@ const THEME_PALETTES: Record<KhimeCardThemeId, ThemePalette> = {
   },
 };
 
+export interface StoryFormatPreset {
+  id: ShareStoryCardFormat;
+  label: string;
+  ratio: string;
+  width: number;
+  height: number;
+}
+
+export interface StoryThemePreset {
+  id: KhimeCardThemeId;
+  label: string;
+  bgHex: string;
+  accentHex: string;
+  glowHex: string;
+}
+
+export const STORY_FORMAT_PRESETS: StoryFormatPreset[] = [
+  { id: 'story', label: 'استوری', ratio: '۹:۱۶', width: 1080, height: 1920 },
+  { id: 'square', label: 'مربعی', ratio: '۱:۱', width: 1080, height: 1080 },
+  { id: 'landscape', label: 'افقی', ratio: '۱۶:۹', width: 1920, height: 1080 },
+];
+
+export const STORY_THEME_PRESETS: StoryThemePreset[] = [
+  { id: 'emerald', label: 'زمردی خیمه', bgHex: '#050c0d', accentHex: '#5eead4', glowHex: '#2dd4bf' },
+  { id: 'obsidian', label: 'مشکی مخملی', bgHex: '#08080a', accentHex: '#f1f5f9', glowHex: '#94a3b8' },
+  { id: 'gold', label: 'طلایی حرم', bgHex: '#0d0905', accentHex: '#fcd385', glowHex: '#f5be60' },
+];
+
 const STORY_CACHE_MAX = 80;
 const STORY_CACHE_TTL_MS = 15 * 60 * 1000;
 const storyCache = new Map<string, { buf: Buffer; at: number }>();
 
-const FONT_FAMILY = "'Noto Sans Arabic', 'Vazir', 'DejaVu Sans', sans-serif";
+const FONT_FAMILY = "'KhimeVazir', 'Noto Sans Arabic', 'Vazir', 'DejaVu Sans', sans-serif";
 const MONO_FAMILY = "'DejaVu Sans Mono', monospace";
+
+let cachedEmbeddedFontCss: string | null = null;
+
+function getEmbeddedPersianFontCss(): string {
+  if (cachedEmbeddedFontCss !== null) return cachedEmbeddedFontCss;
+  const candidates = [
+    path.resolve(process.cwd(), 'assets', 'Vazir-Bold.ttf'),
+    path.resolve(process.cwd(), 'public', 'fonts', 'Vazir-Bold.ttf'),
+  ];
+  for (const fp of candidates) {
+    try {
+      if (fs.existsSync(fp)) {
+        const b64 = fs.readFileSync(fp).toString('base64');
+        cachedEmbeddedFontCss = `<style>@font-face { font-family: 'KhimeVazir'; src: url('data:font/ttf;base64,${b64}') format('truetype'); font-weight: 400 900; font-style: normal; }</style>`;
+        return cachedEmbeddedFontCss;
+      }
+    } catch {
+      /* try next font candidate */
+    }
+  }
+  cachedEmbeddedFontCss = '';
+  return '';
+}
+
+function cleanDisplayText(raw: unknown): string {
+  return String(raw ?? '')
+    .normalize('NFC')
+    // Strip directional isolate / bidi control chars (e.g. U+200E, U+2068, U+2069) that can break librsvg text layout
+    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim();
+}
 
 export function normalizeStoryFormat(raw: unknown): ShareStoryCardFormat {
   const v = String(raw || '').trim().toLowerCase();
@@ -74,8 +134,7 @@ export function normalizeStoryFormat(raw: unknown): ShareStoryCardFormat {
 }
 
 function escapeXml(raw: unknown): string {
-  return String(raw ?? '')
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+  return cleanDisplayText(raw)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -203,19 +262,23 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
   const format = opts.format || 'story';
   const theme: KhimeCardThemeId = opts.theme || 'emerald';
   const includeQr = opts.includeQr !== false;
-  const fullKey = `${opts.cacheKey}:${format}:${theme}:qr=${includeQr ? 1 : 0}`;
+  const normalizedLyrics = Array.isArray(opts.lyricLines)
+    ? opts.lyricLines.map((l) => cleanDisplayText(l)).filter(Boolean).slice(0, 2)
+    : [];
+  const fullKey = `${opts.cacheKey}:${format}:${theme}:qr=${includeQr ? 1 : 0}:lyric=${normalizedLyrics.join('|')}`;
   const hit = storyCache.get(fullKey);
   if (hit && Date.now() - hit.at < STORY_CACHE_TTL_MS) {
     return hit.buf;
   }
 
+  const embeddedFontStyle = getEmbeddedPersianFontCss();
   const palette = THEME_PALETTES[theme];
   const W = format === 'landscape' ? 1920 : 1080;
   const H = format === 'story' ? 1920 : 1080;
 
-  const siteName = String(opts.siteName || 'خیمه').trim() || 'خیمه';
-  const title = String(opts.title || siteName).trim();
-  const subtitle = String(opts.subtitle || siteName).trim();
+  const siteName = cleanDisplayText(opts.siteName || 'خیمه') || 'خیمه';
+  const title = cleanDisplayText(opts.title || siteName) || siteName;
+  const subtitle = cleanDisplayText(opts.subtitle || siteName) || siteName;
   const displayHost = String(opts.shareUrl || 'https://web.khime.app')
     .replace(/^https?:\/\//i, '')
     .split('?')[0]
@@ -252,9 +315,7 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
   const composites: OverlayOptions[] = [];
 
   if (format === 'story') {
-    const lyricLines = Array.isArray(opts.lyricLines)
-      ? opts.lyricLines.map((l) => l.trim()).filter(Boolean).slice(0, 2)
-      : [];
+    const lyricLines = normalizedLyrics;
     const hasLyric = lyricLines.length > 0;
     const artSize = hasLyric ? 760 : 840;
     const artX = Math.round((W - artSize) / 2);
@@ -298,6 +359,7 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
     const bgAndTextSvg = Buffer.from(
       `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
         <defs>
+          ${embeddedFontStyle}
           <radialGradient id="gA" cx="78%" cy="20%" r="65%">
             <stop offset="0%" stop-color="${palette.glowA}"/>
             <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
@@ -398,6 +460,7 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
     const bgAndTextSvg = Buffer.from(
       `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
         <defs>
+          ${embeddedFontStyle}
           <radialGradient id="gA" cx="78%" cy="20%" r="65%">
             <stop offset="0%" stop-color="${palette.glowA}"/>
             <stop offset="100%" stop-color="rgba(0,0,0,0)"/>
@@ -479,9 +542,7 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
     const titleLines = wrapEditorialLines(title, 20, 2);
     const artistY = 316 + titleLines.length * 96 + 24;
     const subLines = wrapEditorialLines(subtitle, 30, 1);
-    const lyricLines = Array.isArray(opts.lyricLines)
-      ? opts.lyricLines.map((l) => l.trim()).filter(Boolean).slice(0, 2)
-      : [];
+    const lyricLines = normalizedLyrics;
 
     const footY = artY + artSize - (includeQr ? 128 : 60);
     const qrBoxSize = 126;
@@ -491,6 +552,7 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
     const bgAndTextSvg = Buffer.from(
       `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
         <defs>
+          ${embeddedFontStyle}
           <radialGradient id="gA" cx="78%" cy="20%" r="65%">
             <stop offset="0%" stop-color="${palette.glowA}"/>
             <stop offset="100%" stop-color="rgba(0,0,0,0)"/>

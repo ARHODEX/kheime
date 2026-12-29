@@ -1558,24 +1558,36 @@ Fields: `video`, `title`, `description`, `linkedTrackPath`, optional `trimStartS
 
 **Response:** `{ "code": "ABC123", "scope": "public", "name": "…" }`
 
-### 14.3 Server-Side Story Cards & Branded Khime QR (`POST/GET /api/share`, `POST/GET /api/share/story`, `GET /api/share/story/:ref`, `GET /api/share/qr/:ref`)
+### 14.3 Server-Side Story Cards & Branded Khime QR (`POST/GET /api/share`, `POST/GET /api/share/story`, `GET /api/share/story/:ref`, `GET /api/share/qr/:ref`, `GET /api/share/story/options`)
 
 Mobile apps should **not** render story cards or QR codes locally — request them directly from the server so cards, Khime-themed QR codes with the center Khime logo, and short links remain consistent and fast even on older devices.
 
-1. **`POST /api/share` & `GET /api/share`** (returns all links in one call, `Cache-Control: no-store`):
+1. **`GET /api/share/story/options`** (Mobile Studio Schema & Dynamic Couplets):
+   - Returns format dimensions (`story` 1080×1920 9:16, `square` 1080×1080 1:1, `landscape` 1920×1080 16:9), theme presets (`emerald`, `obsidian`, `gold` with hex colors), and default states.
+   - Pass `?ref=<shareCode|trackId|path>` to receive `hasLyrics`, `coupletCount`, and an array of 2-line `couplets` with indices for cycling.
+2. **`POST /api/share` & `GET /api/share`** (returns all links in one call, `Cache-Control: no-store`):
    - Includes `storyCardUrl` (9:16 default), `storyCardSquareUrl` (1:1), `storyCardLandscapeUrl` (16:9), `qrCodeUrl`, and `ogImageUrl` inside both top-level links and `preview`.
    - `GET /api/share?kind=track&trackId=<id>` behaves identically to `POST /api/share` for CDN compatibility.
-2. **`POST /api/share/story` & `GET /api/share/story`** (one-shot mobile Share button endpoint):
-   - Accepts `{ kind, trackId | ref | slug | id | username | album | namayehId, format: "story" | "square" | "landscape", theme: "emerald" | "obsidian" | "gold", includeQr: true, includeLyric: false, responseType: "json" | "image" }` via JSON body (`POST`) or query parameters (`GET`).
-   - Returns full share metadata + customized `storyCardUrl` & `qrCodeUrl` (or direct `image/png` when `responseType: "image"` or `?raw=image`).
-3. **`GET /api/share/story/:ref`** (alias `/api/share/card/:ref`):
-   - Public cached PNG (`image/png`). Supports `?format=story|square|landscape`, `?theme=emerald|obsidian|gold`, `?qr=1|0`, `?lyric=1|0`, `?download=1`, and `?v=2`.
-   - Add `?meta=1` or `?responseType=json` to receive JSON metadata (`storyCardUrl`, `storyCardSquareUrl`, `storyCardLandscapeUrl`, `qrCodeUrl`, `ogImageUrl`, `shareUrl`, `shareText`) over a simple `GET` without `POST`.
+3. **`POST /api/share/story` & `GET /api/share/story`** (one-shot mobile Share button endpoint):
+   - Accepts `{ kind, trackId | ref | slug | id | username | album | namayehId, format: "story" | "square" | "landscape", theme: "emerald" | "obsidian" | "gold", includeQr: true, includeLyric: false, coupletIndex: 0..N, responseType: "json" | "image" }` via JSON body (`POST`) or query parameters (`GET`).
+   - Returns full share metadata + customized `storyCardUrl` & `qrCodeUrl` + full `studio` object with formats, themes, and couplet list.
+4. **`GET /api/share/story/:ref`** (alias `/api/share/card/:ref`):
+   - Public cached PNG (`image/png`). Supports `?format=story|square|landscape`, `?theme=emerald|obsidian|gold`, `?qr=1|0`, `?lyric=1|0`, `?couplet=0..N`, `?download=1`, and `?v=2`.
+   - Add `?meta=1` or `?responseType=json` to receive JSON metadata + `studio` payload over a simple `GET` without `POST`.
    - Renders the Khime-branded QR code (Error Correction `H`, centered Khime logo medallion) in the exact dock placement.
-4. **`GET /api/share/qr/:ref`**:
+   - Text is rendered using server-embedded Vazir font with bidi control character normalization. Unresolved tracks return `404 not_found` instead of an empty placeholder.
+5. **`GET /api/share/qr/:ref`**:
    - Returns the Khime-branded QR code with the center Khime logo (`image/png` default, or `?format=svg` / `.svg`), supporting `?theme=emerald|obsidian|gold` and `?size=160..1024`.
-5. **`GET /api/share/og/:ref`**:
+6. **`GET /api/share/og/:ref`**:
    - 1920×1080 horizontal (16:9) Story Card PNG powering social link previews and SEO tags for tracks, artists (`artist:<handle>`), playlists (`playlist:<owner>:<id>`), albums (`album:<name>`), and lyrics (`og:image`, `twitter:image`, Schema.org `ImageObject`, and Google Image sitemaps).
+
+#### Anti-Scraper & Bot Protection Requirement
+Public catalog/metadata endpoints (`/api/share/resolve`, `/api/share/track/:ref`, `/api/share/playlist/:ref`, `/api/share/:ref`, `/api/artists/:username`, `/api/artists/:username/tracks`, `/api/playlists/playlists`, `/api/albums/albums`, etc.) and SSR HTML pages are protected against downloader bots and automated rippers (python-httpx, aiohttp, curl, yt-dlp).
+- Official mobile apps MUST include the header:
+  `X-Khime-Client: android` (or `X-Khime-Client: ios`)
+  on all API requests.
+- Web browsers automatically pass protection via same-origin fetch headers (`Sec-Fetch-Site: same-origin` / matching `Origin` or `Referer`).
+- Social preview bots (`TelegramBot`, `WhatsApp`, etc.) and search crawlers (`Googlebot`) are allowed on SSR HTML pages and `/api/share/og|story|qr|cover` image routes so link previews work out of the box.
 
 #### Production / WCDN Edge Requirement (`web.khime.app`)
 If a CDN edge (such as WCDN) sits in front of production and returns `400` with `wcdn-nfc-reason: Http_Method`, ensure edge routing rules:

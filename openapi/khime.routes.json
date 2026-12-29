@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-29T15:54:42.881Z",
+  "generatedAt": "2026-12-29T16:31:28.352Z",
   "publicSpec": "/api/docs/openapi.yaml",
-  "count": 538,
+  "count": 541,
   "routes": [
     {
       "method": "GET",
@@ -2735,6 +2735,12 @@
     },
     {
       "method": "GET",
+      "path": "/api/share/card/*",
+      "file": "lib/routes/registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
+      "method": "GET",
       "path": "/api/share/cover/:ref",
       "file": "lib/routes/registerShareRoutes.ts",
       "tag": "Share"
@@ -2790,6 +2796,18 @@
     {
       "method": "GET",
       "path": "/api/share/story/:ref",
+      "file": "lib/routes/registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
+      "method": "GET",
+      "path": "/api/share/story/*",
+      "file": "lib/routes/registerShareRoutes.ts",
+      "tag": "Share"
+    },
+    {
+      "method": "GET",
+      "path": "/api/share/story/options",
       "file": "lib/routes/registerShareRoutes.ts",
       "tag": "Share"
     },
