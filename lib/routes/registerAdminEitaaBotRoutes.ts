@@ -24,20 +24,22 @@ function getActor(req: any): string {
 export function registerAdminEitaaBotRoutes(app: Express, deps: AdminEitaaBotRouteDeps): void {
   const { eitaaBot, adminAuthenticate, ownerAuthenticate, logActivity } = deps;
 
-  app.get('/api/admin/eitaa-bot/config', adminAuthenticate, async (_req, res) => {
+  app.get('/api/admin/eitaa-bot/config', adminAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     try {
       await eitaaBot.loadConfig();
-      res.json({ ok: true, config: eitaaBot.getPublicConfigPayload() });
-    } catch (err) {
-      res.status(500).json({
-        ok: false,
-        message: redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'خطا در خواندن تنظیمات ربات ایتا.',
+      res.json({
+        ok: true,
+        viewerRole: isOwnerReq(req) ? 'owner' : 'limited',
+        config: eitaaBot.getPublicConfigPayload(),
       });
+    } catch (err) {
+      const msg = redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'خطا در خواندن تنظیمات ربات ایتا.';
+      res.status(500).json({ ok: false, error: msg, message: msg });
     }
   });
 
-  app.put('/api/admin/eitaa-bot/config', adminAuthenticate, async (req, res) => {
+  const handleSaveConfig = async (req: any, res: any) => {
     res.setHeader('Cache-Control', 'private, no-store');
     try {
       const owner = isOwnerReq(req);
@@ -52,12 +54,20 @@ export function registerAdminEitaaBotRoutes(app: Express, deps: AdminEitaaBotRou
       }
       await eitaaBot.updateConfig(body, { isOwner: owner, actor: getActor(req) });
       logActivity?.(req, 'Eitaa Bot Config Updated', owner ? 'owner' : 'admin');
-      res.json({ ok: true, config: eitaaBot.getPublicConfigPayload() });
+      res.json({
+        ok: true,
+        viewerRole: owner ? 'owner' : 'limited',
+        config: eitaaBot.getPublicConfigPayload(),
+      });
     } catch (err) {
       const msg = redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'ذخیره تنظیمات ربات ایتا ناموفق بود.';
       res.status(400).json({ ok: false, error: msg, message: msg });
     }
-  });
+  };
+
+  // Accept both POST and PUT so reverse proxies/WAFs that restrict PUT still save cleanly.
+  app.post('/api/admin/eitaa-bot/config', adminAuthenticate, handleSaveConfig);
+  app.put('/api/admin/eitaa-bot/config', adminAuthenticate, handleSaveConfig);
 
   app.post('/api/admin/eitaa-bot/test', ownerAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
@@ -100,13 +110,12 @@ export function registerAdminEitaaBotRoutes(app: Express, deps: AdminEitaaBotRou
       logActivity?.(req, 'Eitaa Bot Message Sent', result.ok ? chatId : result.error || 'failed');
       res.status(result.ok ? 200 : 400).json({
         ...result,
+        message: result.ok ? 'ارسال شد.' : result.error,
         config: eitaaBot.getPublicConfigPayload(),
       });
     } catch (err) {
-      res.status(500).json({
-        ok: false,
-        error: redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'ارسال پیام در ایتا ناموفق بود.',
-      });
+      const msg = redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'ارسال پیام در ایتا ناموفق بود.';
+      res.status(500).json({ ok: false, error: msg, message: msg });
     }
   });
 
@@ -118,13 +127,12 @@ export function registerAdminEitaaBotRoutes(app: Express, deps: AdminEitaaBotRou
       logActivity?.(req, 'Eitaa Bot Broadcast', `sent=${result.sent} failed=${result.failed}`);
       res.status(result.ok ? 200 : 400).json({
         ...result,
+        message: result.ok ? 'ارسال همگانی انجام شد.' : result.error,
         config: eitaaBot.getPublicConfigPayload(),
       });
     } catch (err) {
-      res.status(500).json({
-        ok: false,
-        error: redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'ارسال همگانی ناموفق بود.',
-      });
+      const msg = redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'ارسال همگانی ناموفق بود.';
+      res.status(500).json({ ok: false, error: msg, message: msg });
     }
   });
 
@@ -134,10 +142,8 @@ export function registerAdminEitaaBotRoutes(app: Express, deps: AdminEitaaBotRou
       const stats = await eitaaBot.getStats();
       res.json({ ok: true, stats });
     } catch (err) {
-      res.status(500).json({
-        ok: false,
-        message: err instanceof Error ? err.message : 'خواندن آمار کاربران ایتا ناموفق بود.',
-      });
+      const msg = err instanceof Error ? err.message : 'خواندن آمار کاربران ایتا ناموفق بود.';
+      res.status(500).json({ ok: false, error: msg, message: msg });
     }
   });
 }

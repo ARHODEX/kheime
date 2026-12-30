@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Copy,
   ExternalLink,
@@ -11,6 +12,7 @@ import {
   Shield,
   Trash2,
   Users,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -82,28 +84,63 @@ function fmtDate(ts: number | null): string {
   }
 }
 
-function extractApiError(
-  json: { message?: string; error?: string },
+type ParsedApiJson = {
+  ok?: boolean;
+  viewerRole?: 'owner' | 'limited';
+  message?: string;
+  error?: string | { code?: string; message?: string };
+  attempted?: number;
+  sent?: number;
+  failed?: number;
+  config?: EitaaBotConfigPayload;
+  stats?: EitaaBotStats;
+};
+
+async function readApiResponse(res: Response): Promise<{ json: ParsedApiJson; rawText: string }> {
+  const rawText = await res.text().catch(() => '');
+  try {
+    const parsed = rawText ? (JSON.parse(rawText) as ParsedApiJson) : {};
+    return { json: parsed && typeof parsed === 'object' ? parsed : {}, rawText };
+  } catch {
+    return { json: {}, rawText };
+  }
+}
+
+function formatApiFailure(
   res: Response,
+  json: ParsedApiJson,
+  rawText: string,
   fallback: string,
 ): string {
-  const raw = String(json.message || json.error || '').trim();
+  const errObj = json.error && typeof json.error === 'object' ? json.error : null;
+  const errCode = errObj?.code ? String(errObj.code).trim() : '';
+  const errMsg = errObj?.message ? String(errObj.message).trim() : '';
+  const raw = String(json.message || (typeof json.error === 'string' ? json.error : '') || errMsg || '').trim();
+
   if (raw === 'csrf_origin_denied' || raw === 'csrf_referer_denied' || raw === 'csrf_cross_site_denied') {
-    return 'درخواست توسط محافظ امنیتی دامنه (CSRF) رد شد. دامنه فعلی پنل را در MONTIBOX_ALLOWED_HOSTS سرور بررسی کنید.';
+    return 'درخواست توسط محافظ امنیتی دامنه (CSRF) رد شد. دامنه فعلی پنل را در متغیر MONTIBOX_ALLOWED_HOSTS سرور تنظیم کنید.';
   }
   if (raw === 'csrf_header_required') {
     return 'هدر امنیتی درخواست ارسال نشده است؛ صفحه را رفرش کنید.';
   }
-  if (raw === 'owner_required' || (res.status === 403 && !raw)) {
-    return 'این عملیات فقط برای مالک اصلی (Owner) پنل مجاز است.';
-  }
-  if (res.status === 401 && !raw) {
-    return 'نشست ادمین منقضی شده است؛ دوباره وارد پنل شوید.';
+  if (raw === 'session_revoked' || res.status === 401) {
+    return 'نشست ادمین منقضی یا لغو شده است؛ از پنل خارج شده و دوباره وارد شوید.';
   }
   if (res.status === 404) {
     return 'مسیر API ربات ایتا روی سرور یافت نشد (سرور را با بیلد جدید ری‌استارت کنید).';
   }
-  if (raw) return raw;
+  if (raw) {
+    return raw;
+  }
+  if (errCode) {
+    return `${fallback} (${errCode} · HTTP ${res.status})`;
+  }
+  if (res.status === 403) {
+    const looksHtml = /<\s*(?:!doctype|html|head|body|title|h1)/i.test(rawText);
+    return looksHtml
+      ? 'فایروال یا وب‌سرور (Nginx/WAF/CDN) درخواست را با کد ۴۰۳ مسدود کرد؛ تنظیمات WAF سرور یا لاگ پروکسی را بررسی کنید.'
+      : `دسترسی به این درخواست با خطای HTTP 403 رد شد (پاسخ سرور فاقد جزئیات JSON بود).`;
+  }
   return `${fallback} (HTTP ${res.status})`;
 }
 
@@ -116,7 +153,11 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
   const [confirmBroadcast, setConfirmBroadcast] = useState(false);
 
   const [serverData, setServerData] = useState<EitaaBotConfigPayload | null>(null);
+  const [serverRole, setServerRole] = useState<'owner' | 'limited' | null>(null);
+  const [actionError, setActionError] = useState('');
   const [stats, setStats] = useState<EitaaBotStats | null>(null);
+
+  const effectiveIsOwner = serverRole ? serverRole === 'owner' : isOwner;
 
   const [enabled, setEnabled] = useState(true);
   const [tokenDraft, setTokenDraft] = useState('');
@@ -157,13 +198,17 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
         adminFetch('/api/admin/eitaa-bot/stats'),
       ]);
       if (cfgRes.ok) {
-        const cfgJson = (await cfgRes.json()) as { config?: EitaaBotConfigPayload };
+        const { json: cfgJson } = await readApiResponse(cfgRes);
+        if (cfgJson.viewerRole) setServerRole(cfgJson.viewerRole);
         if (cfgJson.config) applyPayload(cfgJson.config);
       } else {
-        toast.error('خواندن تنظیمات ربات ایتا ناموفق بود.');
+        const { json, rawText } = await readApiResponse(cfgRes);
+        const msg = formatApiFailure(cfgRes, json, rawText, 'خواندن تنظیمات ربات ایتا ناموفق بود.');
+        setActionError(msg);
+        toast.error(msg);
       }
       if (statsRes.ok) {
-        const statsJson = (await statsRes.json()) as { stats?: EitaaBotStats };
+        const { json: statsJson } = await readApiResponse(statsRes);
         if (statsJson.stats) setStats(statsJson.stats);
       }
     } catch {
@@ -179,6 +224,7 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
 
   const handleSave = async () => {
     setSaving(true);
+    setActionError('');
     try {
       const body: Record<string, unknown> = {
         enabled,
@@ -191,59 +237,62 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
         welcomeMessageEnabled,
         welcomeMessageText: welcomeMessageText.trim(),
       };
-      if (isOwner) {
+      if (effectiveIsOwner) {
         body.authMaxAgeSeconds = Number(authMaxAgeSeconds) || 86400;
         if (tokenDraft.trim()) {
           body.botToken = tokenDraft.trim();
         }
       }
       const res = await adminFetch('/api/admin/eitaa-bot/config', {
-        method: 'PUT',
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const json = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        message?: string;
-        error?: string;
-        config?: EitaaBotConfigPayload;
-      };
+      const { json, rawText } = await readApiResponse(res);
       if (!res.ok || json.ok === false) {
-        toast.error(extractApiError(json, res, 'ذخیره تنظیمات ربات ایتا ناموفق بود.'));
+        const msg = formatApiFailure(res, json, rawText, 'ذخیره تنظیمات ربات ایتا ناموفق بود.');
+        setActionError(msg);
+        toast.error(msg);
         return;
       }
       setTokenDraft('');
+      if (json.viewerRole) setServerRole(json.viewerRole);
       if (json.config) applyPayload(json.config);
       toast.success('تنظیمات ربات ایتا ذخیره و بلافاصله اعمال شد.');
     } catch {
-      toast.error('خطای شبکه هنگام ذخیره تنظیمات ایتا');
+      const msg = 'خطای شبکه هنگام ذخیره تنظیمات ایتا';
+      setActionError(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
   };
 
   const handleClearToken = async () => {
-    if (!isOwner) return;
+    if (!effectiveIsOwner) return;
     setSaving(true);
+    setActionError('');
     try {
       const res = await adminFetch('/api/admin/eitaa-bot/config', {
-        method: 'PUT',
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ clearBotToken: true }),
       });
-      const json = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        message?: string;
-        error?: string;
-        config?: EitaaBotConfigPayload;
-      };
+      const { json, rawText } = await readApiResponse(res);
       if (!res.ok || json.ok === false) {
-        toast.error(extractApiError(json, res, 'حذف توکن انجام نشد.'));
+        const msg = formatApiFailure(res, json, rawText, 'حذف توکن انجام نشد.');
+        setActionError(msg);
+        toast.error(msg);
         return;
       }
       setTokenDraft('');
+      if (json.viewerRole) setServerRole(json.viewerRole);
       if (json.config) applyPayload(json.config);
       toast.success('توکن ذخیره‌شده در پنل حذف شد (در صورت وجود، متغیر محیطی استفاده می‌شود).');
+    } catch {
+      const msg = 'خطای شبکه هنگام حذف توکن ایتا';
+      setActionError(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -251,29 +300,29 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
 
   const handleTest = async (sendTestToChannel: boolean) => {
     setTesting(true);
+    setActionError('');
     try {
       const payload: Record<string, unknown> = { sendTestToChannel };
-      if (isOwner && tokenDraft.trim()) payload.botToken = tokenDraft.trim();
+      if (effectiveIsOwner && tokenDraft.trim()) payload.botToken = tokenDraft.trim();
       if (channelId.trim()) payload.channelId = channelId.trim();
       const res = await adminFetch('/api/admin/eitaa-bot/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const json = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        message?: string;
-        error?: string;
-        config?: EitaaBotConfigPayload;
-      };
+      const { json, rawText } = await readApiResponse(res);
       if (json.config) applyPayload(json.config);
       if (res.ok && json.ok) {
         toast.success(json.message || 'اتصال به ربات ایتا برقرار است.');
       } else {
-        toast.error(extractApiError(json, res, 'تست اتصال ربات ایتا ناموفق بود.'));
+        const msg = formatApiFailure(res, json, rawText, 'تست اتصال ربات ایتا ناموفق بود.');
+        setActionError(msg);
+        toast.error(msg);
       }
     } catch {
-      toast.error('خطا در اجرای تست اتصال ایتا');
+      const msg = 'خطا در اجرای تست اتصال ایتا';
+      setActionError(msg);
+      toast.error(msg);
     } finally {
       setTesting(false);
     }
@@ -285,6 +334,7 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
       return;
     }
     setSendingMsg(true);
+    setActionError('');
     try {
       const res = await adminFetch('/api/admin/eitaa-bot/send-message', {
         method: 'POST',
@@ -294,21 +344,20 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
           text: msgText.trim(),
         }),
       });
-      const json = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        message?: string;
-        error?: string;
-        config?: EitaaBotConfigPayload;
-      };
+      const { json, rawText } = await readApiResponse(res);
       if (json.config) applyPayload(json.config);
       if (res.ok && json.ok) {
         toast.success('پیام در ایتا ارسال شد.');
         setMsgText('');
       } else {
-        toast.error(extractApiError(json, res, 'ارسال پیام در ایتا ناموفق بود.'));
+        const msg = formatApiFailure(res, json, rawText, 'ارسال پیام در ایتا ناموفق بود.');
+        setActionError(msg);
+        toast.error(msg);
       }
     } catch {
-      toast.error('خطای شبکه هنگام ارسال پیام');
+      const msg = 'خطای شبکه هنگام ارسال پیام';
+      setActionError(msg);
+      toast.error(msg);
     } finally {
       setSendingMsg(false);
     }
@@ -321,30 +370,27 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
     }
     setBroadcasting(true);
     setConfirmBroadcast(false);
+    setActionError('');
     try {
       const res = await adminFetch('/api/admin/eitaa-bot/broadcast', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: broadcastText.trim() }),
       });
-      const json = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        attempted?: number;
-        sent?: number;
-        failed?: number;
-        message?: string;
-        error?: string;
-        config?: EitaaBotConfigPayload;
-      };
+      const { json, rawText } = await readApiResponse(res);
       if (json.config) applyPayload(json.config);
       if (res.ok && json.ok) {
         toast.success(`ارسال شد: ${faNum(json.sent)} موفق، ${faNum(json.failed)} ناموفق از ${faNum(json.attempted)} کاربر دارای مجوز.`);
         setBroadcastText('');
       } else {
-        toast.error(extractApiError(json, res, 'ارسال همگانی ناموفق بود.'));
+        const msg = formatApiFailure(res, json, rawText, 'ارسال همگانی ناموفق بود.');
+        setActionError(msg);
+        toast.error(msg);
       }
     } catch {
-      toast.error('خطای شبکه در ارسال همگانی');
+      const msg = 'خطای شبکه در ارسال همگانی';
+      setActionError(msg);
+      toast.error(msg);
     } finally {
       setBroadcasting(false);
     }
@@ -437,6 +483,26 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
         </div>
       </div>
 
+      {actionError ? (
+        <div
+          role="alert"
+          className="flex items-start justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-100"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
+            <span className="leading-relaxed break-words">{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError('')}
+            aria-label="بستن خطا"
+            className="text-rose-300 hover:text-white shrink-0"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      ) : null}
+
       {serverData?.lastTestError ? (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200">
           آخرین خطای تست اتصال ({fmtDate(serverData.lastTestAt)}):{' '}
@@ -470,7 +536,7 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
                 <input
                   type="password"
                   dir="ltr"
-                  disabled={!isOwner}
+                  disabled={!effectiveIsOwner}
                   value={tokenDraft}
                   onChange={(e) => setTokenDraft(e.target.value)}
                   placeholder={
@@ -487,7 +553,7 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
                   {serverData?.tokenStorageState === 'encrypted' ? ' · رمزنگاری‌شده' : ''}
                   {serverData?.tokenStorageState === 'key_unavailable' ? ' · کلید رمزگشایی در دسترس نیست' : ''}
                 </span>
-                {isOwner && serverData?.botTokenSource === 'admin' ? (
+                {effectiveIsOwner && serverData?.botTokenSource === 'admin' ? (
                   <button
                     type="button"
                     onClick={() => void handleClearToken()}
@@ -602,7 +668,7 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
                 dir="ltr"
                 min={60}
                 max={604800}
-                disabled={!isOwner}
+                disabled={!effectiveIsOwner}
                 value={authMaxAgeSeconds}
                 onChange={(e) => setAuthMaxAgeSeconds(Number(e.target.value))}
                 className={adminInputClass}
@@ -614,14 +680,14 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <AdminButton variant="secondary" onClick={() => void handleTest(false)} disabled={testing || !isOwner}>
+            <AdminButton variant="secondary" onClick={() => void handleTest(false)} disabled={testing || !effectiveIsOwner}>
               {testing ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
               تست اتصال ربات
             </AdminButton>
             <AdminButton
               variant="secondary"
               onClick={() => void handleTest(true)}
-              disabled={testing || !isOwner || !channelId.trim()}
+              disabled={testing || !effectiveIsOwner || !channelId.trim()}
             >
               <Send size={14} />
               ارسال پیام تست به کانال
@@ -631,7 +697,7 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
                 آخرین تست: {fmtDate(serverData.lastTestAt)} ({serverData.lastTestOk ? 'موفق' : 'ناموفق'})
               </span>
             ) : null}
-            {!isOwner ? (
+            {!effectiveIsOwner ? (
               <span className="text-[11px] text-gray-500">تغییر توکن و اجرای تست مخصوص مالک اصلی است.</span>
             ) : null}
           </div>
@@ -733,7 +799,7 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
             <AdminButton
               variant="primary"
               onClick={() => void handleSendMessage()}
-              disabled={sendingMsg || !isOwner || !msgText.trim()}
+              disabled={sendingMsg || !effectiveIsOwner || !msgText.trim()}
             >
               {sendingMsg ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
               ارسال پیام
@@ -780,7 +846,7 @@ export function AdminEitaaBotPanel({ adminFetch, isOwner }: Props) {
               <AdminButton
                 variant="secondary"
                 onClick={() => setConfirmBroadcast(true)}
-                disabled={broadcasting || !isOwner || !broadcastText.trim() || !stats?.writeAccessOptInCount}
+                disabled={broadcasting || !effectiveIsOwner || !broadcastText.trim() || !stats?.writeAccessOptInCount}
               >
                 <Megaphone size={14} />
                 ارسال همگانی (Opt-In)

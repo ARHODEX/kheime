@@ -717,9 +717,15 @@ async function startServer() {
     const ALLOWED_HOSTS = [
         ...new Set([
             'montibox.ir',
+            'khime.app',
+            'web.khime.app',
             'localhost',
             '127.0.0.1',
             ...String(process.env.MONTIBOX_ALLOWED_HOSTS || '')
+                .split(',')
+                .map(host => host.trim())
+                .filter(Boolean),
+            ...String(process.env.KHIME_ALLOWED_HOSTS || '')
                 .split(',')
                 .map(host => host.trim())
                 .filter(Boolean),
@@ -1150,6 +1156,10 @@ async function startServer() {
                 '/api/share',
                 '/api/uploads',
                 '/api/lyrics',
+                '/api/eitaa',
+                '/api/auth/eitaa',
+                '/api/admin/eitaa-bot',
+                '/api/admin/telegram-bot',
             ],
         };
 

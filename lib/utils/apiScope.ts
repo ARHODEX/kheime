@@ -72,6 +72,10 @@ export function apiScopeAllows(scope: string, requestPath: string): boolean {
       '/api/share',
       '/api/uploads',
       '/api/lyrics',
+      '/api/eitaa',
+      '/api/auth/eitaa',
+      '/api/admin/eitaa-bot',
+      '/api/admin/telegram-bot',
     ],
   };
 
