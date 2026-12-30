@@ -6,7 +6,9 @@
     "target": {
       "namespace": "android_app",
       "package_name": "com.khime.app",
-      "sha256_cert_fingerprints": []
+      "sha256_cert_fingerprints": [
+        "F8:4A:AE:50:DD:38:62:B7:3E:13:66:FA:83:A7:AB:62:C6:3B:88:49:3B:DC:6F:55:CD:35:68:06:3F:CE:75:66"
+      ]
     }
   }
 ]
