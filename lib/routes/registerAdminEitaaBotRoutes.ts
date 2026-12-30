@@ -46,20 +46,16 @@ export function registerAdminEitaaBotRoutes(app: Express, deps: AdminEitaaBotRou
         !owner &&
         (body.botToken !== undefined || body.clearBotToken === true || body.authMaxAgeSeconds !== undefined)
       ) {
-        res.status(403).json({
-          ok: false,
-          message: 'تغییر EITAA_BOT_TOKEN یا زمان اعتبار نشست فقط برای مالک اصلی سیستم مجاز است.',
-        });
+        const msg = 'تغییر EITAA_BOT_TOKEN یا زمان اعتبار نشست فقط برای مالک اصلی سیستم مجاز است.';
+        res.status(403).json({ ok: false, error: msg, message: msg });
         return;
       }
       await eitaaBot.updateConfig(body, { isOwner: owner, actor: getActor(req) });
       logActivity?.(req, 'Eitaa Bot Config Updated', owner ? 'owner' : 'admin');
       res.json({ ok: true, config: eitaaBot.getPublicConfigPayload() });
     } catch (err) {
-      res.status(400).json({
-        ok: false,
-        message: redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'ذخیره تنظیمات ربات ایتا ناموفق بود.',
-      });
+      const msg = redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'ذخیره تنظیمات ربات ایتا ناموفق بود.';
+      res.status(400).json({ ok: false, error: msg, message: msg });
     }
   });
 
@@ -67,19 +63,31 @@ export function registerAdminEitaaBotRoutes(app: Express, deps: AdminEitaaBotRou
     res.setHeader('Cache-Control', 'private, no-store');
     try {
       const sendTestToChannel = Boolean(req.body?.sendTestToChannel);
-      const result = await eitaaBot.testConnection({ sendTestToChannel, actor: getActor(req) });
-      const safeError = result.error ? redactEitaaSecrets(result.error, eitaaBot.getEffectiveToken()) : undefined;
+      const overrideToken = typeof req.body?.botToken === 'string' && req.body.botToken.trim()
+        ? req.body.botToken.trim()
+        : undefined;
+      const overrideChannelId = typeof req.body?.channelId === 'string' && req.body.channelId.trim()
+        ? req.body.channelId.trim()
+        : undefined;
+      const result = await eitaaBot.testConnection({
+        sendTestToChannel,
+        actor: getActor(req),
+        overrideToken,
+        overrideChannelId,
+      });
+      const safeError = result.error
+        ? redactEitaaSecrets(result.error, overrideToken || eitaaBot.getEffectiveToken())
+        : undefined;
       logActivity?.(req, 'Eitaa Bot Connection Test', result.ok ? 'ok' : safeError || 'failed');
       res.status(result.ok ? 200 : 400).json({
         ...result,
         error: safeError,
+        message: result.message || safeError,
         config: eitaaBot.getPublicConfigPayload(),
       });
     } catch (err) {
-      res.status(500).json({
-        ok: false,
-        error: redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'تست اتصال ربات ایتا ناموفق بود.',
-      });
+      const msg = redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'تست اتصال ربات ایتا ناموفق بود.';
+      res.status(500).json({ ok: false, error: msg, message: msg });
     }
   });
 

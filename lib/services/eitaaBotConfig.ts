@@ -419,24 +419,29 @@ export class EitaaBotConfigService {
     await this.persist();
   }
 
-  async testConnection(opts: { sendTestToChannel?: boolean; actor: string }): Promise<{
+  async testConnection(opts: {
+    sendTestToChannel?: boolean;
+    actor: string;
+    overrideToken?: string;
+    overrideChannelId?: string;
+  }): Promise<{
     ok: boolean;
     message?: string;
     error?: string;
   }> {
-    if (!this.loaded) await this.loadConfig();
-    const token = this.getEffectiveToken();
+    if (!this.loaded) await this.loadConfig().catch(() => undefined);
+    const token = String(opts.overrideToken || '').trim() || this.getEffectiveToken();
     if (!token) {
       const err = 'توکن EITAA_BOT_TOKEN هنوز تنظیم نشده است.';
       this.doc.lastTestAt = Date.now();
       this.doc.lastTestOk = false;
       this.doc.lastTestError = err;
       this.pushLog('warn', 'test', opts.actor, err);
-      await this.persist();
+      await this.persist().catch(() => undefined);
       return { ok: false, error: err };
     }
 
-    const channelId = this.getEffectiveChannelId();
+    const channelId = sanitizeChannelId(opts.overrideChannelId) || this.getEffectiveChannelId();
     if (opts.sendTestToChannel) {
       if (!channelId) {
         return { ok: false, error: 'ابتدا شناسه یا آیدی کانال ایتا را وارد و ذخیره کنید.' };
@@ -455,49 +460,77 @@ export class EitaaBotConfigService {
         opts.actor,
         res.ok ? `ارسال پیام تست به کانال ${channelId} موفق بود.` : `خطا در ارسال پیام تست: ${this.doc.lastTestError}`,
       );
-      await this.persist();
+      await this.persist().catch(() => undefined);
       return res.ok
         ? { ok: true, message: 'پیام تست با موفقیت به کانال ایتا ارسال شد.' }
         : { ok: false, error: this.doc.lastTestError || 'ارسال پیام تست ناموفق بود.' };
     }
 
-    // Verify token format & reachability via EitaaYar API without spamming any channel.
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    try {
-      const response = await fetch('https://eitaayar.ir/api/app/getMe', {
+    const tryGetMe = async (url: string, init: RequestInit) => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await fetch(url, { ...init, signal: controller.signal });
+        const payload = (await response.json().catch(() => null)) as {
+          ok?: boolean;
+          result?: { first_name?: string; username?: string };
+          description?: string;
+        } | null;
+        return { response, payload, networkError: null as string | null };
+      } catch (err) {
+        return {
+          response: null,
+          payload: null,
+          networkError: redactEitaaSecrets(err, token),
+        };
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+
+    // Official EitaaYar API format is /api/{TOKEN}/getMe; fall back to /api/app/getMe for Mini-App tokens.
+    let attempt = await tryGetMe(`https://eitaayar.ir/api/${encodeURIComponent(token)}/getMe`, {
+      method: 'GET',
+    });
+    if (!attempt.networkError && !(attempt.response?.ok && attempt.payload?.ok !== false)) {
+      attempt = await tryGetMe('https://eitaayar.ir/api/app/getMe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token }),
-        signal: controller.signal,
       });
-      const payload = (await response.json().catch(() => null)) as { ok?: boolean; result?: { first_name?: string; username?: string }; description?: string } | null;
-      const ok = response.ok && payload?.ok !== false;
-      this.doc.lastTestAt = Date.now();
-      this.doc.lastTestOk = ok;
-      if (ok) {
-        this.doc.lastTestError = null;
-        const botLabel = payload?.result?.username ? `@${payload.result.username}` : payload?.result?.first_name || 'ربات ایتا';
-        this.pushLog('info', 'test', opts.actor, `اتصال به ${botLabel} تأیید شد.`);
-        await this.persist();
-        return { ok: true, message: `اتصال به ${botLabel} برقرار است.` };
-      }
-      const errMsg = redactEitaaSecrets(payload?.description || `http_${response.status}`, token);
-      this.doc.lastTestError = errMsg;
-      this.pushLog('error', 'test', opts.actor, `تست اتصال ناموفق: ${errMsg}`);
-      await this.persist();
-      return { ok: false, error: `اتصال تأیید نشد: ${errMsg}` };
-    } catch (err) {
-      const errMsg = redactEitaaSecrets(err, token);
+    }
+
+    if (attempt.networkError) {
       this.doc.lastTestAt = Date.now();
       this.doc.lastTestOk = false;
-      this.doc.lastTestError = errMsg;
-      this.pushLog('error', 'test', opts.actor, `خطای شبکه در تست اتصال: ${errMsg}`);
-      await this.persist();
-      return { ok: false, error: `خطای شبکه در ارتباط با ایتا: ${errMsg}` };
-    } finally {
-      clearTimeout(timeout);
+      this.doc.lastTestError = attempt.networkError;
+      this.pushLog('error', 'test', opts.actor, `خطای شبکه در تست اتصال: ${attempt.networkError}`);
+      await this.persist().catch(() => undefined);
+      return { ok: false, error: `خطای شبکه در ارتباط با ایتایار: ${attempt.networkError}` };
     }
+
+    const ok = Boolean(attempt.response?.ok && attempt.payload?.ok !== false);
+    this.doc.lastTestAt = Date.now();
+    this.doc.lastTestOk = ok;
+    if (ok) {
+      this.doc.lastTestError = null;
+      const botLabel = attempt.payload?.result?.username
+        ? `@${attempt.payload.result.username}`
+        : attempt.payload?.result?.first_name || 'ربات ایتا';
+      this.pushLog('info', 'test', opts.actor, `اتصال به ${botLabel} تأیید شد.`);
+      await this.persist().catch(() => undefined);
+      return { ok: true, message: `اتصال به ${botLabel} برقرار است.` };
+    }
+
+    const rawDesc = attempt.payload?.description || `http_${attempt.response?.status || 0}`;
+    const errMsg = redactEitaaSecrets(rawDesc, token);
+    this.doc.lastTestError = errMsg;
+    this.pushLog('error', 'test', opts.actor, `تست اتصال ناموفق: ${errMsg}`);
+    await this.persist().catch(() => undefined);
+    return {
+      ok: false,
+      error: `اتصال تأیید نشد (${errMsg}). اگر توکن شما مربوط به برنامک ایتاست، از دکمه «ذخیره تنظیمات» استفاده کرده یا توکن ایتایار را وارد کنید.`,
+    };
   }
 
   async sendWelcomeIfEligible(params: { chatId: number; allowsWriteToPm?: boolean }): Promise<void> {

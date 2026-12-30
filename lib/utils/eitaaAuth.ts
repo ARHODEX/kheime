@@ -422,30 +422,67 @@ export async function sendEitaaUserMessage(params: {
 }): Promise<{ ok: boolean; error?: string }> {
   const token = String(params.botToken ?? getEitaaBotToken()).trim();
   if (!token) return { ok: false, error: 'bot_token_unconfigured' };
-  const chatId = String(params.chatId || '').trim();
+  const chatId = String(params.chatId || '').trim().replace(/^@+/, '');
   const text = String(params.text || '').trim().slice(0, 4096);
   if (!chatId || !text) return { ok: false, error: 'invalid_params' };
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
-  try {
-    const response = await fetch('https://eitaayar.ir/api/app/sendMessage', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token, chat_id: chatId, text }),
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      return { ok: false, error: `http_${response.status}` };
+  const attempt = async (url: string, body: Record<string, unknown>) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { ok?: boolean; description?: string; error_code?: number }
+        | null;
+      if (response.ok && payload?.ok !== false) {
+        return { ok: true as const, status: response.status };
+      }
+      const rawErr = payload?.description || `http_${response.status}`;
+      return { ok: false as const, status: response.status, error: redactEitaaSecrets(rawErr, token) };
+    } catch (err) {
+      return {
+        ok: false as const,
+        status: 0,
+        error: redactEitaaSecrets(err instanceof Error ? err.message : 'network_error', token),
+      };
+    } finally {
+      clearTimeout(timeout);
     }
-    const payload = (await response.json().catch(() => null)) as { ok?: boolean } | null;
-    if (payload && payload.ok === false) {
-      return { ok: false, error: 'eitaa_api_rejected' };
-    }
-    return { ok: true };
-  } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'network_error' };
-  } finally {
-    clearTimeout(timeout);
+  };
+
+  // Channel/handle targets commonly use EitaaYar's /api/{token}/sendMessage endpoint;
+  // numeric user IDs from Mini-App also work via /api/app/sendMessage.
+  const isNumericTarget = /^\d+$/.test(chatId);
+  const attempts: Array<() => ReturnType<typeof attempt>> = isNumericTarget
+    ? [
+        () => attempt('https://eitaayar.ir/api/app/sendMessage', { token, chat_id: chatId, text }),
+        () =>
+          attempt(`https://eitaayar.ir/api/${encodeURIComponent(token)}/sendMessage`, {
+            chat_id: chatId,
+            text,
+          }),
+      ]
+    : [
+        () =>
+          attempt(`https://eitaayar.ir/api/${encodeURIComponent(token)}/sendMessage`, {
+            chat_id: chatId,
+            text,
+          }),
+        () => attempt('https://eitaayar.ir/api/app/sendMessage', { token, chat_id: chatId, text }),
+      ];
+
+  let lastError = 'eitaa_api_rejected';
+  for (const run of attempts) {
+    const res = await run();
+    if (res.ok) return { ok: true };
+    lastError = res.error || lastError;
+    // Network abort/DNS failure won't succeed on the second URL on the same host.
+    if (res.status === 0) break;
   }
+  return { ok: false, error: redactEitaaSecrets(lastError, token) };
 }
