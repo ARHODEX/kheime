@@ -8,10 +8,12 @@ import {
   CheckCircle2,
   Edit3,
   Eye,
+  FlaskConical,
   Info,
   RefreshCw,
   RotateCcw,
   Send,
+  ShieldCheck,
   Smartphone,
   Trash2,
   Users,
@@ -34,16 +36,90 @@ type PushPlatform = 'android' | 'ios' | 'web' | 'pwa';
 
 type ProviderStatusPayload = {
   providers: {
-    webpush: { configured: boolean; source: string; receiptCapability: string };
-    fcm: { configured: boolean; missingEnv: string[]; note: string };
-    apns: { configured: boolean; mode: string; note: string };
+    webpush: {
+      configured: boolean;
+      keyValid?: boolean;
+      keyPairMatched?: boolean;
+      source: string;
+      publicKeyFingerprint?: string | null;
+      backupPresent?: boolean;
+      backupEncrypted?: boolean;
+      receiptCapability: string;
+      warning?: string;
+      note?: string;
+    };
+    androidWebPush?: {
+      configured: boolean;
+      ready: boolean;
+      optional: false;
+      note: string;
+    };
+    fcm: {
+      configured: boolean;
+      optional?: boolean;
+      missingEnv: string[];
+      statusLabel?: string;
+      note: string;
+    };
+    apns: {
+      configured: boolean;
+      mode: string;
+      statusLabel?: string;
+      note: string;
+    };
   };
   devices: {
     total: number;
     active: number;
     inactive: number;
+    uniqueUsers?: number;
+    activeUniqueUsers?: number;
     byPlatform: Record<string, number>;
+    byProvider?: Record<string, number>;
+    byPlatformProvider?: Record<string, Record<string, number>>;
   };
+};
+
+type SanitizedDeviceItem = {
+  deviceId: string;
+  username: string;
+  platform: string;
+  provider: string;
+  deviceName?: string;
+  appVersion?: string;
+  lastSeenAt: number;
+  active: boolean;
+};
+
+type TestSendMode =
+  | 'user'
+  | 'device'
+  | 'android_all'
+  | 'android_webpush'
+  | 'web_pwa'
+  | 'all_active';
+
+type TestSendResult = {
+  ok: boolean;
+  notificationId?: string;
+  mode?: TestSendMode;
+  targetedDevices: number;
+  accepted: number;
+  failed: number;
+  invalidRegistration: number;
+  expired: number;
+  skippedUnconfigured: number;
+  skippedOptOut: number;
+  errors: Array<{
+    deviceId: string;
+    username: string;
+    platform: string;
+    provider: string;
+    status: string;
+    errorCode?: string;
+    errorMessage: string;
+  }>;
+  error?: string;
 };
 
 type NotificationItem = {
@@ -62,12 +138,17 @@ type NotificationItem = {
   scheduledAt?: number;
   status?: string;
   inAppStatus?: string;
+  isTest?: boolean;
   channels?: { inApp: boolean; push: boolean };
-  target?: { mode: string; platforms?: string[]; usernames?: string[]; segment?: Record<string, unknown> };
+  target?: { mode: string; platforms?: string[]; providers?: string[]; usernames?: string[]; segment?: Record<string, unknown> };
   pushSummary?: {
     targetedDevices: number;
+    queued?: number;
+    processing?: number;
     submitted: number;
     accepted: number;
+    delivered?: number;
+    opened?: number;
     failed: number;
     expired: number;
     invalidRegistration: number;
@@ -98,7 +179,7 @@ const faNum = (n: number) => Number(n || 0).toLocaleString('fa-IR');
 const STATUS_LABEL: Record<string, string> = {
   draft: 'پیش‌نویس',
   scheduled: 'زمان‌بندی‌شده',
-  queued: 'در صف',
+  queued: 'در صف ارسال',
   sending: 'در حال ارسال',
   sent: 'ارسال‌شده',
   partially_failed: 'خطای جزئی',
@@ -107,12 +188,15 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 const DELIVERY_STATUS_LABEL: Record<string, string> = {
-  queued: 'در صف',
-  submitted: 'ارسال به سرویس‌دهنده',
+  queued: 'در صف ارسال',
+  processing: 'در حال ارسال',
+  submitted: 'در حال ارسال',
   accepted: 'پذیرفته‌شده توسط سرویس‌دهنده',
+  delivered: 'دریافت تأییدشده توسط اپلیکیشن',
+  opened: 'بازشده توسط کاربر',
   failed: 'ناموفق',
-  expired: 'منقضی',
-  invalid_registration: 'توکن نامعتبر',
+  expired: 'منقضی‌شده',
+  invalid_registration: 'اشتراک نامعتبر',
   skipped_unconfigured: 'سرویس پیکربندی‌نشده',
   skipped_opt_out: 'لغو عضویت کاربر',
   skipped_frequency_cap: 'سقف روزانه / ساعت سکوت',
@@ -122,6 +206,7 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [providerStatus, setProviderStatus] = useState<ProviderStatusPayload | null>(null);
+  const [deviceList, setDeviceList] = useState<SanitizedDeviceItem[]>([]);
   const [editing, setEditing] = useState<NotificationItem | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -148,6 +233,15 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
   const [estimating, setEstimating] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
 
+  // Test send state
+  const [testMode, setTestMode] = useState<TestSendMode>('android_webpush');
+  const [testUsername, setTestUsername] = useState('');
+  const [testDeviceId, setTestDeviceId] = useState('');
+  const [testTitle, setTestTitle] = useState('');
+  const [testBody, setTestBody] = useState('');
+  const [testingPush, setTestingPush] = useState(false);
+  const [testResult, setTestResult] = useState<TestSendResult | null>(null);
+
   // Delivery report viewer
   const [activeReportId, setActiveReportId] = useState<string | null>(null);
   const [deliveries, setDeliveries] = useState<DeliveryLog[]>([]);
@@ -156,9 +250,10 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [listRes, statusRes] = await Promise.all([
+      const [listRes, statusRes, devicesRes] = await Promise.all([
         adminFetch('/api/admin/notifications', { cache: 'no-store' }),
         adminFetch('/api/admin/notifications/providers/status', { cache: 'no-store' }),
+        adminFetch('/api/admin/notifications/devices?limit=150', { cache: 'no-store' }),
       ]);
       if (listRes.ok) {
         const data = await listRes.json();
@@ -167,6 +262,10 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
       if (statusRes.ok) {
         const data = await statusRes.json();
         setProviderStatus(data);
+      }
+      if (devicesRes.ok) {
+        const data = await devicesRes.json();
+        setDeviceList(Array.isArray(data.devices) ? data.devices : []);
       }
     } catch {
       toast.error('بارگذاری اعلان‌ها ناموفق بود');
@@ -315,6 +414,41 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
     }
   };
 
+  const handleTestSend = async () => {
+    if (testMode === 'user' && !testUsername.trim()) {
+      toast.error('نام کاربری مقصد را وارد کنید');
+      return;
+    }
+    if (testMode === 'device' && !testDeviceId.trim()) {
+      toast.error('شناسه دستگاه مقصد را انتخاب یا وارد کنید');
+      return;
+    }
+    setTestingPush(true);
+    try {
+      const res = await adminFetch('/api/admin/notifications/test-send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: testMode,
+          ...(testMode === 'user' ? { username: testUsername.trim() } : {}),
+          ...(testMode === 'device' ? { deviceId: testDeviceId.trim() } : {}),
+          ...(testTitle.trim() ? { title: testTitle.trim() } : {}),
+          ...(testBody.trim() ? { body: testBody.trim() } : {}),
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as TestSendResult;
+      if (res.ok && data.ok) {
+        setTestResult(data);
+        toast.success('تست ارسال اجرا شد');
+        void loadAll();
+      } else {
+        toast.error(data.error || 'تست ارسال ناموفق بود');
+      }
+    } finally {
+      setTestingPush(false);
+    }
+  };
+
   const openDeliveries = async (id: string) => {
     setActiveReportId(id);
     setDeliveriesLoading(true);
@@ -382,59 +516,241 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
     setDeepLink(n.deepLink || '');
   };
 
+  const webpushReady = Boolean(providerStatus?.providers.webpush.configured && providerStatus?.providers.webpush.keyPairMatched !== false);
+  const androidWebpushCount = providerStatus?.devices.byPlatformProvider?.android?.webpush ?? 0;
+  const androidFcmCount = providerStatus?.devices.byPlatformProvider?.android?.fcm ?? 0;
+  const webCount = providerStatus?.devices.byPlatform?.web ?? 0;
+  const pwaCount = providerStatus?.devices.byPlatform?.pwa ?? 0;
+  const iosCount = providerStatus?.devices.byPlatform?.ios ?? 0;
+
   return (
     <div className="khime-notification-ui max-w-[1280px] mx-auto space-y-6">
       <AdminPageHeader
         title="اعلان‌ها و پوش چندپلتفرمه"
-        description="مدیریت یکپارچه اعلان‌های درون‌برنامه و پوش Android، iOS و Web/PWA با گزارش وضعیت مستقل."
+        description="مدیریت مستقل سرویس‌های UnifiedPush + Web Push (اندروید بدون نیاز به Firebase)، وب/PWA، FCM اختیاری و گزارش واقعی ارسال."
       />
 
       {providerStatus && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--kh-surface-1)] p-3.5">
-            <div className="flex items-center justify-between text-xs text-[var(--kh-text-muted)]">
-              <span>Web Push (VAPID)</span>
-              <span className={providerStatus.providers.webpush.configured ? 'text-emerald-400' : 'text-amber-300'}>
-                {providerStatus.providers.webpush.configured ? 'آماده' : 'تنظیم‌نشده'}
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {/* Android (Web Push / UnifiedPush) */}
+            <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--kh-surface-1)] p-3.5">
+              <div className="flex items-center justify-between text-xs text-[var(--kh-text-muted)]">
+                <span>Android (Web Push)</span>
+                <span className={webpushReady ? 'text-emerald-400 font-medium' : 'text-amber-300 font-medium'}>
+                  {webpushReady ? 'آماده' : 'نیازمند بررسی'}
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--kh-text-secondary)] mt-1.5 kh-num">
+                دستگاه فعال: {faNum(androidWebpushCount)} · UnifiedPush / VAPID
+              </p>
+              <p className="text-[10px] text-[var(--kh-text-muted)] mt-1">
+                {webpushReady ? 'بدون نیاز به پروژه Firebase آماده ارسال است.' : 'تطابق کلید VAPID را بررسی کنید.'}
+              </p>
+            </div>
+
+            {/* Android (FCM v1 - Optional) */}
+            <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--kh-surface-1)] p-3.5">
+              <div className="flex items-center justify-between text-xs text-[var(--kh-text-muted)]">
+                <span>Android (FCM v1)</span>
+                <span className={providerStatus.providers.fcm.configured ? 'text-emerald-400 font-medium' : 'text-[var(--kh-text-muted)]'}>
+                  {providerStatus.providers.fcm.configured ? 'آماده' : 'اختیاری، تنظیم‌نشده'}
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--kh-text-secondary)] mt-1.5 kh-num">
+                دستگاه فعال FCM: {faNum(androidFcmCount)}
+              </p>
+              <p className="text-[10px] text-[var(--kh-text-muted)] mt-1">
+                {providerStatus.providers.fcm.configured
+                  ? 'مسیر FCM HTTP v1 نیز فعال است.'
+                  : 'تنظیم اختیاری؛ ارسال اندروید از Web Push انجام می‌شود.'}
+              </p>
+            </div>
+
+            {/* Web / PWA */}
+            <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--kh-surface-1)] p-3.5">
+              <div className="flex items-center justify-between text-xs text-[var(--kh-text-muted)]">
+                <span>Web / PWA</span>
+                <span className={webpushReady ? 'text-emerald-400 font-medium' : 'text-amber-300 font-medium'}>
+                  {webpushReady ? 'آماده' : 'تنظیم‌نشده'}
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--kh-text-secondary)] mt-1.5 kh-num">
+                وب: {faNum(webCount)} · PWA: {faNum(pwaCount)}
+              </p>
+              <p className="text-[10px] text-[var(--kh-text-muted)] mt-1">
+                منبع VAPID: {providerStatus.providers.webpush.source === 'env' ? 'متغیر محیطی' : 'دیتابیس پایدار'}
+                {providerStatus.providers.webpush.backupPresent ? ' (پشتیبان فعال)' : ''}
+              </p>
+            </div>
+
+            {/* iOS (APNs) */}
+            <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--kh-surface-1)] p-3.5">
+              <div className="flex items-center justify-between text-xs text-[var(--kh-text-muted)]">
+                <span>iOS (APNs)</span>
+                <span className={providerStatus.providers.apns.configured ? 'text-emerald-400 font-medium' : 'text-amber-300 font-medium'}>
+                  {providerStatus.providers.apns.configured ? 'آماده' : 'نیازمند تنظیم'}
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--kh-text-secondary)] mt-1.5 kh-num">
+                دستگاه فعال iOS: {faNum(iosCount)}
+              </p>
+              <p className="text-[10px] text-[var(--kh-text-muted)] mt-1">
+                {providerStatus.providers.apns.configured ? 'ارسال از مسیر APNs-over-FCM فعال است.' : 'نیازمند کلید APNs/Firebase.'}
+              </p>
+            </div>
+          </div>
+
+          {/* Devices, Unique Users & VAPID Integrity Strip */}
+          <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--kh-surface-1)] p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
+              <span className="inline-flex items-center gap-1.5 text-[var(--kh-text-primary)] font-medium kh-num">
+                <Smartphone size={14} className="text-[var(--kh-accent)]" />
+                کل دستگاه‌ها: {faNum(providerStatus.devices.total)}
               </span>
-            </div>
-            <p className="text-[11px] text-[var(--kh-text-secondary)] mt-1.5">
-              منبع: {providerStatus.providers.webpush.source === 'env' ? 'متغیر محیطی' : 'کلید ذخیره‌شده'}
-            </p>
-          </div>
-          <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--kh-surface-1)] p-3.5">
-            <div className="flex items-center justify-between text-xs text-[var(--kh-text-muted)]">
-              <span>Android (FCM v1)</span>
-              <span className={providerStatus.providers.fcm.configured ? 'text-emerald-400' : 'text-amber-300'}>
-                {providerStatus.providers.fcm.configured ? 'آماده' : 'نیازمند تنظیم'}
+              <span className="text-emerald-400 kh-num">
+                فعال: {faNum(providerStatus.devices.active)}
               </span>
-            </div>
-            <p className="text-[11px] text-[var(--kh-text-secondary)] mt-1.5">
-              دستگاه فعال: {faNum(providerStatus.devices.byPlatform.android || 0)}
-            </p>
-          </div>
-          <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--kh-surface-1)] p-3.5">
-            <div className="flex items-center justify-between text-xs text-[var(--kh-text-muted)]">
-              <span>iOS (APNs via FCM)</span>
-              <span className={providerStatus.providers.apns.configured ? 'text-emerald-400' : 'text-amber-300'}>
-                {providerStatus.providers.apns.configured ? 'آماده' : 'نیازمند تنظیم'}
+              <span className="text-[var(--kh-text-muted)] kh-num">
+                غیرفعال/منقضی: {faNum(providerStatus.devices.inactive)}
               </span>
+              {typeof providerStatus.devices.uniqueUsers === 'number' && (
+                <span className="inline-flex items-center gap-1.5 text-[var(--kh-text-secondary)] kh-num">
+                  <Users size={13} className="text-[var(--kh-accent)]" />
+                  کاربران یکتا (دارای دستگاه فعال / کل): {faNum(providerStatus.devices.activeUniqueUsers ?? providerStatus.devices.uniqueUsers)} / {faNum(providerStatus.devices.uniqueUsers)}
+                </span>
+              )}
             </div>
-            <p className="text-[11px] text-[var(--kh-text-secondary)] mt-1.5">
-              دستگاه فعال: {faNum(providerStatus.devices.byPlatform.ios || 0)}
-            </p>
+            {providerStatus.providers.webpush.publicKeyFingerprint && (
+              <div className="inline-flex items-center gap-1.5 text-[11px] text-[var(--kh-text-muted)] kh-ltr">
+                <ShieldCheck size={13} className="text-emerald-400" />
+                <span>VAPID: {providerStatus.providers.webpush.publicKeyFingerprint}</span>
+              </div>
+            )}
           </div>
-          <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--kh-surface-1)] p-3.5">
-            <div className="flex items-center justify-between text-xs text-[var(--kh-text-muted)]">
-              <span>کل دستگاه‌های ثبت‌شده</span>
-              <Smartphone size={14} className="text-[var(--kh-accent)]" />
+
+          {providerStatus.providers.webpush.warning && (
+            <div className="rounded-[var(--kh-radius-md)] border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200 flex items-center gap-2">
+              <AlertTriangle size={15} className="shrink-0" />
+              <span>{providerStatus.providers.webpush.warning}</span>
             </div>
-            <p className="text-sm font-semibold text-[var(--kh-text-primary)] mt-1 kh-num">
-              {faNum(providerStatus.devices.active)} فعال / {faNum(providerStatus.devices.inactive)} غیرفعال
-            </p>
-          </div>
+          )}
         </div>
       )}
+
+      {/* Test Push Section */}
+      <AdminSection title="تست ارسال پوش (بررسی عملیاتی)">
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">گروه هدف تست</label>
+              <select
+                value={testMode}
+                onChange={(e) => setTestMode(e.target.value as TestSendMode)}
+                className={`${adminSelectClass} w-full`}
+              >
+                <option value="android_webpush">فقط Android Web Push (UnifiedPush)</option>
+                <option value="android_all">تمام دستگاه‌های اندرویدی</option>
+                <option value="web_pwa">فقط Web و PWA</option>
+                <option value="all_active">تمام دستگاه‌های فعال</option>
+                <option value="user">یک کاربر مشخص</option>
+                <option value="device">یک دستگاه مشخص</option>
+              </select>
+            </div>
+            {testMode === 'user' && (
+              <div>
+                <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">نام کاربری</label>
+                <input
+                  type="text"
+                  value={testUsername}
+                  onChange={(e) => setTestUsername(e.target.value)}
+                  className={`${adminInputClass} kh-ltr`}
+                  placeholder="مثال: ali"
+                />
+              </div>
+            )}
+            {testMode === 'device' && (
+              <div>
+                <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">انتخاب یا شناسه دستگاه</label>
+                <select
+                  value={testDeviceId}
+                  onChange={(e) => setTestDeviceId(e.target.value)}
+                  className={`${adminSelectClass} w-full kh-ltr`}
+                >
+                  <option value="">-- انتخاب دستگاه فعال --</option>
+                  {deviceList.map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.username} · {d.platform}/{d.provider} ({d.deviceId})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">عنوان تست (اختیاری)</label>
+              <input
+                type="text"
+                value={testTitle}
+                onChange={(e) => setTestTitle(e.target.value)}
+                className={adminInputClass}
+                placeholder="تست سیستم اعلان خیمه"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">متن پیام تست (اختیاری)</label>
+            <input
+              type="text"
+              value={testBody}
+              onChange={(e) => setTestBody(e.target.value)}
+              className={adminInputClass}
+              placeholder="این یک اعلان آزمایشی برای بررسی صحت اتصال و ارسال است."
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <AdminButton variant="secondary" onClick={handleTestSend} disabled={testingPush}>
+              <FlaskConical size={15} />
+              {testingPush ? 'در حال ارسال تست…' : 'ارسال اعلان آزمایشی'}
+            </AdminButton>
+            <span className="text-[11px] text-[var(--kh-text-muted)]">
+              تست ارسال فقط از مسیر پوش انجام می‌شود و در تاریخچه اعلان‌های عمومی کاربران نمایش داده نمی‌شود.
+            </span>
+          </div>
+
+          {testResult && (
+            <div className="rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-white/[0.02] p-3.5 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 kh-num">
+                <span>دستگاه هدف: <strong className="text-[var(--kh-text-primary)]">{faNum(testResult.targetedDevices)}</strong></span>
+                <span className="text-emerald-400">پذیرش موفق: <strong>{faNum(testResult.accepted)}</strong></span>
+                <span className={testResult.failed > 0 ? 'text-red-400' : 'text-[var(--kh-text-muted)]'}>
+                  خطا: <strong>{faNum(testResult.failed)}</strong>
+                </span>
+                <span className={testResult.invalidRegistration > 0 ? 'text-amber-300' : 'text-[var(--kh-text-muted)]'}>
+                  اشتراک نامعتبر: <strong>{faNum(testResult.invalidRegistration)}</strong>
+                </span>
+                {testResult.expired > 0 && (
+                  <span className="text-amber-300">منقضی‌شده: <strong>{faNum(testResult.expired)}</strong></span>
+                )}
+              </div>
+              {testResult.errors.length > 0 && (
+                <div className="space-y-1 pt-2 border-t border-[var(--kh-border-subtle)]">
+                  <p className="text-[11px] text-amber-300 font-medium">علت خطاها / موارد ارسال‌نشده:</p>
+                  {testResult.errors.map((err, idx) => (
+                    <div key={`${err.deviceId}-${idx}`} className="text-[11px] text-[var(--kh-text-secondary)] flex flex-wrap gap-2">
+                      <span className="kh-ltr text-[var(--kh-text-primary)]">{err.username} ({err.platform}/{err.provider})</span>
+                      <span>· {DELIVERY_STATUS_LABEL[err.status] || err.status}</span>
+                      {err.errorCode && <span className="kh-ltr text-amber-300">[{err.errorCode}]</span>}
+                      <span className="text-[var(--kh-text-muted)]">{err.errorMessage}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </AdminSection>
 
       <AdminSection title={editing ? 'ویرایش اعلان' : 'ارسال یا زمان‌بندی اعلان جدید'}>
         <div className="space-y-4">
@@ -663,7 +979,7 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
             )}
           </div>
           <p className="text-[11px] text-[var(--kh-text-muted)]">
-            توجه: پذیرش درخواست پوش توسط FCM / APNs / Web Push به معنای نمایش قطعی روی صفحه دستگاه کاربر نیست.
+            توجه: پذیرش درخواست پوش توسط سرویس‌دهنده به معنای نمایش قطعی روی صفحه دستگاه کاربر نیست؛ وضعیت‌های دریافت و بازشدن فقط پس از تأیید واقعی اپلیکیشن ثبت می‌شوند.
           </p>
         </div>
       </AdminSection>
@@ -700,6 +1016,11 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <h4 className="text-[13px] font-semibold text-[var(--kh-text-primary)]">{n.title}</h4>
+                        {n.isTest && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--kh-accent)]/15 text-[var(--kh-accent)]">
+                            تست
+                          </span>
+                        )}
                         {n.status && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[var(--kh-text-secondary)]">
                             {STATUS_LABEL[n.status] || n.status}
@@ -714,8 +1035,14 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
                         )}
                         {n.pushSummary && n.channels?.push !== false && (
                           <span>
-                            دستگاه هدف: {faNum(n.pushSummary.targetedDevices)} · پذیرفته‌شده: {faNum(n.pushSummary.accepted)}
+                            هدف: {faNum(n.pushSummary.targetedDevices)}
+                            {(n.pushSummary.queued || 0) > 0 ? ` · در صف: ${faNum(n.pushSummary.queued || 0)}` : ''}
+                            {(n.pushSummary.processing || 0) > 0 ? ` · در حال ارسال: ${faNum(n.pushSummary.processing || 0)}` : ''}
+                            {` · پذیرش سرویس‌دهنده: ${faNum(n.pushSummary.accepted)}`}
+                            {(n.pushSummary.delivered || 0) > 0 ? ` · دریافت تأییدشده: ${faNum(n.pushSummary.delivered || 0)}` : ''}
+                            {(n.pushSummary.opened || 0) > 0 ? ` · بازشده: ${faNum(n.pushSummary.opened || 0)}` : ''}
                             {n.pushSummary.failed > 0 ? ` · ناموفق: ${faNum(n.pushSummary.failed)}` : ''}
+                            {n.pushSummary.expired > 0 ? ` · منقضی‌شده: ${faNum(n.pushSummary.expired)}` : ''}
                             {n.pushSummary.invalidRegistration > 0 ? ` · نامعتبر: ${faNum(n.pushSummary.invalidRegistration)}` : ''}
                             {n.pushSummary.skippedUnconfigured > 0 ? ` · پیکربندی‌نشده: ${faNum(n.pushSummary.skippedUnconfigured)}` : ''}
                           </span>
@@ -756,7 +1083,7 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
                       type="button"
                       onClick={() => handleResend(n.id)}
                       className="p-2 text-[var(--kh-text-muted)] hover:text-[var(--kh-accent-hover)] hover:bg-white/[0.05] rounded cursor-pointer"
-                      title="ارسال مجدد"
+                      title="ارسال مجدد موارد ارسال‌نشده"
                     >
                       <RefreshCw size={15} />
                     </button>
@@ -809,6 +1136,7 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
                   <tr>
                     <th className="px-4 py-2.5 text-right font-medium">کاربر</th>
                     <th className="px-4 py-2.5 text-right font-medium">پلتفرم</th>
+                    <th className="px-4 py-2.5 text-right font-medium">سرویس</th>
                     <th className="px-4 py-2.5 text-right font-medium">وضعیت</th>
                     <th className="px-4 py-2.5 text-right font-medium">تلاش</th>
                     <th className="px-4 py-2.5 text-right font-medium">توضیح</th>
@@ -819,9 +1147,13 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
                     <tr key={d.deliveryId}>
                       <td className="px-4 py-2.5 kh-ltr text-right">{d.username}</td>
                       <td className="px-4 py-2.5 uppercase text-[var(--kh-text-secondary)]">{d.platform || '-'}</td>
+                      <td className="px-4 py-2.5 uppercase text-[var(--kh-text-secondary)]">{d.provider || '-'}</td>
                       <td className="px-4 py-2.5 text-[var(--kh-text-primary)]">{DELIVERY_STATUS_LABEL[d.status] || d.status}</td>
                       <td className="px-4 py-2.5 kh-num">{faNum(d.attempts)}</td>
-                      <td className="px-4 py-2.5 text-[var(--kh-text-muted)]">{d.errorMessage || d.receiptNote}</td>
+                      <td className="px-4 py-2.5 text-[var(--kh-text-muted)]">
+                        {d.errorCode ? <span className="kh-ltr text-amber-300 ml-1">[{d.errorCode}]</span> : null}
+                        {d.errorMessage || d.receiptNote}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

@@ -1,5 +1,7 @@
 import type express from 'express';
+import { rateLimit } from 'express-rate-limit';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore.ts';
+import { trustedRateLimitKeyGenerator } from '../security/clientIp.ts';
 import {
   buildRichNotification,
   executeNotificationDelivery,
@@ -7,11 +9,14 @@ import {
   getUserNotificationState,
   isNotificationReadForUser,
   isNotificationVisibleForUser,
+  listAllDevicesSanitizedForAdmin,
   processDueScheduledNotifications,
   readAllDevices,
   readDeliveryLogs,
   retryFailedNotificationDeliveries,
   sanitizeNotificationForUser,
+  sendAdminTestPush,
+  type AdminTestPushMode,
   type CreateNotificationInput,
   type OrchestrationContext,
   type RichNotificationRecord,
@@ -51,6 +56,15 @@ function requestUsername(req: express.Request): string | null {
   const authUser = (req as express.Request & { authUser?: { username?: string } }).authUser;
   return authUser?.username || null;
 }
+
+const adminTestPushLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `admintest:${trustedRateLimitKeyGenerator(req)}`,
+  message: { ok: false, error: 'تعداد ارسال‌های آزمایشی بیش از حد مجاز است؛ کمی صبر کنید.' },
+});
 
 export function registerNotificationRoutes(app: express.Express, deps: Deps): {
   runSchedulerTick: () => Promise<number>;
@@ -187,6 +201,49 @@ export function registerNotificationRoutes(app: express.Express, deps: Deps): {
     res.json({ ok: true, providers, devices: deviceStats });
   });
 
+  app.get('/api/admin/notifications/devices', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const limit = Math.max(1, Math.min(300, Number(req.query.limit) || 100));
+    const devices = await listAllDevicesSanitizedForAdmin(store, limit);
+    res.json({ ok: true, devices });
+  });
+
+  app.post('/api/admin/notifications/test-send', adminAuthenticate, adminTestPushLimiter, async (req, res) => {
+    const mode = String(req.body?.mode || '').trim() as AdminTestPushMode;
+    const validModes = new Set<AdminTestPushMode>([
+      'user',
+      'device',
+      'android_all',
+      'android_webpush',
+      'web_pwa',
+      'all_active',
+    ]);
+    if (!validModes.has(mode)) {
+      return res.status(400).json({ ok: false, error: 'حالت تست انتخاب‌شده معتبر نیست.' });
+    }
+    const adminUser = (req.session as { adminUser?: { username?: string } } | undefined)?.adminUser?.username || 'admin';
+    const result = await sendAdminTestPush(ctx, {
+      mode,
+      username: typeof req.body?.username === 'string' ? req.body.username : undefined,
+      deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined,
+      title: typeof req.body?.title === 'string' ? req.body.title : undefined,
+      body: typeof req.body?.body === 'string' ? req.body.body : undefined,
+      createdBy: adminUser,
+    });
+    if (result.ok === false) {
+      return res.status(400).json(result);
+    }
+    void logActivity(req, 'Test Push Notification', {
+      mode: result.mode,
+      notificationId: result.notificationId,
+      targetedDevices: result.targetedDevices,
+      accepted: result.accepted,
+      failed: result.failed,
+      invalidRegistration: result.invalidRegistration,
+    });
+    res.json(result);
+  });
+
   app.get('/api/admin/notifications/deliveries', adminAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     const notificationId = typeof req.query.notificationId === 'string' ? req.query.notificationId.trim() : '';
@@ -227,7 +284,6 @@ export function registerNotificationRoutes(app: express.Express, deps: Deps): {
       return res.status(400).json({ error: 'Title and message/body required' });
     }
 
-    // Idempotency protection: return existing notification if key matches
     if (body.idempotencyKey) {
       const existing = (store.notifications as RichNotificationRecord[]).find(
         (n) => n && n.idempotencyKey === String(body.idempotencyKey).trim(),
@@ -269,7 +325,6 @@ export function registerNotificationRoutes(app: express.Express, deps: Deps): {
     res.json({ success: true, notification: executed || note });
   };
 
-  // Both legacy POST /api/admin/notifications and unified POST /api/admin/notifications/send share orchestrator
   app.post('/api/admin/notifications', adminAuthenticate, handleCreateOrSend);
   app.post('/api/admin/notifications/send', adminAuthenticate, handleCreateOrSend);
 

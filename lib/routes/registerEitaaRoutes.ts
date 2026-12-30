@@ -22,6 +22,7 @@ import {
   updateEitaaWriteAccess,
 } from '../services/eitaaUserService';
 import { getRequestUser, markUserActive, sanitizePublicProfile } from '../utils/auth';
+import { deactivatePushDevice } from '../services/notificationPlatform';
 import { extractBearerToken, issueAccessToken, revokeAccessToken } from '../utils/accessToken';
 import { issueRefreshToken, revokeRefreshToken } from '../utils/refreshToken';
 import { sendApiError } from '../utils/http';
@@ -313,6 +314,16 @@ export function registerEitaaRoutes(
   // Clean logout inside `/eitaa`: revokes access & refresh tokens without leaving the Mini-App shell.
   app.post('/api/eitaa/logout', eitaaAuthLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const logoutUser = getRequestUser(req)?.username || null;
+    const pushEndpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    const pushDeviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId.trim() : '';
+    if (logoutUser && (pushEndpoint || pushDeviceId)) {
+      await deactivatePushDevice(store, logoutUser, {
+        ...(pushEndpoint ? { endpoint: pushEndpoint } : {}),
+        ...(pushDeviceId ? { deviceId: pushDeviceId } : {}),
+        reason: 'eitaa_logout',
+      }).catch(() => false);
+    }
     const token = extractBearerToken(req.headers.authorization);
     if (token) {
       await revokeAccessToken(store, token).catch(() => undefined);

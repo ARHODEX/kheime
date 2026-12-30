@@ -218,6 +218,8 @@ import { extractBearerToken, issueAccessToken, revokeAccessToken, resolveAccessT
 import { registerOfflineLibraryRoutes } from './lib/routes/offlineLibraryRoutes';
 import { registerPushRoutes } from './lib/routes/registerPushRoutes';
 import { registerNotificationRoutes } from './lib/routes/registerNotificationRoutes';
+import { ensureVapidKeys } from './lib/services/webPush';
+import { deactivatePushDevice } from './lib/services/notificationPlatform';
 import { registerListeningIntelligenceRoutes } from './lib/routes/registerListeningIntelligenceRoutes';
 import {
     applyListeningEventToRow,
@@ -8753,9 +8755,16 @@ async function startServer() {
             io.emit('notifications:sync', { at: Date.now() });
         },
     });
+    void ensureVapidKeys(store).catch((err) => {
+        console.error('[push][vapid] startup check failed:', err instanceof Error ? err.message : 'unknown');
+    });
+    const notifBootTimer = setTimeout(() => {
+        void runNotificationSchedulerTick().catch((err) => console.error('[NotificationScheduler] Boot recovery failed:', err));
+    }, 3_000);
+    if (typeof notifBootTimer.unref === 'function') notifBootTimer.unref();
     const notifSchedulerTimer = setInterval(() => {
         void runNotificationSchedulerTick().catch((err) => console.error('[NotificationScheduler] Tick failed:', err));
-    }, 30_000);
+    }, 15_000);
     if (typeof notifSchedulerTimer.unref === 'function') notifSchedulerTimer.unref();
 
     // Listening Intelligence, Interest Profiles, Audience Segmentation & Recommendation Engagement Routes
@@ -9215,6 +9224,28 @@ async function startServer() {
     });
 
     app.post('/api/auth/logout', async (req, res) => {
+        const logoutUser = getRequestUser(req)?.username || null;
+        const pushEndpoint = typeof req.body?.endpoint === 'string'
+            ? req.body.endpoint.trim()
+            : typeof req.body?.pushEndpoint === 'string'
+                ? req.body.pushEndpoint.trim()
+                : '';
+        const pushDeviceId = typeof req.body?.deviceId === 'string'
+            ? req.body.deviceId.trim()
+            : typeof req.body?.pushDeviceId === 'string'
+                ? req.body.pushDeviceId.trim()
+                : '';
+        const pushToken = typeof req.body?.pushToken === 'string' ? req.body.pushToken.trim() : '';
+        if (logoutUser && (pushEndpoint || pushDeviceId || pushToken || req.body?.allPushDevices === true)) {
+            await deactivatePushDevice(store, logoutUser, {
+                ...(pushEndpoint ? { endpoint: pushEndpoint } : {}),
+                ...(pushDeviceId ? { deviceId: pushDeviceId } : {}),
+                ...(pushToken ? { token: pushToken } : {}),
+                ...(req.body?.allPushDevices === true ? { allForUser: true } : {}),
+                reason: 'auth_logout',
+            }).catch(() => false);
+        }
+
         const token = extractBearerToken(req.headers.authorization);
         if (token) {
             try {

@@ -1,6 +1,14 @@
 import crypto from 'crypto';
 import * as webpushNs from 'web-push';
-import { ensureVapidKeys, type PushSubscriptionRecord } from './webPush.ts';
+import {
+  ensureVapidKeys,
+  getVapidHealthSnapshot,
+  normalizeVapidSubject,
+  validateSafePushEndpoint,
+  validateVapidKeyPair,
+  verifyEndpointDnsIsPublic,
+  type PushSubscriptionRecord,
+} from './webPush.ts';
 
 const webpush: typeof webpushNs = (
   (webpushNs as unknown as { default?: typeof webpushNs }).default ?? webpushNs
@@ -18,11 +26,15 @@ export type PushProviderName = 'fcm' | 'apns' | 'webpush';
  * Explicit delivery state machine.
  * Note: HTTP 2xx from FCM / APNs / Web Push means the provider *accepted* the request —
  * it does NOT guarantee final delivery onto the physical device screen.
+ * `delivered` and `opened` are ONLY recorded from genuine client receipts.
  */
 export type DeliveryStatus =
   | 'queued'
+  | 'processing'
   | 'submitted'
   | 'accepted'
+  | 'delivered'
+  | 'opened'
   | 'failed'
   | 'expired'
   | 'invalid_registration'
@@ -105,6 +117,8 @@ export type ProviderSendResult = {
   providerMessageId?: string;
   statusCode?: number;
   retryable: boolean;
+  retryAfterMs?: number;
+  shouldDeactivateDevice?: boolean;
   errorCode?: string;
   errorMessage?: string;
   receiptNote: string;
@@ -225,7 +239,6 @@ function buildCompactDataMap(payload: NormalizedPushPayload): Record<string, str
       map[safeKey] = String(value).slice(0, 300);
     }
   }
-  // Enforce safe FCM data size ceiling by trimming custom keys first
   const coreKeys = new Set([
     'notificationId',
     'notificationType',
@@ -252,7 +265,7 @@ export function transformPayloadForWeb(payload: NormalizedPushPayload): WebPushT
     notificationId: String(payload.notificationId || Date.now()),
     title,
     body,
-    message: body, // backward-compatibility for existing service worker
+    message: body,
     type: payload.notificationType || 'info',
   };
   const img = sanitizeImageUrl(payload.imageUrl);
@@ -274,7 +287,6 @@ export function transformPayloadForWeb(payload: NormalizedPushPayload): WebPushT
   }
 
   let payloadJson = JSON.stringify(parsed);
-  // Web Push safe payload ceiling ~3.5KB for broad browser compatibility
   if (Buffer.byteLength(payloadJson, 'utf8') > 3500 && 'data' in parsed) {
     delete parsed.data;
     payloadJson = JSON.stringify(parsed);
@@ -376,11 +388,44 @@ type FcmServiceAccount = {
 
 let cachedFcmToken: { accessToken: string; expiresAt: number } | null = null;
 
-function redactSensitive(raw: string): string {
+export function redactSensitive(raw: string): string {
   return String(raw || '')
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
     .replace(/-----BEGIN[^-]+-----[\s\S]*?-----END[^-]+-----/g, '[PRIVATE_KEY_REDACTED]')
-    .slice(0, 200);
+    // Mask full push endpoint path/token in logs and error reports while retaining hostname
+    .replace(/https?:\/\/([^/\s]+)\/[^\s"'<>]+/gi, 'https://$1/[ENDPOINT_REDACTED]')
+    .replace(/khm_[A-Za-z0-9_-]{8,}/g, 'khm_[REDACTED]')
+    .slice(0, 220);
+}
+
+function parseRetryAfterMs(rawHeader: unknown): number | undefined {
+  if (typeof rawHeader !== 'string' && typeof rawHeader !== 'number') return undefined;
+  const val = String(rawHeader).trim();
+  if (!val) return undefined;
+  if (/^\d+$/.test(val)) {
+    const sec = Number(val);
+    if (Number.isFinite(sec) && sec >= 0) {
+      return Math.max(1_000, Math.min(120_000, sec * 1000));
+    }
+  }
+  const dateMs = Date.parse(val);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    return Math.max(1_000, Math.min(120_000, delta));
+  }
+  return undefined;
+}
+
+function isTimeoutError(err: unknown, message: string): boolean {
+  const name = (err as { name?: string })?.name || '';
+  const code = (err as { code?: string })?.code || '';
+  return (
+    name === 'AbortError' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ESOCKETTIMEDOUT' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    /timeout|timed out|aborted/i.test(message)
+  );
 }
 
 function loadFcmConfig(): { projectId: string; serviceAccount: FcmServiceAccount } | null {
@@ -401,62 +446,91 @@ function loadFcmConfig(): { projectId: string; serviceAccount: FcmServiceAccount
 export async function getPushProvidersStatus(store: DocStore): Promise<{
   webpush: {
     configured: boolean;
+    keyValid: boolean;
+    keyPairMatched: boolean;
     source: 'env' | 'persisted_auto' | 'missing';
+    publicKeyFingerprint: string | null;
+    backupPresent: boolean;
+    backupEncrypted: boolean;
     subject: string;
     receiptCapability: 'provider_accept_only';
+    warning?: string;
+    note: string;
+  };
+  androidWebPush: {
+    configured: boolean;
+    ready: boolean;
+    optional: false;
+    note: string;
   };
   fcm: {
     configured: boolean;
+    optional: true;
     projectIdConfigured: boolean;
     missingEnv: string[];
     supportsPlatforms: PushPlatform[];
     receiptCapability: 'provider_accept_only';
+    statusLabel: string;
     note: string;
   };
   apns: {
     configured: boolean;
     mode: 'via_fcm_http_v1' | 'unconfigured';
+    statusLabel: string;
     note: string;
   };
 }> {
-  const envVapid = Boolean(process.env.VAPID_PUBLIC_KEY?.trim() && process.env.VAPID_PRIVATE_KEY?.trim());
-  let vapidSource: 'env' | 'persisted_auto' | 'missing' = envVapid ? 'env' : 'missing';
-  if (!envVapid) {
-    try {
-      const saved = await store.loadAppDocument<{ publicKey?: string; privateKey?: string }>('web_push_vapid');
-      if (saved?.publicKey && saved?.privateKey) vapidSource = 'persisted_auto';
-    } catch {
-      /* ignore */
-    }
-  }
+  const vapid = await getVapidHealthSnapshot(store);
   const fcmCfg = loadFcmConfig();
   const missingEnv: string[] = [];
   if (!process.env.FCM_SERVICE_ACCOUNT_JSON?.trim()) missingEnv.push('FCM_SERVICE_ACCOUNT_JSON');
   if (!fcmCfg && !process.env.FCM_PROJECT_ID?.trim()) missingEnv.push('FCM_PROJECT_ID');
 
+  const webpushReady = vapid.configured && vapid.keyPairMatched;
+
   return {
     webpush: {
-      configured: vapidSource !== 'missing',
-      source: vapidSource,
-      subject: process.env.VAPID_SUBJECT?.trim() || 'mailto:push@khime.app',
+      configured: vapid.configured,
+      keyValid: vapid.keyValid,
+      keyPairMatched: vapid.keyPairMatched,
+      source: vapid.source,
+      publicKeyFingerprint: vapid.publicKeyFingerprint,
+      backupPresent: vapid.backupPresent,
+      backupEncrypted: vapid.backupEncrypted,
+      subject: vapid.subject,
       receiptCapability: 'provider_accept_only',
+      ...(vapid.warning ? { warning: vapid.warning } : {}),
+      note: webpushReady
+        ? 'Web Push + VAPID آماده ارسال برای اندروید (UnifiedPush)، وب و PWA است.'
+        : 'کلیدهای VAPID هنوز مقداردهی یا تأیید نشده‌اند.',
+    },
+    androidWebPush: {
+      configured: webpushReady,
+      ready: webpushReady,
+      optional: false,
+      note: webpushReady
+        ? 'ارسال پوش اندروید از طریق UnifiedPush + Web Push بدون نیاز به Firebase آماده است.'
+        : 'برای ارسال Android Web Push، وضعیت کلیدهای VAPID را بررسی کنید.',
     },
     fcm: {
       configured: Boolean(fcmCfg),
+      optional: true,
       projectIdConfigured: Boolean(fcmCfg?.projectId),
       missingEnv,
       supportsPlatforms: ['android', 'ios'],
       receiptCapability: 'provider_accept_only',
+      statusLabel: fcmCfg ? 'آماده' : 'اختیاری، تنظیم‌نشده',
       note: fcmCfg
         ? 'FCM HTTP v1 آماده است (پذیرش توسط سرویس‌دهنده برابر تحویل قطعی روی دستگاه نیست).'
-        : 'برای ارسال واقعی Android/iOS، متغیرهای FCM_PROJECT_ID و FCM_SERVICE_ACCOUNT_JSON را تنظیم کنید.',
+        : 'FCM HTTP v1 اختیاری است؛ ارسال پوش اندروید بدون Firebase از مسیر UnifiedPush + Web Push انجام می‌شود. در صورت نیاز به توکن‌های مستقیم FCM یا iOS، متغیرهای FCM_PROJECT_ID و FCM_SERVICE_ACCOUNT_JSON را تنظیم کنید.',
     },
     apns: {
       configured: Boolean(fcmCfg),
       mode: fcmCfg ? 'via_fcm_http_v1' : 'unconfigured',
+      statusLabel: fcmCfg ? 'آماده' : 'نیازمند تنظیم',
       note: fcmCfg
         ? 'ارسال iOS از طریق APNs-over-FCM با payload اختصاصی apns انجام می‌شود (نیازمند APNs Auth Key در پروژه Firebase).'
-        : 'کلید APNs/FCM پیکربندی نشده است.',
+        : 'برای ارسال به iOS (APNs via FCM)، تنظیمات Firebase و کلید APNs لازم است.',
     },
   };
 }
@@ -529,17 +603,60 @@ export async function defaultSendWebPush(
       provider: 'webpush',
       platform: device.platform,
       retryable: false,
+      shouldDeactivateDevice: true,
       errorCode: 'MISSING_SUBSCRIPTION',
-      errorMessage: 'Web Push subscription missing endpoint or keys',
+      errorMessage: 'اطلاعات اشتراک Web Push ناقص است.',
       receiptNote: 'invalid_before_submit',
     };
   }
+
+  const urlGuard = validateSafePushEndpoint(device.subscription.endpoint);
+  if (urlGuard.ok === false) {
+    return {
+      status: 'invalid_registration',
+      provider: 'webpush',
+      platform: device.platform,
+      retryable: false,
+      shouldDeactivateDevice: true,
+      errorCode: 'UNSAFE_ENDPOINT',
+      errorMessage: urlGuard.reason,
+      receiptNote: 'Blocked disallowed push endpoint destination.',
+    };
+  }
+
+  const dnsGuard = await verifyEndpointDnsIsPublic(device.subscription.endpoint);
+  if (dnsGuard.ok === false) {
+    return {
+      status: 'failed',
+      provider: 'webpush',
+      platform: device.platform,
+      retryable: false,
+      errorCode: 'ENDPOINT_DNS_BLOCKED',
+      errorMessage: dnsGuard.reason,
+      receiptNote: 'Blocked non-public or unresolvable endpoint host.',
+    };
+  }
+
   const vapid = await ensureVapidKeys(store);
+  const vapidCheck = validateVapidKeyPair(vapid.publicKey, vapid.privateKey);
+  if (!vapidCheck.valid) {
+    return {
+      status: 'failed',
+      provider: 'webpush',
+      platform: device.platform,
+      retryable: false,
+      errorCode: 'VAPID_CONFIG_ERROR',
+      errorMessage: `تنظیمات VAPID معتبر نیست: ${vapidCheck.reason || 'عدم تطابق کلیدها'}`,
+      receiptNote: 'Invalid or mismatched VAPID key pair; check environment/database configuration.',
+    };
+  }
+
   webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT?.trim() || 'mailto:push@khime.app',
+    normalizeVapidSubject(process.env.VAPID_SUBJECT),
     vapid.publicKey,
     vapid.privateKey,
   );
+
   try {
     const result = await webpush.sendNotification(
       device.subscription as PushSubscriptionRecord,
@@ -552,40 +669,114 @@ export async function defaultSendWebPush(
       platform: device.platform,
       statusCode: result?.statusCode,
       retryable: false,
-      receiptNote: 'Provider accepted Web Push message; final device display is not guaranteed.',
+      receiptNote: 'پذیرفته‌شده توسط سرویس پوش (Web Push)؛ تحویل نهایی پس از تأیید دستگاه ثبت می‌شود.',
     };
   } catch (err) {
-    const statusCode = (err as { statusCode?: number }).statusCode;
-    const message = redactSensitive(err instanceof Error ? err.message : String(err));
-    if (statusCode === 404 || statusCode === 410) {
+    const wpErr = err as { statusCode?: number; headers?: Record<string, string | string[]> };
+    const statusCode = wpErr.statusCode;
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const message = redactSensitive(rawMsg);
+
+    if (statusCode === 410) {
+      return {
+        status: 'expired',
+        provider: 'webpush',
+        platform: device.platform,
+        statusCode,
+        retryable: false,
+        shouldDeactivateDevice: true,
+        errorCode: 'HTTP_410_EXPIRED',
+        errorMessage: 'اشتراک منقضی شده و توسط سرویس‌دهنده لغو گردید (410).',
+        receiptNote: 'Subscription expired (410 Gone); device deactivated.',
+      };
+    }
+    if (statusCode === 404) {
       return {
         status: 'invalid_registration',
         provider: 'webpush',
         platform: device.platform,
         statusCode,
         retryable: false,
-        errorCode: `HTTP_${statusCode}`,
-        errorMessage: message,
-        receiptNote: 'Subscription expired or unsubscribed (404/410).',
+        shouldDeactivateDevice: true,
+        errorCode: 'HTTP_404',
+        errorMessage: 'اشتراک روی سرویس‌دهنده یافت نشد (404).',
+        receiptNote: 'Subscription not found (404); device deactivated.',
       };
     }
-    const retryable =
-      statusCode === 429 ||
-      (typeof statusCode === 'number' && statusCode >= 500) ||
-      !statusCode;
+    if (statusCode === 401 || statusCode === 403) {
+      return {
+        status: 'failed',
+        provider: 'webpush',
+        platform: device.platform,
+        statusCode,
+        retryable: false,
+        errorCode: 'AUTH_ERROR',
+        errorMessage: `خطای احراز هویت VAPID (${statusCode})؛ کلیدهای عمومی/خصوصی یا موضوع VAPID را بررسی کنید.`,
+        receiptNote: 'VAPID authentication failed (401/403); verify key pair configuration.',
+      };
+    }
+    if (statusCode === 413) {
+      return {
+        status: 'failed',
+        provider: 'webpush',
+        platform: device.platform,
+        statusCode,
+        retryable: false,
+        errorCode: 'PAYLOAD_TOO_LARGE',
+        errorMessage: 'حجم محتوای اعلان بیش از سقف مجاز سرویس Web Push است (413).',
+        receiptNote: 'Payload exceeded Web Push size limit (413); non-retryable.',
+      };
+    }
+    if (statusCode === 429) {
+      const retryAfterHeader = wpErr.headers?.['retry-after'];
+      const retryAfterMs = parseRetryAfterMs(Array.isArray(retryAfterHeader) ? retryAfterHeader[0] : retryAfterHeader);
+      return {
+        status: 'failed',
+        provider: 'webpush',
+        platform: device.platform,
+        statusCode,
+        retryable: true,
+        retryAfterMs,
+        errorCode: 'RATE_LIMITED',
+        errorMessage: 'محدودیت نرخ درخواست از سمت سرویس پوش (429)؛ در صف تلاش مجدد قرار گرفت.',
+        receiptNote: 'Provider rate limit (429); retrying after backoff/Retry-After.',
+      };
+    }
+    if (typeof statusCode === 'number' && statusCode >= 500) {
+      return {
+        status: 'failed',
+        provider: 'webpush',
+        platform: device.platform,
+        statusCode,
+        retryable: true,
+        errorCode: `HTTP_${statusCode}`,
+        errorMessage: `خطای موقت سرویس پوش (${statusCode}): ${message}`,
+        receiptNote: 'Transient 5xx Web Push failure; eligible for exponential backoff retry.',
+      };
+    }
+    if (isTimeoutError(err, rawMsg)) {
+      return {
+        status: 'failed',
+        provider: 'webpush',
+        platform: device.platform,
+        retryable: true,
+        errorCode: 'TIMEOUT',
+        errorMessage: 'اتمام زمان انتظار در ارتباط با سرویس پوش (Timeout).',
+        receiptNote: 'Request timed out; eligible for bounded retry.',
+      };
+    }
+    const retryable = !statusCode;
     return {
       status: 'failed',
       provider: 'webpush',
       platform: device.platform,
       statusCode,
-      retryable: statusCode === 413 ? false : retryable,
+      retryable,
       errorCode: statusCode ? `HTTP_${statusCode}` : 'NETWORK_ERROR',
       errorMessage: message,
-      receiptNote: statusCode === 413
-        ? 'Payload exceeded Web Push size limit (413); non-retryable.'
-        : retryable
-          ? 'Transient Web Push failure; eligible for retry.'
-          : 'Non-retryable Web Push failure.',
+      receiptNote: retryable
+        ? 'Transient network Web Push failure; eligible for retry.'
+        : 'Non-retryable Web Push failure.',
     };
   }
 }
@@ -594,16 +785,17 @@ export async function defaultSendFcm(
   device: PushDeviceTarget,
   fcmMessage: FcmV1Message,
 ): Promise<ProviderSendResult> {
+  const providerOut: PushProviderName = device.provider === 'apns' ? 'apns' : 'fcm';
   const cfg = loadFcmConfig();
   if (!cfg) {
     return {
       status: 'skipped_unconfigured',
-      provider: device.provider === 'apns' ? 'apns' : 'fcm',
+      provider: providerOut,
       platform: device.platform,
       retryable: false,
       errorCode: 'FCM_NOT_CONFIGURED',
-      errorMessage: 'FCM_SERVICE_ACCOUNT_JSON / FCM_PROJECT_ID not configured',
-      receiptNote: 'Skipped because FCM credentials are not configured in this environment.',
+      errorMessage: 'FCM_SERVICE_ACCOUNT_JSON / FCM_PROJECT_ID تنظیم نشده است.',
+      receiptNote: 'Skipped because optional FCM credentials are not configured in this environment.',
     };
   }
   try {
@@ -635,7 +827,7 @@ export async function defaultSendFcm(
     if (res.ok) {
       return {
         status: 'accepted',
-        provider: device.provider === 'apns' ? 'apns' : 'fcm',
+        provider: providerOut,
         platform: device.platform,
         providerMessageId: json.name,
         statusCode: res.status,
@@ -645,6 +837,21 @@ export async function defaultSendFcm(
     }
     const fcmErrorCode = json.error?.details?.[0]?.errorCode || json.error?.status || `HTTP_${res.status}`;
     const safeErrorMsg = redactSensitive(json.error?.message || text);
+
+    if (res.status === 410) {
+      return {
+        status: 'expired',
+        provider: providerOut,
+        platform: device.platform,
+        statusCode: res.status,
+        retryable: false,
+        shouldDeactivateDevice: true,
+        errorCode: 'HTTP_410_EXPIRED',
+        errorMessage: safeErrorMsg || 'توکن منقضی شده است (410).',
+        receiptNote: 'Provider reported expired token (410).',
+      };
+    }
+
     const isInvalidToken =
       fcmErrorCode === 'UNREGISTERED' ||
       (fcmErrorCode === 'INVALID_ARGUMENT' && /token/i.test(json.error?.message || '')) ||
@@ -652,45 +859,110 @@ export async function defaultSendFcm(
     if (isInvalidToken) {
       return {
         status: 'invalid_registration',
-        provider: device.provider === 'apns' ? 'apns' : 'fcm',
+        provider: providerOut,
         platform: device.platform,
         statusCode: res.status,
         retryable: false,
+        shouldDeactivateDevice: true,
         errorCode: fcmErrorCode,
         errorMessage: safeErrorMsg,
         receiptNote: 'Provider reported invalid or unregistered device token.',
       };
     }
-    const isConfigMismatch = fcmErrorCode === 'SENDER_ID_MISMATCH' || fcmErrorCode === 'THIRD_PARTY_AUTH_ERROR';
-    const retryable =
-      !isConfigMismatch &&
-      (res.status === 429 || res.status >= 500 || fcmErrorCode === 'UNAVAILABLE' || fcmErrorCode === 'INTERNAL');
+
+    if (res.status === 401 || res.status === 403 || fcmErrorCode === 'THIRD_PARTY_AUTH_ERROR' || fcmErrorCode === 'SENDER_ID_MISMATCH') {
+      return {
+        status: 'failed',
+        provider: providerOut,
+        platform: device.platform,
+        statusCode: res.status,
+        retryable: false,
+        errorCode: 'AUTH_ERROR',
+        errorMessage: `خطای احراز هویت/تنظیمات FCM (${res.status}): ${safeErrorMsg}`,
+        receiptNote: 'Provider rejected credentials/sender configuration (401/403); check settings.',
+      };
+    }
+
+    if (res.status === 413) {
+      return {
+        status: 'failed',
+        provider: providerOut,
+        platform: device.platform,
+        statusCode: res.status,
+        retryable: false,
+        errorCode: 'PAYLOAD_TOO_LARGE',
+        errorMessage: 'حجم پیام از سقف مجاز FCM بیشتر است (413).',
+        receiptNote: 'Payload exceeded FCM size limit (413).',
+      };
+    }
+
+    if (res.status === 429) {
+      const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'));
+      return {
+        status: 'failed',
+        provider: providerOut,
+        platform: device.platform,
+        statusCode: res.status,
+        retryable: true,
+        retryAfterMs,
+        errorCode: 'RATE_LIMITED',
+        errorMessage: safeErrorMsg || 'محدودیت نرخ درخواست FCM (429)',
+        receiptNote: 'FCM rate limit (429); retrying after Retry-After.',
+      };
+    }
+
+    const retryable = res.status >= 500 || fcmErrorCode === 'UNAVAILABLE' || fcmErrorCode === 'INTERNAL';
     return {
       status: 'failed',
-      provider: device.provider === 'apns' ? 'apns' : 'fcm',
+      provider: providerOut,
       platform: device.platform,
       statusCode: res.status,
       retryable,
       errorCode: fcmErrorCode,
       errorMessage: safeErrorMsg,
-      receiptNote: isConfigMismatch
-        ? 'Provider rejected credentials/sender configuration (non-retryable).'
-        : retryable
-          ? 'Transient FCM failure; eligible for retry.'
-          : 'Non-retryable FCM failure.',
+      receiptNote: retryable
+        ? 'Transient FCM failure; eligible for retry.'
+        : 'Non-retryable FCM failure.',
     };
   } catch (err) {
-    const message = redactSensitive(err instanceof Error ? err.message : String(err));
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const message = redactSensitive(rawMsg);
+    const timeout = isTimeoutError(err, rawMsg);
     return {
       status: 'failed',
-      provider: device.provider === 'apns' ? 'apns' : 'fcm',
+      provider: providerOut,
       platform: device.platform,
       retryable: true,
-      errorCode: 'NETWORK_ERROR',
-      errorMessage: message,
-      receiptNote: 'Network failure while contacting FCM HTTP v1; eligible for retry.',
+      errorCode: timeout ? 'TIMEOUT' : 'NETWORK_ERROR',
+      errorMessage: timeout ? 'اتمام زمان انتظار در ارتباط با FCM (Timeout).' : message,
+      receiptNote: 'Network/timeout failure while contacting FCM HTTP v1; eligible for retry.',
     };
   }
+}
+
+export function resolveEffectiveProvider(
+  deviceOrPlatform: Pick<PushDeviceTarget, 'platform' | 'provider'> | PushPlatform,
+  explicitProvider?: PushProviderName,
+): PushProviderName {
+  let platform: PushPlatform;
+  let provider: PushProviderName | undefined;
+
+  if (typeof deviceOrPlatform === 'string') {
+    platform = deviceOrPlatform;
+    provider = explicitProvider;
+  } else if (deviceOrPlatform && typeof deviceOrPlatform === 'object') {
+    platform = deviceOrPlatform.platform;
+    provider = deviceOrPlatform.provider;
+  } else {
+    return 'webpush';
+  }
+
+  if (provider === 'webpush' || provider === 'fcm' || provider === 'apns') {
+    return provider;
+  }
+  if (platform === 'web' || platform === 'pwa') return 'webpush';
+  if (platform === 'ios') return 'apns';
+  return 'fcm';
 }
 
 export async function dispatchToDevice(
@@ -702,38 +974,55 @@ export async function dispatchToDevice(
   if (payload.expiresAt && Number.isFinite(payload.expiresAt) && payload.expiresAt <= Date.now()) {
     return {
       status: 'expired',
-      provider: device.provider,
+      provider: resolveEffectiveProvider(device),
       platform: device.platform,
       retryable: false,
       errorCode: 'NOTIFICATION_EXPIRED',
-      errorMessage: 'Notification expired before submission to provider',
+      errorMessage: 'زمان اعتبار اعلان پیش از ارسال به پایان رسیده است.',
       receiptNote: 'Expired prior to send.',
     };
   }
 
-  if (device.platform === 'web' || device.platform === 'pwa' || device.provider === 'webpush') {
-    const transformed = transformPayloadForWeb(payload);
-    const fn = adapters?.sendWebPush || defaultSendWebPush;
-    return fn(device, transformed, store);
-  }
+  const provider = resolveEffectiveProvider(device);
 
-  if (!device.token || device.token.length < 16) {
+  try {
+    if (provider === 'webpush') {
+      const transformed = transformPayloadForWeb(payload);
+      const fn = adapters?.sendWebPush || defaultSendWebPush;
+      return await fn(device, transformed, store);
+    }
+
+    if (!device.token || device.token.length < 16) {
+      return {
+        status: 'invalid_registration',
+        provider,
+        platform: device.platform,
+        retryable: false,
+        shouldDeactivateDevice: true,
+        errorCode: 'INVALID_TOKEN',
+        errorMessage: 'توکن اعلان نامعتبر یا خالی است.',
+        receiptNote: 'invalid_before_submit',
+      };
+    }
+
+    const transformed =
+      provider === 'apns' || device.platform === 'ios'
+        ? transformPayloadForIosApnsViaFcm(payload, device.token)
+        : transformPayloadForAndroidFcm(payload, device.token);
+
+    const fn = adapters?.sendFcm || defaultSendFcm;
+    return await fn(device, transformed);
+  } catch (err) {
+    // Isolate unexpected provider exceptions so one service failure never aborts others
+    const rawMsg = err instanceof Error ? err.message : String(err);
     return {
-      status: 'invalid_registration',
-      provider: device.provider,
+      status: 'failed',
+      provider,
       platform: device.platform,
-      retryable: false,
-      errorCode: 'INVALID_TOKEN',
-      errorMessage: 'Push token missing or too short',
-      receiptNote: 'invalid_before_submit',
+      retryable: true,
+      errorCode: 'PROVIDER_EXCEPTION',
+      errorMessage: redactSensitive(rawMsg),
+      receiptNote: 'Unexpected provider dispatch error; isolated from other providers.',
     };
   }
-
-  const transformed =
-    device.platform === 'ios'
-      ? transformPayloadForIosApnsViaFcm(payload, device.token)
-      : transformPayloadForAndroidFcm(payload, device.token);
-
-  const fn = adapters?.sendFcm || defaultSendFcm;
-  return fn(device, transformed);
 }
