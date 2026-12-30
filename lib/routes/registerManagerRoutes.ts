@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
+import { trustedRateLimitKeyGenerator } from '../security/clientIp';
 import sharp from 'sharp';
 import type { Express, Request, Response } from 'express';
 import { parseFile } from 'music-metadata';
@@ -271,6 +272,8 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
   const loginLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 20,
+    keyGenerator: trustedRateLimitKeyGenerator,
+    validate: { keyGeneratorIpFallback: false },
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: { code: 'rate_limited', message: 'تعداد تلاش بیش از حد مجاز — یک دقیقه صبر کنید.' } },

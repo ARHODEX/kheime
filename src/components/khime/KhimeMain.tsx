@@ -327,6 +327,8 @@ import {
   trackPageView,
 } from '../../lib/analyticsClient';
 import { openSafeExternalUrl } from '../../lib/safeUrl';
+import { useEitaaMode } from '../../lib/eitaaContext';
+import { EitaaAccountLinkCard } from '../eitaa/EitaaAccountLinkCard';
 
 /** Lyrics viewer enabled in player; editing/syncing remains strictly admin-only. */
 const LYRICS_UI_ENABLED = true;
@@ -652,6 +654,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     isInstalled: isPwaInstalled,
     triggerInstall: triggerPwaInstall,
   } = usePwaInstallPrompt();
+  const eitaa = useEitaaMode();
   const [donateLink, setDonateLink] = useState<{ url: string; label: string } | null>(null);
   const [mobileLyrics, setMobileLyrics] = useState<string | null>(null);
   const [mobileLyricsPayload, setMobileLyricsPayload] = useState<LyricsPayload | null>(null);
@@ -3072,6 +3075,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   useEffect(() => {
     void checkAuth();
   }, [checkAuth]);
+
+  // Re-sync Khime profile once EitaaShell finishes HMAC preload authentication.
+  useEffect(() => {
+    if (eitaa.isEitaaMode && eitaa.authStatus === 'authenticated') {
+      void checkAuth();
+    }
+  }, [checkAuth, eitaa.authStatus, eitaa.isEitaaMode]);
 
   useEffect(() => {
     const localIds = listLocalOfflineTracks().map((x) => x.trackId);
@@ -7019,7 +7029,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   </span>
                 </button>
 
-                {!isPwaInstalled ? (
+                {!isPwaInstalled && !eitaa.isEitaaMode ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -7287,7 +7297,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 <span className="font-bold text-sm">نمایه‌ها</span>
               </div>
             ) : null}
-            {navVisibility.mahfel ? (
+            {navVisibility.mahfel && !eitaa.isEitaaMode ? (
               <div
                 onClick={() => {
                   if (jamSession) {
@@ -7307,7 +7317,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 ) : null}
               </div>
             ) : null}
-            {donateLink ? (
+            {donateLink && !eitaa.isEitaaMode ? (
               <div
                 onClick={() => {
                   openSafeExternalUrl(donateLink.url);
@@ -7624,14 +7634,16 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             {user ? (
               <div className="flex items-center">
                 {/* Install App Button with ~15px spacing before notification/avatar */}
-                <button
-                  type="button"
-                  onClick={() => setIsOpenAppSheetOpen(true)}
-                  className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-white text-xs font-bold px-3.5 py-2 transition cursor-pointer me-4"
-                >
-                  <Smartphone size={15} className="text-teal-300 shrink-0" />
-                  <span>نصب خیمه</span>
-                </button>
+                {!eitaa.isEitaaMode ? (
+                  <button
+                    type="button"
+                    onClick={() => setIsOpenAppSheetOpen(true)}
+                    className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/10 text-white text-xs font-bold px-3.5 py-2 transition cursor-pointer me-4"
+                  >
+                    <Smartphone size={15} className="text-teal-300 shrink-0" />
+                    <span>نصب خیمه</span>
+                  </button>
+                ) : null}
 
                 <div className="flex items-center gap-2.5">
                   {/* Notifications Bell */}
@@ -7830,7 +7842,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                {!isPwaInstalled ? (
+                {!isPwaInstalled && !eitaa.isEitaaMode ? (
                   <button
                     type="button"
                     onClick={() => setIsOpenAppSheetOpen(true)}
@@ -7905,7 +7917,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     { show: navVisibility.home, icon: <Home size={16} />,       label: 'خانه',           onClick: () => { setView('home'); navigate('/'); } },
                     { show: navVisibility.search, icon: <Search size={16} />,     label: 'جستجو',         onClick: () => { setView('search'); navigate('/search'); } },
                     { show: navVisibility.namayeh, icon: <Clapperboard size={16} />, label: 'نمایه‌ها',    onClick: () => { setView('namayeh'); navigate('/namayeh'); } },
-                    { show: navVisibility.mahfel, icon: <Radio size={16} />,        label: 'محفل (هم‌شنوی)', onClick: () => { if (jamSession) { setView('jam'); navigate('/telpat'); } else { setIsAvailableTelpatOpen(true); } } },
+                    { show: navVisibility.mahfel && !eitaa.isEitaaMode, icon: <Radio size={16} />,        label: 'محفل (هم‌شنوی)', onClick: () => { if (jamSession) { setView('jam'); navigate('/telpat'); } else { setIsAvailableTelpatOpen(true); } } },
                   ].filter((it) => it.show)).map((item) => (
                 <button 
                       key={item.label}
@@ -7993,7 +8005,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   </div>
 
                   <p className="px-4 pt-3 pb-1 text-[10px] uppercase tracking-[0.25em] font-black text-gray-500">راهنما</p>
-                  {donateLink ? (
+                  {donateLink && !eitaa.isEitaaMode ? (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -8938,6 +8950,14 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   <span className="text-xs font-black text-red-200">خروج از حساب</span>
                 </button>
               </div>
+
+              {/* Eitaa Mini-App settings / account linking bridge */}
+              <EitaaAccountLinkCard
+                isAuthenticated={Boolean(user)}
+                isOtpUser={Boolean(user && (user as unknown as { signupSource?: string }).signupSource !== 'eitaa')}
+                initialWriteAccess={Boolean((user as unknown as { eitaa?: { writeAccess?: boolean } })?.eitaa?.writeAccess)}
+                onMerged={() => void checkAuth()}
+              />
 
               {/* Followed Artists */}
               <div className="rounded-2xl border border-white/[0.08] bg-[#121717] p-4 sm:p-5">
@@ -11166,22 +11186,47 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 <p className="text-xs sm:text-sm text-gray-400 leading-6">
                   برای راهنمایی، پیشنهاد یا فقط برای احوالپرسی پیام دهید. ما همه پیامها را میخوانیم.
                 </p>
-                {[
-                  { label: 'بله (ایران)', value: SUPPORT.bale, href: SUPPORT.bale_url },
-                  { label: 'تلگرام', value: SUPPORT.telegram, href: SUPPORT.telegram_url },
-                  { label: 'گیت‌هاب', value: SUPPORT.github, href: SUPPORT.github_url },
-                ].map((row) => (
-                  <a
-                    key={row.label}
-                    href={row.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex items-center gap-3 p-3 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 transition-colors text-right"
-                  >
-                    <div className="text-[10px] uppercase tracking-widest font-black text-gray-400 w-24 shrink-0 text-right">{row.label}</div>
-                    <div className="text-sm font-bold text-white truncate flex-1 text-right">{row.value}</div>
-                  </a>
-                ))}
+                {eitaa.isEitaaMode ? (
+                  eitaa.config.supportUrl && eitaa.config.supportId ? (
+                    <a
+                      href={eitaa.config.supportUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-3 p-3 rounded-xl bg-orange-500/10 border border-orange-400/25 hover:bg-orange-500/15 transition-colors text-right"
+                    >
+                      <div className="text-[10px] font-black text-orange-300 w-24 shrink-0 text-right">پشتیبانی ایتا</div>
+                      <div className="text-sm font-bold text-white truncate flex-1 text-right" dir="ltr">@{eitaa.config.supportId}</div>
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsSupportOpen(false);
+                        setIsFeedbackOpen(true);
+                      }}
+                      className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl bg-white/10 border border-white/10 hover:bg-white/15 text-sm font-bold text-white transition-colors"
+                    >
+                      ارسال پیام مستقیم از درون برنامه
+                    </button>
+                  )
+                ) : (
+                  [
+                    { label: 'بله (ایران)', value: SUPPORT.bale, href: SUPPORT.bale_url },
+                    { label: 'تلگرام', value: SUPPORT.telegram, href: SUPPORT.telegram_url },
+                    { label: 'گیت‌هاب', value: SUPPORT.github, href: SUPPORT.github_url },
+                  ].map((row) => (
+                    <a
+                      key={row.label}
+                      href={row.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-3 p-3 rounded-xl bg-white/5 border border-white/10 hover:bg-white/10 transition-colors text-right"
+                    >
+                      <div className="text-[10px] uppercase tracking-widest font-black text-gray-400 w-24 shrink-0 text-right">{row.label}</div>
+                      <div className="text-sm font-bold text-white truncate flex-1 text-right">{row.value}</div>
+                    </a>
+                  ))
+                )}
               </div>
             </motion.div>
           </div>
@@ -11569,13 +11614,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             }}
           />
         </React.Suspense>
-        <OpenAppSheet
-          open={isOpenAppSheetOpen}
-          onClose={() => setIsOpenAppSheetOpen(false)}
-          appDownloads={appDownloads}
-          canPromptInstall={canPwaPromptInstall}
-          onTriggerPwaInstall={triggerPwaInstall}
-        />
+        {!eitaa.isEitaaMode ? (
+          <OpenAppSheet
+            open={isOpenAppSheetOpen}
+            onClose={() => setIsOpenAppSheetOpen(false)}
+            appDownloads={appDownloads}
+            canPromptInstall={canPwaPromptInstall}
+            onTriggerPwaInstall={triggerPwaInstall}
+          />
+        ) : null}
         <AddToPlaylistModal
           track={addToPlaylistTarget}
           playlists={privateLibraryPlaylists}

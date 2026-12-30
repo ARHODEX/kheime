@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import rateLimit from 'express-rate-limit';
+import { trustedRateLimitKeyGenerator } from '../security/clientIp';
 import { parseFile } from 'music-metadata';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { sendApiError, sendApiOk } from '../utils/http';
@@ -259,6 +260,8 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   const shareCreateLimiter = rateLimit({
     windowMs: 60_000,
     max: 60,
+    keyGenerator: trustedRateLimitKeyGenerator,
+    validate: { keyGeneratorIpFallback: false },
     standardHeaders: true,
     legacyHeaders: false,
     message: {

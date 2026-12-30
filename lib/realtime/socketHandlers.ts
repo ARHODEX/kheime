@@ -5,6 +5,7 @@ import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { bumpPlatformMetric } from '../services/platformAnalytics';
 import { normalizeDurationIncrement } from '../services/listeningIntelligence';
 import { createSocketRateLimiter } from './socketConfig';
+import { resolveClientIp } from '../security/clientIp';
 import {
   collectServerTelemetrySnapshot,
   onActiveStreamsChanged,
@@ -305,16 +306,12 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
   };
 
   const getSocketIp = (socket: Socket) => {
-    const forwarded = socket.handshake.headers['x-forwarded-for'];
-    if (forwarded) {
-      const ips = Array.isArray(forwarded)
-        ? forwarded
-        : typeof forwarded === 'string'
-          ? forwarded.split(',')
-          : [forwarded];
-      return ips[0].trim();
-    }
-    return socket.handshake.address || '127.0.0.1';
+    const info = resolveClientIp({
+      headers: socket.handshake.headers as Record<string, string | string[] | undefined>,
+      socket: { remoteAddress: socket.handshake.address } as never,
+      ip: socket.handshake.address,
+    });
+    return info.ip || 'unknown';
   };
 
   const roomName = (jamId: string) => `jam:${jamId}`;
@@ -2295,6 +2292,12 @@ export function registerSocketHandlers(io: Server, deps: SocketHandlerDeps): Tel
     });
 
     socket.on('jam:chat:send', async (data: any, ack?: (response: any) => void) => {
+      const clientHdr = String(socket.handshake.headers?.['x-khime-client'] || socket.handshake.auth?.client || '').trim().toLowerCase();
+      const refHdr = String(socket.handshake.headers?.referer || '');
+      if (clientHdr === 'eitaa' || /\/eitaa(?:\/|\?|$)/.test(refHdr)) {
+        ack?.({ ok: false, error: 'گفت‌وگوی درون‌برنامکی در نسخه برنامک ایتا غیرفعال است.', code: 'EITAA_CHAT_DISABLED' });
+        return;
+      }
       const jamId = trimStr(data?.jamId, 24).toUpperCase();
       const body = trimStr(data?.body, JAM_CHAT_BODY_MAX_LEN + 10);
       const clientMessageId = trimStr(data?.clientMessageId, 80);

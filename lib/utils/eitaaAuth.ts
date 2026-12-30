@@ -1,0 +1,305 @@
+import crypto from 'crypto';
+import type { NextFunction, Request, Response } from 'express';
+
+export interface VerifiedEitaaUser {
+  id: number;
+  firstName: string;
+  lastName?: string;
+  username?: string;
+  languageCode?: string;
+  photoUrl?: string;
+  allowsWriteToPm?: boolean;
+}
+
+export interface VerifiedEitaaInitData {
+  user: VerifiedEitaaUser;
+  authDate: number;
+  queryId?: string;
+  startParam?: string;
+  rawHash: string;
+}
+
+export type EitaaVerifyResult =
+  | { ok: true; data: VerifiedEitaaInitData }
+  | { ok: false; code: 'missing_init_data' | 'bot_token_unconfigured' | 'missing_hash' | 'invalid_signature' | 'expired_auth_date' | 'future_auth_date' | 'missing_user' | 'invalid_user'; message: string };
+
+const DEFAULT_MAX_AUTH_AGE_SEC = 24 * 60 * 60;
+const FUTURE_SKEW_TOLERANCE_SEC = 5 * 60;
+
+export function getEitaaBotToken(): string {
+  return String(process.env.EITAA_BOT_TOKEN || '').trim();
+}
+
+export function getEitaaAppUsername(): string {
+  return String(process.env.EITAA_APP_USERNAME || '').trim().replace(/^@+/, '');
+}
+
+export function getEitaaSupportId(): string {
+  return String(process.env.EITAA_SUPPORT_ID || '').trim().replace(/^@+/, '');
+}
+
+export function getEitaaAuthMaxAgeSeconds(): number {
+  const parsed = Number(process.env.EITAA_AUTH_MAX_AGE_SECONDS);
+  if (Number.isFinite(parsed) && parsed >= 60 && parsed <= 7 * 24 * 60 * 60) {
+    return Math.floor(parsed);
+  }
+  return DEFAULT_MAX_AUTH_AGE_SEC;
+}
+
+/**
+ * Verifies Eitaa Mini-App `initData` using the official two-step HMAC-SHA256 algorithm:
+ *   secret_key = HMAC_SHA256(key="WebAppData", data=bot_token)
+ *   signature  = HMAC_SHA256(key=secret_key, data=sorted_kv_joined_by_newline)
+ * Never trust `initDataUnsafe` for authentication.
+ */
+export function verifyEitaaInitData(
+  initDataRaw: string,
+  botTokenRaw?: string,
+  maxAgeSecondsRaw?: number,
+): EitaaVerifyResult {
+  const botToken = String(botTokenRaw ?? getEitaaBotToken()).trim();
+  if (!botToken) {
+    return {
+      ok: false,
+      code: 'bot_token_unconfigured',
+      message: 'توکن بات ایتا روی سرور تنظیم نشده است.',
+    };
+  }
+
+  const raw = String(initDataRaw || '').trim();
+  if (!raw || raw.length > 8192) {
+    return {
+      ok: false,
+      code: 'missing_init_data',
+      message: 'داده احراز هویت ایتا ارسال نشده یا نامعتبر است.',
+    };
+  }
+
+  const params = new URLSearchParams(raw);
+  const providedHash = String(params.get('hash') || '').trim().toLowerCase();
+  if (!providedHash || !/^[a-f0-9]{64}$/.test(providedHash)) {
+    return {
+      ok: false,
+      code: 'missing_hash',
+      message: 'امضای دیجیتال داده ایتا نامعتبر است.',
+    };
+  }
+
+  const pairs: string[] = [];
+  params.forEach((value, key) => {
+    if (key === 'hash') return;
+    pairs.push(`${key}=${value}`);
+  });
+  pairs.sort();
+  const dataCheckString = pairs.join('\n');
+
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const computedHash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+
+  const providedBuf = Buffer.from(providedHash, 'hex');
+  const computedBuf = Buffer.from(computedHash, 'hex');
+  if (providedBuf.length !== computedBuf.length || !crypto.timingSafeEqual(providedBuf, computedBuf)) {
+    return {
+      ok: false,
+      code: 'invalid_signature',
+      message: 'امضای احراز هویت ایتا تأیید نشد.',
+    };
+  }
+
+  const authDate = Number(params.get('auth_date'));
+  const nowSec = Math.floor(Date.now() / 1000);
+  const maxAge = Number.isFinite(maxAgeSecondsRaw) && (maxAgeSecondsRaw as number) > 0
+    ? Number(maxAgeSecondsRaw)
+    : getEitaaAuthMaxAgeSeconds();
+
+  if (!Number.isFinite(authDate) || authDate <= 0) {
+    return {
+      ok: false,
+      code: 'expired_auth_date',
+      message: 'زمان صدور نشست ایتا نامعتبر است.',
+    };
+  }
+  if (authDate - nowSec > FUTURE_SKEW_TOLERANCE_SEC) {
+    return {
+      ok: false,
+      code: 'future_auth_date',
+      message: 'ساعت داده ایتا نامعتبر است.',
+    };
+  }
+  if (nowSec - authDate > maxAge) {
+    return {
+      ok: false,
+      code: 'expired_auth_date',
+      message: 'نشست ایتا منقضی شده است؛ لطفاً برنامک را مجدداً باز کنید.',
+    };
+  }
+
+  const userJsonRaw = params.get('user');
+  if (!userJsonRaw) {
+    return {
+      ok: false,
+      code: 'missing_user',
+      message: 'اطلاعات کاربر در داده ایتا موجود نیست.',
+    };
+  }
+
+  let parsedUser: Record<string, unknown>;
+  try {
+    const obj = JSON.parse(userJsonRaw);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      throw new Error('not object');
+    }
+    parsedUser = obj as Record<string, unknown>;
+  } catch {
+    return {
+      ok: false,
+      code: 'invalid_user',
+      message: 'ساختار اطلاعات کاربر ایتا نامعتبر است.',
+    };
+  }
+
+  const numericId = Number(parsedUser.id);
+  if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+    return {
+      ok: false,
+      code: 'invalid_user',
+      message: 'شناسه کاربر ایتا نامعتبر است.',
+    };
+  }
+
+  const sanitizeShort = (v: unknown, maxLen: number): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    const clean = v.trim().slice(0, maxLen);
+    return clean || undefined;
+  };
+
+  const photoUrlRaw = sanitizeShort(parsedUser.photo_url, 500);
+  const safePhotoUrl = photoUrlRaw && /^https:\/\//i.test(photoUrlRaw) ? photoUrlRaw : undefined;
+
+  const user: VerifiedEitaaUser = {
+    id: numericId,
+    firstName: sanitizeShort(parsedUser.first_name, 80) || 'کاربر ایتا',
+    lastName: sanitizeShort(parsedUser.last_name, 80),
+    username: sanitizeShort(parsedUser.username, 64),
+    languageCode: sanitizeShort(parsedUser.language_code, 16),
+    photoUrl: safePhotoUrl,
+    allowsWriteToPm: parsedUser.allows_write_to_pm === true,
+  };
+
+  return {
+    ok: true,
+    data: {
+      user,
+      authDate,
+      queryId: sanitizeShort(params.get('query_id'), 120),
+      startParam: sanitizeShort(params.get('start_param'), 200),
+      rawHash: providedHash,
+    },
+  };
+}
+
+export function isEitaaRequestPath(pathname: string): boolean {
+  const clean = String(pathname || '').split('?')[0];
+  return clean === '/eitaa' || clean.startsWith('/eitaa/');
+}
+
+/**
+ * Allows Web Eitaa iframe embedding and the official Eitaa SDK script
+ * strictly for `/eitaa` routes while keeping the rest of Khime locked down.
+ */
+export function applyEitaaFrameHeaders(req: Request, res: Response, next: NextFunction): void {
+  if (isEitaaRequestPath(req.path)) {
+    res.removeHeader('X-Frame-Options');
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader(
+        'Content-Security-Policy',
+        [
+          "default-src 'self'",
+          "script-src 'self' https://developer.eitaa.com",
+          "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          "img-src 'self' data: blob: https:",
+          "media-src 'self' blob:",
+          "connect-src 'self' https://eitaayar.ir https://*.eitaa.com",
+          "font-src 'self' data: https://fonts.gstatic.com",
+          "worker-src 'self' blob:",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "form-action 'self'",
+          "frame-ancestors 'self' https://web.eitaa.com https://*.eitaa.com https://eitaa.com",
+          'upgrade-insecure-requests',
+        ].join('; '),
+      );
+    }
+  }
+  next();
+}
+
+/**
+ * Injects the official Eitaa Mini-App SDK and mode marker exclusively into HTML
+ * responses served for `/eitaa` so regular Khime visitors never load Eitaa's script.
+ */
+export function injectEitaaIntoHtml(html: string): string {
+  if (html.includes('developer.eitaa.com/eitaa-web-app.js')) return html;
+  const snippet = [
+    '  <meta name="khime-eitaa-mode" content="1" />',
+    '  <script src="https://developer.eitaa.com/eitaa-web-app.js"></script>',
+  ].join('\n');
+  if (html.includes('</head>')) {
+    return html.replace('</head>', `${snippet}\n</head>`);
+  }
+  return `${snippet}\n${html}`;
+}
+
+export function isEitaaClientHeader(req: Request): boolean {
+  const clientHeader = String(req.headers['x-khime-client'] || '').trim().toLowerCase();
+  if (clientHeader === 'eitaa') return true;
+  const referer = String(req.headers.referer || '');
+  try {
+    if (referer) {
+      const refUrl = new URL(referer);
+      if (isEitaaRequestPath(refUrl.pathname)) return true;
+    }
+  } catch {
+    /* ignore invalid referer */
+  }
+  return false;
+}
+
+/**
+ * Optional server-side Eitaa Bot message sender for users who explicitly opted in
+ * via `requestWriteAccess()` (Clause 10 compliant).
+ */
+export async function sendEitaaUserMessage(params: {
+  chatId: number | string;
+  text: string;
+  botToken?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const token = String(params.botToken ?? getEitaaBotToken()).trim();
+  if (!token) return { ok: false, error: 'bot_token_unconfigured' };
+  const chatId = String(params.chatId || '').trim();
+  const text = String(params.text || '').trim().slice(0, 4096);
+  if (!chatId || !text) return { ok: false, error: 'invalid_params' };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch('https://eitaayar.ir/api/app/sendMessage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, chat_id: chatId, text }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      return { ok: false, error: `http_${response.status}` };
+    }
+    const payload = (await response.json().catch(() => null)) as { ok?: boolean } | null;
+    if (payload && payload.ok === false) {
+      return { ok: false, error: 'eitaa_api_rejected' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'network_error' };
+  } finally {
+    clearTimeout(timeout);
+  }
+}

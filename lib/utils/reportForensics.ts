@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import type { Request } from 'express';
 import { detectClientDevice, type ClientDevice } from '../services/analyticsDevice';
+import { resolveClientIp } from '../security/clientIp';
 
 export type ReportForensics = {
   device: ClientDevice;
@@ -51,9 +52,7 @@ function detectOs(uaRaw: string): string {
 }
 
 function extractClientIp(req: Request): string {
-  const xff = req.headers['x-forwarded-for'];
-  const raw = Array.isArray(xff) ? xff[0] : typeof xff === 'string' ? xff.split(',')[0] : '';
-  return String(raw || req.ip || req.socket?.remoteAddress || '').trim();
+  return resolveClientIp(req).ip;
 }
 
 export function extractReportForensics(req: Request, roleFallback = 'user'): ReportForensics {

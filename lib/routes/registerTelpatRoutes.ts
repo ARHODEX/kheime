@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { Express, RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
+import { trustedRateLimitKeyGenerator } from '../security/clientIp';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import type { TelpatController } from '../realtime/socketHandlers';
 import {
@@ -98,6 +99,8 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
   const publicDiscoveryLimiter = rateLimit({
     windowMs: 60_000,
     max: Math.max(20, Number(process.env.TELPAT_PUBLIC_RATE_LIMIT || 60)),
+    keyGenerator: trustedRateLimitKeyGenerator,
+    validate: { keyGeneratorIpFallback: false },
     standardHeaders: true,
     legacyHeaders: false,
     message: { ok: false, message: 'تعداد درخواست‌ها زیاد است. کمی بعد دوباره تلاش کنید.' },
@@ -106,6 +109,8 @@ export function registerTelpatRoutes(app: Express, deps: TelpatRouteDeps): void 
   const roomPreviewLimiter = rateLimit({
     windowMs: 60_000,
     max: Math.max(10, Number(process.env.TELPAT_PREVIEW_RATE_LIMIT || 20)),
+    keyGenerator: trustedRateLimitKeyGenerator,
+    validate: { keyGeneratorIpFallback: false },
     standardHeaders: true,
     legacyHeaders: false,
     message: { ok: false, message: 'تعداد بررسی کد اتاق زیاد است. کمی بعد دوباره تلاش کنید.' },

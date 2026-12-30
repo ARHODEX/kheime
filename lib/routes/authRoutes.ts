@@ -11,8 +11,14 @@ import {
 import { sendApiError } from '../utils/http';
 import { issueAccessToken, revokeAccessToken, extractBearerToken } from '../utils/accessToken';
 import { issueRefreshToken, revokeRefreshToken, resolveRefreshToken } from '../utils/refreshToken';
-import { getPendingOtp, setPendingOtp, clearPendingOtp, markMobileVerified } from '../utils/otpStore';
+import { clearVerifiedMobile } from '../utils/otpStore';
+import {
+  handleHardenedOtpSend,
+  handleHardenedOtpVerify,
+  normalizeOtpPurpose,
+} from '../services/otpOrchestrator';
 import { isValidIranMobile, normalizePhone } from '../../src/shared/phoneNormalize';
+import { resolveClientIp } from '../security/clientIp';
 import { canUseArtistStudio } from '../services/namayehStore';
 import {
   ensureNonPhoneUsername,
@@ -46,9 +52,7 @@ export const getAdminUsers = async (store: MontiboxDataStore): Promise<AdminUser
 };
 
 export const logActivity = async (req: express.Request, action: string, details: any, store: MontiboxDataStore) => {
-  let ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || req.ip || '127.0.0.1';
-  if (Array.isArray(ip)) ip = ip[0];
-  if (typeof ip === 'string' && ip.includes(',')) ip = ip.split(',')[0].trim();
+  const ip = resolveClientIp(req).ip;
   const log = {
     timestamp: Date.now(),
     username: req.session.user?.username || 'Guest',
@@ -349,51 +353,38 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
 
   app.post('/api/auth/otp/send', async (req, res) => {
     try {
-      const phone = String(req.body?.phone || '').trim();
-      const action = String(req.body?.action || 'login').trim();
-
-      const normPhone = normalizePhone(phone);
-      if (!isValidIranMobile(normPhone)) {
-        return res.status(400).json({ error: 'invalid_mobile' });
+      const action = normalizeOtpPurpose(req.body?.action, 'login');
+      const result = await handleHardenedOtpSend(req, {
+        operation: 'legacy_otp_send',
+        rawPhone: req.body?.phone ?? req.body?.mobile,
+        purpose: action,
+        digits: 5,
+      });
+      if (result.retryAfterSec) {
+        res.setHeader('Retry-After', String(result.retryAfterSec));
       }
-
-      if (action === 'register') {
-        // Handled in register form
-      } else {
-        await waitForPhoneUsernameMigration();
-        const found = await findUserRowByPhone(store, normPhone);
-        if (!found) {
-          return res.status(400).json({ error: 'user_not_found', message: 'هیچ حسابی با این شماره تلفن وجود ندارد.' });
-        }
-      }
-
-      const code = Math.floor(100000 + Math.random() * 900000).toString();
-      const expires = Date.now() + 120 * 1000;
-      await setPendingOtp(normPhone, code, expires);
-
-      console.log(`[OTP] Sent to ${normPhone}: ${code}`);
-      res.json({ success: true, debugCode: code });
+      // Never return debugCode or account-existence hints (anti-enumeration)
+      res.status(result.httpStatus).json(result.body);
     } catch (err) {
-      console.error('[otp/send]', err);
+      console.error('[otp/send] unexpected error:', err instanceof Error ? err.message : 'unknown');
       res.status(500).json({ error: 'otp_send_failed' });
     }
   });
 
   app.post('/api/auth/otp/verify', async (req, res) => {
     try {
-      const phone = String(req.body?.phone || '').trim();
-      const code = String(req.body?.code || '').trim();
-      const action = String(req.body?.action || 'login').trim();
-
-      const normPhone = normalizePhone(phone);
-      const pending = await getPendingOtp(normPhone);
-
-      if (!pending || pending.mobile !== normPhone || pending.code !== code || Date.now() > pending.expires) {
-        return res.status(400).json({ error: 'invalid_code', message: 'کد وارد شده نامعتبر یا منقضی شده است.' });
+      const action = normalizeOtpPurpose(req.body?.action, 'login');
+      const verifyResult = await handleHardenedOtpVerify(req, {
+        operation: 'legacy_otp_verify',
+        rawPhone: req.body?.phone ?? req.body?.mobile,
+        rawCode: req.body?.code,
+        purpose: action,
+      });
+      if (!verifyResult.ok) {
+        return res.status(verifyResult.httpStatus).json(verifyResult.body);
       }
 
-      await clearPendingOtp(normPhone);
-      await markMobileVerified(normPhone);
+      const normPhone = verifyResult.mobile;
 
       if (action === 'login') {
         await waitForPhoneUsernameMigration();
@@ -404,6 +395,7 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
           const canonicalUsername = row.username;
           const publicHandle = safePublicUsername(profile, canonicalUsername);
           const displayName = String(profile.displayName || publicHandle);
+          await clearVerifiedMobile(normPhone);
           req.session.user = { username: canonicalUsername, displayName };
           void logActivity(req, 'OTP Login', { username: canonicalUsername }, store);
           void bumpPlatformMetric(store, 'logins', 1).catch(() => undefined);
@@ -420,11 +412,13 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
             refreshExpiresAt: refresh.expiresAt,
           });
         }
+        // Uniform error when account does not exist post-verification
+        return res.status(400).json({ error: 'invalid_code', message: 'کد وارد شده نامعتبر یا منقضی شده است.' });
       }
 
       res.json({ success: true, verified: true });
     } catch (err) {
-      console.error('[otp/verify]', err);
+      console.error('[otp/verify] unexpected error:', err instanceof Error ? err.message : 'unknown');
       res.status(500).json({ error: 'otp_verify_failed' });
     }
   });

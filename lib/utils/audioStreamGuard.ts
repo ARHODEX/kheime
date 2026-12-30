@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
+import { trustedRateLimitKeyGenerator } from '../security/clientIp';
 
 /**
  * Anti-bot and anti-extraction guard for audio streaming endpoints.
@@ -218,6 +219,8 @@ export function createAudioStreamRateLimiter() {
     },
     standardHeaders: true,
     legacyHeaders: false,
+    keyGenerator: trustedRateLimitKeyGenerator,
+    validate: { keyGeneratorIpFallback: false },
     message: { error: 'درخواست بیش از حد مجاز است.' },
   });
 }

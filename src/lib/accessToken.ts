@@ -37,7 +37,14 @@ export function authHeaders(extra?: HeadersInit): Headers {
 /** Default fetch init: cookie + Bearer token when available. */
 export function authFetchInit(init?: RequestInit): RequestInit {
   const headers = authHeaders(init?.headers);
-  if (!headers.has('X-Khime-Client')) headers.set('X-Khime-Client', 'web');
+  if (!headers.has('X-Khime-Client')) {
+    const isEitaa =
+      typeof window !== 'undefined' &&
+      (window.location.pathname === '/eitaa' ||
+        window.location.pathname.startsWith('/eitaa/') ||
+        Boolean(document.querySelector('meta[name="khime-eitaa-mode"][content="1"]')));
+    headers.set('X-Khime-Client', isEitaa ? 'eitaa' : 'web');
+  }
   return {
     credentials: 'include',
     cache: 'no-store',

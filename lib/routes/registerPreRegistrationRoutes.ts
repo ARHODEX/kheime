@@ -17,8 +17,8 @@ import {
   waitForPhoneUsernameMigration,
 } from '../services/usernameService';
 import type { MontiboxDataStore, UserRow } from '../persistence/montiboxDataStore';
-import { normalizePhone } from '../../src/shared/phoneNormalize';
-import { isMobileVerified, clearVerifiedMobile } from '../utils/otpStore';
+import { normalizePhone, isValidIranMobile } from '../../src/shared/phoneNormalize';
+import { consumeMobileVerified, clearVerifiedMobile } from '../utils/otpStore';
 import { issueAccessToken } from '../utils/accessToken';
 import { issueRefreshToken } from '../utils/refreshToken';
 import { sendApiError } from '../utils/http';
@@ -60,12 +60,16 @@ export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) 
       const mobile = normalizePhone(String(req.body?.mobile || '').trim());
       const displayName = String(req.body?.displayName || '').trim();
 
-      if (!mobile || !displayName) {
-        return sendApiError(res, 400, 'bad_request', '????? ?????? ? ??? ?????? ?????.');
+      if (!mobile || !displayName || !isValidIranMobile(mobile)) {
+        return sendApiError(res, 400, 'bad_request', 'شماره موبایل معتبر و نام الزامی هستند.');
       }
-      if (!isMobileVerified(mobile) && req.session.verifiedMobile !== mobile) {
-        return sendApiError(res, 400, 'bad_request', '????? ?????? ????? ???? ???.');
+      const consumedServerFlag = await consumeMobileVerified(mobile, 'pre_register');
+      const sessionMatches = req.session.verifiedMobile === mobile && req.session.verifiedMobilePurpose === 'pre_register';
+      if (!consumedServerFlag && !sessionMatches) {
+        return sendApiError(res, 400, 'bad_request', 'شماره موبایل برای پیش‌ثبت‌نام تایید نشده است.');
       }
+      delete req.session.verifiedMobile;
+      delete req.session.verifiedMobilePurpose;
       await waitForPhoneUsernameMigration();
       if (await findUserRowByPhone(store, mobile)) {
         return sendApiError(res, 409, 'conflict', 'این شماره قبلاً ثبت شده است.');
@@ -75,8 +79,7 @@ export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) 
       const row = await createOtpUserRow(store, mobile, displayName, color, SIGNUP_SOURCE_PRE_REGISTRATION);
       await store.saveUserRow(row);
 
-      clearVerifiedMobile(mobile);
-      delete req.session.verifiedMobile;
+      await clearVerifiedMobile(mobile);
 
       await logActivity(req, 'Pre-register (OTP)', { username: row.username });
       void bumpPlatformMetric(store, 'preRegistrations', 1).catch(() => undefined);
@@ -85,11 +88,11 @@ export function registerPreRegistrationRoutes(app: express.Express, deps: Deps) 
         success: true,
         preRegistered: true,
         signupSource: SIGNUP_SOURCE_PRE_REGISTRATION,
-        message: '??????????? ?? ?????? ????? ??. ?? ?? ?????????? ??? ??? ?? ???? ????? ???? ????.',
+        message: 'پیش‌ثبت‌نام با موفقیت انجام شد.',
       });
     } catch (err) {
-      console.error('[auth/pre-register-otp]', err);
-      sendApiError(res, 500, 'internal', '????? ?? ??????????? ?? ???.');
+      console.error('[auth/pre-register-otp]', err instanceof Error ? err.message : 'unknown');
+      sendApiError(res, 500, 'internal', 'خطایی در پیش‌ثبت‌نام رخ داد.');
     }
   });
 

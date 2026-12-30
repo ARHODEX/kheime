@@ -9,6 +9,7 @@ import {
   type TrafficSourceCategory,
 } from '../../src/shared/analyticsEvents';
 import { detectClientDevice } from './analyticsDevice';
+import { resolveClientIp } from '../security/clientIp';
 
 const DOC_ID = 'product_analytics_v1';
 const RETENTION_DAYS = 180;
@@ -315,9 +316,7 @@ function normalizeLanguageCode(raw?: unknown, req?: Request): string {
 
 function getClientIpRaw(req?: Request): string {
   if (!req) return 'server';
-  const fwd = req.headers['x-forwarded-for'];
-  const first = typeof fwd === 'string' ? fwd.split(',')[0].trim() : '';
-  return first || req.socket?.remoteAddress || req.ip || 'unknown';
+  return resolveClientIp(req).ip || 'unknown';
 }
 
 function hashVisitor(salt: string, rawKey: string): string {

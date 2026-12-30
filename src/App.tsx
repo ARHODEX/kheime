@@ -6,6 +6,8 @@ import { AppLoadingSplash } from './components/AppLoadingSplash';
 import { applyBrandDocumentTitle } from './lib/brand';
 import { OfflineIndicator } from './components/ui/OfflineIndicator';
 import { PwaUpdatePrompt } from './components/ui/PwaUpdatePrompt';
+import { EitaaShell } from './components/eitaa/EitaaShell';
+import { isEitaaRoute } from './lib/eitaaSdk';
 
 const FileManager = lazy(() => import('./components/FileManager'));
 const AdminPanel = lazy(() => import('./components/AdminPanel'));
@@ -97,7 +99,8 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, {
 }
 
 export default function App() {
-  const [isLoading, setIsLoading] = useState(true);
+  const isEitaaEntry = typeof window !== 'undefined' && isEitaaRoute(window.location.pathname);
+  const [isLoading, setIsLoading] = useState(!isEitaaEntry);
   const [loadingProgress, setLoadingProgress] = useState(18);
   const [loadingStage, setLoadingStage] = useState('در حال اتصال به سرور...');
 
@@ -106,6 +109,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (isEitaaEntry) return;
     let active = true;
     let finished = false;
     let failedAttempts = 0;
@@ -173,7 +177,7 @@ export default function App() {
     };
   }, []);
 
-  if (isLoading) {
+  if (isLoading && !isEitaaEntry) {
     return (
       <>
         <OfflineIndicator />
@@ -185,7 +189,7 @@ export default function App() {
   return (
     <RootErrorBoundary>
       <OfflineIndicator />
-      <PwaUpdatePrompt />
+      {!isEitaaEntry ? <PwaUpdatePrompt /> : null}
       <Router>
         <Suspense fallback={<RouteLoadingFallback />}>
           <Routes>
@@ -196,6 +200,22 @@ export default function App() {
             <Route path="/manager/login" element={<ManagerLogin />} />
             <Route path="/manager" element={<ManagerPanel />} />
             <Route path="/manager/*" element={<ManagerPanel />} />
+            <Route
+              path="/eitaa/*"
+              element={
+                <EitaaShell>
+                  <KhimeMain />
+                </EitaaShell>
+              }
+            />
+            <Route
+              path="/eitaa"
+              element={
+                <EitaaShell>
+                  <KhimeMain />
+                </EitaaShell>
+              }
+            />
             <Route path="/share/*" element={<KhimeMain />} />
             <Route path="/khime/*" element={<LegacyKhimeRedirect />} />
             <Route path="/*" element={<KhimeMain />} />

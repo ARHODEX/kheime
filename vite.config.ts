@@ -77,6 +77,7 @@ export default defineConfig(({ mode }) => {
             /^\/admin/,
             /^\/manager/,
             /^\/files/,
+            /^\/eitaa/,
             /^\/login/,
             /^\/register/,
             /^\/auth\//,

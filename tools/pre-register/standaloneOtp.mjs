@@ -2,21 +2,41 @@
  * Standalone OTP — sms.ir send + in-memory verify. No Khime app required.
  */
 
+import crypto from 'crypto';
+
 const pendingByMobile = new Map();
+const hmacSecret = process.env.OTP_HMAC_SECRET || crypto.randomBytes(32).toString('hex');
 
 const OTP_TTL_MS = 120_000;
 const RESEND_COOLDOWN_MS = 60_000;
+const MAX_VERIFY_ATTEMPTS = 5;
+
+function digestOtp(mobile, code) {
+  return crypto.createHmac('sha256', hmacSecret).update(`pre_register:${mobile}:${code}`).digest('hex');
+}
+
+function safeEqualHex(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+}
 
 export function generateOtpCode() {
-  return String(Math.floor(10_000 + Math.random() * 90_000));
+  return String(crypto.randomInt(10_000, 100_000));
 }
 
 export function getPendingOtp(mobile) {
-  return pendingByMobile.get(mobile) ?? null;
+  const rec = pendingByMobile.get(mobile);
+  if (!rec) return null;
+  return { mobile, expires: rec.expires, sentAt: rec.sentAt, attempts: rec.attempts };
 }
 
 export function setPendingOtp(mobile, code, expires) {
-  pendingByMobile.set(mobile, { mobile, code, expires, sentAt: Date.now() });
+  pendingByMobile.set(mobile, {
+    hash: digestOtp(mobile, code),
+    expires,
+    sentAt: Date.now(),
+    attempts: 0,
+  });
 }
 
 export function clearPendingOtp(mobile) {
@@ -43,24 +63,35 @@ export function issueOtp(mobile) {
 
 export function verifyOtp(mobile, code) {
   const pending = pendingByMobile.get(mobile);
-  if (!pending || pending.code !== String(code).trim()) {
-    return false;
-  }
+  if (!pending) return false;
   if (Date.now() > pending.expires) {
     pendingByMobile.delete(mobile);
     return false;
   }
-  pendingByMobile.delete(mobile);
-  return true;
+  if (pending.attempts >= MAX_VERIFY_ATTEMPTS) {
+    pendingByMobile.delete(mobile);
+    return false;
+  }
+  const candidate = digestOtp(mobile, String(code || '').trim());
+  if (safeEqualHex(candidate, pending.hash)) {
+    pendingByMobile.delete(mobile);
+    return true;
+  }
+  pending.attempts += 1;
+  if (pending.attempts >= MAX_VERIFY_ATTEMPTS) {
+    pendingByMobile.delete(mobile);
+  }
+  return false;
 }
 
 export async function sendSmsOtp(mobile, code) {
-  const apiKey = process.env.SMS_IR_API_KEY;
+  const apiKey = (process.env.SMS_IR_API_KEY || '').trim();
   const templateId = Number(process.env.SMS_IR_OTP_TEMPLATE_ID || 819945);
 
   if (!apiKey) {
-    console.log(`\n[SMS skipped — no SMS_IR_API_KEY] Mobile: ${mobile}  Code: ${code}\n`);
-    return { skipped: true };
+    const err = new Error('SMS_IR_API_KEY is not configured');
+    err.code = 'sms_unconfigured';
+    throw err;
   }
 
   const res = await fetch('https://api.sms.ir/v1/send/verify', {
@@ -75,7 +106,7 @@ export async function sendSmsOtp(mobile, code) {
       templateId: Number.isFinite(templateId) ? templateId : 819945,
       parameters: [{ name: 'Code', value: code }],
     }),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(5_000),
   });
 
   let data;
@@ -85,10 +116,12 @@ export async function sendSmsOtp(mobile, code) {
     data = null;
   }
 
-  if (!res.ok) {
-    const msg = data?.message || data?.Message || res.statusText || `HTTP ${res.status}`;
-    throw new Error(`sms.ir: ${msg}`);
+  if (!res.ok || data?.status !== 1) {
+    clearPendingOtp(mobile);
+    const err = new Error('sms provider rejected request');
+    err.code = res.status === 401 || res.status === 403 ? 'sms_invalid_key' : 'sms_send_failed';
+    throw err;
   }
 
-  return { skipped: false, data };
+  return { skipped: false, messageId: data?.data?.messageId };
 }

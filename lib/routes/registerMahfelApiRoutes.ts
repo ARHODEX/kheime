@@ -677,6 +677,11 @@ export function registerMahfelApiRoutes(app: Express, deps: MahfelApiRouteDeps):
   });
 
   app.post('/api/mahfel/rooms/:id/chat', async (req, res) => {
+    const clientHdr = String(req.headers['x-khime-client'] || '').trim().toLowerCase();
+    if (clientHdr === 'eitaa') {
+      res.status(403).json({ code: 'eitaa_chat_disabled', message: 'گفت‌وگوی درون‌برنامکی در نسخه برنامک ایتا غیرفعال است.' });
+      return;
+    }
     const user = requireUser(req, res);
     if (!user) return;
     const jamId = normalizeRoomId(req.params.id);

@@ -55,6 +55,11 @@ export type AdminUserSummary = {
   signupSource?: string;
   signupLabel?: string;
   hasCompletedAppLogin?: boolean;
+  originSource?: string;
+  transitionalFromEitaa?: boolean;
+  transitionedAt?: number | null;
+  eitaaUsername?: string | null;
+  eitaaWriteAccess?: boolean;
   createdAt: number;
   firstAppLoginAt?: number | null;
   preRegisteredAt?: number | null;
@@ -105,6 +110,8 @@ type UsersStats = {
   totalUsers: number;
   totalArtists?: number;
   preRegisteredCount?: number;
+  eitaaUsersCount?: number;
+  transitionalEitaaCount?: number;
   onlineNowCount?: number;
   suspendedCount?: number;
   totalPlaylists: number;
@@ -126,11 +133,13 @@ type CountsSummary = {
   all: number;
   artist: number;
   preRegistration: number;
+  eitaa?: number;
+  eitaaTransitional?: number;
   online: number;
   suspended: number;
 };
 
-type FilterId = 'all' | 'pre-registration' | 'online' | 'suspended';
+type FilterId = 'all' | 'pre-registration' | 'eitaa' | 'eitaa-transitional' | 'online' | 'suspended';
 type SortId = 'newest' | 'lastSeen' | 'plays' | 'listen' | 'playlists' | 'favorites' | 'name';
 type InspectorTab = 'overview' | 'history' | 'library' | 'recent';
 
@@ -150,6 +159,8 @@ type Props = {
 
 const FILTER_OPTIONS: Array<{ id: FilterId; label: string }> = [
   { id: 'all', label: 'همه کاربران' },
+  { id: 'eitaa', label: 'کاربر ایتا' },
+  { id: 'eitaa-transitional', label: 'انتقالی از ایتا' },
   { id: 'pre-registration', label: 'پیش‌ثبت‌نام' },
   { id: 'online', label: 'آنلاین' },
   { id: 'suspended', label: 'مسدودشده' },
@@ -237,6 +248,8 @@ export const AdminUsersPanel: React.FC<Props> = ({
     all: 0,
     artist: 0,
     preRegistration: 0,
+    eitaa: 0,
+    eitaaTransitional: 0,
     online: 0,
     suspended: 0,
   });
@@ -737,13 +750,17 @@ export const AdminUsersPanel: React.FC<Props> = ({
                 const badgeCount =
                   opt.id === 'all'
                     ? counts.all
-                    : opt.id === 'pre-registration'
-                      ? counts.preRegistration
-                      : opt.id === 'online'
-                        ? counts.online
-                        : opt.id === 'suspended'
-                          ? counts.suspended
-                          : undefined;
+                    : opt.id === 'eitaa'
+                      ? (counts.eitaa ?? stats.eitaaUsersCount ?? 0)
+                      : opt.id === 'eitaa-transitional'
+                        ? (counts.eitaaTransitional ?? stats.transitionalEitaaCount ?? 0)
+                        : opt.id === 'pre-registration'
+                          ? counts.preRegistration
+                          : opt.id === 'online'
+                            ? counts.online
+                            : opt.id === 'suspended'
+                              ? counts.suspended
+                              : undefined;
                 return (
                   <button
                     key={opt.id}
@@ -871,16 +888,24 @@ export const AdminUsersPanel: React.FC<Props> = ({
                             className={`text-[11px] font-semibold ${
                               u.isArtist
                                 ? 'text-teal-300'
-                                : u.signupSource === 'pre-registration'
-                                  ? 'text-amber-300'
-                                  : 'text-slate-300'
+                                : u.transitionalFromEitaa
+                                  ? 'text-sky-300'
+                                  : u.signupSource === 'eitaa'
+                                    ? 'text-orange-300'
+                                    : u.signupSource === 'pre-registration'
+                                      ? 'text-amber-300'
+                                      : 'text-slate-300'
                             }`}
                           >
                             {u.isArtist ? 'آرتیست' : u.signupLabel || 'کاربر عادی'}
                           </span>
                           <span className="text-slate-700">·</span>
                           <span className="text-[10px] text-slate-400">
-                            {u.hasPassword ? 'دارای رمز' : 'ورود OTP'}
+                            {u.signupSource === 'eitaa' && !u.transitionalFromEitaa
+                              ? 'ورود ایتا'
+                              : u.hasPassword
+                                ? 'دارای رمز'
+                                : 'ورود OTP'}
                           </span>
                         </div>
                         <p className="flex items-center gap-1 text-[10px] font-mono text-slate-500" dir="ltr">

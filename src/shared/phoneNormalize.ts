@@ -3,9 +3,14 @@
 const PERSIAN_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
 const ARABIC_DIGITS = '٠١٢٣٤٥٦٧٨٩';
 
+/** Strip invisible Unicode formatting/zero-width chars before digit parsing. */
+function stripInvisibleChars(input: string): string {
+  return String(input || '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '');
+}
+
 /** Convert Persian/Arabic numerals to 0-9 before any phone validation or lookup. */
 export function toAsciiDigits(input: string): string {
-  let s = String(input || '');
+  let s = stripInvisibleChars(input);
   for (let i = 0; i < 10; i++) {
     s = s.replace(new RegExp(PERSIAN_DIGITS[i], 'g'), String(i));
     s = s.replace(new RegExp(ARABIC_DIGITS[i], 'g'), String(i));
@@ -13,16 +18,32 @@ export function toAsciiDigits(input: string): string {
   return s;
 }
 
-/** Normalize Iranian mobile numbers for lookup (digits only, leading 0). */
+/** Normalize Iranian mobile numbers strictly to canonical 09XXXXXXXXX format. */
 export function normalizePhone(input: string): string {
   let d = toAsciiDigits(input).replace(/\D/g, '');
-  if (d.startsWith('0098') && d.length >= 14) d = `0${d.slice(4)}`;
-  else if (d.startsWith('98') && d.length >= 12) d = `0${d.slice(2)}`;
-  if (d.length === 10 && !d.startsWith('0')) d = `0${d}`;
+  // Strip repeated international prefixes like 009809..., 00989..., 9809..., 989...
+  if (d.startsWith('0098') && d.length >= 14) {
+    d = d.slice(4);
+    if (d.startsWith('0') && d.length === 11) return d;
+    if (d.length === 10) return `0${d}`;
+    return d.startsWith('0') ? d : `0${d}`;
+  }
+  if (d.startsWith('98') && d.length >= 12) {
+    d = d.slice(2);
+    if (d.startsWith('0') && d.length === 11) return d;
+    if (d.length === 10) return `0${d}`;
+    return d.startsWith('0') ? d : `0${d}`;
+  }
+  if (d.length === 10 && d.startsWith('9')) {
+    return `0${d}`;
+  }
+  if (d.length === 10 && !d.startsWith('0')) {
+    return `0${d}`;
+  }
   return d;
 }
 
-/** True if string is a valid Iranian mobile after normalization. */
+/** True if string is a valid Iranian mobile after strict normalization. */
 export function isValidIranMobile(input: string): boolean {
   const p = normalizePhone(input);
   return /^09\d{9}$/.test(p);

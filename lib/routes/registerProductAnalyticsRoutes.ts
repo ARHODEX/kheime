@@ -1,5 +1,6 @@
 import express, { type Express, type Request, type Response } from 'express';
 import rateLimit from 'express-rate-limit';
+import { trustedRateLimitKeyGenerator } from '../security/clientIp';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import {
   CLIENT_ALLOWED_EVENTS,
@@ -31,6 +32,8 @@ type Deps = {
 const eventRateLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 180,
+  keyGenerator: trustedRateLimitKeyGenerator,
+  validate: { keyGeneratorIpFallback: false },
   standardHeaders: true,
   legacyHeaders: false,
   message: { ok: false, error: 'rate_limited' },

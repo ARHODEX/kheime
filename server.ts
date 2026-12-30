@@ -158,7 +158,7 @@ import {
     registerPreRegistrationRoutes,
     completeOtpLoginResponse,
 } from './lib/routes/registerPreRegistrationRoutes';
-import { createOtpUserRow, signupSourceLabel, SIGNUP_SOURCE_APP } from './lib/services/otpUserRegistration';
+import { createOtpUserRow, signupSourceLabel, SIGNUP_SOURCE_APP, SIGNUP_SOURCE_EITAA } from './lib/services/otpUserRegistration';
 import { registerHomeExploreAdminRoutes,
     buildBrowseInitExploreExtras,
     fetchBrowseFeaturedArtists,
@@ -172,6 +172,8 @@ import { createManagerAuthenticate, createManagerSessionMiddleware } from './lib
 import { assertProductionSessionSecret, sessionCookieOptions } from './lib/utils/sessionHardening';
 import { registerDonateLinkRoutes } from './lib/routes/registerDonateLinkRoutes';
 import { registerSiteLinksRoutes } from './lib/routes/registerSiteLinksRoutes';
+import { registerEitaaRoutes } from './lib/routes/registerEitaaRoutes';
+import { applyEitaaFrameHeaders, injectEitaaIntoHtml, isEitaaRequestPath } from './lib/utils/eitaaAuth';
 import { registerUserLibraryRoutes } from './lib/routes/registerUserLibraryRoutes';
 import { registerAppVersionRoutes } from './lib/routes/registerAppVersionRoutes';
 import { registerAppDeepLinksRoutes } from './lib/routes/registerAppDeepLinksRoutes';
@@ -224,14 +226,25 @@ import { resolveInsideStorage } from './lib/utils/storagePath';
 import { isAllowedPublicFile } from './lib/utils/publicMedia';
 import { issueRefreshToken, resolveRefreshToken, revokeRefreshToken, revokeAllRefreshTokens } from './lib/utils/refreshToken';
 import {
-    clearPendingOtp,
     clearVerifiedMobile,
-    getPendingOtp,
-    isMobileVerified,
+    consumeMobileVerified,
     markMobileVerified,
-    setPendingOtp,
-    verifyPendingOtp,
 } from './lib/utils/otpStore';
+import { getOtpBackendHealth, setOtpMongoDb } from './lib/security/otpBackend';
+import { resolveClientIp, trustedRateLimitKeyGenerator } from './lib/security/clientIp';
+import { getActiveChallengeMode } from './lib/security/otpChallenge';
+import {
+    getRecentOtpAlerts,
+    getRecentOtpAuditEvents,
+    setOtpAuditSink,
+} from './lib/security/otpAudit';
+import { getCircuitBreakerState, getOtpRateLimitConfig } from './lib/security/otpRateLimiter';
+import { getSmsProviderHealth } from './lib/services/smsIrProvider';
+import {
+    handleHardenedOtpSend,
+    handleHardenedOtpVerify,
+    normalizeOtpPurpose,
+} from './lib/services/otpOrchestrator';
 import { loadArtistIndex, resolveArtistUsername, saveArtistIndex, splitArtistCredits, upsertArtistIndexEntry } from './lib/services/artistIndex';
 import { syncArtistsForSingleTrack, syncArtistsFromCatalogTracks } from './lib/services/artistAutoSync';
 import { getArtistVerification, isArtistUser, isProfilePublic, isVerifiedArtist, publicStageName, loadNamayehCatalog, saveNamayehCatalog } from './lib/services/namayehStore';
@@ -419,14 +432,10 @@ declare module 'express-session' {
     adminIssuedAt?: number;
     /** Timestamp when /api/file-manager/unlock succeeded (Khime file browser). */
     fileManagerUnlockedAt?: number;
-    pendingOtp?: {
-      mobile: string;
-      code: string;
-      expires: number;
-    };
     adminPending2FASecret?: string;
     adminPending2FAIssuedAt?: number;
     verifiedMobile?: string;
+    verifiedMobilePurpose?: 'login' | 'register' | 'pre_register' | 'recovery' | 'auth';
     /** Manager panel session fields — populated by khime_manager_sid cookie only. */
     managerUsername?: string;
     artistUsername?: string;
@@ -554,7 +563,8 @@ function verifyTotpCode(secretBase32: string, rawCode: unknown): boolean {
 async function startServer() {
     await setupFfmpeg();
     const app = express();
-    app.set('trust proxy', 1);
+    // Never blindly trust X-Forwarded-For via Express; all IP decisions flow through resolveClientIp()
+    app.set('trust proxy', false);
     app.set('strict routing', false);
     app.use(compression({ threshold: 1024 }));
     app.use(helmet({
@@ -582,6 +592,7 @@ async function startServer() {
         crossOriginResourcePolicy: { policy: 'cross-origin' },
         frameguard: process.env.NODE_ENV === 'production' && !process.env.CSP_HEADER_VALUE ? { action: 'sameorigin' } : false,
     }));
+    app.use(applyEitaaFrameHeaders);
     app.disable('x-powered-by');
 
     // Ultra-fast RAM-backed Android Digital Asset Links & iOS Universal Links (.well-known).
@@ -603,17 +614,21 @@ async function startServer() {
         res.send(getCachedAasaJson());
     });
 
-    // Rate limiters — default keyGenerator reads x-forwarded-for via trust proxy
+    // Rate limiters — strictly keyed through centralized ParsPack/Nginx trusted-proxy IP resolver
     const otpSendLimiter = rateLimit({
         windowMs: 60_000,
-        max: 5,
+        max: 15,
+        keyGenerator: trustedRateLimitKeyGenerator,
+        validate: { keyGeneratorIpFallback: false },
         message: { error: 'تعداد درخواست بیش از حد مجاز' },
         standardHeaders: true,
         legacyHeaders: false,
     });
     const otpVerifyLimiter = rateLimit({
         windowMs: 60_000,
-        max: 10,
+        max: 20,
+        keyGenerator: trustedRateLimitKeyGenerator,
+        validate: { keyGeneratorIpFallback: false },
         message: { error: 'تعداد درخواست بیش از حد مجاز' },
         standardHeaders: true,
         legacyHeaders: false,
@@ -628,6 +643,8 @@ async function startServer() {
     const apiLimiter = rateLimit({
         windowMs: 60_000,
         max: API_RATE_MAX,
+        keyGenerator: trustedRateLimitKeyGenerator,
+        validate: { keyGeneratorIpFallback: false },
         message: { error: 'تعداد درخواست بیش از حد مجاز' },
         standardHeaders: true,
         legacyHeaders: false,
@@ -713,6 +730,23 @@ async function startServer() {
     const store = new MontiboxDataStore(root);
     await store.init();
     await store.ensureFmPasswordHashed();
+    // Attach MongoDB atomic fallback for OTP rate limiting/locks/hashing (used when Redis is unavailable)
+    try {
+        const otpDb = store.getClient().db(process.env.MONGO_DB_NAME || undefined);
+        setOtpMongoDb(otpDb);
+        setOtpAuditSink(async (event) => {
+            try {
+                await otpDb.collection('otp_security_audit').insertOne({
+                    ...event,
+                    _at: new Date(event.ts),
+                });
+            } catch {
+                // never break auth flow on audit persistence hiccup
+            }
+        });
+    } catch {
+        // Mongo unavailable in local preview/dev; mutex-protected memory backend stays active
+    }
     const loadedTrackIdentity = await loadTrackIdentityBook(store);
     let trackIdentityBook = loadedTrackIdentity.book;
     let trackIdentityWritable = loadedTrackIdentity.writable;
@@ -785,9 +819,8 @@ async function startServer() {
     };
 
     const logActivity = async (req: express.Request, action: string, details: any) => {
-        let ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || req.ip || '127.0.0.1';
-        if (Array.isArray(ip)) ip = ip[0];
-        if (typeof ip === 'string' && ip.includes(',')) ip = ip.split(',')[0].trim();
+        const ipInfo = resolveClientIp(req);
+        const ip = ipInfo.ip;
         const log = {
             timestamp: Date.now(),
             username: req.session.user?.username || 'Guest',
@@ -1011,10 +1044,8 @@ async function startServer() {
             if (req.method !== 'GET') return next();
             const p = req.path.split('?')[0];
             if (p !== '/' && p !== '/montify' && p !== '/montify/') return next();
-            let ip = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '';
-            if (Array.isArray(ip)) ip = ip[0];
-            if (typeof ip === 'string' && ip.includes(',')) ip = ip.split(',')[0].trim();
-            const key = ip || 'unknown';
+            const ipInfo = resolveClientIp(req);
+            const key = ipInfo.ip || 'unknown';
             const now = Date.now();
             const prev = shellVisitDedupe.get(key) || 0;
             if (now - prev < 75_000) return next();
@@ -7353,6 +7384,7 @@ async function startServer() {
 
     registerDonateLinkRoutes(app, { store, adminAuthenticate });
     registerSiteLinksRoutes(app, { store, adminAuthenticate });
+    registerEitaaRoutes(app, store);
     registerUserLibraryRoutes(app, { store, authenticate, getMusicIndex: () => musicIndex });
 
     registerAppVersionRoutes(app, { store, adminAuthenticate });
@@ -7673,6 +7705,8 @@ async function startServer() {
             let totalUsers = 0;
             let totalArtists = 0;
             let preRegisteredCount = 0;
+            let eitaaUsersCount = 0;
+            let transitionalEitaaCount = 0;
             let onlineNowCount = 0;
             let suspendedCount = 0;
             let totalPlaylists = 0;
@@ -7683,6 +7717,7 @@ async function startServer() {
                 const row = await store.getUserRow(username);
                 if (!row) continue;
                 const profile = (row.profile || {}) as Record<string, unknown>;
+                if (typeof profile.mergedInto === 'string' && profile.mergedInto.trim()) continue;
                 // Artists belong to the Artists database/section — never mix them into regular User stats
                 if (isArtistUser(profile)) {
                     totalArtists += 1;
@@ -7691,6 +7726,11 @@ async function startServer() {
                 totalUsers += 1;
                 if (profile.signupSource === 'pre-registration' && profile.hasCompletedAppLogin !== true) {
                     preRegisteredCount += 1;
+                }
+                if (profile.transitionalFromEitaa === true) {
+                    transitionalEitaaCount += 1;
+                } else if (profile.signupSource === SIGNUP_SOURCE_EITAA && profile.hasCompletedAppLogin !== true) {
+                    eitaaUsersCount += 1;
                 }
                 if (profile.isSuspended === true) suspendedCount += 1;
                 totalPlaylists += Array.isArray(row.playlists) ? row.playlists.length : 0;
@@ -7705,6 +7745,8 @@ async function startServer() {
                 totalUsers,
                 totalArtists,
                 preRegisteredCount,
+                eitaaUsersCount,
+                transitionalEitaaCount,
                 onlineNowCount,
                 suspendedCount,
                 totalPlaylists,
@@ -7775,8 +7817,15 @@ async function startServer() {
                 isArtist: isArtistUser(profile),
                 artistVerified: Boolean(getArtistVerification(profile)),
                 signupSource: effectiveSource,
-                signupLabel: signupSourceLabel(effectiveSource),
+                signupLabel: signupSourceLabel(effectiveSource, { transitionalFromEitaa: profile.transitionalFromEitaa === true }),
                 hasCompletedAppLogin: profile.hasCompletedAppLogin === true,
+                originSource: typeof profile.originSource === 'string' ? profile.originSource : effectiveSource,
+                transitionalFromEitaa: profile.transitionalFromEitaa === true,
+                transitionedAt: Number(profile.transitionedAt) || null,
+                eitaaUsername: (profile.eitaa && typeof profile.eitaa === 'object' && typeof (profile.eitaa as Record<string, unknown>).username === 'string')
+                    ? String((profile.eitaa as Record<string, unknown>).username)
+                    : null,
+                eitaaWriteAccess: Boolean(profile.eitaa && typeof profile.eitaa === 'object' && (profile.eitaa as Record<string, unknown>).writeAccess === true),
                 createdAt: Number(profile.createdAt) || 0,
                 firstAppLoginAt: Number(profile.firstAppLoginAt) || null,
                 preRegisteredAt: Number(profile.preRegisteredAt) || null,
@@ -7832,15 +7881,20 @@ async function startServer() {
                     const row = await store.getUserRow(username);
                     if (!row) return null;
                     const profile = (row.profile || {}) as Record<string, unknown>;
+                    if (typeof profile.mergedInto === 'string' && profile.mergedInto.trim()) return null;
                     const uname = safePublicUsername(profile, row.username);
                     const displayName = String(profile.displayName || uname);
                     const stageName = publicStageName(profile, '');
                     const rawPhone = String(profile.phone || '').trim();
                     const rawSource = String(profile.signupSource || 'app');
+                    const transitionalFromEitaa = profile.transitionalFromEitaa === true;
                     const effectiveSource =
                         rawSource === 'pre-registration' && profile.hasCompletedAppLogin === true
                             ? 'app'
                             : rawSource;
+                    const eitaaObj = (profile.eitaa && typeof profile.eitaa === 'object')
+                        ? (profile.eitaa as Record<string, unknown>)
+                        : null;
                     const isArtist = isArtistUser(profile);
                     const isSuspended = profile.isSuspended === true;
                     const pres = resolvePresenceForRow(presenceUsers, { username: row.username, profile });
@@ -7857,8 +7911,13 @@ async function startServer() {
                         isArtist,
                         artistVerified: Boolean(getArtistVerification(profile)),
                         signupSource: effectiveSource,
-                        signupLabel: signupSourceLabel(effectiveSource),
+                        signupLabel: signupSourceLabel(effectiveSource, { transitionalFromEitaa }),
                         hasCompletedAppLogin: profile.hasCompletedAppLogin === true,
+                        originSource: typeof profile.originSource === 'string' ? profile.originSource : effectiveSource,
+                        transitionalFromEitaa,
+                        transitionedAt: Number(profile.transitionedAt) || null,
+                        eitaaUsername: typeof eitaaObj?.username === 'string' ? eitaaObj.username : null,
+                        eitaaWriteAccess: eitaaObj?.writeAccess === true,
                         createdAt: Number(profile.createdAt) || 0,
                         firstAppLoginAt: Number(profile.firstAppLoginAt) || null,
                         preRegisteredAt: Number(profile.preRegisteredAt) || null,
@@ -7893,6 +7952,8 @@ async function startServer() {
                 all: nonArtistSummaries.length,
                 artist: artistCount,
                 preRegistration: nonArtistSummaries.filter((u) => u.signupSource === 'pre-registration').length,
+                eitaa: nonArtistSummaries.filter((u) => u.signupSource === SIGNUP_SOURCE_EITAA && !u.transitionalFromEitaa && !u.hasCompletedAppLogin).length,
+                eitaaTransitional: nonArtistSummaries.filter((u) => u.transitionalFromEitaa).length,
                 online: nonArtistSummaries.filter((u) => u.isOnlineNow).length,
                 suspended: nonArtistSummaries.filter((u) => u.isSuspended).length,
             };
@@ -7903,6 +7964,10 @@ async function startServer() {
                 filtered = [];
             } else if (filter === 'pre-registration') {
                 filtered = filtered.filter((u) => u.signupSource === 'pre-registration');
+            } else if (filter === 'eitaa') {
+                filtered = filtered.filter((u) => u.signupSource === SIGNUP_SOURCE_EITAA && !u.transitionalFromEitaa && !u.hasCompletedAppLogin);
+            } else if (filter === 'eitaa-transitional') {
+                filtered = filtered.filter((u) => u.transitionalFromEitaa);
             } else if (filter === 'online') {
                 filtered = filtered.filter((u) => u.isOnlineNow);
             } else if (filter === 'suspended') {
@@ -8112,6 +8177,8 @@ async function startServer() {
     const adminLoginLimiter = rateLimit({
         windowMs: 10 * 60 * 1000,
         max: 10,
+        keyGenerator: trustedRateLimitKeyGenerator,
+        validate: { keyGeneratorIpFallback: false },
         standardHeaders: true,
         legacyHeaders: false,
         message: { error: 'Too many login attempts. Try again later.' },
@@ -8645,146 +8712,104 @@ async function startServer() {
         logActivity,
     });
 
-    // Auth API
+    // Auth API — Hardened OTP pipeline (zero OTP/PII leakage, atomic rate limits, honest SMS.ir errors)
     app.post('/api/auth/send-otp', otpSendLimiter, async (req, res) => {
         try {
-            const mobile = normalizePhone(String(req.body?.mobile || '').trim());
-            if (!mobile) {
-                return sendApiError(res, 400, 'bad_request', 'شماره موبایل الزامی است.');
-            }
-            if (!isValidIranMobile(mobile)) {
-                return sendApiError(
-                    res,
-                    400,
-                    'bad_request',
-                    'شماره موبایل وارد شده معتبر نیست. باید ۱۱ رقم بوده و با ۰۹ شروع شود.',
-                );
-            }
-
-            // Cooldown check (60 seconds)
-            const now = Date.now();
-            const existingOtp = await getPendingOtp(mobile);
-            if (existingOtp && now < existingOtp.expires - 60000) {
-                return sendApiError(res, 429, 'rate_limited', 'لطفاً برای ارسال مجدد کد کمی صبر کنید.');
-            }
-
-            // Generate 5-digit verification code
-            const code = Math.floor(10000 + Math.random() * 90000).toString();
-            const expires = now + 120000;
-            await setPendingOtp(mobile, code, expires);
-            req.session.pendingOtp = { mobile, code, expires };
-
-            // Log code to terminal for easy sandbox testing
-            console.log(`\n[OTP Code] Mobile: ${mobile} => Code: ${code}\n`);
-
-            // Call sms.ir verify API (template parameter name must match panel: «Code»)
-            try {
-                const apiKey = (process.env.SMS_IR_API_KEY || '').trim();
-                const templateId = Number(process.env.SMS_IR_OTP_TEMPLATE_ID || 819945);
-                if (!apiKey) {
-                    console.warn(`[sms.ir] WARNING: SMS_IR_API_KEY is not configured in .env! SMS will not be sent to network. Sandbox OTP: ${code}`);
-                } else {
-                    const response = await axios.post('https://api.sms.ir/v1/send/verify', {
-                        mobile: mobile,
-                        templateId: Number.isFinite(templateId) ? templateId : 819945,
-                        parameters: [
-                            {
-                                name: 'Code',
-                                value: code
-                            }
-                        ]
-                    }, {
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'Accept': 'text/plain',
-                            'x-api-key': apiKey
-                        },
-                        timeout: 5000
-                    });
-
-                    if (response.data?.status === 1) {
-                        console.log(`[sms.ir] OTP SMS delivered successfully to ${mobile}. MessageId:`, response.data?.data?.messageId);
-                    } else {
-                        console.warn(`[sms.ir response status ${response.data?.status}]`, response.data?.message || response.data);
-                    }
-                }
-            } catch (smsError: any) {
-                console.error('[sms.ir send error]', smsError?.response?.data || smsError.message);
-            }
-
-            res.json({
-                success: true,
-                message: 'کد تایید ارسال شد.',
+            const purpose = normalizeOtpPurpose(req.body?.purpose, 'auth');
+            const result = await handleHardenedOtpSend(req, {
+                operation: 'send_otp',
+                rawPhone: req.body?.mobile,
+                purpose,
+                digits: 5,
             });
+            if (result.retryAfterSec) {
+                res.setHeader('Retry-After', String(result.retryAfterSec));
+            }
+            res.status(result.httpStatus).json(result.body);
         } catch (err) {
-            console.error('[auth/send-otp]', err);
+            console.error('[auth/send-otp] unexpected error:', err instanceof Error ? err.message : 'unknown');
             sendApiError(res, 500, 'internal', 'خطایی در ارسال کد تایید رخ داد. لطفا دوباره تلاش کنید.');
         }
     });
 
     app.post('/api/auth/verify-otp', otpVerifyLimiter, async (req, res) => {
         try {
-            const mobile = normalizePhone(String(req.body?.mobile || '').trim());
-            const code = String(req.body?.code || '').trim();
-
-            if (!mobile || !code) {
-                return sendApiError(res, 400, 'bad_request', 'شماره موبایل و کد تایید الزامی هستند.');
+            const purpose = normalizeOtpPurpose(req.body?.purpose, 'auth');
+            const verifyResult = await handleHardenedOtpVerify(req, {
+                operation: 'verify_otp',
+                rawPhone: req.body?.mobile,
+                rawCode: req.body?.code,
+                purpose,
+            });
+            if (!verifyResult.ok) {
+                return res.status(verifyResult.httpStatus).json(verifyResult.body);
             }
 
-            let otpOk = await verifyPendingOtp(mobile, code);
-            if (!otpOk) {
-                const pending = req.session.pendingOtp;
-                if (
-                    pending &&
-                    pending.mobile === mobile &&
-                    pending.code === code &&
-                    Date.now() <= pending.expires
-                ) {
-                    otpOk = true;
-                    await clearPendingOtp(mobile);
-                }
-            }
-            if (!otpOk) {
-                return sendApiError(res, 400, 'bad_request', 'کد تایید وارد شده نادرست یا منقضی شده است.');
-            }
-
-            delete req.session.pendingOtp;
-            await markMobileVerified(mobile);
-            req.session.verifiedMobile = mobile;
+            const mobile = verifyResult.mobile;
 
             await waitForPhoneUsernameMigration();
 
             // Check if user exists by phone number (supports both migrated and legacy records)
             const existingRow = await findUserRowByPhone(store, mobile);
             if (existingRow) {
+                // Only `login` or unified `auth` OTP can sign into an existing account
+                if (purpose !== 'login' && purpose !== 'auth') {
+                    await clearVerifiedMobile(mobile);
+                    return sendApiError(res, 400, 'bad_request', 'کد تایید وارد شده نادرست یا منقضی شده است.');
+                }
                 if ((existingRow.profile as Record<string, unknown> | undefined)?.isSuspended === true) {
+                    await clearVerifiedMobile(mobile);
                     return sendApiError(res, 403, 'account_suspended', 'این حساب کاربری توسط مدیریت مسدود شده است.');
                 }
                 const row = await ensureNonPhoneUsername(store, existingRow, { storageDir });
                 markUserActive(row.username);
+                await clearVerifiedMobile(mobile);
+                delete req.session.verifiedMobile;
+                delete req.session.verifiedMobilePurpose;
                 return completeOtpLoginResponse(store, row, mobile, req, res, logActivity, bumpPlatformMetric);
+            }
+
+            // If user does NOT exist yet:
+            // - Strictly reject `login`-only OTP from transitioning to registration
+            if (purpose === 'login') {
+                await clearVerifiedMobile(mobile);
+                return sendApiError(res, 400, 'bad_request', 'کد تایید وارد شده نادرست یا منقضی شده است.');
+            }
+            // - In unified AuthScreen `auth` flow, promote verified token strictly to single-purpose `register`
+            if (purpose === 'auth') {
+                await markMobileVerified(mobile, 'register');
+                req.session.verifiedMobile = mobile;
+                req.session.verifiedMobilePurpose = 'register';
+            } else {
+                req.session.verifiedMobile = mobile;
+                req.session.verifiedMobilePurpose = purpose;
             }
 
             res.json({ success: true, exists: false });
         } catch (err) {
-            console.error('[auth/verify-otp]', err);
+            console.error('[auth/verify-otp] unexpected error:', err instanceof Error ? err.message : 'unknown');
             sendApiError(res, 500, 'internal', 'خطایی در تایید کد رخ داد.');
         }
     });
 
-    app.post('/api/auth/register-otp', async (req, res) => {
+    app.post('/api/auth/register-otp', otpVerifyLimiter, async (req, res) => {
         try {
             const mobile = normalizePhone(String(req.body?.mobile || '').trim());
             const displayName = String(req.body?.displayName || '').trim();
             const customUsernameRaw = req.body?.username !== undefined ? String(req.body.username).trim() : '';
 
-            if (!mobile || !displayName) {
-                return sendApiError(res, 400, 'bad_request', 'شماره موبایل و نام و نام خانوادگی الزامی هستند.');
+            if (!mobile || !displayName || !isValidIranMobile(mobile)) {
+                return sendApiError(res, 400, 'bad_request', 'شماره موبایل معتبر و نام و نام خانوادگی الزامی هستند.');
             }
 
-            if (!(await isMobileVerified(mobile)) && req.session.verifiedMobile !== mobile) {
-                return sendApiError(res, 400, 'bad_request', 'شماره موبایل تایید نشده است.');
+            // STRICT single-purpose consumption (`register` ONLY — no multi-purpose array!)
+            const consumedServerFlag = await consumeMobileVerified(mobile, 'register');
+            const sessionMatches = req.session.verifiedMobile === mobile && req.session.verifiedMobilePurpose === 'register';
+            if (!consumedServerFlag && !sessionMatches) {
+                return sendApiError(res, 400, 'bad_request', 'شماره موبایل برای ثبت‌نام تایید نشده است.');
             }
+            delete req.session.verifiedMobile;
+            delete req.session.verifiedMobilePurpose;
 
             await waitForPhoneUsernameMigration();
             const existingByPhone = await findUserRowByPhone(store, mobile);
@@ -8838,7 +8863,7 @@ async function startServer() {
                     }
                 }
             } catch (mergeErr) {
-                console.error('[register-otp] artist merge check failed:', mergeErr);
+                console.error('[register-otp] artist merge check failed:', mergeErr instanceof Error ? mergeErr.message : 'unknown');
             }
 
             const signupPlatform = detectSignupPlatform(req);
@@ -8848,7 +8873,6 @@ async function startServer() {
 
             const publicHandle = safePublicUsername(row.profile as Record<string, unknown>, row.username);
             await clearVerifiedMobile(mobile);
-            delete req.session.verifiedMobile;
             req.session.user = { username: row.username, displayName };
             await logActivity(req, 'Register (OTP)', { username: row.username, platform: signupPlatform });
             void telegramBot.notifyNewUserSignup({
@@ -8871,9 +8895,34 @@ async function startServer() {
                 refreshExpiresAt: refresh.expiresAt,
             });
         } catch (err) {
-            console.error('[auth/register-otp]', err);
+            console.error('[auth/register-otp] unexpected error:', err instanceof Error ? err.message : 'unknown');
             sendApiError(res, 500, 'internal', 'خطایی در ثبت‌نام رخ داد. لطفا مجدداً تلاش کنید.');
         }
+    });
+
+    // Admin-only zero-PII OTP security audit & provider health endpoint
+    app.get('/api/admin/security/otp-audit', adminAuthenticate, async (req, res) => {
+        res.setHeader('Cache-Control', 'private, no-store');
+        const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+        const cfg = getOtpRateLimitConfig();
+        const storage = getOtpBackendHealth();
+        let circuitBreaker = { open: false, reason: 'none', consecutiveFailures: 0, openedAt: 0, openUntil: 0 };
+        if (storage.mode !== 'unavailable') {
+            circuitBreaker = await getCircuitBreakerState().catch(() => circuitBreaker);
+        }
+        res.json({
+            smsProvider: getSmsProviderHealth(),
+            storage,
+            challengeMode: getActiveChallengeMode(),
+            budgetConfigIrr: {
+                smsCostIrr: cfg.smsCostIrr,
+                dailyCostCapIrr: cfg.dailyCostCapIrr,
+                currency: 'IRR',
+            },
+            circuitBreaker,
+            alerts: getRecentOtpAlerts(30),
+            events: getRecentOtpAuditEvents(limit),
+        });
     });
     app.get('/api/auth/check-referral', (req, res) => {
         const code = req.query.code as string;
@@ -10454,6 +10503,9 @@ async function startServer() {
                 if (seoMeta) {
                     template = injectSeoIntoHtml(template, seoMeta);
                 }
+                if (isEitaaRequestPath(req.path)) {
+                    template = injectEitaaIntoHtml(template);
+                }
                 res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(template);
             } catch (e: any) {
                 vite.ssrFixStacktrace(e);
@@ -10511,6 +10563,9 @@ async function startServer() {
                 }).catch(() => null);
                 if (seoMeta) {
                     html = injectSeoIntoHtml(html, seoMeta);
+                }
+                if (isEitaaRequestPath(req.path)) {
+                    html = injectEitaaIntoHtml(html);
                 }
                 res.status(200).set({
                     'Content-Type': 'text/html; charset=utf-8',

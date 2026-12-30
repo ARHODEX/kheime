@@ -1,0 +1,29 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appIDs": [
+          "7YM2XL68J7.com.khime.app"
+        ],
+        "components": [
+          {
+            "/": "/s/*"
+          },
+          {
+            "/": "/track/*"
+          },
+          {
+            "/": "/playlist/*"
+          },
+          {
+            "/": "/album/*"
+          },
+          {
+            "/": "/artist/*"
+          }
+        ]
+      }
+    ]
+  }
+}

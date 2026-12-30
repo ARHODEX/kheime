@@ -11,18 +11,29 @@ import {
   slugifyDisplayNameWithFallback,
 } from './usernameService';
 
-export type SignupSource = 'app' | 'pre-registration';
+export type SignupSource = 'app' | 'pre-registration' | 'eitaa';
 
 export const SIGNUP_SOURCE_APP: SignupSource = 'app';
 export const SIGNUP_SOURCE_PRE_REGISTRATION: SignupSource = 'pre-registration';
+export const SIGNUP_SOURCE_EITAA: SignupSource = 'eitaa';
 
-export function signupSourceLabel(source?: string | null): string {
+export function signupSourceLabel(source?: string | null, opts?: { transitionalFromEitaa?: boolean }): string {
+  if (opts?.transitionalFromEitaa) return 'انتقالی از ایتا';
   if (source === SIGNUP_SOURCE_PRE_REGISTRATION) return 'پیش ثبت‌نام';
+  if (source === SIGNUP_SOURCE_EITAA) return 'کاربر ایتا';
   return 'کاربر';
 }
 
 export function isPreRegistrationProfile(profile: Record<string, unknown>): boolean {
   return profile.signupSource === SIGNUP_SOURCE_PRE_REGISTRATION;
+}
+
+export function isEitaaOnlyProfile(profile: Record<string, unknown>): boolean {
+  return profile.signupSource === SIGNUP_SOURCE_EITAA && profile.hasCompletedAppLogin !== true;
+}
+
+export function isTransitionalEitaaProfile(profile: Record<string, unknown>): boolean {
+  return profile.transitionalFromEitaa === true;
 }
 
 export function buildOtpUserRow(

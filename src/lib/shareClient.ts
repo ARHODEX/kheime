@@ -1,5 +1,6 @@
 import { buildTrackSeoSlug, trackPublicRef } from '../shared/seoSlug';
 import { BRAND_NAME } from './brand';
+import { isEitaaWebAppPresent, openEitaaShareLink } from './eitaaSdk';
 
 export type ShareRequestInput =
   | {
@@ -165,6 +166,11 @@ export async function triggerNativeOrClipboardShare(
   onCopied?: () => void,
   onCopyFailed?: () => void,
 ): Promise<void> {
+  if (isEitaaWebAppPresent()) {
+    if (openEitaaShareLink(result.shareUrl, result.shareText || result.title)) {
+      return;
+    }
+  }
   if (typeof navigator !== 'undefined' && navigator.share) {
     try {
       await navigator.share({
