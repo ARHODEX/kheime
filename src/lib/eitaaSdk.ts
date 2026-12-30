@@ -145,6 +145,30 @@ export function applyEitaaSafeAreaVars(): void {
   document.documentElement.style.setProperty('--eitaa-safe-bottom', `${bottom}px`);
 }
 
+export function applyEitaaThemeVars(): void {
+  if (typeof document === 'undefined') return;
+  const wa = getEitaaWebApp();
+  if (!wa) return;
+  const root = document.documentElement;
+  if (wa.colorScheme === 'light' || wa.colorScheme === 'dark') {
+    root.dataset.eitaaColorScheme = wa.colorScheme;
+  }
+  const tp = wa.themeParams;
+  if (!tp) return;
+  const assignColor = (cssVar: string, val?: string) => {
+    if (typeof val === 'string' && /^#[0-9a-f]{3,8}$/i.test(val.trim())) {
+      root.style.setProperty(cssVar, val.trim());
+    }
+  };
+  assignColor('--eitaa-theme-bg', tp.bg_color);
+  assignColor('--eitaa-theme-text', tp.text_color);
+  assignColor('--eitaa-theme-hint', tp.hint_color);
+  assignColor('--eitaa-theme-link', tp.link_color);
+  assignColor('--eitaa-theme-button', tp.button_color);
+  assignColor('--eitaa-theme-button-text', tp.button_text_color);
+  assignColor('--eitaa-theme-secondary-bg', tp.secondary_bg_color);
+}
+
 export function initEitaaWebApp(): () => void {
   const wa = getEitaaWebApp();
   if (!wa) return () => undefined;
@@ -159,17 +183,29 @@ export function initEitaaWebApp(): () => void {
   }
 
   applyEitaaSafeAreaVars();
+  applyEitaaThemeVars();
 
   const onSafeAreaChange = () => applyEitaaSafeAreaVars();
+  const onThemeChange = () => applyEitaaThemeVars();
   wa.onEvent?.('viewportChanged', onSafeAreaChange);
   wa.onEvent?.('safeAreaChanged', onSafeAreaChange);
   wa.onEvent?.('contentSafeAreaChanged', onSafeAreaChange);
+  wa.onEvent?.('themeChanged', onThemeChange);
 
   return () => {
     wa.offEvent?.('viewportChanged', onSafeAreaChange);
     wa.offEvent?.('safeAreaChanged', onSafeAreaChange);
     wa.offEvent?.('contentSafeAreaChanged', onSafeAreaChange);
+    wa.offEvent?.('themeChanged', onThemeChange);
   };
+}
+
+export function closeEitaaWebApp(): void {
+  try {
+    getEitaaWebApp()?.close?.();
+  } catch {
+    /* ignore */
+  }
 }
 
 export function eitaaHapticImpact(style: 'light' | 'medium' | 'heavy' = 'light'): void {

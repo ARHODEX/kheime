@@ -174,6 +174,7 @@ import { registerDonateLinkRoutes } from './lib/routes/registerDonateLinkRoutes'
 import { registerSiteLinksRoutes } from './lib/routes/registerSiteLinksRoutes';
 import { registerEitaaRoutes } from './lib/routes/registerEitaaRoutes';
 import { applyEitaaFrameHeaders, injectEitaaIntoHtml, isEitaaRequestPath } from './lib/utils/eitaaAuth';
+import { createTrafficAnalyticsMiddleware } from './lib/services/trafficAnalytics';
 import { registerUserLibraryRoutes } from './lib/routes/registerUserLibraryRoutes';
 import { registerAppVersionRoutes } from './lib/routes/registerAppVersionRoutes';
 import { registerAppDeepLinksRoutes } from './lib/routes/registerAppDeepLinksRoutes';
@@ -729,6 +730,7 @@ async function startServer() {
 
     const store = new MontiboxDataStore(root);
     await store.init();
+    app.use(createTrafficAnalyticsMiddleware(store));
     await store.ensureFmPasswordHashed();
     // Attach MongoDB atomic fallback for OTP rate limiting/locks/hashing (used when Redis is unavailable)
     try {

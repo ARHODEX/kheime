@@ -1384,7 +1384,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   }, [isGenrePickerOpen]);
 
   useEffect(() => {
-    const pathTrust = location.pathname === '/trust' || location.pathname === '/trust/';
+    const pathTrust =
+      location.pathname === '/trust' ||
+      location.pathname === '/trust/' ||
+      location.pathname === '/eitaa/trust' ||
+      location.pathname === '/eitaa/trust/';
     const guestTrust = !user && pathTrust;
     const authedTrust = Boolean(user) && view === 'trust';
     if (!guestTrust && !authedTrust) return;
@@ -2373,7 +2377,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         return;
       }
       setView('profile');
-    } else if (path === '/trust') {
+    } else if (path === '/trust' || path === '/eitaa/trust') {
       setView('trust');
     } else if (path === '/namayeh' || path === '/reels') {
       setView('namayeh');
@@ -3076,12 +3080,23 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     void checkAuth();
   }, [checkAuth]);
 
-  // Re-sync Khime profile once EitaaShell finishes HMAC preload authentication.
+  // Re-sync Khime profile once EitaaShell finishes HMAC preload authentication or onboarding edits.
   useEffect(() => {
     if (eitaa.isEitaaMode && eitaa.authStatus === 'authenticated') {
       void checkAuth();
     }
   }, [checkAuth, eitaa.authStatus, eitaa.isEitaaMode]);
+
+  useEffect(() => {
+    if (!eitaa.isEitaaMode) return;
+    const onEitaaProfileUpdated = () => {
+      void checkAuth();
+    };
+    window.addEventListener('khime:eitaa-profile-updated', onEitaaProfileUpdated);
+    return () => {
+      window.removeEventListener('khime:eitaa-profile-updated', onEitaaProfileUpdated);
+    };
+  }, [checkAuth, eitaa.isEitaaMode]);
 
   useEffect(() => {
     const localIds = listLocalOfflineTracks().map((x) => x.trackId);
@@ -3920,7 +3935,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       }
     } catch {}
     const pushUnsub = unsubscribePushAlerts().catch(() => undefined);
-    const logoutCall = fetch('/api/auth/logout', authFetchInit({ method: 'POST' })).catch(() => null);
+    const logoutCall = eitaa.isEitaaMode
+      ? eitaa.logoutEitaa()
+      : fetch('/api/auth/logout', authFetchInit({ method: 'POST' })).catch(() => null);
     await pushUnsub;
     clearStoredAccessToken();
     writeCachedUser(null);
@@ -3937,7 +3954,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     } catch {}
     await clearKhimeCaches();
     await logoutCall;
-    window.location.href = '/';
+    window.location.href = eitaa.isEitaaMode ? '/eitaa' : '/';
   };
 
   // Wipes every local cache (localStorage, sessionStorage, indexedDB, service

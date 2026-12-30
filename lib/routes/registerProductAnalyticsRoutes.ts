@@ -15,6 +15,7 @@ import {
   recordProductEvent,
   type AnalyticsTrackLite,
 } from '../services/productAnalytics';
+import { buildTrafficAnalyticsReport } from '../services/trafficAnalytics';
 import {
   getGoogleStatusPublic,
   loadGoogleConfig,
@@ -98,6 +99,17 @@ export function registerProductAnalyticsRoutes(app: Express, deps: Deps): void {
     }
   });
 
+  app.get('/api/admin/analytics/traffic', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const data = await buildTrafficAnalyticsReport(store, req.query.days as string | undefined);
+      res.json(data);
+    } catch (e) {
+      console.error('[admin/analytics/traffic]', e instanceof Error ? e.message : 'unknown');
+      res.status(500).json({ error: 'traffic_analytics_failed' });
+    }
+  });
+
   app.get('/api/admin/analytics/product', adminAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     try {
@@ -165,6 +177,18 @@ export function registerProductAnalyticsRoutes(app: Express, deps: Deps): void {
         to: req.query.to ? String(req.query.to) : undefined,
         preset: req.query.preset ? String(req.query.preset) : undefined,
       };
+
+      if (kind === 'traffic') {
+        const rep = await buildTrafficAnalyticsReport(store, (req.query.days || req.query.preset) as string | undefined);
+        if (format === 'json') return res.json(rep);
+        const csv = buildSafeCsv(
+          ['date_utc', 'visits', 'errors', 'server_errors', 'client_errors'],
+          rep.series.map((s) => [s.date, s.visits, s.errors, s.serverErrors, s.clientErrors]),
+        );
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="khime-traffic-${rep.range.to}.csv"`);
+        return res.send(csv);
+      }
 
       if (kind === 'search') {
         const rep = await buildSearchAnalyticsReport(store, { ...rangeArgs, limit: 100 });

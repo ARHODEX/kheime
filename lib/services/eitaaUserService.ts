@@ -2,7 +2,13 @@ import crypto from 'crypto';
 import type { MontiboxDataStore, UserRow } from '../persistence/montiboxDataStore';
 import type { VerifiedEitaaUser } from '../utils/eitaaAuth';
 import { SIGNUP_SOURCE_EITAA } from './otpUserRegistration';
-import { generateUniqueUsernameFromName, resolveUserRowByIdentifier } from './usernameService';
+import {
+  generateUniqueUsernameFromName,
+  isUsernameAvailable,
+  renameUserAccount,
+  resolveUserRowByIdentifier,
+  validateCustomUsername,
+} from './usernameService';
 import { resolveUsernameAlias } from './namayehStore';
 
 const EITAA_INDEX_DOC_ID = 'eitaa_index';
@@ -169,6 +175,8 @@ export async function findOrCreateEitaaUser(
       originSource: SIGNUP_SOURCE_EITAA,
       hasCompletedAppLogin: false,
       transitionalFromEitaa: false,
+      autoRegisteredViaEitaa: true,
+      onboardingCompletedAt: now,
       registeredViaEitaaAt: now,
       lastEitaaAuthAt: now,
       eitaa: {
@@ -252,6 +260,120 @@ export async function createEitaaLinkCode(
   return { ok: true, code, expiresAt };
 }
 
+export function needsEitaaOnboarding(profile: Record<string, unknown> | undefined | null): boolean {
+  if (!profile) return false;
+  if (profile.signupSource !== SIGNUP_SOURCE_EITAA) return false;
+  if (profile.onboardingCompletedAt) return false;
+  return true;
+}
+
+function sanitizeDisplayName(raw: string): string {
+  return String(raw || '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60);
+}
+
+/**
+ * Completes the first-time Eitaa Mini-App registration profile step without forcing OTP.
+ * Allows editing displayName and optionally choosing a custom username (preserving all data & tokens).
+ */
+export async function completeEitaaOnboarding(
+  store: MontiboxDataStore,
+  currentUsername: string,
+  input: { displayName?: string; customUsername?: string; skip?: boolean },
+): Promise<
+  | { ok: true; row: UserRow; renamed: boolean; oldUsername: string; newUsername: string }
+  | { ok: false; status: number; code: string; message: string }
+> {
+  const existing = await resolveUserRowByIdentifier(store, currentUsername);
+  if (!existing) {
+    return { ok: false, status: 404, code: 'user_not_found', message: 'حساب کاربری یافت نشد.' };
+  }
+
+  let row = existing;
+  const oldUsername = row.username;
+  let renamed = false;
+
+  const profileBefore = (row.profile || {}) as Record<string, unknown>;
+  const eitaaObj = (profileBefore.eitaa && typeof profileBefore.eitaa === 'object')
+    ? (profileBefore.eitaa as Record<string, unknown>)
+    : null;
+  if (!eitaaObj) {
+    return { ok: false, status: 400, code: 'not_eitaa_account', message: 'این حساب از طریق ایتا ایجاد نشده است.' };
+  }
+
+  const nextDisplayNameRaw = typeof input.displayName === 'string' ? sanitizeDisplayName(input.displayName) : '';
+  if (!input.skip && typeof input.displayName === 'string' && nextDisplayNameRaw.length < 2) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'invalid_display_name',
+      message: 'نام نمایشی باید حداقل ۲ کاراکتر باشد.',
+    };
+  }
+
+  const requestedUsername = typeof input.customUsername === 'string' ? input.customUsername.trim() : '';
+  if (!input.skip && requestedUsername) {
+    const validation = validateCustomUsername(requestedUsername);
+    if ('code' in validation) {
+      return { ok: false, status: 400, code: validation.code, message: validation.message };
+    }
+    if (validation.username !== row.username.toLowerCase()) {
+      const avail = await isUsernameAvailable(store, validation.username, { currentUsername: row.username });
+      if (!avail.available) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'username_taken',
+          message: 'این نام کاربری قبلاً انتخاب شده است. نام دیگری وارد کنید.',
+        };
+      }
+      const renameRes = await renameUserAccount(store, row.username, validation.username);
+      if (renameRes.ok === false) {
+        return {
+          ok: false,
+          status: renameRes.status,
+          code: renameRes.code,
+          message: renameRes.message,
+        };
+      }
+      row = renameRes.row;
+      renamed = renameRes.newUsername !== oldUsername;
+      const eitaaId = Number(eitaaObj.id);
+      if (Number.isSafeInteger(eitaaId) && eitaaId > 0) {
+        await registerEitaaIndex(store, eitaaId, row.username).catch(() => undefined);
+      }
+    }
+  }
+
+  const now = Date.now();
+  const nextProfile: Record<string, unknown> = { ...((row.profile || {}) as Record<string, unknown>) };
+  if (!input.skip && nextDisplayNameRaw) {
+    nextProfile.displayName = nextDisplayNameRaw;
+  }
+  nextProfile.onboardingCompletedAt = now;
+  nextProfile.updatedAt = now;
+  row.profile = nextProfile;
+  await store.saveUserRow(row);
+
+  return {
+    ok: true,
+    row,
+    renamed,
+    oldUsername,
+    newUsername: row.username,
+  };
+}
+
+let linkCodeRedeemChain: Promise<unknown> = Promise.resolve();
+function withLinkCodeLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = linkCodeRedeemChain.then(fn, fn);
+  linkCodeRedeemChain = run.catch(() => undefined);
+  return run;
+}
+
 function mergeUniqueByKey(base: unknown[], incoming: unknown[], getKey: (item: unknown) => string): unknown[] {
   const seen = new Set<string>();
   const out: unknown[] = [];
@@ -298,126 +420,129 @@ export async function redeemEitaaLinkCode(
   code: string;
   message: string;
 }> {
-  const cleanCode = String(rawCode || '').trim().toUpperCase();
-  if (!/^KH-[A-Z0-9]{6}$/.test(cleanCode)) {
-    return { ok: false, code: 'invalid_code_format', message: 'فرمت کد اتصال نامعتبر است (مثال: KH-ABC123).' };
-  }
+  return withLinkCodeLock(async () => {
+    const cleanCode = String(rawCode || '').trim().toUpperCase();
+    if (!/^KH-[A-Z0-9]{6}$/.test(cleanCode)) {
+      return { ok: false, code: 'invalid_code_format', message: 'فرمت کد اتصال نامعتبر است (مثال: KH-ABC123).' };
+    }
 
-  const doc = await loadLinkCodes(store);
-  const codeHash = hashLinkCode(cleanCode);
-  const record = doc.byCodeHash[codeHash];
-  if (!record || Number(record.expiresAt) <= Date.now()) {
-    return { ok: false, code: 'code_expired', message: 'کد اتصال یافت نشد یا منقضی شده است.' };
-  }
+    const doc = await loadLinkCodes(store);
+    const codeHash = hashLinkCode(cleanCode);
+    const record = doc.byCodeHash[codeHash];
+    if (!record || Number(record.expiresAt) <= Date.now()) {
+      if (record) {
+        delete doc.byCodeHash[codeHash];
+        await saveLinkCodes(store, doc);
+      }
+      return { ok: false, code: 'code_expired', message: 'کد اتصال یافت نشد یا منقضی شده است.' };
+    }
 
-  const targetRow = await resolveUserRowByIdentifier(store, targetOtpUsername);
-  if (!targetRow) {
-    return { ok: false, code: 'target_not_found', message: 'حساب مقصد یافت نشد.' };
-  }
+    const targetRow = await resolveUserRowByIdentifier(store, targetOtpUsername);
+    if (!targetRow) {
+      return { ok: false, code: 'target_not_found', message: 'حساب مقصد یافت نشد.' };
+    }
 
-  const sourceRow = await resolveUserRowByIdentifier(store, record.username);
-  if (!sourceRow) {
+    // Consume single-use code up front so concurrent attempts cannot double-merge.
     delete doc.byCodeHash[codeHash];
     await saveLinkCodes(store, doc);
-    return { ok: false, code: 'source_not_found', message: 'حساب ایتا یافت نشد.' };
-  }
 
-  if (sourceRow.username === targetRow.username) {
-    delete doc.byCodeHash[codeHash];
-    await saveLinkCodes(store, doc);
+    const sourceRow = await resolveUserRowByIdentifier(store, record.username);
+    if (!sourceRow) {
+      return { ok: false, code: 'source_not_found', message: 'حساب ایتا یافت نشد.' };
+    }
+
+    if (sourceRow.username === targetRow.username) {
+      const eitaaObj = (sourceRow.profile as Record<string, unknown>)?.eitaa as Record<string, unknown> | undefined;
+      return {
+        ok: true,
+        mergedPlaylists: 0,
+        mergedFavorites: 0,
+        mergedHistory: 0,
+        eitaaUsername: typeof eitaaObj?.username === 'string' && eitaaObj.username ? eitaaObj.username : null,
+      };
+    }
+
+    const targetPlaylists = Array.isArray(targetRow.playlists) ? targetRow.playlists : [];
+    const sourcePlaylists = Array.isArray(sourceRow.playlists) ? sourceRow.playlists : [];
+    const normalizedSourcePlaylists = sourcePlaylists.map((pl) => {
+      if (!pl || typeof pl !== 'object') return pl;
+      return { ...(pl as Record<string, unknown>), owner: targetRow.username };
+    });
+    const mergedPlaylistsArr = mergeUniqueByKey(targetPlaylists, normalizedSourcePlaylists, itemKey);
+
+    const targetFavorites = Array.isArray(targetRow.favorites) ? targetRow.favorites : [];
+    const sourceFavorites = Array.isArray(sourceRow.favorites) ? sourceRow.favorites : [];
+    const mergedFavoritesArr = mergeUniqueByKey(targetFavorites, sourceFavorites, itemKey);
+
+    const targetFavPl = Array.isArray(targetRow.favoritePlaylists) ? targetRow.favoritePlaylists : [];
+    const sourceFavPl = Array.isArray(sourceRow.favoritePlaylists) ? sourceRow.favoritePlaylists : [];
+    const mergedFavPlArr = mergeUniqueByKey(targetFavPl, sourceFavPl, itemKey);
+
+    const targetHistory = Array.isArray(targetRow.listeningHistory) ? targetRow.listeningHistory : [];
+    const sourceHistory = Array.isArray(sourceRow.listeningHistory) ? sourceRow.listeningHistory : [];
+    const mergedHistoryArr = mergeUniqueByKey(targetHistory, sourceHistory, itemKey);
+
+    const targetRecent = Array.isArray(targetRow.recentlyPlayed) ? targetRow.recentlyPlayed : [];
+    const sourceRecent = Array.isArray(sourceRow.recentlyPlayed) ? sourceRow.recentlyPlayed : [];
+    const mergedRecentArr = mergeUniqueByKey(targetRecent, sourceRecent, itemKey).slice(0, 100);
+
+    // Merge daily listening stats safely
+    const targetDaily = {
+      ...(((targetRow.listeningStats as { daily?: Record<string, number> } | undefined)?.daily) || {}),
+    };
+    const sourceDaily = ((sourceRow.listeningStats as { daily?: Record<string, number> } | undefined)?.daily) || {};
+    for (const [day, val] of Object.entries(sourceDaily)) {
+      targetDaily[day] = (Number(targetDaily[day]) || 0) + (Number(val) || 0);
+    }
+
+    const now = Date.now();
+    const sourceProfile = (sourceRow.profile || {}) as Record<string, unknown>;
+    const targetProfile = { ...((targetRow.profile || {}) as Record<string, unknown>) };
+    const sourceEitaa: Record<string, unknown> = (sourceProfile.eitaa && typeof sourceProfile.eitaa === 'object')
+      ? { ...(sourceProfile.eitaa as Record<string, unknown>) }
+      : { id: record.eitaaId };
+
+    targetProfile.originSource = SIGNUP_SOURCE_EITAA;
+    targetProfile.transitionalFromEitaa = true;
+    targetProfile.transitionedAt = now;
+    targetProfile.hasCompletedAppLogin = true;
+    targetProfile.eitaa = {
+      ...sourceEitaa,
+      id: record.eitaaId,
+      mergedFromUsername: sourceRow.username,
+      mergedAt: now,
+    };
+
+    targetRow.profile = targetProfile;
+    targetRow.playlists = mergedPlaylistsArr as UserRow['playlists'];
+    targetRow.favorites = mergedFavoritesArr as UserRow['favorites'];
+    targetRow.favoritePlaylists = mergedFavPlArr as UserRow['favoritePlaylists'];
+    targetRow.listeningHistory = mergedHistoryArr as UserRow['listeningHistory'];
+    targetRow.recentlyPlayed = mergedRecentArr as UserRow['recentlyPlayed'];
+    targetRow.listeningStats = {
+      ...(targetRow.listeningStats || {}),
+      daily: targetDaily,
+    };
+    await store.saveUserRow(targetRow);
+
+    // Mark stub account as merged (kept hidden from Admin list for audit traceability)
+    sourceRow.profile = {
+      ...sourceProfile,
+      mergedInto: targetRow.username,
+      mergedAt: now,
+      hasCompletedAppLogin: true,
+    };
+    await store.saveUserRow(sourceRow);
+
+    // Re-point Eitaa index to the unified OTP account
+    await registerEitaaIndex(store, record.eitaaId, targetRow.username);
+
     return {
       ok: true,
-      mergedPlaylists: 0,
-      mergedFavorites: 0,
-      mergedHistory: 0,
-      eitaaUsername: String((sourceRow.profile as Record<string, unknown>)?.eitaa ? ((sourceRow.profile as Record<string, unknown>).eitaa as Record<string, unknown>).username || '' : '') || null,
+      mergedPlaylists: Math.max(0, mergedPlaylistsArr.length - targetPlaylists.length),
+      mergedFavorites: Math.max(0, mergedFavoritesArr.length - targetFavorites.length),
+      mergedHistory: Math.max(0, mergedHistoryArr.length - targetHistory.length),
+      eitaaUsername: typeof sourceEitaa.username === 'string' && sourceEitaa.username ? sourceEitaa.username : null,
     };
-  }
-
-  const targetPlaylists = Array.isArray(targetRow.playlists) ? targetRow.playlists : [];
-  const sourcePlaylists = Array.isArray(sourceRow.playlists) ? sourceRow.playlists : [];
-  const normalizedSourcePlaylists = sourcePlaylists.map((pl) => {
-    if (!pl || typeof pl !== 'object') return pl;
-    return { ...(pl as Record<string, unknown>), owner: targetRow.username };
   });
-  const mergedPlaylistsArr = mergeUniqueByKey(targetPlaylists, normalizedSourcePlaylists, itemKey);
-
-  const targetFavorites = Array.isArray(targetRow.favorites) ? targetRow.favorites : [];
-  const sourceFavorites = Array.isArray(sourceRow.favorites) ? sourceRow.favorites : [];
-  const mergedFavoritesArr = mergeUniqueByKey(targetFavorites, sourceFavorites, itemKey);
-
-  const targetFavPl = Array.isArray(targetRow.favoritePlaylists) ? targetRow.favoritePlaylists : [];
-  const sourceFavPl = Array.isArray(sourceRow.favoritePlaylists) ? sourceRow.favoritePlaylists : [];
-  const mergedFavPlArr = mergeUniqueByKey(targetFavPl, sourceFavPl, itemKey);
-
-  const targetHistory = Array.isArray(targetRow.listeningHistory) ? targetRow.listeningHistory : [];
-  const sourceHistory = Array.isArray(sourceRow.listeningHistory) ? sourceRow.listeningHistory : [];
-  const mergedHistoryArr = mergeUniqueByKey(targetHistory, sourceHistory, itemKey);
-
-  const targetRecent = Array.isArray(targetRow.recentlyPlayed) ? targetRow.recentlyPlayed : [];
-  const sourceRecent = Array.isArray(sourceRow.recentlyPlayed) ? sourceRow.recentlyPlayed : [];
-  const mergedRecentArr = mergeUniqueByKey(targetRecent, sourceRecent, itemKey).slice(0, 100);
-
-  // Merge daily listening stats safely
-  const targetDaily = {
-    ...(((targetRow.listeningStats as { daily?: Record<string, number> } | undefined)?.daily) || {}),
-  };
-  const sourceDaily = ((sourceRow.listeningStats as { daily?: Record<string, number> } | undefined)?.daily) || {};
-  for (const [day, val] of Object.entries(sourceDaily)) {
-    targetDaily[day] = (Number(targetDaily[day]) || 0) + (Number(val) || 0);
-  }
-
-  const now = Date.now();
-  const sourceProfile = (sourceRow.profile || {}) as Record<string, unknown>;
-  const targetProfile = { ...((targetRow.profile || {}) as Record<string, unknown>) };
-  const sourceEitaa: Record<string, unknown> = (sourceProfile.eitaa && typeof sourceProfile.eitaa === 'object')
-    ? { ...(sourceProfile.eitaa as Record<string, unknown>) }
-    : { id: record.eitaaId };
-
-  targetProfile.originSource = SIGNUP_SOURCE_EITAA;
-  targetProfile.transitionalFromEitaa = true;
-  targetProfile.transitionedAt = now;
-  targetProfile.hasCompletedAppLogin = true;
-  targetProfile.eitaa = {
-    ...sourceEitaa,
-    id: record.eitaaId,
-    mergedFromUsername: sourceRow.username,
-    mergedAt: now,
-  };
-
-  targetRow.profile = targetProfile;
-  targetRow.playlists = mergedPlaylistsArr as UserRow['playlists'];
-  targetRow.favorites = mergedFavoritesArr as UserRow['favorites'];
-  targetRow.favoritePlaylists = mergedFavPlArr as UserRow['favoritePlaylists'];
-  targetRow.listeningHistory = mergedHistoryArr as UserRow['listeningHistory'];
-  targetRow.recentlyPlayed = mergedRecentArr as UserRow['recentlyPlayed'];
-  targetRow.listeningStats = {
-    ...(targetRow.listeningStats || {}),
-    daily: targetDaily,
-  };
-  await store.saveUserRow(targetRow);
-
-  // Mark stub account as merged (kept hidden from Admin list for audit traceability)
-  sourceRow.profile = {
-    ...sourceProfile,
-    mergedInto: targetRow.username,
-    mergedAt: now,
-    hasCompletedAppLogin: true,
-  };
-  await store.saveUserRow(sourceRow);
-
-  // Re-point Eitaa index to the unified OTP account
-  await registerEitaaIndex(store, record.eitaaId, targetRow.username);
-
-  // Consume single-use code
-  delete doc.byCodeHash[codeHash];
-  await saveLinkCodes(store, doc);
-
-  return {
-    ok: true,
-    mergedPlaylists: Math.max(0, mergedPlaylistsArr.length - targetPlaylists.length),
-    mergedFavorites: Math.max(0, mergedFavoritesArr.length - targetFavorites.length),
-    mergedHistory: Math.max(0, mergedHistoryArr.length - targetHistory.length),
-    eitaaUsername: typeof sourceEitaa.username === 'string' && sourceEitaa.username ? sourceEitaa.username : null,
-  };
 }

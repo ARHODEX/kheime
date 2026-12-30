@@ -29,12 +29,14 @@ import {
 } from 'recharts';
 import type { ProductAnalyticsOverviewReport } from '../../shared/analyticsEvents';
 import { AdminIntelligenceTab } from './AdminIntelligenceTab';
+import { AdminTrafficAnalyticsTab } from './AdminTrafficAnalyticsTab';
 const AdminDeepListeningTab = React.lazy(() =>
   import('./AdminDeepListeningTab').then((m) => ({ default: m.AdminDeepListeningTab })),
 );
 
 export type AnalyticsSubTab =
   | 'overview'
+  | 'traffic'
   | 'google'
   | 'audience'
   | 'listening'
@@ -234,6 +236,7 @@ const StatBox: React.FC<{ label: string; value: string; hint?: string; deltaPct?
 
 export const ANALYTICS_SUB_TABS: Array<{ id: AnalyticsSubTab; label: string }> = [
   { id: 'overview', label: 'نمای کلی' },
+  { id: 'traffic', label: 'آنالیتیکس ترافیک و خطاها' },
   { id: 'google', label: 'گوگل و سئو' },
   { id: 'audience', label: 'مخاطبان' },
   { id: 'listening', label: 'پخش و شنیدن' },
@@ -327,7 +330,7 @@ export function AdminAnalyticsExpansionView({
   rangeQueryString: string;
   productReport: ProductAnalyticsOverviewReport | null;
   productLoading: boolean;
-  onDownloadExport: (kind: 'product' | 'search' | 'content', format?: 'csv' | 'json') => void;
+  onDownloadExport: (kind: 'product' | 'search' | 'content' | 'traffic', format?: 'csv' | 'json') => void;
 }) {
   const [searchRep, setSearchRep] = useState<SearchReportPayload | null>(null);
   const [searchFilter, setSearchFilter] = useState('');
@@ -442,6 +445,15 @@ export function AdminAnalyticsExpansionView({
       setGoogleSyncing(false);
     }
   };
+
+  if (tab === 'traffic') {
+    return (
+      <AdminTrafficAnalyticsTab
+        adminFetch={adminFetch}
+        onDownloadExport={onDownloadExport}
+      />
+    );
+  }
 
   if (tab === 'deep_listening') {
     return (

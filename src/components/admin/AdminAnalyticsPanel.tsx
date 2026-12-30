@@ -648,7 +648,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
   }, [adminFetch, buildRangeParams]);
 
   const downloadExport = useCallback(
-    async (kind: 'product' | 'search' | 'content', format: 'csv' | 'json' = 'csv') => {
+    async (kind: 'product' | 'search' | 'content' | 'traffic', format: 'csv' | 'json' = 'csv') => {
       try {
         const params = buildRangeParams({ kind, format });
         const res = await adminFetch(`/api/admin/analytics/export?${params}`);

@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Bell, BellOff, Check, Copy, Link2, Sparkles } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Bell, BellOff, Check, Copy, ExternalLink, Link2, ShieldCheck, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { authFetchInit } from '../../lib/accessToken';
 import { useEitaaMode } from '../../lib/eitaaContext';
-import { eitaaHapticImpact, eitaaHapticNotify, requestEitaaWriteAccess } from '../../lib/eitaaSdk';
+import { eitaaHapticImpact, eitaaHapticNotify, openEitaaLink, requestEitaaWriteAccess } from '../../lib/eitaaSdk';
 
 interface EitaaAccountLinkCardProps {
   /** True when user is signed in inside the app/Eitaa. */
@@ -28,7 +29,8 @@ export function EitaaAccountLinkCard({
   initialWriteAccess = false,
   onMerged,
 }: EitaaAccountLinkCardProps) {
-  const { isEitaaMode, isLiveWebApp, replayIntro } = useEitaaMode();
+  const navigate = useNavigate();
+  const { isEitaaMode, isLiveWebApp, authStatus, config, replayIntro, retryAuth } = useEitaaMode();
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
   const [codeExpiresAt, setCodeExpiresAt] = useState<number | null>(null);
   const [inputCode, setInputCode] = useState('');
@@ -211,10 +213,54 @@ export function EitaaAccountLinkCard({
             </div>
           </>
         ) : (
-          <p className="border-t border-white/10 pt-3 text-xs leading-6 text-gray-400">
-            برای فعال شدن ذخیره ابری پلی‌لیست‌ها و اعلان‌های ایتا، برنامک خیمه را از داخل پیام‌رسان ایتا باز کنید.
-          </p>
+          <div className="space-y-2.5 border-t border-white/10 pt-3">
+            <p className="text-xs leading-6 text-gray-400">
+              {isLiveWebApp
+                ? authStatus === 'suspended'
+                  ? 'این حساب کاربری محدود شده است.'
+                  : 'برای اتصال خودکار به حساب ایتا، دوباره تلاش کنید.'
+                : 'برای فعال شدن ذخیره ابری پلی‌لیست‌ها و اعلان‌های ایتا، برنامک خیمه را از داخل پیام‌رسان ایتا باز کنید.'}
+            </p>
+            {isLiveWebApp && authStatus !== 'suspended' ? (
+              <button
+                type="button"
+                onClick={retryAuth}
+                className="inline-flex min-h-[40px] items-center justify-center rounded-xl bg-teal-500 px-4 text-xs font-black text-black transition-colors hover:bg-teal-400"
+              >
+                ورود با حساب ایتا
+              </button>
+            ) : null}
+          </div>
         )}
+
+        <div className="flex flex-wrap items-center gap-3 border-t border-white/10 pt-3 text-[11px] text-gray-300">
+          <button
+            type="button"
+            onClick={() => navigate('/eitaa/trust')}
+            className="inline-flex min-h-[34px] items-center gap-1.5 font-semibold text-gray-300 transition-colors hover:text-white"
+          >
+            <ShieldCheck size={13} className="text-teal-400" />
+            <span>قوانین و حریم خصوصی</span>
+          </button>
+          {config.supportUrl ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (!openEitaaLink(config.supportUrl!)) {
+                  const a = document.createElement('a');
+                  a.href = config.supportUrl!;
+                  a.target = '_blank';
+                  a.rel = 'noopener noreferrer';
+                  a.click();
+                }
+              }}
+              className="inline-flex min-h-[34px] items-center gap-1.5 font-semibold text-gray-300 transition-colors hover:text-white"
+            >
+              <ExternalLink size={13} className="text-orange-400" />
+              <span>پشتیبانی در ایتا</span>
+            </button>
+          ) : null}
+        </div>
       </div>
     );
   }

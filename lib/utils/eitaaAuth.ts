@@ -16,15 +16,31 @@ export interface VerifiedEitaaInitData {
   authDate: number;
   queryId?: string;
   startParam?: string;
+  chatType?: string;
+  chatInstance?: string;
   rawHash: string;
 }
 
 export type EitaaVerifyResult =
   | { ok: true; data: VerifiedEitaaInitData }
-  | { ok: false; code: 'missing_init_data' | 'bot_token_unconfigured' | 'missing_hash' | 'invalid_signature' | 'expired_auth_date' | 'future_auth_date' | 'missing_user' | 'invalid_user'; message: string };
+  | {
+      ok: false;
+      code:
+        | 'missing_init_data'
+        | 'bot_token_unconfigured'
+        | 'missing_hash'
+        | 'duplicate_param'
+        | 'invalid_signature'
+        | 'expired_auth_date'
+        | 'future_auth_date'
+        | 'missing_user'
+        | 'invalid_user';
+      message: string;
+    };
 
 const DEFAULT_MAX_AUTH_AGE_SEC = 24 * 60 * 60;
 const FUTURE_SKEW_TOLERANCE_SEC = 5 * 60;
+const UNIQUE_INIT_DATA_KEYS = new Set(['hash', 'auth_date', 'user', 'query_id', 'signature', 'start_param']);
 
 export function getEitaaBotToken(): string {
   return String(process.env.EITAA_BOT_TOKEN || '').trim();
@@ -44,6 +60,19 @@ export function getEitaaAuthMaxAgeSeconds(): number {
     return Math.floor(parsed);
   }
   return DEFAULT_MAX_AUTH_AGE_SEC;
+}
+
+function isSafeHttpsUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return undefined;
+    }
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -66,7 +95,15 @@ export function verifyEitaaInitData(
     };
   }
 
-  const raw = String(initDataRaw || '').trim();
+  if (typeof initDataRaw !== 'string') {
+    return {
+      ok: false,
+      code: 'missing_init_data',
+      message: 'داده احراز هویت ایتا ارسال نشده یا نامعتبر است.',
+    };
+  }
+
+  const raw = initDataRaw.trim();
   if (!raw || raw.length > 8192) {
     return {
       ok: false,
@@ -76,6 +113,24 @@ export function verifyEitaaInitData(
   }
 
   const params = new URLSearchParams(raw);
+  const seenKeys = new Set<string>();
+  let hasDuplicateCriticalKey = false;
+  params.forEach((_value, key) => {
+    if (UNIQUE_INIT_DATA_KEYS.has(key)) {
+      if (seenKeys.has(key)) {
+        hasDuplicateCriticalKey = true;
+      }
+      seenKeys.add(key);
+    }
+  });
+  if (hasDuplicateCriticalKey) {
+    return {
+      ok: false,
+      code: 'duplicate_param',
+      message: 'داده احراز هویت ایتا دارای پارامتر تکراری و نامعتبر است.',
+    };
+  }
+
   const providedHash = String(params.get('hash') || '').trim().toLowerCase();
   if (!providedHash || !/^[a-f0-9]{64}$/.test(providedHash)) {
     return {
@@ -112,7 +167,7 @@ export function verifyEitaaInitData(
     ? Number(maxAgeSecondsRaw)
     : getEitaaAuthMaxAgeSeconds();
 
-  if (!Number.isFinite(authDate) || authDate <= 0) {
+  if (!Number.isSafeInteger(authDate) || authDate <= 0) {
     return {
       ok: false,
       code: 'expired_auth_date',
@@ -169,12 +224,13 @@ export function verifyEitaaInitData(
 
   const sanitizeShort = (v: unknown, maxLen: number): string | undefined => {
     if (typeof v !== 'string') return undefined;
-    const clean = v.trim().slice(0, maxLen);
+    // Strip control characters except regular spaces
+    const clean = v.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLen);
     return clean || undefined;
   };
 
   const photoUrlRaw = sanitizeShort(parsedUser.photo_url, 500);
-  const safePhotoUrl = photoUrlRaw && /^https:\/\//i.test(photoUrlRaw) ? photoUrlRaw : undefined;
+  const safePhotoUrl = isSafeHttpsUrl(photoUrlRaw);
 
   const user: VerifiedEitaaUser = {
     id: numericId,
@@ -193,6 +249,8 @@ export function verifyEitaaInitData(
       authDate,
       queryId: sanitizeShort(params.get('query_id'), 120),
       startParam: sanitizeShort(params.get('start_param'), 200),
+      chatType: sanitizeShort(params.get('chat_type'), 32),
+      chatInstance: sanitizeShort(params.get('chat_instance'), 120),
       rawHash: providedHash,
     },
   };

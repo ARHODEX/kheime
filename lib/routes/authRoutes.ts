@@ -243,6 +243,13 @@ export function registerAuthRoutes(app: express.Express, store: MontiboxDataStor
         return res.status(401).json({ code: 'user_not_found', error: 'Account no longer exists.' });
       }
       const profile = row.profile as Record<string, unknown>;
+      if (profile.isSuspended === true) {
+        await revokeRefreshToken(store, refreshToken).catch(() => undefined);
+        return res.status(403).json({
+          code: 'account_suspended',
+          error: 'این حساب کاربری توسط مدیریت مسدود شده است.',
+        });
+      }
 
       // Rotate: revoke the presented refresh token and issue a new pair.
       await revokeRefreshToken(store, refreshToken).catch(() => undefined);

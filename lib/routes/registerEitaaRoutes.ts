@@ -8,19 +8,41 @@ import {
   verifyEitaaInitData,
 } from '../utils/eitaaAuth';
 import {
+  completeEitaaOnboarding,
   createEitaaLinkCode,
   findOrCreateEitaaUser,
+  findUserRowByEitaaId,
   redeemEitaaLinkCode,
   updateEitaaWriteAccess,
 } from '../services/eitaaUserService';
 import { getRequestUser, markUserActive, sanitizePublicProfile } from '../utils/auth';
-import { issueAccessToken } from '../utils/accessToken';
-import { issueRefreshToken } from '../utils/refreshToken';
+import { extractBearerToken, issueAccessToken, revokeAccessToken } from '../utils/accessToken';
+import { issueRefreshToken, revokeRefreshToken } from '../utils/refreshToken';
 import { sendApiError } from '../utils/http';
 import { bumpPlatformMetric } from '../services/platformAnalytics';
 import { recordProductEvent } from '../services/productAnalytics';
-import { resolveUserRowByIdentifier } from '../services/usernameService';
+import { isUsernameAvailable, resolveUserRowByIdentifier } from '../services/usernameService';
 import { trustedRateLimitKeyGenerator } from '../security/clientIp';
+import { logActivity } from './authRoutes';
+
+function regenerateSessionUser(
+  req: express.Request,
+  user: { username: string; displayName: string },
+): Promise<void> {
+  return new Promise((resolve) => {
+    if (!req.session || typeof req.session.regenerate !== 'function') {
+      if (req.session) req.session.user = user;
+      resolve();
+      return;
+    }
+    req.session.regenerate((err) => {
+      if (!err && req.session) {
+        req.session.user = user;
+      }
+      resolve();
+    });
+  });
+}
 
 export function registerEitaaRoutes(app: express.Express, store: MontiboxDataStore): void {
   const eitaaAuthLimiter = rateLimit({
@@ -43,6 +65,16 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
     legacyHeaders: false,
   });
 
+  const eitaaProfileLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 25,
+    keyGenerator: trustedRateLimitKeyGenerator,
+    validate: { keyGeneratorIpFallback: false },
+    message: { code: 'rate_limited', error: 'تعداد درخواست بیش از حد مجاز است؛ کمی صبر کنید.' },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
   // Safe public configuration for `/eitaa` shell (zero secrets leaked).
   app.get('/api/eitaa/config', (_req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=120');
@@ -54,6 +86,35 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
       supportId: supportId || null,
       supportUrl: supportId ? `https://eitaa.com/${supportId}` : null,
       appUrl: appUsername ? `https://eitaa.com/${appUsername}` : null,
+      termsUrl: '/eitaa/trust',
+    });
+  });
+
+  // Public Eitaa Mini-Apps policy & SDK compliance metadata (zero secrets).
+  app.get('/api/eitaa/compliance', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json({
+      authMethod: 'initData_hmac_sha256',
+      autoRegistration: true,
+      trustsInitDataUnsafe: false,
+      writeAccessPolicy: 'optional_opt_in',
+      iframeScope: '/eitaa',
+      sdkScript: 'https://developer.eitaa.com/eitaa-web-app.js',
+      supportedSdkMethods: [
+        'ready',
+        'expand',
+        'close',
+        'BackButton',
+        'HapticFeedback',
+        'setHeaderColor',
+        'setBackgroundColor',
+        'openEitaaLink',
+        'requestWriteAccess',
+        'safeAreaInset',
+        'themeParams',
+      ],
+      termsPath: '/eitaa/trust',
+      supportId: getEitaaSupportId() || null,
     });
   });
 
@@ -62,11 +123,23 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Cache-Control', 'no-store');
     try {
-      const initDataRaw = String(req.body?.initData || '').trim();
+      const initDataRaw = typeof req.body?.initData === 'string' ? req.body.initData.trim() : '';
       const verified = verifyEitaaInitData(initDataRaw);
       if (verified.ok === false) {
         const status = verified.code === 'bot_token_unconfigured' ? 503 : 401;
         return res.status(status).json({ code: verified.code, error: verified.message });
+      }
+
+      // Refuse suspended accounts before mutating timestamps or issuing any session/token.
+      const existingRow = await findUserRowByEitaaId(store, verified.data.user.id);
+      if (existingRow) {
+        const existingProfile = (existingRow.profile || {}) as Record<string, unknown>;
+        if (existingProfile.isSuspended === true) {
+          return res.status(403).json({
+            code: 'account_suspended',
+            error: 'این حساب کاربری توسط مدیریت مسدود شده است.',
+          });
+        }
       }
 
       const { row, isNew } = await findOrCreateEitaaUser(store, verified.data.user);
@@ -75,14 +148,20 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
       const profile = (row.profile || {}) as Record<string, unknown>;
       const displayName = String(profile.displayName || row.username);
 
-      // Update session cookie too (harmless if blocked inside cross-origin iframe).
-      if (req.session) {
-        req.session.user = { username: row.username, displayName };
-      }
+      // Regenerate session cookie to prevent session fixation (harmless if blocked inside iframe).
+      await regenerateSessionUser(req, { username: row.username, displayName });
 
       // Issue stateless Bearer + refresh tokens (works reliably in Web Eitaa iframe).
       const issued = await issueAccessToken(store, row.username);
       const refresh = await issueRefreshToken(store, row.username);
+
+      // Audit-safe log: never store raw initData or bot token.
+      void logActivity(
+        req,
+        isNew ? 'Eitaa Register' : 'Eitaa Login',
+        { username: row.username, platform: 'eitaa', automatic: true },
+        store,
+      ).catch(() => undefined);
 
       if (isNew) {
         void bumpPlatformMetric(store, 'registrations', 1).catch(() => undefined);
@@ -99,6 +178,8 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
       res.json({
         success: true,
         isNew,
+        autoRegistered: isNew,
+        needsOnboarding: false,
         startParam: verified.data.startParam || null,
         user: {
           id: row.id || null,
@@ -111,13 +192,99 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
         refreshExpiresAt: refresh.expiresAt,
       });
     } catch (err) {
-      console.error('[auth/eitaa]', err);
+      console.error('[auth/eitaa]', err instanceof Error ? err.message : 'unknown_error');
       res.status(500).json({ code: 'eitaa_auth_failed', error: 'ورود از طریق ایتا با خطا مواجه شد.' });
     }
   });
 
+  // Check custom username availability during Eitaa onboarding.
+  app.get('/api/eitaa/check-username', eitaaProfileLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const user = getRequestUser(req);
+    if (!user?.username) {
+      return sendApiError(res, 401, 'unauthorized', 'ابتدا وارد حساب ایتا شوید.');
+    }
+    const candidate = String(req.query?.username || '').trim();
+    if (!candidate) {
+      return res.status(400).json({ available: false, reason: 'invalid', message: 'نام کاربری را وارد کنید.' });
+    }
+    const check = await isUsernameAvailable(store, candidate, { currentUsername: user.username });
+    res.json({
+      available: check.available,
+      reason: check.reason || null,
+      message: check.available
+        ? 'این نام کاربری آزاد است.'
+        : check.reason === 'taken'
+          ? 'این نام کاربری قبلاً انتخاب شده است.'
+          : check.validation && 'message' in check.validation
+            ? check.validation.message
+            : 'نام کاربری نامعتبر است.',
+    });
+  });
+
+  // Complete first-time Eitaa Mini-App registration profile (optional display name / username edit).
+  app.post('/api/eitaa/complete-profile', eitaaProfileLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const user = getRequestUser(req);
+    if (!user?.username) {
+      return sendApiError(res, 401, 'unauthorized', 'ابتدا وارد حساب ایتا شوید.');
+    }
+    try {
+      const skip = req.body?.skip === true;
+      const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName : undefined;
+      const customUsername = typeof req.body?.username === 'string' ? req.body.username : undefined;
+
+      const result = await completeEitaaOnboarding(store, user.username, {
+        displayName,
+        customUsername,
+        skip,
+      });
+      if (result.ok === false) {
+        return res.status(result.status).json({ code: result.code, error: result.message });
+      }
+
+      const profile = (result.row.profile || {}) as Record<string, unknown>;
+      const finalDisplayName = String(profile.displayName || result.row.username);
+      if (req.session?.user) {
+        req.session.user = { username: result.row.username, displayName: finalDisplayName };
+      }
+
+      res.json({
+        success: true,
+        renamed: result.renamed,
+        user: {
+          id: result.row.id || null,
+          ...sanitizePublicProfile(profile),
+        },
+      });
+    } catch (err) {
+      console.error('[eitaa/complete-profile]', err instanceof Error ? err.message : 'unknown_error');
+      res.status(500).json({ code: 'complete_profile_failed', error: 'ذخیره اطلاعات پروفایل انجام نشد.' });
+    }
+  });
+
+  // Clean logout inside `/eitaa`: revokes access & refresh tokens without leaving the Mini-App shell.
+  app.post('/api/eitaa/logout', eitaaAuthLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const token = extractBearerToken(req.headers.authorization);
+    if (token) {
+      await revokeAccessToken(store, token).catch(() => undefined);
+    }
+    const refreshToken = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken.trim() : '';
+    if (refreshToken) {
+      await revokeRefreshToken(store, refreshToken).catch(() => undefined);
+    }
+    if (req.session && typeof req.session.destroy === 'function') {
+      req.session.destroy(() => {
+        res.json({ success: true });
+      });
+      return;
+    }
+    res.json({ success: true });
+  });
+
   // Explicit opt-in / opt-out toggle for Eitaa bot notifications (Clause 10 compliant).
-  app.post('/api/eitaa/write-access', async (req, res) => {
+  app.post('/api/eitaa/write-access', eitaaProfileLimiter, async (req, res) => {
     const user = getRequestUser(req);
     if (!user?.username) {
       return sendApiError(res, 401, 'unauthorized', 'ابتدا وارد حساب کاربری شوید.');
@@ -136,6 +303,13 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
     const user = getRequestUser(req);
     if (!user?.username) {
       return sendApiError(res, 401, 'unauthorized', 'ابتدا وارد حساب ایتا شوید.');
+    }
+    const row = await resolveUserRowByIdentifier(store, user.username);
+    if ((row?.profile as Record<string, unknown> | undefined)?.isSuspended === true) {
+      return res.status(403).json({
+        code: 'account_suspended',
+        error: 'این حساب کاربری توسط مدیریت مسدود شده است.',
+      });
     }
     const result = await createEitaaLinkCode(store, user.username);
     if (result.ok === false) {
@@ -157,6 +331,12 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
     }
     const targetRow = await resolveUserRowByIdentifier(store, user.username);
     const targetProfile = (targetRow?.profile || {}) as Record<string, unknown>;
+    if (targetProfile.isSuspended === true) {
+      return res.status(403).json({
+        code: 'account_suspended',
+        error: 'این حساب کاربری توسط مدیریت مسدود شده است.',
+      });
+    }
     if (!targetProfile.phone && targetProfile.signupSource === 'eitaa') {
       return res.status(400).json({
         code: 'otp_account_required',
@@ -164,7 +344,7 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
       });
     }
 
-    const code = String(req.body?.code || '').trim();
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
     const result = await redeemEitaaLinkCode(store, code, user.username);
     if (result.ok === false) {
       return res.status(400).json({ code: result.code, error: result.message });
