@@ -71,6 +71,41 @@ export function EitaaAccountLinkCard({
     }
   };
 
+  const magicTransferUrl =
+    generatedCode && typeof window !== 'undefined'
+      ? `${window.location.origin}/?linkEitaa=${encodeURIComponent(generatedCode)}`
+      : null;
+
+  const handleCopyMagicLink = async () => {
+    if (!magicTransferUrl) return;
+    try {
+      await navigator.clipboard.writeText(magicTransferUrl);
+      toast.success('لینک انتقال خودکار کپی شد — در مرورگر باز کنید.');
+      eitaaHapticImpact('light');
+    } catch {
+      toast.message(magicTransferUrl);
+    }
+  };
+
+  const handleOpenWebTransfer = () => {
+    if (!magicTransferUrl) return;
+    eitaaHapticImpact('medium');
+    const wa = typeof window !== 'undefined' ? window.Eitaa?.WebApp : undefined;
+    if (wa?.openLink) {
+      try {
+        wa.openLink(magicTransferUrl);
+        return;
+      } catch {
+        /* fall through */
+      }
+    }
+    const a = document.createElement('a');
+    a.href = magicTransferUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.click();
+  };
+
   const handleRedeemCode = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = inputCode.trim().toUpperCase();
@@ -179,36 +214,57 @@ export function EitaaAccountLinkCard({
             </div>
 
             <div className="border-t border-white/10 pt-3">
-              <p className="text-xs font-bold text-white">کد همگام‌سازی حساب</p>
+              <p className="text-xs font-bold text-white">انتقال یک‌کلیکی و همگام‌سازی با نسخه وب</p>
               <p className="mt-0.5 text-[11px] leading-5 text-gray-400">
-                برای انتقال پلی‌لیست‌ها و پسندیده‌ها به حساب شماره‌موبایل خود در خیمه، یک کد یک‌بارمصرف بسازید.
+                لینک انتقال خودکار را در مرورگر باز کنید تا بلافاصله پس از ورود با شماره موبایل، پلی‌لیست‌ها و پسندیده‌های شما یکپارچه شوند.
               </p>
               {generatedCode ? (
-                <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-orange-400/25 bg-orange-500/10 px-3.5 py-2.5">
-                  <span className="font-mono text-sm font-black tracking-widest text-orange-200" dir="ltr">
-                    {generatedCode}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyCode()}
-                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/15"
-                  >
-                    {copied ? <Check size={13} /> : <Copy size={13} />}
-                    <span>{copied ? 'کپی شد' : 'کپی'}</span>
-                  </button>
+                <div className="mt-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-orange-400/25 bg-orange-500/10 px-3.5 py-2.5">
+                    <span className="font-mono text-sm font-black tracking-widest text-orange-200" dir="ltr">
+                      {generatedCode}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCode()}
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/15"
+                    >
+                      {copied ? <Check size={13} /> : <Copy size={13} />}
+                      <span>{copied ? 'کپی شد' : 'کپی کد'}</span>
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleOpenWebTransfer}
+                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-teal-500 px-3.5 text-xs font-black text-black transition-colors hover:bg-teal-400"
+                    >
+                      <ExternalLink size={14} />
+                      <span>باز کردن در وب و انتقال خودکار</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyMagicLink()}
+                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-bold text-gray-200 transition-colors hover:bg-white/10"
+                    >
+                      <Copy size={13} />
+                      <span>کپی لینک</span>
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void handleGenerateCode()}
-                  className="mt-2.5 inline-flex min-h-[40px] items-center justify-center rounded-xl bg-white/10 px-4 text-xs font-bold text-white transition-colors hover:bg-white/15 disabled:opacity-50"
+                  className="mt-2.5 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/10 px-4 text-xs font-bold text-white transition-colors hover:bg-white/15 disabled:opacity-50"
                 >
-                  ساخت کد انتقال حساب
+                  <Link2 size={14} />
+                  <span>ساخت لینک و کد انتقال حساب</span>
                 </button>
               )}
               {codeExpiresAt ? (
-                <p className="mt-1.5 text-[11px] text-gray-400">اعتبار کد: ۱۵ دقیقه (یک‌بارمصرف)</p>
+                <p className="mt-1.5 text-[11px] text-gray-400">اعتبار لینک و کد: ۱۵ دقیقه (یک‌بارمصرف)</p>
               ) : null}
             </div>
           </>

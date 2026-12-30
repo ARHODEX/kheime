@@ -9,6 +9,7 @@ import { PwaUpdatePrompt } from './components/ui/PwaUpdatePrompt';
 import { EitaaShell } from './components/eitaa/EitaaShell';
 import { isEitaaRoute } from './lib/eitaaSdk';
 import { isChunkLoadError, triggerChunkReloadOnce } from './lib/chunkRecovery';
+import { reportClientError } from './lib/clientErrorReporter';
 
 const FileManager = lazy(() => import('./components/FileManager'));
 const AdminPanel = lazy(() => import('./components/AdminPanel'));
@@ -49,7 +50,12 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, {
 
   componentDidCatch(error: Error) {
     console.error('[App][RootErrorBoundary]', error);
-    if (isChunkLoadError(error)) {
+    const isChunk = isChunkLoadError(error);
+    reportClientError({
+      kind: isChunk ? 'chunk_error' : 'boundary_error',
+      code: error.name || 'BoundaryError',
+    });
+    if (isChunk) {
       triggerChunkReloadOnce();
     }
   }

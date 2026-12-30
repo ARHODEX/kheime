@@ -60,6 +60,7 @@ export function subscribeDataSaver(cb: () => void): () => void {
 const warmed = new Map<string, HTMLAudioElement>();
 const warmedRanges = new Set<string>();
 const warmedCovers = new Set<string>();
+const warmedLyrics = new Set<string>();
 const MAX_CACHE = 4;
 const prefetchQueue: string[] = [];
 const queued = new Set<string>();
@@ -124,6 +125,9 @@ function pruneCache(keepPaths: Set<string>) {
   if (warmedCovers.size > 40) {
     warmedCovers.clear();
   }
+  if (warmedLyrics.size > 40) {
+    warmedLyrics.clear();
+  }
 }
 
 export function preloadCoverArt(path: string | undefined | null): void {
@@ -139,6 +143,25 @@ export function preloadCoverArt(path: string | undefined | null): void {
     coverImg.decoding = 'async';
     coverImg.referrerPolicy = 'no-referrer';
     coverImg.src = `/api/cover?file=${encodeURIComponent(p)}`;
+  } catch {
+    /* ignore */
+  }
+}
+
+export function preloadTrackLyrics(path: string | undefined | null): void {
+  if (typeof window === 'undefined') return;
+  const p = String(path || '').trim();
+  if (!p || warmedLyrics.has(p)) return;
+  const profile = getNetworkProfile();
+  if (!profile.allowPrefetch || !profile.preloadAudioTag) return;
+  warmedLyrics.add(p);
+
+  try {
+    void fetch(`/api/lyrics?path=${encodeURIComponent(p)}`, {
+      credentials: 'include',
+    }).catch(() => {
+      warmedLyrics.delete(p);
+    });
   } catch {
     /* ignore */
   }
@@ -225,6 +248,7 @@ export function preloadNextTrackBundle(opts: {
     keep.add(opts.next);
     schedulePrefetch(opts.next);
     preloadCoverArt(opts.next);
+    preloadTrackLyrics(opts.next);
   }
   pruneCache(keep);
 }

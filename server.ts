@@ -2310,6 +2310,8 @@ async function startServer() {
 
     // Browsing APIs
     app.get('/api/browse/init', async (req, res) => {
+        res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+        res.setHeader('Vary', 'Accept-Encoding');
         if (browseInitCache && Date.now() - browseInitCache.ts < BROWSE_CACHE_TTL) {
             return res.json(browseInitCache.data);
         }
@@ -2346,6 +2348,8 @@ async function startServer() {
     });
 
     app.get('/api/browse/latest-uploads', async (req, res) => {
+        res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+        res.setHeader('Vary', 'Accept-Encoding');
         const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
         const sortField = String(req.query.sort || 'createdDate');
         const sortOrder = String(req.query.order || 'desc');
@@ -2368,6 +2372,8 @@ async function startServer() {
     });
 
     app.get('/api/browse/featured-artists', async (req, res) => {
+        res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+        res.setHeader('Vary', 'Accept-Encoding');
         const rawLimit = req.query.limit;
         const limit =
             rawLimit != null && String(rawLimit).trim() !== ''
@@ -6840,6 +6846,8 @@ async function startServer() {
         res.json(summary);
     });
 
+    let eitaaBotService: EitaaBotConfigService | undefined;
+
     registerCatalogAdminRoutes(app, {
         store,
         storageDir,
@@ -6859,6 +6867,24 @@ async function startServer() {
         lookupTrackByPath: (p) => lookupMusicIndexByRelativePath(p),
         scheduleMusicIndexSoon,
         indexSingleTrackFromFile,
+        getEitaaBot: () => eitaaBotService,
+        onCatalogPublished: () => {
+            browseInitCache = null;
+        },
+        emitSync: (event) => {
+            if (event.type === 'sync') {
+                io.emit('notifications:sync', { at: Date.now() });
+                return;
+            }
+            if (Array.isArray(event.usernames)) {
+                for (const uname of event.usernames) {
+                    io.to(`user-playback:${uname}`).emit('notification:new', { notification: event.notification });
+                    io.to(`user-playback:${uname}`).emit('notifications:sync', { at: Date.now() });
+                }
+                return;
+            }
+            io.emit('notifications:sync', { at: Date.now() });
+        },
     });
 
     registerNamayehRoutes(app, {
@@ -7399,6 +7425,7 @@ async function startServer() {
     registerDonateLinkRoutes(app, { store, adminAuthenticate });
     registerSiteLinksRoutes(app, { store, adminAuthenticate });
     const eitaaBot = new EitaaBotConfigService(store);
+    eitaaBotService = eitaaBot;
     eitaaBot.bindRuntimeProvider();
     void eitaaBot.loadConfig().catch((err) => {
         console.warn('[EitaaBot] startup config warning:', err instanceof Error ? err.message : err);

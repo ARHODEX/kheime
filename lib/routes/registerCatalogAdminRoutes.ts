@@ -53,6 +53,10 @@ import { syncManyTracksInAllUserLibraries, syncTrackFieldsInAllUserLibraries } f
 import { loadTrackPlayStats, trackStatsKey } from '../services/trackPlayStats';
 import { catalogPathFromLyricsClientInput } from '../../src/shared/lyricsPath';
 import { syncArtistsForSingleTrack, syncArtistsFromCatalogTracks } from '../services/artistAutoSync';
+import type { EitaaBotConfigService } from '../services/eitaaBotConfig';
+import type { TrackMeta } from '../services/listeningIntelligence';
+import type { OrchestrationContext } from '../services/notificationPlatform';
+import { notifyCatalogReleaseAllChannels, type ReleaseNotifyOptions } from '../services/releaseNotifier';
 
 type MusicIndexCacheFile = {
   version: 1;
@@ -77,16 +81,15 @@ export type CatalogAdminRouteDeps = {
   lookupTrackByPath: (relativePath: string) => Record<string, unknown> | null;
   scheduleMusicIndexSoon: () => void;
   indexSingleTrackFromFile: (fullPath: string, relativePath: string) => Promise<Record<string, unknown>>;
+  getEitaaBot?: () => EitaaBotConfigService | undefined;
+  onCatalogPublished?: () => void;
+  emitSync?: OrchestrationContext['emitSync'];
+  adapters?: OrchestrationContext['adapters'];
 };
 
 function safeStoragePath(storageDir: string, relativeDir: string): string | null {
   if (!String(relativeDir || '').trim()) return path.resolve(storageDir);
   return containInsideStorage(storageDir, relativeDir);
-}
-
-async function notifyCatalogUpdated(store: MontiboxDataStore) {
-  const version = await bumpCatalogVersion(store);
-  return version;
 }
 
 function mergeOverridesOnIndex(tracks: Record<string, unknown>[], byPath: Record<string, TrackMetadataOverride>) {
@@ -115,6 +118,12 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     scheduleMusicIndexSoon,
     indexSingleTrackFromFile,
   } = deps;
+
+  async function notifyCatalogUpdated(targetStore: MontiboxDataStore) {
+    const version = await bumpCatalogVersion(targetStore);
+    deps.onCatalogPublished?.();
+    return version;
+  }
 
   const uploadTemp = path.join(storageDir, '..', 'uploads', 'catalog-admin-temp');
   fs.mkdirSync(uploadTemp, { recursive: true });
@@ -727,16 +736,95 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
 
       const lib = await syncManyTracksInAllUserLibraries(store, tracksByPath);
       const version = await notifyCatalogUpdated(store);
+      deps.onCatalogPublished?.();
       scheduleMusicIndexSoon();
+
+      const rawNotify = req.body?.notify && typeof req.body.notify === 'object'
+        ? (req.body.notify as ReleaseNotifyOptions)
+        : null;
+      const shouldNotify = Boolean(
+        rawNotify && (rawNotify.push === true || rawNotify.eitaaChannel === true || rawNotify.eitaaUsers === true),
+      );
+      const actor = String(
+        (req.session as { adminUsername?: string; user?: { username?: string } } | undefined)?.adminUsername ||
+          req.session?.user?.username ||
+          'admin',
+      ).slice(0, 64);
+
+      const releaseNotification = shouldNotify && publishedTracks.length > 0
+        ? await notifyCatalogReleaseAllChannels({
+            store,
+            getMusicIndex: () => getMusicIndex() as unknown as TrackMeta[],
+            eitaaBot: deps.getEitaaBot?.(),
+            tracks: publishedTracks,
+            options: rawNotify!,
+            actor,
+            emitSync: deps.emitSync,
+            adapters: deps.adapters,
+          })
+        : null;
+
       res.json({
         success: true,
         version,
         tracks: tracksByPath.size,
         librarySync: lib,
+        releaseNotification,
       });
     } catch (err) {
       console.error('[admin/catalog/publish]', err);
       res.status(500).json({ error: 'publish_failed' });
+    }
+  });
+
+  app.post('/api/admin/catalog/notify-release', adminAuthenticate, async (req, res) => {
+    try {
+      const rawPaths = Array.isArray(req.body?.paths)
+        ? req.body.paths.map((p: unknown) => String(p || '').replace(/\\/g, '/').replace(/^\/+/, '')).filter(Boolean)
+        : [];
+      const notifyOpts: ReleaseNotifyOptions = {
+        push: req.body?.push === true,
+        eitaaChannel: req.body?.eitaaChannel === true,
+        eitaaUsers: req.body?.eitaaUsers === true,
+        customTitle: typeof req.body?.customTitle === 'string' ? req.body.customTitle : undefined,
+        customMessage: typeof req.body?.customMessage === 'string' ? req.body.customMessage : undefined,
+      };
+      if (!notifyOpts.push && !notifyOpts.eitaaChannel && !notifyOpts.eitaaUsers) {
+        return res.status(400).json({ error: 'حداقل یک کانال اطلاع‌رسانی را انتخاب کنید.' });
+      }
+      const allTracks = getMusicIndex();
+      let selected = rawPaths.length
+        ? rawPaths
+            .map((p) => lookupTrackByPath(p) || allTracks.find((t) => String(t.path || '') === p))
+            .filter((t): t is Record<string, unknown> => Boolean(t))
+        : [];
+      if (selected.length === 0) {
+        selected = [...allTracks]
+          .sort((a, b) => Number(b.createdDate || b.createdAt || b.modified || 0) - Number(a.createdDate || a.createdAt || a.modified || 0))
+          .slice(0, 1);
+      }
+      if (selected.length === 0) {
+        return res.status(404).json({ error: 'هیچ نوایی برای اطلاع‌رسانی یافت نشد.' });
+      }
+      const actor = String(
+        (req.session as { adminUsername?: string; user?: { username?: string } } | undefined)?.adminUsername ||
+          req.session?.user?.username ||
+          'admin',
+      ).slice(0, 64);
+      const releaseNotification = await notifyCatalogReleaseAllChannels({
+        store,
+        getMusicIndex: () => getMusicIndex() as unknown as TrackMeta[],
+        eitaaBot: deps.getEitaaBot?.(),
+        tracks: selected,
+        options: notifyOpts,
+        actor,
+        emitSync: deps.emitSync,
+        adapters: deps.adapters,
+      });
+      res.json({ ok: true, releaseNotification });
+    } catch (err) {
+      console.error('[admin/catalog/notify-release]', err);
+      res.status(500).json({ error: 'اطلاع‌رسانی انتشار با خطا مواجه شد.' });
     }
   });
 

@@ -1,10 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Save, Tags, X, Loader2 } from 'lucide-react';
+import { Bell, Save, Tags, X, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CatalogGenreRow, CatalogTrack } from '../../lib/adminCatalogApi';
+import type {
+  CatalogGenreRow,
+  CatalogTrack,
+  ReleaseNotificationSummary,
+  ReleaseNotifyOptions,
+} from '../../lib/adminCatalogApi';
 import {
   batchAssignGenres,
   batchAssignMetadata,
+  notifyCatalogRelease,
   patchCatalogTrack,
   publishCatalogToApp,
   uploadCatalogCover,
@@ -91,6 +97,11 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
   );
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [notifyOnPublish, setNotifyOnPublish] = useState<ReleaseNotifyOptions>({
+    push: false,
+    eitaaChannel: false,
+    eitaaUsers: false,
+  });
   const [coverUploading, setCoverUploading] = useState(false);
   const [coverBust, setCoverBust] = useState<number>(track.coverBust || 0);
 
@@ -146,9 +157,15 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
   const publishApp = async () => {
     setPublishing(true);
     try {
-      const r = await publishCatalogToApp([track.path]);
+      const hasNotify = Boolean(
+        notifyOnPublish.push || notifyOnPublish.eitaaChannel || notifyOnPublish.eitaaUsers,
+      );
+      const r = await publishCatalogToApp([track.path], hasNotify ? notifyOnPublish : undefined);
+      const extra = r.releaseNotification
+        ? ` · ${formatReleaseNotificationSummary(r.releaseNotification)}`
+        : '';
       toast.success(
-        `ثبت در اپ: ${r.tracks.toLocaleString('fa-IR')} نوحه · ${r.librarySync.entriesUpdated.toLocaleString('fa-IR')} مورد در پلی‌لیست‌ها`,
+        `ثبت در اپ: ${r.tracks.toLocaleString('fa-IR')} نوحه · ${r.librarySync.entriesUpdated.toLocaleString('fa-IR')} مورد در پلی‌لیست‌ها${extra}`,
       );
       await onSaved();
     } catch {
@@ -308,6 +325,41 @@ export function CatalogEditModal({ track, catalogGenres, onClose, onSaved }: Edi
             </div>
           </div>
         </label>
+      </div>
+
+      <div className="pt-2 border-t border-white/10 space-y-2">
+        <p className="text-xs font-bold text-slate-400 flex items-center gap-1.5">
+          <Bell size={13} className="text-teal-400" /> اعلان اختیاری هنگام «ثبت در اپ»
+        </p>
+        <div className="flex flex-wrap gap-3 text-xs text-slate-300">
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(notifyOnPublish.push)}
+              onChange={(e) => setNotifyOnPublish((n) => ({ ...n, push: e.target.checked }))}
+              className="accent-teal-500"
+            />
+            <span>پوش و اپ</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(notifyOnPublish.eitaaChannel)}
+              onChange={(e) => setNotifyOnPublish((n) => ({ ...n, eitaaChannel: e.target.checked }))}
+              className="accent-teal-500"
+            />
+            <span>کانال ایتا</span>
+          </label>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(notifyOnPublish.eitaaUsers)}
+              onChange={(e) => setNotifyOnPublish((n) => ({ ...n, eitaaUsers: e.target.checked }))}
+              className="accent-teal-500"
+            />
+            <span>کاربران مجوزدار ایتا</span>
+          </label>
+        </div>
       </div>
     </ModalShell>
   );
@@ -515,6 +567,187 @@ export function CatalogLyricsModal({ track, onClose, onSaved }: LyricsModalProps
           }
         }}
       />
+    </ModalShell>
+  );
+}
+
+export function formatReleaseNotificationSummary(summary: ReleaseNotificationSummary): string {
+  const parts: string[] = [];
+  if (summary.push.requested) {
+    parts.push(`پوش: ${summary.push.accepted.toLocaleString('fa-IR')}`);
+  }
+  if (summary.eitaaChannel.requested) {
+    parts.push(summary.eitaaChannel.ok ? 'کانال ایتا: ارسال شد' : 'کانال ایتا: ناموفق');
+  }
+  if (summary.eitaaUsers.requested) {
+    parts.push(`کاربران ایتا: ${summary.eitaaUsers.sent.toLocaleString('fa-IR')}/${summary.eitaaUsers.attempted.toLocaleString('fa-IR')}`);
+  }
+  return parts.join(' · ') || 'اعلان ثبت شد';
+}
+
+type ReleaseNotifyModalProps = {
+  paths?: string[];
+  trackTitle?: string;
+  allowPublishFirst?: boolean;
+  onClose: () => void;
+  onCompleted?: () => void | Promise<void>;
+};
+
+export function CatalogReleaseNotifyModal({
+  paths,
+  trackTitle,
+  allowPublishFirst = false,
+  onClose,
+  onCompleted,
+}: ReleaseNotifyModalProps) {
+  const [push, setPush] = useState(true);
+  const [eitaaChannel, setEitaaChannel] = useState(true);
+  const [eitaaUsers, setEitaaUsers] = useState(false);
+  const [publishFirst, setPublishFirst] = useState(allowPublishFirst);
+  const [customTitle, setCustomTitle] = useState('');
+  const [customMessage, setCustomMessage] = useState('');
+  const [sending, setSending] = useState(false);
+
+  const countLabel = paths?.length
+    ? trackTitle || `${paths.length.toLocaleString('fa-IR')} نوا انتخاب‌شده`
+    : 'آخرین نواهای منتشرشده کاتالوگ';
+
+  const handleSend = async () => {
+    if (!push && !eitaaChannel && !eitaaUsers) {
+      toast.error('حداقل یک کانال ارسال را انتخاب کنید');
+      return;
+    }
+    setSending(true);
+    try {
+      const opts: ReleaseNotifyOptions = {
+        push,
+        eitaaChannel,
+        eitaaUsers,
+        ...(customTitle.trim() ? { customTitle: customTitle.trim() } : {}),
+        ...(customMessage.trim() ? { customMessage: customMessage.trim() } : {}),
+      };
+      if (publishFirst) {
+        const res = await publishCatalogToApp(paths?.length ? paths : undefined, opts);
+        const msg = res.releaseNotification
+          ? formatReleaseNotificationSummary(res.releaseNotification)
+          : `انتشار ${res.tracks.toLocaleString('fa-IR')} نوا انجام شد`;
+        toast.success(`ثبت و اعلان انتشار: ${msg}`);
+      } else {
+        const res = await notifyCatalogRelease({
+          ...(paths?.length ? { paths } : {}),
+          ...opts,
+        });
+        toast.success(formatReleaseNotificationSummary(res.releaseNotification));
+      }
+      if (onCompleted) await onCompleted();
+      onClose();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'ارسال اعلان ناموفق بود');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title="اعلان هماهنگ انتشار نوا"
+      subtitle={countLabel}
+      onClose={onClose}
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 py-2.5 rounded-xl bg-white/5 text-slate-300 text-sm font-bold"
+          >
+            انصراف
+          </button>
+          <button
+            type="button"
+            disabled={sending || (!push && !eitaaChannel && !eitaaUsers)}
+            onClick={() => void handleSend()}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] text-sm font-black disabled:opacity-50"
+          >
+            {sending ? <Loader2 size={15} className="animate-spin" /> : <Bell size={15} />}
+            {sending ? 'در حال ارسال…' : 'ارسال اعلان انتشار'}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-2.5">
+        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/[0.08] cursor-pointer hover:border-teal-500/35">
+          <input
+            type="checkbox"
+            checked={push}
+            onChange={(e) => setPush(e.target.checked)}
+            className="mt-1 accent-teal-500"
+          />
+          <div>
+            <p className="text-xs font-bold text-white">پوش و اعلان داخل اپ</p>
+            <p className="text-[11px] text-slate-400">ارسال به دستگاه‌های مشترک‌شده وب و ثبت در صندوق اعلان کاربران</p>
+          </div>
+        </label>
+
+        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/[0.08] cursor-pointer hover:border-teal-500/35">
+          <input
+            type="checkbox"
+            checked={eitaaChannel}
+            onChange={(e) => setEitaaChannel(e.target.checked)}
+            className="mt-1 accent-teal-500"
+          />
+          <div>
+            <p className="text-xs font-bold text-white">کانال رسمی ایتا</p>
+            <p className="text-[11px] text-slate-400">انتشار پیام معرفی به همراه لینک مستقیم پخش در وب و برنامک ایتا</p>
+          </div>
+        </label>
+
+        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white/[0.03] border border-white/[0.08] cursor-pointer hover:border-teal-500/35">
+          <input
+            type="checkbox"
+            checked={eitaaUsers}
+            onChange={(e) => setEitaaUsers(e.target.checked)}
+            className="mt-1 accent-teal-500"
+          />
+          <div>
+            <p className="text-xs font-bold text-white">کاربران دارای مجوز پیام ایتا (Opt-In)</p>
+            <p className="text-[11px] text-slate-400">فقط برای کاربرانی که مجوز دریافت پیام از ربات را فعال کرده‌اند (با فاصله اطمینان ۵ دقیقه‌ای)</p>
+          </div>
+        </label>
+
+        {allowPublishFirst ? (
+          <label className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-teal-500/10 border border-teal-500/25 cursor-pointer text-xs text-teal-100">
+            <input
+              type="checkbox"
+              checked={publishFirst}
+              onChange={(e) => setPublishFirst(e.target.checked)}
+              className="accent-teal-500"
+            />
+            <span>ابتدا تغییرات کاتالوگ در اپ ثبت و همگام‌سازی شود</span>
+          </label>
+        ) : null}
+      </div>
+
+      <div className="space-y-3 pt-1">
+        <label className="block text-xs font-bold text-slate-400">
+          عنوان سفارشی اعلان (اختیاری)
+          <input
+            className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white"
+            value={customTitle}
+            onChange={(e) => setCustomTitle(e.target.value)}
+            placeholder="مثلاً: نوای جدید محرم در خیمه منتشر شد"
+          />
+        </label>
+        <label className="block text-xs font-bold text-slate-400">
+          توضیح کوتاه پیام (اختیاری)
+          <textarea
+            rows={2}
+            className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-[var(--kh-border-default)] rounded-lg px-3 py-2 text-sm text-white resize-none"
+            value={customMessage}
+            onChange={(e) => setCustomMessage(e.target.value)}
+            placeholder="متن دلخواه همراه لینک مستقیم پخش…"
+          />
+        </label>
+      </div>
     </ModalShell>
   );
 }

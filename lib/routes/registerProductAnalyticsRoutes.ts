@@ -15,7 +15,10 @@ import {
   recordProductEvent,
   type AnalyticsTrackLite,
 } from '../services/productAnalytics';
-import { buildTrafficAnalyticsReport } from '../services/trafficAnalytics';
+import {
+  buildTrafficAnalyticsReport,
+  recordClientRuntimeError,
+} from '../services/trafficAnalytics';
 import {
   getGoogleStatusPublic,
   loadGoogleConfig,
@@ -96,6 +99,32 @@ export function registerProductAnalyticsRoutes(app: Express, deps: Deps): void {
     } catch (e) {
       console.error('[analytics/event]', e);
       res.status(500).json({ ok: false, error: 'analytics_event_failed' });
+    }
+  });
+
+  const ALLOWED_CLIENT_ERROR_KINDS = new Set([
+    'js_error',
+    'unhandled_rejection',
+    'chunk_error',
+    'audio_error',
+    'boundary_error',
+  ]);
+
+  /** Public privacy-safe client runtime telemetry (chunk/JS/audio crashes). */
+  app.post('/api/analytics/client-error', eventRateLimiter, express.json({ limit: '4kb' }), async (req, res) => {
+    try {
+      const body = (req.body || {}) as { kind?: unknown; path?: unknown; code?: unknown };
+      const kind = typeof body.kind === 'string' ? body.kind.trim().toLowerCase() : '';
+      if (!ALLOWED_CLIENT_ERROR_KINDS.has(kind)) {
+        return res.status(400).json({ ok: false, error: 'invalid_error_kind' });
+      }
+      const pathStr = typeof body.path === 'string' ? body.path : '/';
+      const code = typeof body.code === 'string' ? body.code : undefined;
+      const result = await recordClientRuntimeError(store, req, { kind, path: pathStr, code });
+      res.json({ ok: true, recorded: result.recorded, deduped: result.deduped });
+    } catch (e) {
+      console.error('[analytics/client-error]', e);
+      res.status(500).json({ ok: false, error: 'client_error_ingest_failed' });
     }
   });
 

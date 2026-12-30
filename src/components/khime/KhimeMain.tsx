@@ -6720,6 +6720,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     return () => window.clearInterval(timer);
   }, [jamSession?.id]);
 
+  const eitaaLinkPromptedRef = useRef<string | null>(null);
+  const claimingEitaaLinkRef = useRef<string | null>(null);
+
   // Handle /?jam=CODE invite link
   useEffect(() => {
     const sp = new URLSearchParams(location.search);
@@ -6734,6 +6737,93 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       navigate('/', { replace: true });
     }
   }, [location.search, user, handleJoinTelpat, loadPublicTelpatsRest, navigate]);
+
+  // Handle one-click Eitaa -> Web automatic account transfer via ?linkEitaa=KH-XXXXXX
+  useEffect(() => {
+    if (eitaa.isEitaaMode || isAuthLoading) return;
+    const sp = new URLSearchParams(location.search);
+    const urlCode = sp.get('linkEitaa')?.trim().toUpperCase() || '';
+    if (urlCode) {
+      if (/^KH-[A-Z0-9]{6}$/.test(urlCode)) {
+        try {
+          window.sessionStorage.setItem('khime:pending-eitaa-link', urlCode);
+        } catch {
+          /* ignore */
+        }
+      }
+      sp.delete('linkEitaa');
+      const nextSearch = sp.toString();
+      navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true });
+      return;
+    }
+
+    let pendingCode = '';
+    try {
+      pendingCode = (window.sessionStorage.getItem('khime:pending-eitaa-link') || '').trim().toUpperCase();
+    } catch {
+      pendingCode = '';
+    }
+    if (!/^KH-[A-Z0-9]{6}$/.test(pendingCode)) return;
+
+    if (!user) {
+      if (eitaaLinkPromptedRef.current !== pendingCode) {
+        eitaaLinkPromptedRef.current = pendingCode;
+        setIsAuthModalOpen(true);
+        toast.info('برای انتقال خودکار حساب ایتا، با شماره موبایل خود وارد شوید.');
+      }
+      return;
+    }
+
+    const userMeta = user as unknown as { signupSource?: string; phone?: string };
+    if (userMeta.signupSource === 'eitaa' && !userMeta.phone) {
+      try {
+        window.sessionStorage.removeItem('khime:pending-eitaa-link');
+      } catch {
+        /* ignore */
+      }
+      toast.message('برای تکمیل انتقال حساب، در مرورگر با شماره موبایل خود وارد شوید.');
+      return;
+    }
+
+    if (claimingEitaaLinkRef.current === pendingCode) return;
+    claimingEitaaLinkRef.current = pendingCode;
+    void fetch(
+      '/api/eitaa/link-account',
+      authFetchInit({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: pendingCode }),
+      }),
+    )
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        try {
+          window.sessionStorage.removeItem('khime:pending-eitaa-link');
+        } catch {
+          /* ignore */
+        }
+        if (!res.ok) {
+          toast.error(String(data?.error || 'کد انتقال ایتا منقضی یا قبلاً استفاده شده است.'));
+          return;
+        }
+        toast.success(
+          `حساب ایتا به‌صورت خودکار متصل شد (${data.mergedPlaylists || 0} پلی‌لیست و ${data.mergedFavorites || 0} پسند منتقل شد).`,
+        );
+        void checkAuth();
+      })
+      .catch(() => {
+        claimingEitaaLinkRef.current = null;
+        toast.error('خطا در تکمیل خودکار اتصال حساب ایتا');
+      });
+  }, [
+    checkAuth,
+    eitaa.isEitaaMode,
+    isAuthLoading,
+    location.pathname,
+    location.search,
+    navigate,
+    user,
+  ]);
 
   if (isAuthLoading) {
     return <AppLoadingSplash progress={42} stage="در حال بارگذاری…" />;

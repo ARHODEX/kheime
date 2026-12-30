@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Bell,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
@@ -64,6 +65,7 @@ import { catalogPathFromLyricsClientInput } from '../../shared/lyricsPath';
 import { AdminGenreMultiSelect, AdminGenreSelect } from './AdminGenreSelect';
 import { LyricsBadge } from '../khime/components/tracks/LyricsBadge';
 import { UnifiedLyricsEditor } from './UnifiedLyricsEditor';
+import { CatalogReleaseNotifyModal } from './AdminCatalogModals';
 
 const PAGE_SIZE = 25;
 
@@ -153,6 +155,7 @@ function TrackInspectorDrawer({
   catalogArtists,
   onClose,
   onSaved,
+  onOpenNotify,
 }: {
   track: CatalogTrack;
   initialSection: 'meta' | 'lyrics';
@@ -160,6 +163,7 @@ function TrackInspectorDrawer({
   catalogArtists: string[];
   onClose: () => void;
   onSaved: () => void | Promise<void>;
+  onOpenNotify?: (track: CatalogTrack) => void;
 }) {
   const [section, setSection] = useState<'meta' | 'lyrics'>(initialSection);
   const [form, setForm] = useState({
@@ -544,10 +548,20 @@ function TrackInspectorDrawer({
                 type="button"
                 disabled={publishing || saving}
                 onClick={() => void publishApp()}
-                className="px-4 py-2.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50"
+                className="px-3.5 py-2.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black disabled:opacity-50"
               >
                 {publishing ? 'در حال ثبت…' : 'انتشار در اپ'}
               </button>
+              {onOpenNotify ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenNotify(track)}
+                  title="ارسال اعلان پوش و ایتا برای این نوا"
+                  className="inline-flex items-center gap-1 px-3 py-2.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-teal-200 text-xs font-bold"
+                >
+                  <Bell size={13} /> اعلان
+                </button>
+              ) : null}
               <button
                 type="button"
                 disabled={saving || publishing}
@@ -1275,6 +1289,11 @@ export default function AdminMusicCatalog() {
 
   // Unified Inspector Drawer
   const [inspector, setInspector] = useState<{ track: CatalogTrack; section: 'meta' | 'lyrics' } | null>(null);
+  const [notifyModal, setNotifyModal] = useState<{
+    paths?: string[];
+    trackTitle?: string;
+    allowPublishFirst?: boolean;
+  } | null>(null);
 
   // Inline Audio Audition Bar
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -1938,6 +1957,15 @@ export default function AdminMusicCatalog() {
             <Send size={14} />
             {publishing ? 'در حال انتشار…' : 'انتشار تغییرات در اپ'}
           </button>
+
+          <button
+            type="button"
+            onClick={() => setNotifyModal({ allowPublishFirst: true })}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-xs font-bold text-teal-100"
+          >
+            <Bell size={14} />
+            اعلان انتشار
+          </button>
         </div>
       </div>
 
@@ -2341,6 +2369,19 @@ export default function AdminMusicCatalog() {
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-xs font-black text-[var(--kh-accent-ink)] disabled:opacity-50"
                 >
                   <Send size={13} /> انتشار انتخاب‌ها
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNotifyModal({
+                      paths: selectedPaths,
+                      trackTitle: `${selectedPaths.length.toLocaleString('fa-IR')} نوا انتخاب‌شده`,
+                      allowPublishFirst: true,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/35 text-xs font-bold text-teal-100"
+                >
+                  <Bell size={13} /> اعلان انتشار
                 </button>
               </div>
             </div>
@@ -2951,6 +2992,23 @@ export default function AdminMusicCatalog() {
           catalogArtists={catalogArtists}
           onClose={() => setInspector(null)}
           onSaved={refreshAll}
+          onOpenNotify={(tr) =>
+            setNotifyModal({
+              paths: [tr.path],
+              trackTitle: tr.title || tr.name || tr.path,
+              allowPublishFirst: true,
+            })
+          }
+        />
+      ) : null}
+
+      {notifyModal ? (
+        <CatalogReleaseNotifyModal
+          paths={notifyModal.paths}
+          trackTitle={notifyModal.trackTitle}
+          allowPublishFirst={notifyModal.allowPublishFirst}
+          onClose={() => setNotifyModal(null)}
+          onCompleted={reloadSummary}
         />
       ) : null}
 

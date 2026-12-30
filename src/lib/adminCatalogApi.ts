@@ -124,12 +124,48 @@ export async function patchCatalogTrack(
   };
 }
 
+export type ReleaseNotifyOptions = {
+  push?: boolean;
+  eitaaChannel?: boolean;
+  eitaaUsers?: boolean;
+  customTitle?: string;
+  customMessage?: string;
+};
+
+export type ReleaseNotificationSummary = {
+  requested: boolean;
+  push: {
+    requested: boolean;
+    notificationId?: string;
+    targetedDevices: number;
+    accepted: number;
+    failed: number;
+  };
+  eitaaChannel: {
+    requested: boolean;
+    ok: boolean;
+    error?: string;
+  };
+  eitaaUsers: {
+    requested: boolean;
+    attempted: number;
+    sent: number;
+    failed: number;
+    error?: string;
+  };
+};
+
 /** Re-read tracks from files, sync user playlists/favorites, bump catalog version for the app. */
-export async function publishCatalogToApp(paths?: string[]) {
+export async function publishCatalogToApp(paths?: string[], notify?: ReleaseNotifyOptions) {
+  const payload: Record<string, unknown> = {};
+  if (paths?.length) payload.paths = paths;
+  if (notify && (notify.push || notify.eitaaChannel || notify.eitaaUsers)) {
+    payload.notify = notify;
+  }
   const res = await adminFetch('/api/admin/catalog/publish', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(paths?.length ? { paths } : {}),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error('publish_failed');
   return res.json() as Promise<{
@@ -137,7 +173,24 @@ export async function publishCatalogToApp(paths?: string[]) {
     version: number;
     tracks: number;
     librarySync: { usersUpdated: number; entriesUpdated: number };
+    releaseNotification?: ReleaseNotificationSummary | null;
   }>;
+}
+
+/** Send coordinated release notification across Push/In-App, Eitaa Channel, and opted-in Eitaa users. */
+export async function notifyCatalogRelease(
+  payload: ReleaseNotifyOptions & { paths?: string[] },
+) {
+  const res = await adminFetch('/api/admin/catalog/notify-release', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || 'notify_release_failed');
+  }
+  return data as { ok: boolean; releaseNotification: ReleaseNotificationSummary };
 }
 
 export async function createCatalogFolder(kind: 'playlist' | 'album', name: string) {

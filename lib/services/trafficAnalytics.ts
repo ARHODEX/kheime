@@ -378,6 +378,52 @@ export async function recordTrafficEvent(
   }
 }
 
+export async function recordClientRuntimeError(
+  store: MontiboxDataStore,
+  req: Request,
+  opts: { kind: string; path?: string; code?: string },
+  now = Date.now(),
+): Promise<{ recorded: boolean; deduped: boolean }> {
+  const cleanKind = String(opts.kind || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '')
+    .slice(0, 32);
+  if (!cleanKind) return { recorded: false, deduped: false };
+
+  const cleanPath = sanitizePath(opts.path || '/');
+  const cleanCode = String(opts.code || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._:-]/g, '')
+    .slice(0, 32);
+
+  const doc = await getDoc(store);
+  const dateKey = dateKeyUtc(now);
+  if (!doc.days[dateKey]) doc.days[dateKey] = emptyDay(dateKey);
+  const day = doc.days[dateKey];
+
+  const ip = resolveClientIp(req).ip || 'unknown';
+  const ua = String(req.headers['user-agent'] || '').slice(0, 80);
+  const visitorHash = crypto
+    .createHash('sha256')
+    .update(`${doc.salt}:${dateKey}:${ip}|${ua}`)
+    .digest('hex')
+    .slice(0, 16);
+
+  if (isDuplicateVisit(`cerr:${visitorHash}:${cleanKind}:${cleanPath}`, now)) {
+    return { recorded: false, deduped: true };
+  }
+
+  day.errors += 1;
+  day.clientErrors += 1;
+  const statusKey = `CLIENT:${cleanKind}`;
+  bumpCapped(day.byStatus, statusKey, 1, 20);
+  const errorLabel = cleanCode ? `${cleanPath} (${cleanCode})` : cleanPath;
+  bumpCapped(day.topErrorPaths, `${statusKey} ${errorLabel}`.slice(0, 140), 1, 80);
+  scheduleFlush(store);
+  return { recorded: true, deduped: false };
+}
+
 export function createTrafficAnalyticsMiddleware(store: MontiboxDataStore) {
   return (req: Request, res: Response, next: NextFunction): void => {
     res.on('finish', () => {

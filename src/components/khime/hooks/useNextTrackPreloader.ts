@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { Track } from '../../../features/khime/types';
-import { preloadNextTrackBundle } from '../../../lib/audioPreload';
+import { isDataSaverActive, preloadNextTrackBundle } from '../../../lib/audioPreload';
 
 export interface NextTrackPreloaderParams {
   audioRef: RefObject<HTMLAudioElement | null>;
@@ -105,8 +105,9 @@ export function useNextTrackPreloader({
       const ratio = dur > 0 ? cur / dur : 0;
       const remaining = dur > 0 ? dur - cur : Infinity;
 
-      // Wait until the listener commits to the current track (>=8s played, >=35%, or <=25s left)
-      if (cur >= 8 || ratio >= 0.35 || remaining <= 25) {
+      // Warm upcoming track earlier (5s) on normal networks, or conservatively (8s) on Data Saver
+      const minSeconds = isDataSaverActive() ? 8 : 5;
+      if (cur >= minSeconds || ratio >= 0.35 || remaining <= 25) {
         triggeredKeyRef.current = pairKey;
         preloadNextTrackBundle({
           current: currentTrack.path,
