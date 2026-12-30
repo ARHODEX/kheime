@@ -157,6 +157,11 @@ export function sanitizePublicProfile(profile: Record<string, unknown>): Record<
   delete out.phone;
   delete out.legacyUsernames;
   delete out.migratedFromPhone;
+  delete out.khimeCode;
+  delete out.khimeCodeHash;
+  delete out.khimeCodeSalt;
+  delete out.khimeCodeIssuedAt;
+  delete out.khimeCodeClaimedAt;
   if (isPhoneLikeHandle(out.username)) {
     const pub = typeof out.publicUsername === 'string' && !isPhoneLikeHandle(out.publicUsername)
       ? out.publicUsername

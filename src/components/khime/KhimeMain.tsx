@@ -6720,9 +6720,6 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     return () => window.clearInterval(timer);
   }, [jamSession?.id]);
 
-  const eitaaLinkPromptedRef = useRef<string | null>(null);
-  const claimingEitaaLinkRef = useRef<string | null>(null);
-
   // Handle /?jam=CODE invite link
   useEffect(() => {
     const sp = new URLSearchParams(location.search);
@@ -6737,93 +6734,6 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       navigate('/', { replace: true });
     }
   }, [location.search, user, handleJoinTelpat, loadPublicTelpatsRest, navigate]);
-
-  // Handle one-click Eitaa -> Web automatic account transfer via ?linkEitaa=KH-XXXXXX
-  useEffect(() => {
-    if (eitaa.isEitaaMode || isAuthLoading) return;
-    const sp = new URLSearchParams(location.search);
-    const urlCode = sp.get('linkEitaa')?.trim().toUpperCase() || '';
-    if (urlCode) {
-      if (/^KH-[A-Z0-9]{6}$/.test(urlCode)) {
-        try {
-          window.sessionStorage.setItem('khime:pending-eitaa-link', urlCode);
-        } catch {
-          /* ignore */
-        }
-      }
-      sp.delete('linkEitaa');
-      const nextSearch = sp.toString();
-      navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true });
-      return;
-    }
-
-    let pendingCode = '';
-    try {
-      pendingCode = (window.sessionStorage.getItem('khime:pending-eitaa-link') || '').trim().toUpperCase();
-    } catch {
-      pendingCode = '';
-    }
-    if (!/^KH-[A-Z0-9]{6}$/.test(pendingCode)) return;
-
-    if (!user) {
-      if (eitaaLinkPromptedRef.current !== pendingCode) {
-        eitaaLinkPromptedRef.current = pendingCode;
-        setIsAuthModalOpen(true);
-        toast.info('برای انتقال خودکار حساب ایتا، با شماره موبایل خود وارد شوید.');
-      }
-      return;
-    }
-
-    const userMeta = user as unknown as { signupSource?: string; phone?: string };
-    if (userMeta.signupSource === 'eitaa' && !userMeta.phone) {
-      try {
-        window.sessionStorage.removeItem('khime:pending-eitaa-link');
-      } catch {
-        /* ignore */
-      }
-      toast.message('برای تکمیل انتقال حساب، در مرورگر با شماره موبایل خود وارد شوید.');
-      return;
-    }
-
-    if (claimingEitaaLinkRef.current === pendingCode) return;
-    claimingEitaaLinkRef.current = pendingCode;
-    void fetch(
-      '/api/eitaa/link-account',
-      authFetchInit({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: pendingCode }),
-      }),
-    )
-      .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        try {
-          window.sessionStorage.removeItem('khime:pending-eitaa-link');
-        } catch {
-          /* ignore */
-        }
-        if (!res.ok) {
-          toast.error(String(data?.error || 'کد انتقال ایتا منقضی یا قبلاً استفاده شده است.'));
-          return;
-        }
-        toast.success(
-          `حساب ایتا به‌صورت خودکار متصل شد (${data.mergedPlaylists || 0} پلی‌لیست و ${data.mergedFavorites || 0} پسند منتقل شد).`,
-        );
-        void checkAuth();
-      })
-      .catch(() => {
-        claimingEitaaLinkRef.current = null;
-        toast.error('خطا در تکمیل خودکار اتصال حساب ایتا');
-      });
-  }, [
-    checkAuth,
-    eitaa.isEitaaMode,
-    isAuthLoading,
-    location.pathname,
-    location.search,
-    navigate,
-    user,
-  ]);
 
   if (isAuthLoading) {
     return <AppLoadingSplash progress={42} stage="در حال بارگذاری…" />;
@@ -7153,7 +7063,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   </button>
                 ) : null}
 
-                {siteLinks.filter((l) => (l.placement === 'drawer' || l.placement === 'both') && l.url).length > 0 ? (
+                {!eitaa.isEitaaMode && siteLinks.filter((l) => (l.placement === 'drawer' || l.placement === 'both') && l.url).length > 0 ? (
                   <nav aria-label="لینک‌های خیمه" className="pt-2 border-t border-white/10 space-y-1">
                     {siteLinks
                       .filter((l) => (l.placement === 'drawer' || l.placement === 'both') && l.url)
@@ -7276,7 +7186,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                   <div className="py-10 text-center text-gray-500 text-sm">هنوز لیست پخشی ندارید. با استفاده از دکمه + در صفحه اصلی یکی بسازید.</div>
                 ) : null}
 
-                {siteLinks.filter((l) => (l.placement === 'drawer' || l.placement === 'both') && l.url).length > 0 ? (
+                {!eitaa.isEitaaMode && siteLinks.filter((l) => (l.placement === 'drawer' || l.placement === 'both') && l.url).length > 0 ? (
                   <nav aria-label="لینک‌های خیمه" className="mt-4 pt-3 border-t border-white/10 space-y-1">
                     {siteLinks
                       .filter((l) => (l.placement === 'drawer' || l.placement === 'both') && l.url)
@@ -7450,7 +7360,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           folders={libraryFolders}
           activeView={view}
           activePlaylistId={currentPlaylist?.id || currentPlaylist?.name || null}
-          siteLinks={siteLinks}
+          siteLinks={eitaa.isEitaaMode ? [] : siteLinks}
+          hideFooterLinks={eitaa.isEitaaMode}
           onRequestAuthForCreate={() => {
             setAuthMode('login');
             setIsAuthModalOpen(true);
@@ -8844,7 +8755,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 ) : null}
               </div>
 
-              <SiteFooter links={siteLinks} />
+              {!eitaa.isEitaaMode ? <SiteFooter links={siteLinks} /> : null}
             </div>
           ) : view === 'jam' ? (
             <React.Suspense fallback={<PageViewSkeleton />}>
@@ -9004,7 +8915,32 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 />
                 <div className="flex-1 min-w-0 text-center sm:text-right space-y-2">
                   <h1 className="text-xl sm:text-2xl font-black text-white truncate">{user.displayName}</h1>
-                  <p className="text-xs text-slate-400 font-mono" dir="ltr">@{user.username}</p>
+                  {eitaa.isEitaaMode ? (
+                    user.khimeCode ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!user.khimeCode) return;
+                          navigator.clipboard?.writeText(user.khimeCode)
+                            .then(() => toast.success('کد خیمه کپی شد'))
+                            .catch(() => toast.message(user.khimeCode!));
+                        }}
+                        className="inline-flex items-center gap-2 rounded-lg border border-orange-400/30 bg-orange-500/10 hover:bg-orange-500/15 px-3 py-1.5 text-xs transition cursor-pointer"
+                        title="کپی کد خیمه"
+                      >
+                        <span className="text-[11px] font-bold text-orange-300">کد خیمه:</span>
+                        <span className="font-mono font-black tracking-wider text-orange-100" dir="ltr">
+                          {user.khimeCode}
+                        </span>
+                        {user.transitionalFromEitaa || user.khimeCodeStatus === 'claimed' ? (
+                          <Check size={12} className="text-teal-300 shrink-0" />
+                        ) : null}
+                        <Copy size={12} className="text-orange-300 shrink-0" />
+                      </button>
+                    ) : null
+                  ) : (
+                    <p className="text-xs text-slate-400 font-mono" dir="ltr">@{user.username}</p>
+                  )}
                   {user.bio ? (
                     <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-xl">{user.bio}</p>
                   ) : null}
@@ -9063,6 +8999,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                 isAuthenticated={Boolean(user)}
                 isOtpUser={Boolean(user && (user as unknown as { signupSource?: string }).signupSource !== 'eitaa')}
                 initialWriteAccess={Boolean((user as unknown as { eitaa?: { writeAccess?: boolean } })?.eitaa?.writeAccess)}
+                initialKhimeCode={user.khimeCode || null}
+                initialClaimed={Boolean(user.transitionalFromEitaa || user.khimeCodeStatus === 'claimed')}
                 onMerged={() => void checkAuth()}
               />
 
@@ -9655,7 +9593,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                     onPlay={(t, queue) => playTrack(t, queue)}
                   />
 
-                  <SiteFooter links={siteLinks} />
+                  {!eitaa.isEitaaMode ? <SiteFooter links={siteLinks} /> : null}
                 </div>
               ) : searchWorking ? (
                 <SearchResultsSkeleton />
@@ -11745,7 +11683,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         />
       </AnimatePresence>
       <GuestSignupNudgeBanner
-        visible={Boolean(!user && !isAuthLoading && guestNudgeEligible && !guestNudgeDismissed && !isAuthModalOpen && !isPlayerExpanded && !immersiveNamayeh)}
+        visible={Boolean(!eitaa.isEitaaMode && !user && !isAuthLoading && guestNudgeEligible && !guestNudgeDismissed && !isAuthModalOpen && !isPlayerExpanded && !immersiveNamayeh)}
         hasActivePlayer={Boolean(currentTrack)}
         onJoin={() => setIsAuthModalOpen(true)}
         onDismiss={dismissGuestNudge}

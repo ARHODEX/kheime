@@ -56,6 +56,10 @@ export type KhimeUser = {
   bio?: string;
   isAdmin?: boolean;
   canUseArtistStudio?: boolean;
+  signupSource?: string;
+  transitionalFromEitaa?: boolean;
+  khimeCode?: string | null;
+  khimeCodeStatus?: 'active' | 'claimed' | string;
 };
 
 export type JamMember = {

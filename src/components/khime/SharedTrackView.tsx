@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useEitaaMode } from '../../lib/eitaaContext';
 import { UnifiedGenreCard } from './components/discovery/UnifiedGenreCard';
 import { UnifiedPlaylistCard } from './components/discovery/UnifiedPlaylistCard';
 import {
@@ -130,6 +132,8 @@ export function SharedTrackView({
   onOpenExpandedPlayer,
 }: Props) {
   const { track } = data;
+  const navigate = useNavigate();
+  const { isEitaaMode } = useEitaaMode();
   const [coverBroken, setCoverBroken] = useState(false);
   const [lyricsExpanded, setLyricsExpanded] = useState(false);
 
@@ -422,13 +426,14 @@ export function SharedTrackView({
                   ) : null}
 
                   {hasRealLyrics ? (
-                    <a
-                      href={`/lyrics/${encodeURIComponent(lyricsSlug)}`}
-                      className="inline-flex items-center gap-2 rounded-xl bg-white/6 hover:bg-white/12 border border-white/10 text-gray-200 font-bold text-xs sm:text-sm px-4 py-2.5 transition-colors min-h-[44px]"
+                    <button
+                      type="button"
+                      onClick={() => navigate(`${isEitaaMode ? '/eitaa' : ''}/lyrics/${encodeURIComponent(lyricsSlug)}`)}
+                      className="inline-flex items-center gap-2 rounded-xl bg-white/6 hover:bg-white/12 border border-white/10 text-gray-200 font-bold text-xs sm:text-sm px-4 py-2.5 transition-colors min-h-[44px] cursor-pointer"
                     >
                       <FileText size={16} />
                       <span>صفحه اختصاصی متن نوا</span>
-                    </a>
+                    </button>
                   ) : null}
                 </div>
               </div>
@@ -445,12 +450,13 @@ export function SharedTrackView({
                 <span>متن نوا</span>
                 <LyricsBadge kind={isSyncedLyrics ? 'synced' : 'plain'} />
               </h2>
-              <a
-                href={`/lyrics/${encodeURIComponent(lyricsSlug)}`}
-                className="text-xs font-bold text-teal-300 hover:text-teal-200 hover:underline underline-offset-4"
+              <button
+                type="button"
+                onClick={() => navigate(`${isEitaaMode ? '/eitaa' : ''}/lyrics/${encodeURIComponent(lyricsSlug)}`)}
+                className="text-xs font-bold text-teal-300 hover:text-teal-200 hover:underline underline-offset-4 cursor-pointer"
               >
-                نسخه قابل چاپ و ایندکس
-              </a>
+                مشاهده متن کامل
+              </button>
             </div>
             {isSyncedLyrics ? (
               <SyncedLyricsView

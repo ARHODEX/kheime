@@ -15,6 +15,7 @@ import type { EitaaBotConfigService } from '../services/eitaaBotConfig';
 import {
   completeEitaaOnboarding,
   createEitaaLinkCode,
+  ensureOwnEitaaKhimeCode,
   findOrCreateEitaaUser,
   findUserRowByEitaaId,
   redeemEitaaLinkCode,
@@ -65,11 +66,11 @@ export function registerEitaaRoutes(
   });
 
   const eitaaLinkLimiter = rateLimit({
-    windowMs: 60_000,
-    max: 12,
+    windowMs: 5 * 60_000,
+    max: 10,
     keyGenerator: trustedRateLimitKeyGenerator,
     validate: { keyGeneratorIpFallback: false },
-    message: { code: 'rate_limited', error: 'تعداد تلاش بیش از حد مجاز است؛ کمی صبر کنید.' },
+    message: { code: 'rate_limited', error: 'تعداد تلاش بیش از حد مجاز است؛ چند دقیقه صبر کنید.' },
     standardHeaders: true,
     legacyHeaders: false,
   });
@@ -207,6 +208,12 @@ export function registerEitaaRoutes(
         void bumpPlatformMetric(store, 'logins', 1).catch(() => undefined);
       }
 
+      const khimeCodeInfo = await ensureOwnEitaaKhimeCode(store, row).catch(() => ({
+        eligible: false,
+        claimed: false,
+        code: null as string | null,
+      }));
+
       res.json({
         success: true,
         isNew,
@@ -216,6 +223,7 @@ export function registerEitaaRoutes(
         user: {
           id: row.id || null,
           ...sanitizePublicProfile(profile),
+          ...(khimeCodeInfo.code ? { khimeCode: khimeCodeInfo.code } : {}),
         },
         accessToken: issued.token,
         tokenType: 'Bearer',
@@ -281,12 +289,19 @@ export function registerEitaaRoutes(
         req.session.user = { username: result.row.username, displayName: finalDisplayName };
       }
 
+      const khimeCodeInfo = await ensureOwnEitaaKhimeCode(store, result.row).catch(() => ({
+        eligible: false,
+        claimed: false,
+        code: null as string | null,
+      }));
+
       res.json({
         success: true,
         renamed: result.renamed,
         user: {
           id: result.row.id || null,
           ...sanitizePublicProfile(profile),
+          ...(khimeCodeInfo.code ? { khimeCode: khimeCodeInfo.code } : {}),
         },
       });
     } catch (err) {
@@ -329,7 +344,42 @@ export function registerEitaaRoutes(
     res.json({ success: true, writeAccess: granted });
   });
 
-  // Generate single-use code inside `/eitaa` so user can merge their data into a standalone OTP account.
+  // Retrieve the authenticated Eitaa user's own unique personal Khime code (zero cross-user leakage).
+  app.get('/api/eitaa/khime-code', eitaaProfileLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const user = getRequestUser(req);
+    if (!user?.username) {
+      return sendApiError(res, 401, 'unauthorized', 'ابتدا وارد حساب ایتا شوید.');
+    }
+    const row = await resolveUserRowByIdentifier(store, user.username);
+    if (!row) {
+      return sendApiError(res, 404, 'not_found', 'حساب کاربری یافت نشد.');
+    }
+    if ((row.profile as Record<string, unknown> | undefined)?.isSuspended === true) {
+      return res.status(403).json({
+        code: 'account_suspended',
+        error: 'این حساب کاربری توسط مدیریت مسدود شده است.',
+      });
+    }
+    const info = await ensureOwnEitaaKhimeCode(store, row);
+    res.json({
+      success: true,
+      eligible: info.eligible,
+      claimed: info.claimed,
+      code: info.code,
+    });
+  });
+
+  // Khime code is permanent and immutable (created once like a National ID).
+  app.post('/api/eitaa/khime-code/rotate', eitaaLinkLimiter, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(403).json({
+      code: 'immutable_code',
+      error: 'کد خیمه برای هر حساب ثابت و یکتاست و قابل تغییر یا ابطال نیست.',
+    });
+  });
+
+  // Return permanent Khime code for an Eitaa user (without expiring or rotating).
   app.post('/api/eitaa/link-code', eitaaLinkLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const user = getRequestUser(req);
@@ -354,7 +404,7 @@ export function registerEitaaRoutes(
     });
   });
 
-  // Redeem single-use code inside the standalone OTP Khime app to become a "کاربر انتقالی از ایتا".
+  // Redeem permanent Khime code inside the standalone OTP Khime app to become a "کاربر انتقالی از ایتا".
   app.post('/api/eitaa/link-account', eitaaLinkLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const user = getRequestUser(req);
@@ -362,7 +412,10 @@ export function registerEitaaRoutes(
       return sendApiError(res, 401, 'unauthorized', 'ابتدا با شماره موبایل وارد حساب خیمه شوید.');
     }
     const targetRow = await resolveUserRowByIdentifier(store, user.username);
-    const targetProfile = (targetRow?.profile || {}) as Record<string, unknown>;
+    if (!targetRow) {
+      return sendApiError(res, 404, 'not_found', 'حساب کاربری یافت نشد.');
+    }
+    const targetProfile = (targetRow.profile || {}) as Record<string, unknown>;
     if (targetProfile.isSuspended === true) {
       return res.status(403).json({
         code: 'account_suspended',
@@ -372,14 +425,15 @@ export function registerEitaaRoutes(
     if (!targetProfile.phone && targetProfile.signupSource === 'eitaa') {
       return res.status(400).json({
         code: 'otp_account_required',
-        error: 'برای انتقال حساب، این کد را در نسخه اصلی خیمه پس از ورود با شماره موبایل وارد کنید.',
+        error: 'برای انتقال حساب، این کد خیمه را پس از ورود با شماره موبایل ثبت کنید.',
       });
     }
 
     const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-    const result = await redeemEitaaLinkCode(store, code, user.username);
+    const ipKey = trustedRateLimitKeyGenerator(req);
+    const result = await redeemEitaaLinkCode(store, code, targetRow.username, { ipKey });
     if (result.ok === false) {
-      return res.status(400).json({ code: result.code, error: result.message });
+      return res.status(result.status || 400).json({ code: result.code, error: result.message });
     }
     res.json({
       success: true,
@@ -387,6 +441,7 @@ export function registerEitaaRoutes(
       mergedFavorites: result.mergedFavorites,
       mergedHistory: result.mergedHistory,
       eitaaUsername: result.eitaaUsername,
+      khimeCode: result.khimeCode,
       transitionalFromEitaa: true,
     });
   });

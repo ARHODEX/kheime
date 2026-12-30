@@ -607,3 +607,58 @@
 [data-sonner-toaster] [data-cancel] {
   font-family: 'Vazirmatn', system-ui, sans-serif !important;
 }
+
+/* ── Native App / PWA / Mini-App Lockdown ──────────────────────────────────── */
+html.kh-native-app,
+html.kh-native-app body {
+  -webkit-touch-callout: none !important;
+  -webkit-tap-highlight-color: transparent !important;
+  overscroll-behavior-y: contain;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Allow natural selection & editing inside inputs and explicitly selectable blocks */
+html.kh-native-app input,
+html.kh-native-app textarea,
+html.kh-native-app select,
+html.kh-native-app [contenteditable="true"],
+html.kh-native-app [data-selectable="true"],
+html.kh-native-app .select-text {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+}
+
+/* Block long-press "Download Image / Open in New Tab / Copy URL" browser sheets on images */
+html.kh-native-app img:not([data-native-img-interactive="true"]):not([data-native-exempt="true"]),
+html.kh-native-app picture:not([data-native-exempt="true"]) {
+  pointer-events: none !important;
+  -webkit-touch-callout: none !important;
+  -webkit-user-drag: none !important;
+  user-drag: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+/* Prevent touch callouts, drag-to-URL previews, and selection handles on links, SVGs, and media */
+html.kh-native-app a,
+html.kh-native-app button,
+html.kh-native-app svg,
+html.kh-native-app video,
+html.kh-native-app audio {
+  -webkit-touch-callout: none !important;
+  -webkit-user-drag: none !important;
+  user-drag: none !important;
+  -webkit-tap-highlight-color: transparent !important;
+}
+
+/* Hide Chrome/Safari built-in media download control if ever exposed */
+html.kh-native-app video::-internal-media-controls-download-button,
+html.kh-native-app audio::-internal-media-controls-download-button {
+  display: none !important;
+}
+html.kh-native-app video::-webkit-media-controls-enclosure,
+html.kh-native-app audio::-webkit-media-controls-enclosure {
+  overflow: hidden;
+}

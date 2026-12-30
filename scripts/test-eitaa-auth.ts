@@ -14,8 +14,14 @@ import type { MontiboxDataStore, UserRow } from '../lib/persistence/montiboxData
 import { verifyEitaaInitData } from '../lib/utils/eitaaAuth';
 import { registerEitaaRoutes } from '../lib/routes/registerEitaaRoutes';
 import { issueAccessToken, resolveAccessToken } from '../lib/utils/accessToken';
-import { createEitaaLinkCode, redeemEitaaLinkCode } from '../lib/services/eitaaUserService';
-import { findUserRowByEitaaId } from '../lib/services/eitaaUserService';
+import { sanitizePublicProfile } from '../lib/utils/auth';
+import {
+  createEitaaLinkCode,
+  ensureOwnEitaaKhimeCode,
+  findOrCreateEitaaUser,
+  findUserRowByEitaaId,
+  redeemEitaaLinkCode,
+} from '../lib/services/eitaaUserService';
 
 const TEST_BOT_TOKEN = 'test-eitaa-bot-token-0000000000:TESTONLY';
 let passed = 0;
@@ -457,6 +463,125 @@ async function main() {
 
       const resolvedAfter = await resolveAccessToken(store, issued.token);
       assert.equal(resolvedAfter, null);
+    });
+
+    await runTest('R08 personal Khime code is unique, permanent, immutable, never leaked publicly, and preserved after linking', async () => {
+      const { row: secondEitaa } = await findOrCreateEitaaUser(store, {
+        id: 777002,
+        firstName: 'رضا',
+        username: 'reza_eitaa',
+        allowsWriteToPm: false,
+      });
+      const issuedToken = await issueAccessToken(store, secondEitaa.username);
+      const getCode = await reqJson('GET', '/api/eitaa/khime-code', undefined, issuedToken.token);
+      assert.equal(getCode.status, 200);
+      assert.equal(getCode.data.eligible, true);
+      assert.equal(getCode.data.claimed, false);
+      const permanentCode = String(getCode.data.code || '');
+      assert.match(permanentCode, /^KH-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+
+      // Public sanitization must never expose khimeCode or hash
+      const storedRow = await store.getUserRow(secondEitaa.username);
+      assert.ok(storedRow);
+      const sanitized = sanitizePublicProfile(storedRow!.profile as Record<string, unknown>);
+      assert.equal(sanitized.khimeCode, undefined);
+      assert.equal(sanitized.khimeCodeHash, undefined);
+      assert.equal(sanitized.khimeCodeIssuedAt, undefined);
+      assert.equal(sanitized.khimeCodeClaimedAt, undefined);
+
+      // Rotate endpoint must fail closed (code is permanent & immutable like National ID)
+      const rot = await reqJson('POST', '/api/eitaa/khime-code/rotate', {}, issuedToken.token);
+      assert.equal(rot.status, 403);
+      assert.equal(rot.data.code, 'immutable_code');
+
+      // Seed fresh OTP user 2
+      const otp2 = store.emptyUser('otp_user_2');
+      otp2.profile = {
+        username: 'otp_user_2',
+        publicUsername: 'otp_user_2',
+        displayName: 'کاربر دوم',
+        phone: '09120000002',
+        signupSource: 'app',
+      };
+      await store.saveUserRow(otp2);
+
+      // Already-linked otp_user_1 MUST NOT claim another user's valid code!
+      const alreadyLinkedClaim = await redeemEitaaLinkCode(store, permanentCode, 'otp_user_1', {
+        ipKey: '10.0.0.11',
+      });
+      assert.equal(alreadyLinkedClaim.ok, false);
+      if (!alreadyLinkedClaim.ok) {
+        assert.equal(alreadyLinkedClaim.code, 'already_linked_to_eitaa');
+        assert.equal(alreadyLinkedClaim.status, 409);
+      }
+
+      // Now otp_user_2 redeems the permanent code validly
+      const otp2Token = await issueAccessToken(store, 'otp_user_2');
+      const linkRes = await reqJson(
+        'POST',
+        '/api/eitaa/link-account',
+        { code: permanentCode },
+        otp2Token.token,
+      );
+      assert.equal(linkRes.status, 200);
+      assert.equal(linkRes.data.transitionalFromEitaa, true);
+      assert.equal(linkRes.data.khimeCode, permanentCode);
+
+      // Permanent code stays visible to the owner after claim (never cancelled!), while claimed is true
+      const afterClaimStatus = await ensureOwnEitaaKhimeCode(store, secondEitaa);
+      assert.equal(afterClaimStatus.claimed, true);
+      assert.equal(afterClaimStatus.code, permanentCode);
+
+      // Third user otp_user_3 CANNOT hijack or re-claim that permanent code
+      const otp3 = store.emptyUser('otp_user_3');
+      otp3.profile = {
+        username: 'otp_user_3',
+        publicUsername: 'otp_user_3',
+        displayName: 'کاربر سوم',
+        phone: '09120000003',
+        signupSource: 'app',
+      };
+      await store.saveUserRow(otp3);
+      const stealAttempt = await redeemEitaaLinkCode(store, permanentCode, 'otp_user_3', {
+        ipKey: '10.0.0.13',
+      });
+      assert.equal(stealAttempt.ok, false);
+      if (!stealAttempt.ok) {
+        assert.equal(stealAttempt.code, 'code_already_claimed');
+        assert.equal(stealAttempt.status, 409);
+      }
+    });
+
+    await runTest('R09 brute-force guessing locks out attacker after 5 failed attempts (HTTP 429)', async () => {
+      const attacker = store.emptyUser('otp_attacker');
+      attacker.profile = {
+        username: 'otp_attacker',
+        publicUsername: 'otp_attacker',
+        displayName: 'تلاشگر',
+        phone: '09120000009',
+        signupSource: 'app',
+      };
+      await store.saveUserRow(attacker);
+      const attackerToken = await issueAccessToken(store, 'otp_attacker');
+
+      for (let i = 0; i < 5; i++) {
+        const res = await reqJson(
+          'POST',
+          '/api/eitaa/link-account',
+          { code: `KH-ABCD-EFGH-123${i}` },
+          attackerToken.token,
+        );
+        assert.equal(res.status, 400);
+      }
+
+      const lockedRes = await reqJson(
+        'POST',
+        '/api/eitaa/link-account',
+        { code: 'KH-ABCD-EFGH-9999' },
+        attackerToken.token,
+      );
+      assert.equal(lockedRes.status, 429);
+      assert.equal(lockedRes.data.code, 'too_many_attempts');
     });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

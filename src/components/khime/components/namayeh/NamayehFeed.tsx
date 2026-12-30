@@ -437,6 +437,9 @@ export function NamayehFeed({
                     {shouldLoadVideo ? (
                       <>
                         <video
+                          controlsList="nodownload noplaybackrate"
+                          disablePictureInPicture
+                          onContextMenu={(e) => e.preventDefault()}
                           ref={(el) => {
                             if (el) {
                               videoRefs.current.set(item.id, el);

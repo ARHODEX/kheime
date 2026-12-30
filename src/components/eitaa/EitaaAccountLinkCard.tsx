@@ -1,6 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, BellOff, Check, Copy, ExternalLink, Link2, ShieldCheck, Sparkles } from 'lucide-react';
+import {
+  Bell,
+  BellOff,
+  Check,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Link2,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { authFetchInit } from '../../lib/accessToken';
 import { useEitaaMode } from '../../lib/eitaaContext';
@@ -13,97 +23,87 @@ interface EitaaAccountLinkCardProps {
   isOtpUser?: boolean;
   /** Current write-access state for Eitaa bot alerts. */
   initialWriteAccess?: boolean;
+  /** Authenticated owner's unique permanent Khime code. */
+  initialKhimeCode?: string | null;
+  /** True once the Eitaa account has been synced/linked into an OTP Khime account. */
+  initialClaimed?: boolean;
   onMerged?: () => void;
 }
 
 /**
- * Policy-safe Eitaa <-> OTP bridge card:
- * - Inside `/eitaa`: offers (1) 1-time link code for users who want to carry playlists/likes
- *   over to the standalone Khime app, (2) optional Eitaa bot notification opt-in/opt-out (Clause 10),
- *   and (3) replay intro trigger.
- * - Inside normal Khime app (OTP user): lets user redeem a link code to become "کاربر انتقالی از ایتا".
+ * Policy-safe Eitaa <-> OTP Khime Code card:
+ * - Inside `/eitaa`: displays the user's unique, permanent, immutable «کد خیمه» (created once,
+ *   never cancelled or rotated), optional Eitaa bot notifications opt-in/opt-out (Clause 10),
+ *   replay intro, Trust page, and internal Eitaa support.
+ * - Inside normal Khime app (OTP user): lets user enter their permanent «کد خیمه» once to
+ *   merge playlists/likes cleanly, and keeps showing their permanent Khime code afterward.
  */
 export function EitaaAccountLinkCard({
   isAuthenticated,
   isOtpUser = false,
   initialWriteAccess = false,
+  initialKhimeCode = null,
+  initialClaimed = false,
   onMerged,
 }: EitaaAccountLinkCardProps) {
   const navigate = useNavigate();
   const { isEitaaMode, isLiveWebApp, authStatus, config, replayIntro, retryAuth } = useEitaaMode();
-  const [generatedCode, setGeneratedCode] = useState<string | null>(null);
-  const [codeExpiresAt, setCodeExpiresAt] = useState<number | null>(null);
+  const [khimeCode, setKhimeCode] = useState<string | null>(initialKhimeCode);
+  const [isClaimed, setIsClaimed] = useState<boolean>(initialClaimed);
+  const [loadingCode, setLoadingCode] = useState<boolean>(false);
   const [inputCode, setInputCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [writeAccess, setWriteAccess] = useState(initialWriteAccess);
 
-  const handleGenerateCode = async () => {
-    setBusy(true);
-    try {
-      const res = await fetch('/api/eitaa/link-code', authFetchInit({ method: 'POST' }));
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.code) {
-        toast.error(String(data?.error || 'ساخت کد اتصال انجام نشد.'));
-        eitaaHapticNotify('error');
-        return;
-      }
-      setGeneratedCode(String(data.code));
-      setCodeExpiresAt(Number(data.expiresAt) || null);
-      eitaaHapticNotify('success');
-    } catch {
-      toast.error('خطا در ارتباط با سرور');
-    } finally {
-      setBusy(false);
-    }
-  };
+  useEffect(() => {
+    setKhimeCode(initialKhimeCode ?? null);
+  }, [initialKhimeCode]);
+
+  useEffect(() => {
+    setIsClaimed(Boolean(initialClaimed));
+  }, [initialClaimed]);
+
+  useEffect(() => {
+    setWriteAccess(Boolean(initialWriteAccess));
+  }, [initialWriteAccess]);
+
+  // Fetch owner's permanent Khime code if not yet hydrated from auth payload.
+  useEffect(() => {
+    if (!isEitaaMode || !isAuthenticated || khimeCode) return;
+    let active = true;
+    setLoadingCode(true);
+    fetch('/api/eitaa/khime-code', authFetchInit({ method: 'GET', cache: 'no-store' }))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.claimed) {
+          setIsClaimed(true);
+        }
+        if (typeof data.code === 'string' && data.code) {
+          setKhimeCode(data.code);
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setLoadingCode(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated, isEitaaMode, khimeCode]);
 
   const handleCopyCode = async () => {
-    if (!generatedCode) return;
+    if (!khimeCode) return;
     try {
-      await navigator.clipboard.writeText(generatedCode);
+      await navigator.clipboard.writeText(khimeCode);
       setCopied(true);
-      toast.success('کد اتصال کپی شد');
+      toast.success('کد خیمه کپی شد');
       eitaaHapticImpact('light');
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      toast.message(generatedCode);
+      toast.message(khimeCode);
     }
-  };
-
-  const magicTransferUrl =
-    generatedCode && typeof window !== 'undefined'
-      ? `${window.location.origin}/?linkEitaa=${encodeURIComponent(generatedCode)}`
-      : null;
-
-  const handleCopyMagicLink = async () => {
-    if (!magicTransferUrl) return;
-    try {
-      await navigator.clipboard.writeText(magicTransferUrl);
-      toast.success('لینک انتقال خودکار کپی شد — در مرورگر باز کنید.');
-      eitaaHapticImpact('light');
-    } catch {
-      toast.message(magicTransferUrl);
-    }
-  };
-
-  const handleOpenWebTransfer = () => {
-    if (!magicTransferUrl) return;
-    eitaaHapticImpact('medium');
-    const wa = typeof window !== 'undefined' ? window.Eitaa?.WebApp : undefined;
-    if (wa?.openLink) {
-      try {
-        wa.openLink(magicTransferUrl);
-        return;
-      } catch {
-        /* fall through */
-      }
-    }
-    const a = document.createElement('a');
-    a.href = magicTransferUrl;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.click();
   };
 
   const handleRedeemCode = async (e: React.FormEvent) => {
@@ -122,13 +122,17 @@ export function EitaaAccountLinkCard({
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(String(data?.error || 'کد اتصال نامعتبر یا منقضی شده است.'));
+        toast.error(String(data?.error || 'کد خیمه نامعتبر یا قبلاً به حساب دیگری متصل شده است.'));
         return;
       }
       toast.success(
-        `حساب ایتا متصل شد (${data.mergedPlaylists || 0} پلی‌لیست و ${data.mergedFavorites || 0} پسند منتقل شد).`,
+        `اطلاعات حساب ایتا منتقل شد (${data.mergedPlaylists || 0} پلی‌لیست و ${data.mergedFavorites || 0} پسند یکپارچه شد).`,
       );
+      if (typeof data.khimeCode === 'string' && data.khimeCode) {
+        setKhimeCode(data.khimeCode);
+      }
       setInputCode('');
+      setIsClaimed(true);
       onMerged?.();
     } catch {
       toast.error('خطا در ارتباط با سرور');
@@ -176,8 +180,8 @@ export function EitaaAccountLinkCard({
       <div className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-4 text-right" dir="rtl">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-bold text-white">
-            <Link2 size={16} className="text-orange-400" />
-            <span>تنظیمات برنامک ایتا</span>
+            <KeyRound size={16} className="text-orange-400" />
+            <span>تنظیمات و کد خیمه</span>
           </div>
           <button
             type="button"
@@ -214,57 +218,36 @@ export function EitaaAccountLinkCard({
             </div>
 
             <div className="border-t border-white/10 pt-3">
-              <p className="text-xs font-bold text-white">انتقال یک‌کلیکی و همگام‌سازی با نسخه وب</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-white">کد خیمه اختصاصی شما</p>
+                {isClaimed ? (
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-teal-400/25 bg-teal-500/10 px-2 py-0.5 text-[10px] font-bold text-teal-300">
+                    <Check size={11} />
+                    <span>یکپارچه و ثابت</span>
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-bold text-orange-300/90">یکتا و همیشگی</span>
+                )}
+              </div>
               <p className="mt-0.5 text-[11px] leading-5 text-gray-400">
-                لینک انتقال خودکار را در مرورگر باز کنید تا بلافاصله پس از ورود با شماره موبایل، پلی‌لیست‌ها و پسندیده‌های شما یکپارچه شوند.
+                شناسه یکتا و ثابت حساب شما در خیمه است و فقط یک‌بار ساخته می‌شود؛ برای امنیت حساب آن را در اختیار دیگران قرار ندهید.
               </p>
-              {generatedCode ? (
-                <div className="mt-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2 rounded-xl border border-orange-400/25 bg-orange-500/10 px-3.5 py-2.5">
-                    <span className="font-mono text-sm font-black tracking-widest text-orange-200" dir="ltr">
-                      {generatedCode}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyCode()}
-                      className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/15"
-                    >
-                      {copied ? <Check size={13} /> : <Copy size={13} />}
-                      <span>{copied ? 'کپی شد' : 'کپی کد'}</span>
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleOpenWebTransfer}
-                      className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-teal-500 px-3.5 text-xs font-black text-black transition-colors hover:bg-teal-400"
-                    >
-                      <ExternalLink size={14} />
-                      <span>باز کردن در وب و انتقال خودکار</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyMagicLink()}
-                      className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-bold text-gray-200 transition-colors hover:bg-white/10"
-                    >
-                      <Copy size={13} />
-                      <span>کپی لینک</span>
-                    </button>
-                  </div>
+              {loadingCode ? (
+                <div className="mt-2.5 h-[44px] rounded-xl border border-white/10 bg-white/[0.04] animate-pulse" />
+              ) : khimeCode ? (
+                <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-orange-400/25 bg-orange-500/10 px-3.5 py-2.5">
+                  <span className="font-mono text-xs sm:text-sm font-black tracking-widest text-orange-200" dir="ltr">
+                    {khimeCode}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyCode()}
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg bg-white/10 px-3 text-xs font-bold text-white hover:bg-white/15"
+                  >
+                    {copied ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{copied ? 'کپی شد' : 'کپی کد خیمه'}</span>
+                  </button>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleGenerateCode()}
-                  className="mt-2.5 inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-white/10 px-4 text-xs font-bold text-white transition-colors hover:bg-white/15 disabled:opacity-50"
-                >
-                  <Link2 size={14} />
-                  <span>ساخت لینک و کد انتقال حساب</span>
-                </button>
-              )}
-              {codeExpiresAt ? (
-                <p className="mt-1.5 text-[11px] text-gray-400">اعتبار لینک و کد: ۱۵ دقیقه (یک‌بارمصرف)</p>
               ) : null}
             </div>
           </>
@@ -274,7 +257,7 @@ export function EitaaAccountLinkCard({
               {isLiveWebApp
                 ? authStatus === 'suspended'
                   ? 'این حساب کاربری محدود شده است.'
-                  : 'برای اتصال خودکار به حساب ایتا، دوباره تلاش کنید.'
+                  : 'برای ورود به حساب ایتا دوباره تلاش کنید.'
                 : 'برای فعال شدن ذخیره ابری پلی‌لیست‌ها و اعلان‌های ایتا، برنامک خیمه را از داخل پیام‌رسان ایتا باز کنید.'}
             </p>
             {isLiveWebApp && authStatus !== 'suspended' ? (
@@ -321,8 +304,37 @@ export function EitaaAccountLinkCard({
     );
   }
 
-  // Standalone Khime app — OTP user can link an existing Eitaa Mini-App account
+  // Standalone Khime app — OTP user can link an existing Eitaa Mini-App account once using their permanent Khime code
   if (!isAuthenticated || !isOtpUser) return null;
+
+  if (isClaimed) {
+    return (
+      <div className="space-y-2.5 rounded-2xl border border-teal-400/25 bg-teal-500/10 p-4 text-right" dir="rtl">
+        <div className="flex items-center gap-2 text-xs font-bold text-teal-200">
+          <Check size={16} className="shrink-0 text-teal-300" />
+          <span>حساب ایتای شما با موفقیت متصل شده است و پلی‌لیست‌ها همگام‌سازی شده‌اند.</span>
+        </div>
+        {khimeCode ? (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-teal-400/20 bg-black/25 px-3 py-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[11px] font-bold text-teal-300 shrink-0">کد خیمه ثابت شما:</span>
+              <span className="font-mono text-xs font-black tracking-wider text-white truncate" dir="ltr">
+                {khimeCode}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyCode()}
+              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-lg bg-white/10 px-2.5 text-[11px] font-bold text-white hover:bg-white/15"
+            >
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+              <span>{copied ? 'کپی شد' : 'کپی'}</span>
+            </button>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <form
@@ -335,15 +347,15 @@ export function EitaaAccountLinkCard({
         <span>انتقال اطلاعات از برنامک ایتا</span>
       </div>
       <p className="text-[11px] leading-5 text-gray-400">
-        اگر قبلاً از خیمه داخل ایتا استفاده می‌کردید، کد اتصال (مثل KH-ABC123) را وارد کنید تا پلی‌لیست‌ها و پسندیده‌ها منتقل شوند.
+        اگر قبلاً از خیمه داخل ایتا استفاده می‌کردید، «کد خیمه» ثابت موجود در پروفایل خود داخل ایتا را وارد کنید تا پلی‌لیست‌ها و پسندیده‌ها متصل شوند.
       </p>
       <div className="flex items-center gap-2">
         <input
           type="text"
           value={inputCode}
           onChange={(e) => setInputCode(e.target.value.toUpperCase())}
-          placeholder="KH-XXXXXX"
-          maxLength={9}
+          placeholder="KH-XXXX-XXXX-XXXX"
+          maxLength={22}
           dir="ltr"
           className="min-h-[42px] flex-1 rounded-xl border border-white/15 bg-black/30 px-3 text-center font-mono text-xs font-bold tracking-wider text-white placeholder:text-gray-500 outline-none focus:border-orange-400/60"
         />

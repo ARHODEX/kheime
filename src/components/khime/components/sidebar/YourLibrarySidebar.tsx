@@ -70,6 +70,7 @@ export interface YourLibrarySidebarProps {
   activeView: string;
   activePlaylistId?: string | null;
   siteLinks: PublicSiteLink[];
+  hideFooterLinks?: boolean;
   onRequestAuthForCreate: () => void;
   onCreatePlaylist: () => void;
   onCreateFolder: (name: string) => void;
@@ -107,6 +108,7 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
   activeView,
   activePlaylistId,
   siteLinks,
+  hideFooterLinks = false,
   onRequestAuthForCreate,
   onCreatePlaylist,
   onCreateFolder,
@@ -309,34 +311,36 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
             </div>
           </div>
 
-          <footer aria-label="پیوندهای خیمه" className="mt-6 pt-4 border-t border-white/[0.07]">
-            <nav className="flex flex-wrap gap-x-3.5 gap-y-2 text-[11px] text-slate-400">
-              {activeFooterLinks.map((item) => {
-                const url = 'url' in item ? item.url : '';
-                if (!url) {
+          {!hideFooterLinks ? (
+            <footer aria-label="پیوندهای خیمه" className="mt-6 pt-4 border-t border-white/[0.07]">
+              <nav className="flex flex-wrap gap-x-3.5 gap-y-2 text-[11px] text-slate-400">
+                {activeFooterLinks.map((item) => {
+                  const url = 'url' in item ? item.url : '';
+                  if (!url) {
+                    return (
+                      <span key={item.id} className="text-slate-500">
+                        {item.label}
+                      </span>
+                    );
+                  }
+                  const isExternal = /^https?:\/\//i.test(url);
+                  const openNew = 'openInNewTab' in item && item.openInNewTab && isExternal;
                   return (
-                    <span key={item.id} className="text-slate-500">
-                      {item.label}
-                    </span>
+                    <a
+                      key={item.id}
+                      href={url}
+                      target={openNew ? '_blank' : undefined}
+                      rel={isExternal ? 'noopener noreferrer' : undefined}
+                      className="inline-flex items-center gap-1 hover:text-teal-300 transition-colors"
+                    >
+                      <span>{item.label}</span>
+                      {openNew ? <ExternalLink size={10} className="opacity-60" aria-hidden /> : null}
+                    </a>
                   );
-                }
-                const isExternal = /^https?:\/\//i.test(url);
-                const openNew = 'openInNewTab' in item && item.openInNewTab && isExternal;
-                return (
-                  <a
-                    key={item.id}
-                    href={url}
-                    target={openNew ? '_blank' : undefined}
-                    rel={isExternal ? 'noopener noreferrer' : undefined}
-                    className="inline-flex items-center gap-1 hover:text-teal-300 transition-colors"
-                  >
-                    <span>{item.label}</span>
-                    {openNew ? <ExternalLink size={10} className="opacity-60" aria-hidden /> : null}
-                  </a>
-                );
-              })}
-            </nav>
-          </footer>
+                })}
+              </nav>
+            </footer>
+          ) : null}
         </div>
       </div>
     );

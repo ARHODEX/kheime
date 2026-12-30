@@ -70,6 +70,9 @@ export function NamayehStoryViewer({ items, startIndex, open, onClose }: Props) 
                 <video
                   src={item.videoUrl}
                   className="max-h-full max-w-full w-full object-contain rounded-lg"
+                  controlsList="nodownload noplaybackrate"
+                  disablePictureInPicture
+                  onContextMenu={(e) => e.preventDefault()}
                   playsInline
                   autoPlay
                   loop

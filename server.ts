@@ -211,6 +211,7 @@ import {
     markUserDeleted,
     markUserActive,
 } from './lib/utils/auth';
+import { ensureOwnEitaaKhimeCode } from './lib/services/eitaaUserService';
 import { createAdminCsrfMiddleware } from './lib/utils/adminCsrf';
 import { hashFmPassword } from './lib/utils/fmPassword';
 import { extractBearerToken, issueAccessToken, revokeAccessToken, resolveAccessToken, revokeAllAccessTokens } from './lib/utils/accessToken';
@@ -9282,7 +9283,16 @@ async function startServer() {
         if (req.session.user && req.session.user.username !== row.username) {
             req.session.user.username = row.username;
         }
-        const profile = sanitizePublicProfile(row.profile as Record<string, unknown>);
+        const rawProfile = (row.profile || {}) as Record<string, unknown>;
+        const shouldResolveKhimeCode = Boolean(
+            rawProfile.signupSource === 'eitaa' ||
+            rawProfile.transitionalFromEitaa === true ||
+            typeof rawProfile.khimeCode === 'string'
+        );
+        const khimeCodeInfo = shouldResolveKhimeCode
+            ? await ensureOwnEitaaKhimeCode(store, row).catch(() => ({ eligible: false, claimed: false, code: null as string | null }))
+            : { eligible: false, claimed: false, code: null as string | null };
+        const profile = sanitizePublicProfile(rawProfile);
         let isAdmin = !!(req.session.adminRole || row.username === 'admin');
         if (!isAdmin) {
             const admins = await getAdminUsers();
@@ -9296,6 +9306,7 @@ async function startServer() {
             user: {
                 id: row.id,
                 ...profile,
+                ...(khimeCodeInfo.code ? { khimeCode: khimeCodeInfo.code } : {}),
                 isAdmin,
                 canUseArtistStudio: canUseArtistStudio(profile, isAdmin),
             },
@@ -9322,7 +9333,16 @@ async function startServer() {
             if (req.session.user && req.session.user.username !== row.username) {
                 req.session.user.username = row.username;
             }
-            const profile = sanitizePublicProfile(row.profile as Record<string, unknown>);
+            const rawProfile = (row.profile || {}) as Record<string, unknown>;
+            const shouldResolveKhimeCode = Boolean(
+                rawProfile.signupSource === 'eitaa' ||
+                rawProfile.transitionalFromEitaa === true ||
+                typeof rawProfile.khimeCode === 'string'
+            );
+            const khimeCodeInfo = shouldResolveKhimeCode
+                ? await ensureOwnEitaaKhimeCode(store, row).catch(() => ({ eligible: false, claimed: false, code: null as string | null }))
+                : { eligible: false, claimed: false, code: null as string | null };
+            const profile = sanitizePublicProfile(rawProfile);
             let isAdmin = !!(req.session.adminRole || row.username === 'admin');
             if (!isAdmin) {
                 const admins = await getAdminUsers();
@@ -9332,6 +9352,7 @@ async function startServer() {
                 user: {
                     id: row.id,
                     ...profile,
+                    ...(khimeCodeInfo.code ? { khimeCode: khimeCodeInfo.code } : {}),
                     isAdmin,
                     canUseArtistStudio: canUseArtistStudio(profile, isAdmin),
                 },
