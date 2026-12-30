@@ -42,24 +42,112 @@ const DEFAULT_MAX_AUTH_AGE_SEC = 24 * 60 * 60;
 const FUTURE_SKEW_TOLERANCE_SEC = 5 * 60;
 const UNIQUE_INIT_DATA_KEYS = new Set(['hash', 'auth_date', 'user', 'query_id', 'signature', 'start_param']);
 
+export interface EitaaRuntimeConfigOverrides {
+  enabled?: boolean;
+  botToken?: string;
+  appUsername?: string;
+  supportId?: string;
+  channelId?: string;
+  authMaxAgeSeconds?: number;
+  autoRegistrationEnabled?: boolean;
+  writeAccessPromptEnabled?: boolean;
+  miniAppUrl?: string;
+}
+
+let runtimeConfigProvider: (() => EitaaRuntimeConfigOverrides | null) | null = null;
+
+export function setEitaaRuntimeConfigProvider(
+  provider: (() => EitaaRuntimeConfigOverrides | null) | null,
+): void {
+  runtimeConfigProvider = provider;
+}
+
+function getRuntimeOverrides(): EitaaRuntimeConfigOverrides | null {
+  try {
+    return runtimeConfigProvider ? runtimeConfigProvider() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isEitaaFeatureEnabled(): boolean {
+  const ov = getRuntimeOverrides();
+  if (ov && typeof ov.enabled === 'boolean') return ov.enabled;
+  return true;
+}
+
 export function getEitaaBotToken(): string {
+  const ov = getRuntimeOverrides();
+  const fromAdmin = typeof ov?.botToken === 'string' ? ov.botToken.trim() : '';
+  if (fromAdmin) return fromAdmin;
   return String(process.env.EITAA_BOT_TOKEN || '').trim();
 }
 
 export function getEitaaAppUsername(): string {
+  const ov = getRuntimeOverrides();
+  const fromAdmin = typeof ov?.appUsername === 'string' ? ov.appUsername.trim().replace(/^@+/, '') : '';
+  if (fromAdmin) return fromAdmin;
   return String(process.env.EITAA_APP_USERNAME || '').trim().replace(/^@+/, '');
 }
 
 export function getEitaaSupportId(): string {
+  const ov = getRuntimeOverrides();
+  const fromAdmin = typeof ov?.supportId === 'string' ? ov.supportId.trim().replace(/^@+/, '') : '';
+  if (fromAdmin) return fromAdmin;
   return String(process.env.EITAA_SUPPORT_ID || '').trim().replace(/^@+/, '');
 }
 
+export function getEitaaChannelId(): string {
+  const ov = getRuntimeOverrides();
+  const fromAdmin = typeof ov?.channelId === 'string' ? ov.channelId.trim().replace(/^@+/, '') : '';
+  if (fromAdmin) return fromAdmin;
+  return String(process.env.EITAA_CHANNEL_ID || '').trim().replace(/^@+/, '');
+}
+
 export function getEitaaAuthMaxAgeSeconds(): number {
+  const ov = getRuntimeOverrides();
+  const ovAge = Number(ov?.authMaxAgeSeconds);
+  if (Number.isFinite(ovAge) && ovAge >= 60 && ovAge <= 7 * 24 * 60 * 60) {
+    return Math.floor(ovAge);
+  }
   const parsed = Number(process.env.EITAA_AUTH_MAX_AGE_SECONDS);
   if (Number.isFinite(parsed) && parsed >= 60 && parsed <= 7 * 24 * 60 * 60) {
     return Math.floor(parsed);
   }
   return DEFAULT_MAX_AUTH_AGE_SEC;
+}
+
+export function isEitaaAutoRegistrationEnabled(): boolean {
+  const ov = getRuntimeOverrides();
+  if (ov && typeof ov.autoRegistrationEnabled === 'boolean') return ov.autoRegistrationEnabled;
+  return true;
+}
+
+export function isEitaaWriteAccessPromptEnabled(): boolean {
+  const ov = getRuntimeOverrides();
+  if (ov && typeof ov.writeAccessPromptEnabled === 'boolean') return ov.writeAccessPromptEnabled;
+  return true;
+}
+
+export function getEitaaMiniAppUrl(): string {
+  const ov = getRuntimeOverrides();
+  if (typeof ov?.miniAppUrl === 'string' && ov.miniAppUrl.trim()) {
+    return ov.miniAppUrl.trim();
+  }
+  const publicBase = String(process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (publicBase) return `${publicBase}/eitaa`;
+  return 'https://web.khime.app/eitaa';
+}
+
+export function redactEitaaSecrets(input: unknown, extraToken?: string | null): string {
+  let out = input instanceof Error ? input.message : String(input ?? '');
+  const token = String(extraToken ?? getEitaaBotToken()).trim();
+  if (token && token.length >= 6) {
+    out = out.split(token).join('[REDACTED_EITAA_TOKEN]');
+  }
+  out = out.replace(/bot\d{4,14}:[A-Za-z0-9_-]{12,}/gi, '[REDACTED_EITAA_TOKEN]');
+  out = out.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[REDACTED_EITAA_TOKEN]');
+  return out;
 }
 
 function isSafeHttpsUrl(raw: string | undefined): string | undefined {

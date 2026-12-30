@@ -1,0 +1,135 @@
+import type { Express, RequestHandler } from 'express';
+import type { EitaaBotConfigService } from '../services/eitaaBotConfig';
+import { redactEitaaSecrets } from '../utils/eitaaAuth';
+
+export type AdminEitaaBotRouteDeps = {
+  eitaaBot: EitaaBotConfigService;
+  adminAuthenticate: RequestHandler;
+  ownerAuthenticate: RequestHandler;
+  logActivity?: (req: any, action: string, details?: string) => void;
+};
+
+function isOwnerReq(req: any): boolean {
+  return String(req?.session?.adminRole || '').toLowerCase() === 'owner';
+}
+
+function getActor(req: any): string {
+  return String(req?.session?.adminUsername || req?.session?.user?.username || 'admin').slice(0, 64);
+}
+
+/**
+ * Admin REST routes for the Khime Eitaa Bot & Mini-App Control Center.
+ * Never returns raw EITAA_BOT_TOKEN; mutating token or session lifetime requires Owner role.
+ */
+export function registerAdminEitaaBotRoutes(app: Express, deps: AdminEitaaBotRouteDeps): void {
+  const { eitaaBot, adminAuthenticate, ownerAuthenticate, logActivity } = deps;
+
+  app.get('/api/admin/eitaa-bot/config', adminAuthenticate, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      await eitaaBot.loadConfig();
+      res.json({ ok: true, config: eitaaBot.getPublicConfigPayload() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'خطا در خواندن تنظیمات ربات ایتا.',
+      });
+    }
+  });
+
+  app.put('/api/admin/eitaa-bot/config', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const owner = isOwnerReq(req);
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      if (
+        !owner &&
+        (body.botToken !== undefined || body.clearBotToken === true || body.authMaxAgeSeconds !== undefined)
+      ) {
+        res.status(403).json({
+          ok: false,
+          message: 'تغییر EITAA_BOT_TOKEN یا زمان اعتبار نشست فقط برای مالک اصلی سیستم مجاز است.',
+        });
+        return;
+      }
+      await eitaaBot.updateConfig(body, { isOwner: owner, actor: getActor(req) });
+      logActivity?.(req, 'Eitaa Bot Config Updated', owner ? 'owner' : 'admin');
+      res.json({ ok: true, config: eitaaBot.getPublicConfigPayload() });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        message: redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'ذخیره تنظیمات ربات ایتا ناموفق بود.',
+      });
+    }
+  });
+
+  app.post('/api/admin/eitaa-bot/test', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const sendTestToChannel = Boolean(req.body?.sendTestToChannel);
+      const result = await eitaaBot.testConnection({ sendTestToChannel, actor: getActor(req) });
+      const safeError = result.error ? redactEitaaSecrets(result.error, eitaaBot.getEffectiveToken()) : undefined;
+      logActivity?.(req, 'Eitaa Bot Connection Test', result.ok ? 'ok' : safeError || 'failed');
+      res.status(result.ok ? 200 : 400).json({
+        ...result,
+        error: safeError,
+        config: eitaaBot.getPublicConfigPayload(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'تست اتصال ربات ایتا ناموفق بود.',
+      });
+    }
+  });
+
+  app.post('/api/admin/eitaa-bot/send-message', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const chatId = String(req.body?.chatId || eitaaBot.getEffectiveChannelId() || '').trim();
+      const text = String(req.body?.text || '').trim();
+      const result = await eitaaBot.sendMessageToTarget({ chatId, text, actor: getActor(req) });
+      logActivity?.(req, 'Eitaa Bot Message Sent', result.ok ? chatId : result.error || 'failed');
+      res.status(result.ok ? 200 : 400).json({
+        ...result,
+        config: eitaaBot.getPublicConfigPayload(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'ارسال پیام در ایتا ناموفق بود.',
+      });
+    }
+  });
+
+  app.post('/api/admin/eitaa-bot/broadcast', ownerAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const text = String(req.body?.text || '').trim();
+      const result = await eitaaBot.broadcastToOptedInUsers({ text, actor: getActor(req) });
+      logActivity?.(req, 'Eitaa Bot Broadcast', `sent=${result.sent} failed=${result.failed}`);
+      res.status(result.ok ? 200 : 400).json({
+        ...result,
+        config: eitaaBot.getPublicConfigPayload(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: redactEitaaSecrets(err, eitaaBot.getEffectiveToken()) || 'ارسال همگانی ناموفق بود.',
+      });
+    }
+  });
+
+  app.get('/api/admin/eitaa-bot/stats', adminAuthenticate, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const stats = await eitaaBot.getStats();
+      res.json({ ok: true, stats });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'خواندن آمار کاربران ایتا ناموفق بود.',
+      });
+    }
+  });
+}

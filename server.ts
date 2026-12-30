@@ -173,6 +173,8 @@ import { assertProductionSessionSecret, sessionCookieOptions } from './lib/utils
 import { registerDonateLinkRoutes } from './lib/routes/registerDonateLinkRoutes';
 import { registerSiteLinksRoutes } from './lib/routes/registerSiteLinksRoutes';
 import { registerEitaaRoutes } from './lib/routes/registerEitaaRoutes';
+import { EitaaBotConfigService } from './lib/services/eitaaBotConfig';
+import { registerAdminEitaaBotRoutes } from './lib/routes/registerAdminEitaaBotRoutes';
 import { applyEitaaFrameHeaders, injectEitaaIntoHtml, isEitaaRequestPath } from './lib/utils/eitaaAuth';
 import { createTrafficAnalyticsMiddleware } from './lib/services/trafficAnalytics';
 import { registerUserLibraryRoutes } from './lib/routes/registerUserLibraryRoutes';
@@ -7386,7 +7388,20 @@ async function startServer() {
 
     registerDonateLinkRoutes(app, { store, adminAuthenticate });
     registerSiteLinksRoutes(app, { store, adminAuthenticate });
-    registerEitaaRoutes(app, store);
+    const eitaaBot = new EitaaBotConfigService(store);
+    eitaaBot.bindRuntimeProvider();
+    void eitaaBot.loadConfig().catch((err) => {
+        console.warn('[EitaaBot] startup config warning:', err instanceof Error ? err.message : err);
+    });
+    registerAdminEitaaBotRoutes(app, {
+        eitaaBot,
+        adminAuthenticate,
+        ownerAuthenticate,
+        logActivity: (req, action, details) => {
+            void logActivity(req, action, details);
+        },
+    });
+    registerEitaaRoutes(app, store, eitaaBot);
     registerUserLibraryRoutes(app, { store, authenticate, getMusicIndex: () => musicIndex });
 
     registerAppVersionRoutes(app, { store, adminAuthenticate });
@@ -10556,6 +10571,21 @@ async function startServer() {
                 res.status(404).json({ error: 'API route not found', path: req.originalUrl });
                 return;
             }
+            // Never return index.html (200 text/html) for missing hashed JS/CSS/media assets —
+            // doing so causes "error loading dynamically imported module" after deployments.
+            if (
+                req.path.startsWith('/assets/') ||
+                /\.(?:js|mjs|cjs|css|map|wasm|woff2?|ttf|eot|otf|svg|png|jpe?g|gif|webp|avif|ico)$/i.test(req.path)
+            ) {
+                res.status(404)
+                    .set({
+                        'Content-Type': 'text/plain; charset=utf-8',
+                        'Cache-Control': 'no-store, no-cache, must-revalidate',
+                    })
+                    .send('Asset not found');
+                return;
+            }
+            const isEitaaHtml = isEitaaRequestPath(req.path);
             try {
                 let html = fs.readFileSync(distIndexPath, 'utf-8');
                 const seoMeta = await resolveSsrSeoMeta(req, {
@@ -10566,12 +10596,15 @@ async function startServer() {
                 if (seoMeta) {
                     html = injectSeoIntoHtml(html, seoMeta);
                 }
-                if (isEitaaRequestPath(req.path)) {
+                if (isEitaaHtml) {
                     html = injectEitaaIntoHtml(html);
                 }
                 res.status(200).set({
                     'Content-Type': 'text/html; charset=utf-8',
-                    'Cache-Control': 'no-cache, must-revalidate',
+                    'Cache-Control': isEitaaHtml
+                        ? 'no-store, no-cache, must-revalidate, proxy-revalidate'
+                        : 'no-cache, must-revalidate',
+                    ...(isEitaaHtml ? { Pragma: 'no-cache', Expires: '0' } : {}),
                 }).send(html);
             } catch {
                 res.sendFile(distIndexPath);

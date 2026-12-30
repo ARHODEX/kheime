@@ -8,6 +8,7 @@ import { OfflineIndicator } from './components/ui/OfflineIndicator';
 import { PwaUpdatePrompt } from './components/ui/PwaUpdatePrompt';
 import { EitaaShell } from './components/eitaa/EitaaShell';
 import { isEitaaRoute } from './lib/eitaaSdk';
+import { isChunkLoadError, triggerChunkReloadOnce } from './lib/chunkRecovery';
 
 const FileManager = lazy(() => import('./components/FileManager'));
 const AdminPanel = lazy(() => import('./components/AdminPanel'));
@@ -30,10 +31,6 @@ function RouteLoadingFallback() {
   );
 }
 
-function isChunkLoadError(message: string): boolean {
-  return /ChunkLoadError|Loading chunk|Failed to fetch dynamically imported module|Importing a module script failed/i.test(message);
-}
-
 class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean; message: string }> {
   props!: { children: React.ReactNode };
   state: { hasError: boolean; message: string };
@@ -52,6 +49,9 @@ class RootErrorBoundary extends React.Component<{ children: React.ReactNode }, {
 
   componentDidCatch(error: Error) {
     console.error('[App][RootErrorBoundary]', error);
+    if (isChunkLoadError(error)) {
+      triggerChunkReloadOnce();
+    }
   }
 
   render() {

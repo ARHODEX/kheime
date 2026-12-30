@@ -11606,31 +11606,33 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
             </div>
           </div>
         ) : null}
-        <React.Suspense fallback={null}>
-          <TelpatLobbyModal
-            open={isAvailableTelpatOpen}
-            onClose={() => setIsAvailableTelpatOpen(false)}
-            isAuthenticated={Boolean(user)}
-            onRequestAuth={() => setIsAuthModalOpen(true)}
-            rooms={publicTelpats}
-            ceremonies={publicCeremonies}
-            discoveryEnabled={telpatDiscoveryEnabled}
-            capacity={telpatCapacity}
-            loading={telpatLobbyLoading}
-            error={telpatLobbyError}
-            connectionState={telpatConnState}
-            activeRoomId={jamSession?.id || serverActiveRoomId || null}
-            creating={telpatCreating}
-            joiningId={telpatJoiningId}
-            onRefresh={() => void loadPublicTelpatsRest()}
-            onCreate={(pub) => void handleCreateTelpat(pub)}
-            onJoin={(code) => void handleJoinTelpat(code)}
-            onOpenActiveRoom={() => {
-              setView('jam');
-              navigate('/telpat');
-            }}
-          />
-        </React.Suspense>
+        {isAvailableTelpatOpen ? (
+          <React.Suspense fallback={null}>
+            <TelpatLobbyModal
+              open={isAvailableTelpatOpen}
+              onClose={() => setIsAvailableTelpatOpen(false)}
+              isAuthenticated={Boolean(user)}
+              onRequestAuth={() => setIsAuthModalOpen(true)}
+              rooms={publicTelpats}
+              ceremonies={publicCeremonies}
+              discoveryEnabled={telpatDiscoveryEnabled}
+              capacity={telpatCapacity}
+              loading={telpatLobbyLoading}
+              error={telpatLobbyError}
+              connectionState={telpatConnState}
+              activeRoomId={jamSession?.id || serverActiveRoomId || null}
+              creating={telpatCreating}
+              joiningId={telpatJoiningId}
+              onRefresh={() => void loadPublicTelpatsRest()}
+              onCreate={(pub) => void handleCreateTelpat(pub)}
+              onJoin={(code) => void handleJoinTelpat(code)}
+              onOpenActiveRoom={() => {
+                setView('jam');
+                navigate('/telpat');
+              }}
+            />
+          </React.Suspense>
+        ) : null}
         {!eitaa.isEitaaMode ? (
           <OpenAppSheet
             open={isOpenAppSheetOpen}
@@ -11658,12 +11660,14 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         onJoin={() => setIsAuthModalOpen(true)}
         onDismiss={dismissGuestNudge}
       />
-      <React.Suspense fallback={null}>
-        <StoryShareModal
-          target={storyShareTarget}
-          onClose={() => setStoryShareTarget(null)}
-        />
-      </React.Suspense>
+      {storyShareTarget ? (
+        <React.Suspense fallback={null}>
+          <StoryShareModal
+            target={storyShareTarget}
+            onClose={() => setStoryShareTarget(null)}
+          />
+        </React.Suspense>
+      ) : null}
       <PlaylistDownloadSheet
         open={playlistDownloadOpen}
         playlistName={stripPlaylistFlairFromName(currentPlaylist?.name || '') || 'لیست پخش'}

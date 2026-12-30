@@ -58,6 +58,7 @@ export type AdminTabId =
   | 'seo'
   | 'telpat'
   | 'telegram-bot'
+  | 'eitaa-bot'
   | 'khimeban'
   | 'ai-settings'
   | 'integrations'
@@ -284,6 +285,14 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         description: 'بکاپ خودکار به کانال، آپلودر هوشمند موزیک با هشتگ و هشدار منابع سرور',
         icon: Bot,
         keywords: 'telegram bot backup uploader status cpu ram تلگرام ربات',
+      },
+      {
+        id: 'eitaa-bot',
+        label: 'ربات ایتا',
+        shortLabel: 'ربات ایتا',
+        description: 'مدیریت توکن، نام برنامک، پشتیبانی، ورود خودکار، ارسال پیام و کاربران ایتا',
+        icon: Bot,
+        keywords: 'eitaa bot miniapp token support channel ایتا ربات برنامک',
       },
       {
         id: 'khimeban',

@@ -4,9 +4,14 @@ import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import {
   getEitaaAppUsername,
   getEitaaBotToken,
+  getEitaaMiniAppUrl,
   getEitaaSupportId,
+  isEitaaAutoRegistrationEnabled,
+  isEitaaFeatureEnabled,
+  isEitaaWriteAccessPromptEnabled,
   verifyEitaaInitData,
 } from '../utils/eitaaAuth';
+import type { EitaaBotConfigService } from '../services/eitaaBotConfig';
 import {
   completeEitaaOnboarding,
   createEitaaLinkCode,
@@ -44,7 +49,11 @@ function regenerateSessionUser(
   });
 }
 
-export function registerEitaaRoutes(app: express.Express, store: MontiboxDataStore): void {
+export function registerEitaaRoutes(
+  app: express.Express,
+  store: MontiboxDataStore,
+  eitaaBot?: EitaaBotConfigService,
+): void {
   const eitaaAuthLimiter = rateLimit({
     windowMs: 60_000,
     max: 30,
@@ -77,27 +86,32 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
 
   // Safe public configuration for `/eitaa` shell (zero secrets leaked).
   app.get('/api/eitaa/config', (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=120');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     const appUsername = getEitaaAppUsername();
     const supportId = getEitaaSupportId();
     res.json({
+      enabled: isEitaaFeatureEnabled(),
       configured: Boolean(getEitaaBotToken()),
+      autoRegistrationEnabled: isEitaaAutoRegistrationEnabled(),
+      writeAccessPromptEnabled: isEitaaWriteAccessPromptEnabled(),
       appUsername: appUsername || null,
       supportId: supportId || null,
       supportUrl: supportId ? `https://eitaa.com/${supportId}` : null,
       appUrl: appUsername ? `https://eitaa.com/${appUsername}` : null,
+      miniAppUrl: getEitaaMiniAppUrl(),
       termsUrl: '/eitaa/trust',
     });
   });
 
   // Public Eitaa Mini-Apps policy & SDK compliance metadata (zero secrets).
   app.get('/api/eitaa/compliance', (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
     res.json({
+      enabled: isEitaaFeatureEnabled(),
       authMethod: 'initData_hmac_sha256',
-      autoRegistration: true,
+      autoRegistration: isEitaaAutoRegistrationEnabled(),
       trustsInitDataUnsafe: false,
-      writeAccessPolicy: 'optional_opt_in',
+      writeAccessPolicy: isEitaaWriteAccessPromptEnabled() ? 'optional_opt_in' : 'disabled',
       iframeScope: '/eitaa',
       sdkScript: 'https://developer.eitaa.com/eitaa-web-app.js',
       supportedSdkMethods: [
@@ -130,6 +144,13 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
         return res.status(status).json({ code: verified.code, error: verified.message });
       }
 
+      if (!isEitaaFeatureEnabled()) {
+        return res.status(503).json({
+          code: 'eitaa_disabled',
+          error: 'ورود از طریق برنامک ایتا موقتاً غیرفعال است.',
+        });
+      }
+
       // Refuse suspended accounts before mutating timestamps or issuing any session/token.
       const existingRow = await findUserRowByEitaaId(store, verified.data.user.id);
       if (existingRow) {
@@ -140,9 +161,20 @@ export function registerEitaaRoutes(app: express.Express, store: MontiboxDataSto
             error: 'این حساب کاربری توسط مدیریت مسدود شده است.',
           });
         }
+      } else if (!isEitaaAutoRegistrationEnabled()) {
+        return res.status(403).json({
+          code: 'registration_disabled',
+          error: 'ثبت‌نام خودکار کاربران جدید از طریق ایتا موقتاً غیرفعال است.',
+        });
       }
 
       const { row, isNew } = await findOrCreateEitaaUser(store, verified.data.user);
+      if (isNew && eitaaBot) {
+        void eitaaBot.sendWelcomeIfEligible({
+          chatId: verified.data.user.id,
+          allowsWriteToPm: verified.data.user.allowsWriteToPm,
+        });
+      }
       markUserActive(row.username);
 
       const profile = (row.profile || {}) as Record<string, unknown>;
