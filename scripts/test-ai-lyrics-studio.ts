@@ -39,7 +39,19 @@ import {
   parseGeminiSegmentsPayload,
   resolveStudioGeminiRuntime,
   saveStudioAudioSettings,
+  STUDIO_AUDIO_MODEL_CATALOG,
 } from '../lib/services/aiLyrics/geminiAudioEngine';
+import {
+  isOpenAiModel,
+  getOpenAiApiKey,
+  getOpenAiBaseUrl,
+  DEFAULT_OPENAI_BASE_URL,
+} from '../lib/services/openAiClient';
+import {
+  GEMINI_MODEL_CATALOG,
+  getGeminiPublicPayload,
+} from '../lib/services/geminiSettings';
+import { smartTranslateEnglishTitleToPersian } from '../lib/services/smartAudioMetadata';
 import {
   checkLanguageOrthography,
   computeCer,
@@ -1437,6 +1449,58 @@ async function runTests() {
       'Adaptive corrections must preserve Arabic tashkeel word fixes',
     );
     console.log('✓ Test 13 passed: full Arabic tashkeel prompts, Persian exclusion, non-blocking warning, Pass-2 vocalization upgrade, and adaptive tashkeel learning verified');
+
+    // TEST 14: OpenAI & GPT-4o Provider and Proxy Integration
+    // 14a. Model detection and base URL defaults
+    assert.strictEqual(isOpenAiModel('gpt-4o'), true);
+    assert.strictEqual(isOpenAiModel('gpt-4o-mini'), true);
+    assert.strictEqual(isOpenAiModel('gpt-5.4'), true);
+    assert.strictEqual(isOpenAiModel('gpt-6'), true);
+    assert.strictEqual(isOpenAiModel('gemini-helium'), false);
+    assert.strictEqual(isOpenAiModel('gemini-4-hydrogen'), false);
+    assert.strictEqual(DEFAULT_OPENAI_BASE_URL, 'https://sub.omniai.cc/v1');
+    assert.strictEqual(getOpenAiBaseUrl(), 'https://sub.omniai.cc/v1');
+    assert.strictEqual(getOpenAiBaseUrl('https://custom.api/v1/'), 'https://custom.api/v1');
+
+    // 14b. Catalog verification
+    const gpt4oInCatalog = GEMINI_MODEL_CATALOG.find((m) => m.id === 'gpt-4o');
+    assert.ok(gpt4oInCatalog, 'GPT-4o must be present in GEMINI_MODEL_CATALOG');
+    assert.strictEqual(gpt4oInCatalog.provider, 'openai');
+
+    const gpt4oInStudio = STUDIO_AUDIO_MODEL_CATALOG.find((m) => m.id === 'gpt-4o');
+    assert.ok(gpt4oInStudio, 'GPT-4o must be present in STUDIO_AUDIO_MODEL_CATALOG');
+    assert.strictEqual(gpt4oInStudio.provider, 'openai');
+
+    // 14c. Public settings payload reflects OpenAI key and proxy URL
+    const publicPayload = await getGeminiPublicPayload(store);
+    assert.strictEqual(typeof publicPayload.openaiKeyConfigured, 'boolean');
+    assert.strictEqual(publicPayload.openaiBaseUrl, 'https://sub.omniai.cc/v1');
+
+    // 14d. Missing OPENAI_API_KEY rejection with accurate Persian error
+    const origOpenAiKey = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    const missingKeyRes = await smartTranslateEnglishTitleToPersian('The Night of Tears', {
+      isTest: true,
+      overrideConfig: {
+        enabled: true,
+        model: 'gpt-4o',
+        thinkingLevel: 'low',
+        timeoutMs: 30000,
+        cacheEnabled: false,
+        cacheTtlHours: 1,
+      },
+    });
+    assert.strictEqual(missingKeyRes.ok, false);
+    assert.strictEqual(missingKeyRes.reason, 'missing_key');
+    if ('error' in missingKeyRes) {
+      assert.ok(
+        missingKeyRes.error?.includes('OPENAI_API_KEY'),
+        'Missing key error must name OPENAI_API_KEY specifically',
+      );
+    }
+    if (origOpenAiKey) process.env.OPENAI_API_KEY = origOpenAiKey;
+
+    console.log('✓ Test 14 passed: OpenAI GPT-4o model detection, catalog specs, OmniAI proxy URL defaults, public payload flags, and key validation verified');
 
     console.log('\nALL AI LYRICS STUDIO ACCEPTANCE TESTS PASSED SUCCESSFULLY.');
   } finally {

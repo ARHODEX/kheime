@@ -1,14 +1,22 @@
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import {
+  getOpenAiApiKey,
+  getOpenAiBaseUrl,
+  isOpenAiConfigured,
+  isOpenAiModel,
+} from './openAiClient';
 
 export const GEMINI_AI_DOC_ID = 'gemini_ai_config';
 
-export type GeminiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+export type GeminiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+export type AiProvider = 'gemini' | 'openai';
 
 export interface GeminiModelCatalogItem {
   id: string;
   label: string;
   description: string;
   badge: string;
+  provider?: AiProvider;
   supportedThinkingLevels: GeminiThinkingLevel[];
   defaultThinkingLevel: GeminiThinkingLevel;
 }
@@ -19,6 +27,7 @@ export const GEMINI_MODEL_CATALOG: GeminiModelCatalogItem[] = [
     label: 'Gemini Helium',
     description: 'بهترین تعادل بین دقت ترجمه فارسی/فینگلیش و سازگاری با کلید رایگان (پیشنهادی).',
     badge: 'پیشنهادی',
+    provider: 'gemini',
     supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
     defaultThinkingLevel: 'low',
   },
@@ -27,6 +36,7 @@ export const GEMINI_MODEL_CATALOG: GeminiModelCatalogItem[] = [
     label: 'Gemini 3.5 Flash Lite',
     description: 'سریع‌ترین پاسخ‌دهی و مصرف سبک‌تر؛ مناسب برای آپلودهای پی‌درپی و تعداد بالا.',
     badge: 'سریع',
+    provider: 'gemini',
     supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
     defaultThinkingLevel: 'minimal',
   },
@@ -35,7 +45,179 @@ export const GEMINI_MODEL_CATALOG: GeminiModelCatalogItem[] = [
     label: 'Gemini 4 Hydrogen',
     description: 'دقت زبانی و درک بافت بالاتر برای عنوان‌های ادبی، شعر و نام‌های ترکیبی.',
     badge: 'دقت بالا',
+    provider: 'gemini',
     supportedThinkingLevels: ['low', 'medium', 'high'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gpt-4o',
+    label: 'GPT-4o (OpenAI)',
+    description: 'مدل پرچمدار و هوشمند OpenAI با درک زبانی عمیق، دقت ترجمه فوق‌العاده و پشتیبانی صوتی.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gpt-4o-mini',
+    label: 'GPT-4o Mini (OpenAI)',
+    description: 'مدل سریع، ارزان و سبک OpenAI؛ مناسب برای پردازش‌های پرتکرار و ترجمه‌های مکرر.',
+    badge: 'سریع OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
+    defaultThinkingLevel: 'minimal',
+  },
+  {
+    id: 'gpt-6',
+    label: 'GPT-6 (Astra)',
+    description: 'مدل پرچمدار نسل جدید GPT-6 Astra با بافت 1,050,000 توکن.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'medium',
+  },
+  {
+    id: 'gpt-6-astra',
+    label: 'GPT-6 Astra',
+    description: 'نسخه بهینه‌شده Astra برای تحلیل‌های پیچیده و استخراج دقیق.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'medium',
+  },
+  {
+    id: 'gpt-6.3',
+    label: 'GPT-6.3',
+    description: 'نسخه پیشرفته GPT-6.3 با دقت استثنایی در ترجمه و پردازش صوتی.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'medium',
+  },
+  {
+    id: 'gpt-6.1-terra',
+    label: 'GPT-6.1 Terra',
+    description: 'مدل قدرتمند Terra با سرعت بالا و контекست یک میلیون توکن.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'medium',
+  },
+  {
+    id: 'gpt-6.1-sol',
+    label: 'GPT-6.1 Sol',
+    description: 'مدل تخصصی Sol با بهینه‌سازی زبانی و پشتیبانی از واریانت‌های متنوع.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'medium',
+  },
+  {
+    id: 'gpt-6-sol',
+    label: 'GPT-6 Sol',
+    description: 'نسخه پایه Sol برای پردازش‌های سنگین.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'medium',
+  },
+  {
+    id: 'gpt-6-luna',
+    label: 'GPT-6 Luna',
+    description: 'مدل خلاق و دقیق Luna.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'medium',
+  },
+  {
+    id: 'gpt-5.6',
+    label: 'GPT-5.6 (Sol)',
+    description: 'مدل قدرتمند سری GPT-5.6.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gpt-5.6-sol',
+    label: 'GPT-5.6 Sol',
+    description: 'نسخه Sol از سری ۵.۶.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gpt-5.6-terra',
+    label: 'GPT-5.6 Terra',
+    description: 'نسخه Terra از سری ۵.۶.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gpt-5.6-luna',
+    label: 'GPT-5.6 Luna',
+    description: 'نسخه Luna از سری ۵.۶.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gpt-5.5',
+    label: 'GPT-5.5',
+    description: 'مدل استاندارد پیشرفته GPT-5.5.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gpt-5.2',
+    label: 'GPT-5.2',
+    description: 'مدل پرسرعت و دقیق GPT-5.2.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gpt-5.4',
+    label: 'GPT-5.4',
+    description: 'مدل پیشرفته سری GPT-5 از سرویس ابری OmniAI با پنجره بافت یک میلیون توکن.',
+    badge: 'OmniAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gpt-5.4-mini',
+    label: 'GPT-5.4 Mini',
+    description: 'نسخه سبک و اقتصادی GPT-5.4.',
+    badge: 'OpenAI',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+    defaultThinkingLevel: 'minimal',
+  },
+  {
+    id: 'gpt-5.3-codex-spark',
+    label: 'GPT-5.3 Codex Spark',
+    description: 'مدل تخصصی کدنویسی و پردازش متن.',
+    badge: 'Codex',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+    defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'codex-mini-latest',
+    label: 'Codex Mini',
+    description: 'مدل سبک کدکس.',
+    badge: 'Codex',
+    provider: 'openai',
+    supportedThinkingLevels: ['minimal', 'low', 'medium'],
     defaultThinkingLevel: 'low',
   },
 ];
@@ -59,6 +241,7 @@ export interface GeminiAiConfig {
   timeoutMs: number;
   cacheEnabled: boolean;
   cacheTtlHours: number;
+  openaiBaseUrl?: string;
 }
 
 export interface GeminiModelUsageBucket {
@@ -132,6 +315,9 @@ export interface GeminiPublicSettingsPayload {
   updatedAt: number;
   updatedBy: string;
   keyConfigured: boolean;
+  geminiKeyConfigured: boolean;
+  openaiKeyConfigured: boolean;
+  openaiBaseUrl: string;
   config: GeminiAiConfig;
   models: GeminiModelCatalogItem[];
   usage: GeminiUsageStats;
@@ -560,11 +746,18 @@ export async function getGeminiPublicPayload(
 ): Promise<GeminiPublicSettingsPayload> {
   boundStore = store;
   await ensureLoaded(store);
+  const geminiKeyConfigured = Boolean(String(process.env.GEMINI_API_KEY || '').trim());
+  const openaiKeyConfigured = isOpenAiConfigured();
+  const effectiveBaseUrl = getOpenAiBaseUrl(currentState.config.openaiBaseUrl);
+
   return {
     version: 1,
     updatedAt: currentState.updatedAt,
     updatedBy: currentState.updatedBy,
-    keyConfigured: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
+    keyConfigured: geminiKeyConfigured || openaiKeyConfigured,
+    geminiKeyConfigured,
+    openaiKeyConfigured,
+    openaiBaseUrl: effectiveBaseUrl,
     config: { ...currentState.config },
     models: GEMINI_MODEL_CATALOG,
     usage: {
@@ -604,6 +797,11 @@ export async function updateGeminiSettings(
       ? Math.max(1, Math.min(72, Math.round(Number(patch.cacheTtlHours) || 6)))
       : currentState.config.cacheTtlHours;
 
+  const nextOpenAiBaseUrl =
+    patch.openaiBaseUrl !== undefined
+      ? String(patch.openaiBaseUrl || '').trim() || undefined
+      : currentState.config.openaiBaseUrl;
+
   currentState = {
     updatedAt: Date.now(),
     updatedBy: String(actor || 'owner').slice(0, 64),
@@ -615,6 +813,7 @@ export async function updateGeminiSettings(
       cacheEnabled:
         patch.cacheEnabled !== undefined ? Boolean(patch.cacheEnabled) : currentState.config.cacheEnabled,
       cacheTtlHours: nextCacheTtlHours,
+      ...(nextOpenAiBaseUrl ? { openaiBaseUrl: nextOpenAiBaseUrl } : {}),
     },
     usage: currentState.usage,
   };

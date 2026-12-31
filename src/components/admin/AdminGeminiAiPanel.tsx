@@ -38,6 +38,7 @@ type ModelCatalogItem = {
   label: string;
   description: string;
   badge: string;
+  provider?: 'gemini' | 'openai';
   supportedThinkingLevels: ThinkingLevel[];
   defaultThinkingLevel: ThinkingLevel;
 };
@@ -49,6 +50,7 @@ type GeminiConfig = {
   timeoutMs: number;
   cacheEnabled: boolean;
   cacheTtlHours: number;
+  openaiBaseUrl?: string;
 };
 
 type ModelUsageBucket = {
@@ -103,6 +105,9 @@ type GeminiPayload = {
   updatedAt: number;
   updatedBy: string;
   keyConfigured: boolean;
+  geminiKeyConfigured?: boolean;
+  openaiKeyConfigured?: boolean;
+  openaiBaseUrl?: string;
   config: GeminiConfig;
   models: ModelCatalogItem[];
   usage: GeminiUsage;
@@ -370,41 +375,71 @@ export function AdminGeminiAiPanel({ adminFetch, isOwner }: Props) {
         <AdminBilingualAiPanel adminFetch={adminFetch} isOwner={isOwner} />
       ) : (
       <>
-      {/* Read-only server key status */}
-      <div className="rounded-2xl border border-white/10 bg-[var(--kh-bg-elevated)] p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div
-            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-              data.keyConfigured
-                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-            }`}
-          >
-            <Server size={18} />
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm font-black text-white flex flex-wrap items-center gap-2">
-              وضعیت اتصال کلید API سرور (<code dir="ltr" className="text-xs font-mono text-teal-300">GEMINI_API_KEY</code>)
-              {data.keyConfigured ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
-                  <CheckCircle2 size={11} /> متصل (تنظیم‌شده روی سرور)
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
-                  <AlertTriangle size={11} /> تنظیم نشده
-                </span>
-              )}
+      {/* Read-only server keys status */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {/* Gemini API Key */}
+        <div className="rounded-2xl border border-white/10 bg-[var(--kh-bg-elevated)] p-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                data.geminiKeyConfigured ?? data.keyConfigured
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+              }`}
+            >
+              <Server size={18} />
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              کلید دسترسی API فقط از طریق متغیرهای محیطی سرور / بخش <strong className="text-slate-200">Settings &gt; Secrets</strong> مدیریت می‌شود و هرگز در پنل وب ذخیره یا نمایش داده نمی‌شود.
-            </p>
+            <div className="min-w-0">
+              <div className="text-sm font-black text-white flex flex-wrap items-center gap-2">
+                سرویس Gemini (<code dir="ltr" className="text-xs font-mono text-teal-300">GEMINI_API_KEY</code>)
+                {data.geminiKeyConfigured ?? data.keyConfigured ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                    <CheckCircle2 size={11} /> متصل
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                    <AlertTriangle size={11} /> تنظیم‌نشده
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                مدل‌های گوگل (Gemini Helium و Gemini 4 Hydrogen)
+              </p>
+            </div>
           </div>
         </div>
-        {!isOwner ? (
-          <div className="inline-flex items-center gap-1.5 text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1">
-            <ShieldAlert size={13} /> فقط‌خواندنی (ویرایش مخصوص مالک)
+
+        {/* OpenAI API Key */}
+        <div className="rounded-2xl border border-white/10 bg-[var(--kh-bg-elevated)] p-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                data.openaiKeyConfigured
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+              }`}
+            >
+              <Sparkles size={18} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-black text-white flex flex-wrap items-center gap-2">
+                سرویس OpenAI (<code dir="ltr" className="text-xs font-mono text-sky-300">OPENAI_API_KEY</code>)
+                {data.openaiKeyConfigured ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                    <CheckCircle2 size={11} /> متصل
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                    <AlertTriangle size={11} /> تنظیم‌نشده
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                پروکسی: <code dir="ltr" className="font-mono text-slate-300">{data.openaiBaseUrl || 'https://sub.omniai.cc/v1'}</code> (GPT-4o و سری GPT-5/6)
+              </p>
+            </div>
           </div>
-        ) : null}
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -490,10 +525,11 @@ export function AdminGeminiAiPanel({ adminFetch, isOwner }: Props) {
 
         {/* Preset Model Cards */}
         <div className="space-y-2.5">
-          <div className="text-xs font-bold text-slate-300">انتخاب مدل Gemini</div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="text-xs font-bold text-slate-300">انتخاب مدل هوش مصنوعی (مدل‌های Gemini و OpenAI)</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {data.models.map((m) => {
               const selected = !customModelMode && draft.model === m.id;
+              const isOpenAi = m.provider === 'openai';
               return (
                 <button
                   key={m.id}
@@ -515,13 +551,19 @@ export function AdminGeminiAiPanel({ adminFetch, isOwner }: Props) {
                   }}
                   className={`text-right rounded-xl border p-3.5 transition-all disabled:opacity-60 ${
                     selected
-                      ? 'border-teal-400/70 bg-teal-500/10'
+                      ? isOpenAi
+                        ? 'border-sky-400/80 bg-sky-500/10 ring-1 ring-sky-400/50'
+                        : 'border-teal-400/70 bg-teal-500/10 ring-1 ring-teal-400/50'
                       : 'border-white/10 bg-black/20 hover:border-white/25'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-black text-white">{m.label}</span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white/10 text-teal-200">
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        isOpenAi ? 'bg-sky-500/20 text-sky-200 border border-sky-400/30' : 'bg-white/10 text-teal-200'
+                      }`}
+                    >
                       {m.badge}
                     </span>
                   </div>

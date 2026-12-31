@@ -154,11 +154,12 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
       if (
         preferredModel !== 'auto' &&
         preferredModel !== 'gemini-helium' &&
-        preferredModel !== 'gemini-4-hydrogen'
+        preferredModel !== 'gemini-4-hydrogen' &&
+        preferredModel !== 'gpt-4o'
       ) {
         return res.status(400).json({
           error: 'invalid_studio_model',
-          message: 'برای استخراج صوتی فقط مدل‌های gemini-helium یا gemini-4-hydrogen (یا حالت خودکار امن) مجاز هستند.',
+          message: 'برای استخراج صوتی فقط مدل‌های gemini-helium، gemini-4-hydrogen، gpt-4o (یا حالت خودکار امن) مجاز هستند.',
         });
       }
       const rawThinking = String(body.thinkingLevel || 'medium').trim();
@@ -432,7 +433,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
 
       const rawModel = String(body.requestedModel || '').trim();
       const requestedModel =
-        rawModel && !isWeakLiteAudioModel(rawModel) && (rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen')
+        rawModel && !isWeakLiteAudioModel(rawModel) && (rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' || rawModel === 'gpt-4o')
           ? rawModel
           : undefined;
 

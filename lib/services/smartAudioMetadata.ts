@@ -16,6 +16,11 @@ import {
   recordGeminiTranslationUsage,
   type GeminiAiConfig,
 } from './geminiSettings';
+import {
+  isOpenAiModel,
+  getOpenAiApiKey,
+  callOpenAiChatCompletion,
+} from './openAiClient';
 
 export interface UnifiedTrackDates {
   created_date: string | null;
@@ -74,7 +79,7 @@ export interface ExtractedBilingualTitles {
 }
 
 export type SmartTitleTranslationResult =
-  | { ok: true; titleFa: string; source: 'gemini' | 'cache'; model?: string; durationMs?: number }
+  | { ok: true; titleFa: string; source: 'gemini' | 'openai' | 'cache'; model?: string; durationMs?: number }
   | {
       ok: false;
       reason: 'missing_key' | 'disabled' | 'empty_or_persian' | 'timeout' | 'api_error' | 'invalid_output';
@@ -1390,9 +1395,16 @@ export async function smartTranslateEnglishTitleToPersian(
   const timeoutMs = Math.max(15_000, Math.min(120_000, Math.round(config.timeoutMs || resolveGeminiTranslationTimeoutMs())));
   const cacheTtlMs = Math.max(1, Math.min(72, config.cacheTtlHours || 6)) * 60 * 60 * 1000;
 
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+  const isOpenAi = isOpenAiModel(model);
+  const apiKey = isOpenAi ? getOpenAiApiKey() : String(process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
-    return { ok: false, reason: 'missing_key' };
+    return {
+      ok: false,
+      reason: 'missing_key',
+      error: isOpenAi
+        ? 'کلید OPENAI_API_KEY در متغیرهای محیطی سرور تنظیم نشده است.'
+        : 'کلید GEMINI_API_KEY در متغیرهای محیطی سرور تنظیم نشده است.',
+    };
   }
 
   const artistContext = String(opts?.artistContext || '').trim();
@@ -1425,6 +1437,62 @@ export async function smartTranslateEnglishTitleToPersian(
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   try {
+    let cleaned = '';
+    let durationMs = 0;
+
+    if (isOpenAi) {
+      const completion = await callOpenAiChatCompletion({
+        model,
+        messages: [
+          { role: 'system', content: SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION },
+          { role: 'user', content: inputParts.join('\n') },
+        ],
+        timeoutMs,
+        customBaseUrl: config.openaiBaseUrl,
+      });
+      durationMs = completion.durationMs;
+      cleaned = sanitizeTranslatedPersianTitle(completion.content);
+
+      if (!cleaned || !containsPersianScript(cleaned) || cleaned.length > 160) {
+        recordGeminiTranslationUsage({
+          model,
+          thinkingLevel,
+          sourceTitle: cleanEn,
+          status: 'error',
+          durationMs,
+          isTest: opts?.isTest,
+          error: 'پاسخ معتبری به زبان فارسی از مدل OpenAI دریافت نشد.',
+        });
+        return { ok: false, reason: 'invalid_output', error: 'پاسخ معتبری به زبان فارسی از مدل OpenAI دریافت نشد.' };
+      }
+
+      if (config.cacheEnabled && !opts?.bypassCache) {
+        if (smartTitleTranslationCache.size >= TRANSLATION_CACHE_MAX_ENTRIES) {
+          const oldestKey = smartTitleTranslationCache.keys().next().value;
+          if (oldestKey) smartTitleTranslationCache.delete(oldestKey);
+        }
+        smartTitleTranslationCache.set(cacheKey, {
+          titleFa: cleaned,
+          expiresAt: Date.now() + cacheTtlMs,
+        });
+      }
+
+      recordGeminiTranslationUsage({
+        model,
+        thinkingLevel,
+        sourceTitle: cleanEn,
+        resultTitle: cleaned,
+        status: 'ok',
+        durationMs,
+        inputTokens: completion.usage.inputTokens,
+        outputTokens: completion.usage.outputTokens,
+        totalTokens: completion.usage.totalTokens,
+        isTest: opts?.isTest,
+      });
+
+      return { ok: true, titleFa: cleaned, source: 'openai', model, durationMs };
+    }
+
     const ai = getGeminiTranslationClient(apiKey, timeoutMs);
     const interactionPromise = ai.interactions.create({
       model,
@@ -1444,9 +1512,9 @@ export async function smartTranslateEnglishTitleToPersian(
     });
 
     const interaction = await Promise.race([interactionPromise, timeoutPromise]);
-    const durationMs = Date.now() - started;
+    durationMs = Date.now() - started;
     const rawOutput = String((interaction as { output_text?: string | null })?.output_text || '');
-    const cleaned = sanitizeTranslatedPersianTitle(rawOutput);
+    cleaned = sanitizeTranslatedPersianTitle(rawOutput);
 
     if (!cleaned || !containsPersianScript(cleaned) || cleaned.length > 160) {
       recordGeminiTranslationUsage({
@@ -1487,7 +1555,7 @@ export async function smartTranslateEnglishTitleToPersian(
     const durationMs = Date.now() - started;
     const message = err instanceof Error ? err.message : String(err);
     const isTimeout = /timeout|timed out|abort/i.test(message);
-    console.warn('[smartAudioMetadata] Gemini smart title translation failed:', message);
+    console.warn('[smartAudioMetadata] Smart title translation failed:', message);
     recordGeminiTranslationUsage({
       model,
       thinkingLevel,

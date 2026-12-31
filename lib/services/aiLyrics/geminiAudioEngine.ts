@@ -26,6 +26,11 @@ import {
 } from './multilingualEngine';
 import { buildTrackRagPromptContext } from './trackRagMemory';
 import { loadAdaptiveCorrectionsPromptContext } from './adaptiveCorrections';
+import {
+  isOpenAiModel,
+  getOpenAiApiKey,
+  callOpenAiChatCompletion,
+} from '../openAiClient';
 
 let cachedAudioGeminiClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
 let cachedTranscribeClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
@@ -101,10 +106,11 @@ function coerceSegmentLanguage(raw: unknown): SegmentLanguageCode | undefined {
 export const STUDIO_AUDIO_SETTINGS_DOC_ID = 'ai_lyrics_studio_settings';
 
 export interface StudioAudioModelSpec {
-  id: 'gemini-helium' | 'gemini-4-hydrogen';
+  id: 'gemini-helium' | 'gemini-4-hydrogen' | 'gpt-4o';
   label: string;
   description: string;
   defaultThinkingLevel: 'low' | 'medium' | 'high';
+  provider?: 'gemini' | 'openai';
 }
 
 export const STUDIO_AUDIO_MODEL_CATALOG: StudioAudioModelSpec[] = [
@@ -113,17 +119,26 @@ export const STUDIO_AUDIO_MODEL_CATALOG: StudioAudioModelSpec[] = [
     label: 'Gemini Helium',
     description: 'مدل استاندارد و دقیق برای استخراج صوتی فارسی، عربی، ترکی و آذربایجانی.',
     defaultThinkingLevel: 'medium',
+    provider: 'gemini',
   },
   {
     id: 'gemini-4-hydrogen',
     label: 'Gemini 4 Hydrogen',
     description: 'دقت زبانی و شعری بالاتر برای مداحی‌های پیچیده فارسی و عربی و تفکیک نیم‌فاصله.',
     defaultThinkingLevel: 'medium',
+    provider: 'gemini',
+  },
+  {
+    id: 'gpt-4o',
+    label: 'GPT-4o (OpenAI)',
+    description: 'مدل چندرسانه‌ای پیشرفته OpenAI با پردازش مستقیم صوتی یا متنی بر اساس کلید OpenAI.',
+    defaultThinkingLevel: 'medium',
+    provider: 'openai',
   },
 ];
 
 export interface StudioAudioSettings {
-  preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
+  preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen' | 'gpt-4o';
   thinkingLevel: 'low' | 'medium' | 'high';
   updatedAt?: number;
   updatedBy?: string;
@@ -150,7 +165,7 @@ export async function loadStudioAudioSettings(
     if (!raw || typeof raw !== 'object') return fallback;
     const rawModel = String(raw.preferredModel || 'auto').trim();
     const preferredModel: StudioAudioSettings['preferredModel'] =
-      rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' ? rawModel : 'auto';
+      rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' || rawModel === 'gpt-4o' ? rawModel : 'auto';
     const rawThinking = String(raw.thinkingLevel || 'medium').trim();
     const thinkingLevel: StudioAudioSettings['thinkingLevel'] =
       rawThinking === 'low' || rawThinking === 'high' ? rawThinking : 'medium';
@@ -173,7 +188,7 @@ export async function saveStudioAudioSettings(
   const current = await loadStudioAudioSettings(store);
   const rawModel = String(input.preferredModel ?? current.preferredModel).trim();
   const preferredModel: StudioAudioSettings['preferredModel'] =
-    rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' ? rawModel : 'auto';
+    rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' || rawModel === 'gpt-4o' ? rawModel : 'auto';
   const rawThinking = String(input.thinkingLevel ?? current.thinkingLevel).trim();
   const thinkingLevel: StudioAudioSettings['thinkingLevel'] =
     rawThinking === 'low' || rawThinking === 'high' ? rawThinking : 'medium';
@@ -460,10 +475,9 @@ export async function resolveStudioGeminiRuntime(opts?: {
   configuredGlobalModel: string;
   studioPreferredModel: StudioAudioSettings['preferredModel'];
   autoUpgradedFrom?: string;
-  thinkingLevel: 'minimal' | 'low' | 'medium' | 'high';
+  thinkingLevel: GeminiThinkingLevel;
   timeoutMs: number;
 }> {
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   const config = await getEffectiveGeminiConfig();
   const studioSettings = await loadStudioAudioSettings(opts?.store);
   const configuredGlobalModel = config.model || 'gemini-helium';
@@ -483,6 +497,9 @@ export async function resolveStudioGeminiRuntime(opts?: {
   } else {
     chosenModel = configuredGlobalModel;
   }
+
+  const isOpenAi = isOpenAiModel(chosenModel);
+  const apiKey = isOpenAi ? getOpenAiApiKey() : String(process.env.GEMINI_API_KEY || '').trim();
 
   const desiredThinking: GeminiThinkingLevel =
     opts?.overrideThinkingLevel ||
@@ -560,11 +577,16 @@ export async function extractLyricsChunkWithGemini(opts: {
     store: opts.store,
     overrideModel: opts.overrideModel,
   });
+  const isTargetOpenAi = isOpenAiModel(runtime.model);
   if (!runtime.apiKey) {
-    throw new Error('کلید GEMINI_API_KEY در تنظیمات سرور مقداردهی نشده است.');
+    throw new Error(
+      isTargetOpenAi
+        ? 'کلید OPENAI_API_KEY در متغیرهای محیطی سرور مقداردهی نشده است.'
+        : 'کلید GEMINI_API_KEY در تنظیمات سرور مقداردهی نشده است.',
+    );
   }
   if (!runtime.config.enabled) {
-    throw new Error('سرویس هوش مصنوعی Gemini در تنظیمات پنل مدیریت غیرفعال است.');
+    throw new Error('سرویس هوش مصنوعی در تنظیمات پنل مدیریت غیرفعال است.');
   }
 
   const effectiveLang: TrackLanguageSelection =
@@ -658,76 +680,120 @@ export async function extractLyricsChunkWithGemini(opts: {
     opts.signal.addEventListener('abort', onParentAbort, { once: true });
   }
 
-  try {
-    const ai = getSharedGeminiClient(runtime.apiKey, runtime.timeoutMs);
-    const systemInstruction = buildMultilingualSystemInstruction(effectiveLang);
+  const systemInstruction = buildMultilingualSystemInstruction(effectiveLang);
 
-    const requestPromise = ai.interactions.create(
-      {
+  try {
+    let rawOut = '';
+    let durationMs = 0;
+    let tokenUsage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } = {};
+
+    if (isOpenAiModel(runtime.model)) {
+      const completion = await callOpenAiChatCompletion({
         model: runtime.model,
-        input: [
+        messages: [
           {
-            type: 'audio',
-            mime_type: opts.chunk.mimeType,
-            data: audioBase64,
+            role: 'system',
+            content:
+              systemInstruction +
+              '\n\nYou MUST respond with valid JSON containing {"hasVocals": boolean, "language": string, "segments": [{"text": string, "approxStartSec": number, "approxEndSec": number, "confidence": number, "status": "recognized" | "uncertain" | "instrumental", "language"?: string, "languageConfidence"?: number, "uncertainReason"?: string, "alternativeTexts"?: string[]}]}',
           },
           {
-            type: 'text',
-            text: textPrompt,
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: textPrompt,
+              },
+              {
+                type: 'input_audio',
+                input_audio: {
+                  data: audioBase64,
+                  format: opts.chunk.mimeType.includes('wav') ? 'wav' : 'mp3',
+                },
+              },
+            ],
           },
         ],
-        system_instruction: systemInstruction,
-        generation_config: {
-          thinking_level: runtime.thinkingLevel,
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: SEGMENT_EXTRACTION_SCHEMA as unknown as Record<string, unknown>,
-        },
-        store: false,
-      },
-      {
-        timeout: runtime.timeoutMs,
+        response_format: { type: 'json_object' },
+        timeoutMs: runtime.timeoutMs,
         signal: callAbort.signal,
-        fetchOptions: { signal: callAbort.signal },
-      },
-    );
+        customBaseUrl: runtime.config.openaiBaseUrl,
+      });
 
-    const timeoutOrAbortPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        const timeoutErr = new Error(
-          `مهلت انتظار پاسخ Gemini (${Math.round(runtime.timeoutMs / 1000)}s) تمام شد.`,
-        );
-        callAbort.abort('TIMEOUT');
-        reject(timeoutErr);
-      }, runtime.timeoutMs + 2500);
-      timer.unref?.();
+      durationMs = completion.durationMs;
+      rawOut = completion.content;
+      tokenUsage = completion.usage;
+    } else {
+      const ai = getSharedGeminiClient(runtime.apiKey, runtime.timeoutMs);
 
-      if (callAbort.signal.aborted) {
-        const reason = String(callAbort.signal.reason || 'CANCELLED');
-        reject(new Error(reason === 'PAUSED' ? 'PAUSED' : reason === 'TIMEOUT' ? 'مهلت انتظار پاسخ Gemini تمام شد.' : 'CANCELLED'));
-        return;
-      }
-      callAbort.signal.addEventListener(
-        'abort',
-        () => {
-          const reason = String(callAbort.signal.reason || 'CANCELLED');
-          if (reason === 'TIMEOUT') {
-            reject(new Error(`مهلت انتظار پاسخ Gemini (${Math.round(runtime.timeoutMs / 1000)}s) تمام شد.`));
-          } else {
-            reject(new Error(reason === 'PAUSED' ? 'PAUSED' : 'CANCELLED'));
-          }
+      const requestPromise = ai.interactions.create(
+        {
+          model: runtime.model,
+          input: [
+            {
+              type: 'audio',
+              mime_type: opts.chunk.mimeType,
+              data: audioBase64,
+            },
+            {
+              type: 'text',
+              text: textPrompt,
+            },
+          ],
+          system_instruction: systemInstruction,
+          generation_config: {
+            thinking_level: runtime.thinkingLevel,
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: SEGMENT_EXTRACTION_SCHEMA as unknown as Record<string, unknown>,
+          },
+          store: false,
         },
-        { once: true },
+        {
+          timeout: runtime.timeoutMs,
+          signal: callAbort.signal,
+          fetchOptions: { signal: callAbort.signal },
+        },
       );
-    });
 
-    const interaction = await Promise.race([requestPromise, timeoutOrAbortPromise]);
-    const durationMs = Date.now() - started;
-    const rawOut = String((interaction as { output_text?: string | null })?.output_text || '');
+      const timeoutOrAbortPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const timeoutErr = new Error(
+            `مهلت انتظار پاسخ Gemini (${Math.round(runtime.timeoutMs / 1000)}s) تمام شد.`,
+          );
+          callAbort.abort('TIMEOUT');
+          reject(timeoutErr);
+        }, runtime.timeoutMs + 2500);
+        timer.unref?.();
+
+        if (callAbort.signal.aborted) {
+          const reason = String(callAbort.signal.reason || 'CANCELLED');
+          reject(new Error(reason === 'PAUSED' ? 'PAUSED' : reason === 'TIMEOUT' ? 'مهلت انتظار پاسخ Gemini تمام شد.' : 'CANCELLED'));
+          return;
+        }
+        callAbort.signal.addEventListener(
+          'abort',
+          () => {
+            const reason = String(callAbort.signal.reason || 'CANCELLED');
+            if (reason === 'TIMEOUT') {
+              reject(new Error(`مهلت انتظار پاسخ Gemini (${Math.round(runtime.timeoutMs / 1000)}s) تمام شد.`));
+            } else {
+              reject(new Error(reason === 'PAUSED' ? 'PAUSED' : 'CANCELLED'));
+            }
+          },
+          { once: true },
+        );
+      });
+
+      const interaction = await Promise.race([requestPromise, timeoutOrAbortPromise]);
+      durationMs = Date.now() - started;
+      rawOut = String((interaction as { output_text?: string | null })?.output_text || '');
+      tokenUsage = extractUsageTokensFromInteraction(interaction);
+    }
+
     const parsed = parseGeminiSegmentsPayload(rawOut, effectiveLang);
-    const tokenUsage = extractUsageTokensFromInteraction(interaction);
     const passSource: TranscriptionCandidate['source'] = opts.passName.startsWith('pass2')
       ? 'pass2'
       : 'pass1';

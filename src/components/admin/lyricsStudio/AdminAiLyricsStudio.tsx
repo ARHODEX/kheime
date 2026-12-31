@@ -127,7 +127,7 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
   const [langLocked, setLangLocked] = useState(false);
 
   // Studio Audio Model override (independent of global title-translation model)
-  const [studioModelPref, setStudioModelPref] = useState<'auto' | 'gemini-helium' | 'gemini-4-hydrogen'>('auto');
+  const [studioModelPref, setStudioModelPref] = useState<'auto' | 'gemini-helium' | 'gemini-4-hydrogen' | 'gpt-4o'>('auto');
   const [studioThinkingPref, setStudioThinkingPref] = useState<'low' | 'medium' | 'high'>('medium');
 
   const [monitoredJobId, setMonitoredJobId] = useState<string | null>(null);
@@ -392,7 +392,7 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
   };
 
   const handleStudioModelChange = async (
-    nextModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen',
+    nextModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen' | 'gpt-4o',
     nextThinking: 'low' | 'medium' | 'high',
   ) => {
     setStudioModelPref(nextModel);
@@ -404,11 +404,17 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
         thinkingLevel: nextThinking,
       });
       await loadDashboardAndDiscovery();
+      const modelLabel =
+        nextModel === 'gpt-4o'
+          ? 'GPT-4o (OpenAI)'
+          : nextModel === 'gemini-4-hydrogen'
+            ? 'Gemini 4 Hydrogen'
+            : 'Gemini Helium';
       flashNotice(
         'success',
         nextModel === 'auto'
           ? 'مدل صوتی روی حالت خودکار امن تنظیم شد (ارتقاء خودکار از flash-lite به Gemini Helium).'
-          : `مدل صوتی استودیو روی «${nextModel === 'gemini-4-hydrogen' ? 'Gemini 4 Hydrogen' : 'Gemini Helium'}» (${nextThinking}) ذخیره شد.`,
+          : `مدل صوتی استودیو روی «${modelLabel}» (${nextThinking}) ذخیره شد.`,
       );
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : 'خطا در ذخیره تنظیمات مدل صوتی.');
@@ -429,7 +435,7 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     try {
       const isSameTrack = selectedTrackKey === trackKey;
       const requestedModel =
-        studioModelPref === 'gemini-helium' || studioModelPref === 'gemini-4-hydrogen'
+        studioModelPref === 'gemini-helium' || studioModelPref === 'gemini-4-hydrogen' || studioModelPref === 'gpt-4o'
           ? studioModelPref
           : undefined;
       const job = await startStudioJob({
@@ -738,7 +744,7 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
             value={studioModelPref}
             disabled={busyAction === 'model' || jobIsActive}
             onChange={(e) => {
-              const next = e.target.value as 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
+              const next = e.target.value as 'auto' | 'gemini-helium' | 'gemini-4-hydrogen' | 'gpt-4o';
               void handleStudioModelChange(next, studioThinkingPref);
             }}
             className={`${adminSelectClass} !py-1 !text-xs`}
@@ -746,6 +752,7 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
             <option value="auto">خودکار امن (Gemini Helium)</option>
             <option value="gemini-helium">Gemini Helium (متعادل)</option>
             <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (دقت زبانی بالا)</option>
+            <option value="gpt-4o">GPT-4o (OpenAI - استخراج چندرسانه‌ای)</option>
           </select>
           <select
             aria-label="انتخاب سطح تفکر صوتی"

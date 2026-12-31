@@ -13,6 +13,7 @@ import {
   getSmartTitleTranslationCacheSize,
   smartTranslateEnglishTitleToPersian,
 } from '../services/smartAudioMetadata';
+import { isOpenAiModel } from '../services/openAiClient';
 import {
   applyPersianTitlesToCatalog,
   scanNonPersianTitles,
@@ -72,6 +73,7 @@ export function registerAdminAiRoutes(app: Express, deps: AdminAiRouteDeps): voi
           timeoutMs: body.timeoutMs,
           cacheEnabled: body.cacheEnabled,
           cacheTtlHours: body.cacheTtlHours,
+          openaiBaseUrl: typeof body.openaiBaseUrl === 'string' ? body.openaiBaseUrl : undefined,
         },
         actor,
       );
@@ -152,7 +154,10 @@ export function registerAdminAiRoutes(app: Express, deps: AdminAiRouteDeps): voi
         error: failError,
         message:
           failReason === 'missing_key'
-            ? 'کلید GEMINI_API_KEY در متغیرهای محیطی سرور تنظیم نشده است.'
+            ? failError ||
+              (isOpenAiModel(testModel)
+                ? 'کلید OPENAI_API_KEY در متغیرهای محیطی سرور تنظیم نشده است.'
+                : 'کلید GEMINI_API_KEY در متغیرهای محیطی سرور تنظیم نشده است.')
             : failReason === 'empty_or_persian'
               ? 'عنوان نمونه باید انگلیسی (دارای حروف لاتین و بدون حروف فارسی) باشد.'
               : failReason === 'timeout'
