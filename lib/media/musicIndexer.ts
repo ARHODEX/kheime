@@ -10,6 +10,7 @@ import {
   resolveUnifiedTrackDates,
   splitBilingualAlbum,
 } from '../services/smartAudioMetadata';
+import { isIndexableStoragePath, isSkippedStorageDirName } from '../utils/publicMedia';
 
 const SIDECAR_COVER_EXTS = ['.cover.webp', '.cover.jpg', '.cover.jpeg', '.cover.png'];
 
@@ -65,6 +66,26 @@ export class MusicIndexer {
     try {
       const parsed = await this.store.loadMusicIndexCache<MusicIndexCacheFile | null>(null);
       if (!parsed || parsed.version !== 1 || typeof parsed.tracks !== 'object') return fb;
+      let purged = 0;
+      const cleanTracks: MusicIndexCacheFile['tracks'] = {};
+      for (const [key, entry] of Object.entries(parsed.tracks)) {
+        const trackPath = entry?.track?.path ?? key;
+        if (!isIndexableStoragePath(key) || !isIndexableStoragePath(trackPath)) {
+          purged += 1;
+          continue;
+        }
+        cleanTracks[key] = entry;
+      }
+      if (purged > 0) {
+        const cleaned: MusicIndexCacheFile = {
+          version: 1,
+          updatedAt: Date.now(),
+          tracks: cleanTracks,
+        };
+        this.saveMusicIndexCache(cleaned);
+        console.log(`[MusicIndex] Purged ${purged} hidden/cache track entries from cache.`);
+        return cleaned;
+      }
       return parsed;
     } catch (error) {
       console.error('[MusicIndex] Failed to read cache, rebuilding index.', error);
@@ -96,7 +117,7 @@ export class MusicIndexer {
   public async applyMusicIndexFromCache(cache: MusicIndexCacheFile) {
     let tracks = Object.values(cache.tracks)
       .map((entry) => entry?.track)
-      .filter(Boolean) as Record<string, unknown>[];
+      .filter((t) => t && isIndexableStoragePath(t.path)) as Record<string, unknown>[];
     tracks = await applyAllOverridesToMusicIndex(this.store, tracks);
     this.musicIndex = tracks;
     this.musicIndexCacheMtime = cache.updatedAt || 0;
@@ -243,7 +264,6 @@ export class MusicIndexer {
       const cachedIndex = await this.loadMusicIndexCache();
       const nextCache: MusicIndexCacheFile = { version: 1, updatedAt: Date.now(), tracks: {} };
       const files: Array<{ fullPath: string; relativePath: string; stats: fs.Stats }> = [];
-      const skipDirs = ['.thumbnails', 'thumbnails', 'uploads', 'temp'];
       const musicExtensions = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.wma'];
 
       const scan = async (dir: string) => {
@@ -252,16 +272,19 @@ export class MusicIndexer {
         for (const item of items) {
           const fullPath = path.join(dir, item.name);
           if (item.isDirectory()) {
-            if (skipDirs.includes(item.name.toLowerCase())) continue;
+            if (isSkippedStorageDirName(item.name)) continue;
             await scan(fullPath);
             continue;
           }
 
+          if (item.name.startsWith('.')) continue;
           if (!musicExtensions.includes(path.extname(item.name).toLowerCase())) continue;
+          const relativePath = path.relative(this.storageDir, fullPath).replace(/\\/g, '/');
+          if (!isIndexableStoragePath(relativePath)) continue;
           const stats = await fs.promises.stat(fullPath);
           files.push({
             fullPath,
-            relativePath: path.relative(this.storageDir, fullPath).replace(/\\/g, '/'),
+            relativePath,
             stats,
           });
         }

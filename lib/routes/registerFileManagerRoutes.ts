@@ -505,7 +505,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         // Skip transcode if the file is already small (< 1.2 MB)
         if (stat.size <= 1_200_000) return null;
 
-        const cacheDir = path.join(storageDir, '.khime-datasaver-cache');
+        const cacheDir = path.join(thumbnailsDir, 'datasaver-cache');
         const key = crypto
             .createHash('sha1')
             .update(`${fullPath}:${stat.size}:${Math.round(stat.mtimeMs)}`)
@@ -531,6 +531,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                     const timer = setTimeout(() => reject(new Error('ffmpeg_timeout')), 25_000);
                     ffmpeg(fullPath)
                         .noVideo()
+                        .outputOptions(['-map_metadata', '-1'])
                         .audioCodec('libmp3lame')
                         .audioBitrate('64k')
                         .audioChannels(1)
@@ -752,7 +753,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                 const files = fs.readdirSync(playlistPath);
                 const musicExtensions = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.wma'];
                 tracks = files
-                    .filter(file => musicExtensions.includes(path.extname(file).toLowerCase()))
+                    .filter(file => !file.startsWith('.') && musicExtensions.includes(path.extname(file).toLowerCase()))
                     .map(file => ({ path: `${username === 'public-album' ? 'Albums' : 'Playlists'}/${playlistId}/${file}` }));
                 playlist = { id: playlistId, name: playlistId, tracks };
             }

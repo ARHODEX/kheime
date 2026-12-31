@@ -266,7 +266,11 @@ import {
     type TrackMeta,
 } from './lib/services/listeningIntelligence';
 import { resolveInsideStorage } from './lib/utils/storagePath';
-import { isAllowedPublicFile } from './lib/utils/publicMedia';
+import {
+    isAllowedPublicFile,
+    isIndexableStoragePath,
+    isSkippedStorageDirName,
+} from './lib/utils/publicMedia';
 import { issueRefreshToken, resolveRefreshToken, revokeRefreshToken, revokeAllRefreshTokens } from './lib/utils/refreshToken';
 import {
     clearVerifiedMobile,
@@ -1704,6 +1708,26 @@ async function startServer() {
         try {
             const parsed = await store.loadMusicIndexCache<MusicIndexCacheFile | null>(null);
             if (!parsed || parsed.version !== 1 || typeof parsed.tracks !== 'object') return fb;
+            let purged = 0;
+            const cleanTracks: Record<string, MusicIndexCacheEntry> = {};
+            for (const [key, entry] of Object.entries(parsed.tracks)) {
+                const trackPath = entry?.track?.path ?? key;
+                if (!isIndexableStoragePath(key) || !isIndexableStoragePath(trackPath)) {
+                    purged += 1;
+                    continue;
+                }
+                cleanTracks[key] = entry;
+            }
+            if (purged > 0) {
+                const cleaned: MusicIndexCacheFile = {
+                    version: 1,
+                    updatedAt: Date.now(),
+                    tracks: cleanTracks,
+                };
+                store.saveMusicIndexCache(cleaned);
+                console.log(`[MusicIndex] Purged ${purged} hidden/cache track entries from cache.`);
+                return cleaned;
+            }
             return parsed;
         } catch (error) {
             console.error('[MusicIndex] Failed to read cache, rebuilding index.', error);
@@ -1929,7 +1953,7 @@ async function startServer() {
         await ensureLyricsMetaLoaded();
         let tracks = Object.values(cache.tracks)
             .map((entry) => entry?.track)
-            .filter(Boolean) as Record<string, unknown>[];
+            .filter((t) => t && isIndexableStoragePath(t.path)) as Record<string, unknown>[];
         tracks = await applyAllOverridesToMusicIndex(store, tracks);
         tracks = tracks.map((t) => {
             const lm = lyricsMetaByPath.get(catalogPathFromLyricsClientInput(String(t.path || '')));
@@ -2120,24 +2144,25 @@ async function startServer() {
             const cachedIndex = await loadMusicIndexCache();
             const nextCache: MusicIndexCacheFile = { version: 1, updatedAt: Date.now(), tracks: {} };
             const files: Array<{ fullPath: string; relativePath: string; stats: fs.Stats }> = [];
-            const skipDirs = ['.thumbnails', 'thumbnails', 'uploads', 'temp'];
-
             const scan = async (dir: string) => {
                 if (!fs.existsSync(dir)) return;
                 const items = await fs.promises.readdir(dir, { withFileTypes: true });
                 for (const item of items) {
                     const fullPath = path.join(dir, item.name);
                     if (item.isDirectory()) {
-                        if (skipDirs.includes(item.name.toLowerCase())) continue;
+                        if (isSkippedStorageDirName(item.name)) continue;
                         await scan(fullPath);
                         continue;
                     }
 
+                    if (item.name.startsWith('.')) continue;
                     if (!musicExtensions.includes(path.extname(item.name).toLowerCase())) continue;
+                    const relativePath = path.relative(storageDir, fullPath).replace(/\\/g, '/');
+                    if (!isIndexableStoragePath(relativePath)) continue;
                     const stats = await fs.promises.stat(fullPath);
                     files.push({
                         fullPath,
-                        relativePath: path.relative(storageDir, fullPath).replace(/\\/g, '/'),
+                        relativePath,
                         stats,
                     });
                 }

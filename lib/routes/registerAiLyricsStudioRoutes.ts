@@ -503,7 +503,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
       if (!Array.isArray(body.segments)) {
         return res.status(400).json({ error: 'segments_required', message: 'لیست بخش‌های متن ارسال نشده است.' });
       }
-      if (body.segments.length > 600) {
+      if (body.segments.length > 2500) {
         return res.status(400).json({ error: 'too_many_segments', message: 'تعداد بخش‌ها از حد مجاز بیشتر است.' });
       }
 
@@ -599,7 +599,9 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
       const trackKey = String(req.body?.trackKey || req.body?.path || '').trim();
       if (!trackKey) return res.status(400).json({ error: 'track_key_required' });
       const note = typeof req.body?.note === 'string' ? req.body.note.slice(0, 180) : undefined;
-      const result = await approveTrackLyricsDraft(store, trackKey, adminUsername(req), note);
+      const result = await approveTrackLyricsDraft(store, trackKey, adminUsername(req), note, {
+        musicIndex: getMusicIndex(),
+      });
       logActivity?.(req, 'AI Lyrics Draft Approved', `track=${trackKey}`);
       res.json({
         success: true,
@@ -609,6 +611,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
         validation: result.validation,
       });
     } catch (err) {
+      console.error('[lyrics-studio/tracks/approve]', err);
       res.status(400).json({
         error: 'approve_failed',
         message: err instanceof Error ? err.message : 'خطا در تأیید پیش‌نویس.',
@@ -653,6 +656,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
         versions: result.rag.versions,
       });
     } catch (err) {
+      console.error('[lyrics-studio/tracks/publish]', err);
       res.status(400).json({
         error: 'publish_failed',
         message: err instanceof Error ? err.message : 'خطا در انتشار نهایی متن.',

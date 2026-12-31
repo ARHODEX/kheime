@@ -73,7 +73,8 @@ const JOBS_DOC_ID = 'ai_lyrics_jobs';
 const ACTIVE_JOB_LEASE_KEY = 'ai_lyrics_studio_active';
 const DEFAULT_JOB_LEASE_TTL_MS = 30_000;
 const TRACK_LOCK_TTL_MS = 25_000;
-const MAX_JOBS_HISTORY = 150;
+const MAX_JOBS_HISTORY = 60;
+const FULL_JOB_PAYLOAD_KEEP = 15;
 const PROCESS_OWNER_PREFIX = `proc_${process.pid}_${crypto.randomBytes(4).toString('hex')}`;
 
 export type JobsStoreDoc = {
@@ -232,6 +233,21 @@ export async function loadJobsDoc(store: MontiboxDataStore): Promise<JobsStoreDo
   };
 }
 
+function compactJobsList(jobs: LyricsJobRecord[]): LyricsJobRecord[] {
+  const sliced = jobs.slice(0, MAX_JOBS_HISTORY);
+  return sliced.map((j, idx) => {
+    if (idx < FULL_JOB_PAYLOAD_KEEP || isActiveJobState(j.state)) return j;
+    // Older completed jobs keep compact logs/stats; authoritative drafts live in per-track RAG docs
+    if (!j.segments?.length && !j.acousticSummary) return j;
+    return {
+      ...j,
+      segments: [],
+      acousticSummary: undefined,
+      logs: Array.isArray(j.logs) ? j.logs.slice(-40) : [],
+    };
+  });
+}
+
 async function mutateJobsDoc<T>(
   store: MontiboxDataStore,
   mutator: (doc: JobsStoreDoc) => Promise<T> | T,
@@ -251,7 +267,7 @@ async function mutateJobsDoc<T>(
       next: {
         version: 1,
         activeJobId: doc.activeJobId,
-        jobs: doc.jobs.slice(0, MAX_JOBS_HISTORY),
+        jobs: compactJobsList(doc.jobs),
       },
       result,
       write: true,
@@ -1834,7 +1850,21 @@ export async function saveTrackDraftEdits(
       Math.round((Number(track?.duration) || 0) * 1000),
     );
 
-    const normalizedIncoming: StudioLyricSegment[] = input.segments.map((seg, idx) => {
+    const hasAnyRealLine = input.segments.some(
+      (s) => s.status === 'instrumental' || String(s.text || '').trim().length > 0,
+    );
+    const filteredIncoming = hasAnyRealLine
+      ? input.segments.filter((s) => s.status === 'instrumental' || String(s.text || '').trim().length > 0)
+      : input.segments;
+
+    const seenIds = new Set<string>();
+    const normalizedIncoming: StudioLyricSegment[] = filteredIncoming.map((seg, idx) => {
+      let safeId = String(seg.id || '').trim() || `seg_manual_${Date.now().toString(36)}_${idx}`;
+      if (seenIds.has(safeId)) {
+        safeId = `${safeId}_${idx}`;
+      }
+      seenIds.add(safeId);
+
       const old = prevMap.get(seg.id);
       const rawText = String(seg.text || '').trim();
       const segHint =
@@ -1857,13 +1887,15 @@ export async function saveTrackDraftEdits(
         seg.status === 'instrumental'
           ? rawText || '[موسیقی / بی‌کلام]'
           : preserveOrthographyForLanguage(rawText, orthoLang);
-      let startMs = Math.max(0, Math.round(Number(seg.startMs) || 0));
-      let endMs = Math.max(startMs + 150, Math.round(Number(seg.endMs) || startMs + 500));
-      // Safely clamp tiny rounding overshoots beyond known audio duration (<= 1500ms)
-      if (knownDurationMs > 1000 && endMs > knownDurationMs && endMs - knownDurationMs <= 1500) {
+      const rawStart = Number(seg.startMs);
+      const rawEnd = Number(seg.endMs);
+      let startMs = Number.isFinite(rawStart) ? Math.max(0, Math.round(rawStart)) : 0;
+      let endMs = Number.isFinite(rawEnd) ? Math.max(startMs + 150, Math.round(rawEnd)) : startMs + 500;
+      // Safely clamp ANY overshoot beyond known audio duration (VBR header mismatch / AI drift)
+      if (knownDurationMs > 1000 && endMs > knownDurationMs) {
         endMs = knownDurationMs;
-        if (startMs >= endMs - 150) {
-          startMs = Math.max(0, endMs - 200);
+        if (startMs >= endMs - 100) {
+          startMs = Math.max(0, endMs - 150);
         }
       }
 
@@ -1876,7 +1908,7 @@ export async function saveTrackDraftEdits(
 
       return {
         ...seg,
-        id: seg.id || `seg_manual_${Date.now().toString(36)}_${idx}`,
+        id: safeId,
         text: cleanText,
         startMs,
         endMs,
@@ -1893,6 +1925,8 @@ export async function saveTrackDraftEdits(
       };
     });
 
+    normalizedIncoming.sort((a, b) => (a.startMs !== b.startMs ? a.startMs - b.startMs : a.endMs - b.endMs));
+
     const durationMs = Math.max(
       knownDurationMs,
       normalizedIncoming.length > 0 ? Math.max(...normalizedIncoming.map((s) => s.endMs)) : 0,
@@ -1903,6 +1937,7 @@ export async function saveTrackDraftEdits(
       acousticSummary: base.acousticSummary,
       expectedLanguage: base.selectedLanguage,
       languageLocked: base.languageLocked,
+      allowOperatorLanguageOverride: true,
     });
     const trackLang = identifyTrackLanguage(validated, base.selectedLanguage, base.languageLocked);
 
@@ -1955,15 +1990,19 @@ export async function saveTrackDraftEdits(
     };
   });
 
-  // Sync latest segments into the most recent job record for this track if one exists
-  await mutateJobsDoc(store, (doc) => {
-    const job = doc.jobs.find((j) => catalogPathFromLyricsClientInput(j.trackKey) === canon);
-    if (job && !isActiveJobState(job.state)) {
-      job.segments = rag.draftSegments;
-      job.validation = validation;
-      job.updatedAt = Date.now();
-    }
-  });
+  // Sync latest segments into the most recent job record for this track (non-fatal if jobs doc contends)
+  try {
+    await mutateJobsDoc(store, (doc) => {
+      const job = doc.jobs.find((j) => catalogPathFromLyricsClientInput(j.trackKey) === canon);
+      if (job && !isActiveJobState(job.state)) {
+        job.segments = rag.draftSegments;
+        job.validation = validation;
+        job.updatedAt = Date.now();
+      }
+    });
+  } catch (err) {
+    console.warn(`[ai-lyrics-studio] Non-fatal jobs sync warning on save for "${canon}":`, err);
+  }
 
   return { rag, validation };
 }
@@ -2049,19 +2088,54 @@ export async function approveTrackLyricsDraft(
   trackKey: string,
   actor: string,
   note?: string,
+  opts?: { musicIndex?: StudioCatalogTrack[] },
 ): Promise<{ rag: TrackRagMemory; validation: ValidationSummary }> {
   const canon = catalogPathFromLyricsClientInput(trackKey);
+  const track = opts?.musicIndex ? findTrackInCatalog(opts.musicIndex, canon) : null;
 
   const { rag: nextRag, validation } = await mutateTrackRagMemory(store, canon, (current) => {
     if (!current || !current.draftSegments.length) {
       throw new Error('پیش‌نویس قابل تأییدی برای این نوا وجود ندارد.');
     }
 
-    const { segments: validated, summary } = validateLyricsSegments(current.draftSegments, {
-      durationMs: current.durationMs || current.audioInfo?.durationMs || 0,
+    const hasAnyRealLine = current.draftSegments.some(
+      (s) => s.status === 'instrumental' || String(s.text || '').trim().length > 0,
+    );
+    const cleanedSource = hasAnyRealLine
+      ? current.draftSegments.filter((s) => s.status === 'instrumental' || String(s.text || '').trim().length > 0)
+      : current.draftSegments;
+
+    const knownDurationMs = Math.max(
+      current.durationMs || 0,
+      current.audioInfo?.durationMs || 0,
+      Math.round((Number(track?.duration) || 0) * 1000),
+    );
+
+    const sanitizedSegments = cleanedSource
+      .map((s) => {
+        const rawStart = Number(s.startMs);
+        const rawEnd = Number(s.endMs);
+        let startMs = Number.isFinite(rawStart) ? Math.max(0, Math.round(rawStart)) : 0;
+        let endMs = Number.isFinite(rawEnd) ? Math.max(startMs + 150, Math.round(rawEnd)) : startMs + 500;
+        if (knownDurationMs > 1000 && endMs > knownDurationMs) {
+          endMs = knownDurationMs;
+          if (startMs >= endMs - 100) startMs = Math.max(0, endMs - 150);
+        }
+        return { ...s, startMs, endMs };
+      })
+      .sort((a, b) => (a.startMs !== b.startMs ? a.startMs - b.startMs : a.endMs - b.endMs));
+
+    const effectiveDurationMs = Math.max(
+      knownDurationMs,
+      sanitizedSegments.length > 0 ? Math.max(...sanitizedSegments.map((s) => s.endMs)) : 0,
+    );
+
+    const { segments: validated, summary } = validateLyricsSegments(sanitizedSegments, {
+      durationMs: effectiveDurationMs,
       acousticSummary: current.acousticSummary,
       expectedLanguage: current.selectedLanguage,
       languageLocked: current.languageLocked,
+      allowOperatorLanguageOverride: true,
     });
 
     if (!summary.canPublish) {
@@ -2108,6 +2182,7 @@ export async function approveTrackLyricsDraft(
     const next = appendRagVersionSnapshot(
       {
         ...current,
+        durationMs: effectiveDurationMs,
         draftSegments: approvedSegments,
         draftStatus: 'approved',
       },
@@ -2121,17 +2196,21 @@ export async function approveTrackLyricsDraft(
     };
   });
 
-  await mutateJobsDoc(store, (doc) => {
-    const job = doc.jobs.find((j) => catalogPathFromLyricsClientInput(j.trackKey) === canon);
-    if (job && !isActiveJobState(job.state)) {
-      job.state = 'APPROVED';
-      job.stageLabel = STAGE_LABELS.APPROVED;
-      job.segments = nextRag.draftSegments;
-      job.validation = validation;
-      job.logs.push(makeLog('APPROVED', 'success', `پیش‌نویس توسط ${actor} تأیید شد.`));
-      job.updatedAt = Date.now();
-    }
-  });
+  try {
+    await mutateJobsDoc(store, (doc) => {
+      const job = doc.jobs.find((j) => catalogPathFromLyricsClientInput(j.trackKey) === canon);
+      if (job && !isActiveJobState(job.state)) {
+        job.state = 'APPROVED';
+        job.stageLabel = STAGE_LABELS.APPROVED;
+        job.segments = nextRag.draftSegments;
+        job.validation = validation;
+        job.logs.push(makeLog('APPROVED', 'success', `پیش‌نویس توسط ${actor} تأیید شد.`));
+        job.updatedAt = Date.now();
+      }
+    });
+  } catch (err) {
+    console.warn(`[ai-lyrics-studio] Non-fatal jobs sync warning on approve for "${canon}":`, err);
+  }
 
   return { rag: nextRag, validation };
 }
@@ -2198,16 +2277,37 @@ export async function publishApprovedLyrics(
         throw new Error('پیش از انتشار در کاتالوگ، پیش‌نویس باید ابتدا تأیید (Approve) شود.');
       }
 
-      const effectiveDurationMs = Math.max(
+      const knownDurationMs = Math.max(
         rag.durationMs || 0,
         rag.audioInfo?.durationMs || 0,
         Math.round((Number(track.duration) || 0) * 1000),
       );
-      const { segments: validated, summary: validation } = validateLyricsSegments(rag.draftSegments, {
+      const nonEmptyDraft = rag.draftSegments.filter(
+        (s) => s.status === 'instrumental' || String(s.text || '').trim().length > 0,
+      );
+      const sanitizedDraft = (nonEmptyDraft.length > 0 ? nonEmptyDraft : rag.draftSegments)
+        .map((s) => {
+          const rawStart = Number(s.startMs);
+          const rawEnd = Number(s.endMs);
+          let startMs = Number.isFinite(rawStart) ? Math.max(0, Math.round(rawStart)) : 0;
+          let endMs = Number.isFinite(rawEnd) ? Math.max(startMs + 150, Math.round(rawEnd)) : startMs + 500;
+          if (knownDurationMs > 1000 && endMs > knownDurationMs) {
+            endMs = knownDurationMs;
+            if (startMs >= endMs - 100) startMs = Math.max(0, endMs - 150);
+          }
+          return { ...s, startMs, endMs };
+        })
+        .sort((a, b) => (a.startMs !== b.startMs ? a.startMs - b.startMs : a.endMs - b.endMs));
+      const effectiveDurationMs = Math.max(
+        knownDurationMs,
+        sanitizedDraft.length > 0 ? Math.max(...sanitizedDraft.map((s) => s.endMs)) : 0,
+      );
+      const { segments: validated, summary: validation } = validateLyricsSegments(sanitizedDraft, {
         durationMs: effectiveDurationMs,
         acousticSummary: rag.acousticSummary,
         expectedLanguage: rag.selectedLanguage,
         languageLocked: rag.languageLocked,
+        allowOperatorLanguageOverride: true,
       });
       if (!validation.canPublish) {
         const blockingDetails = validation.issues
@@ -2326,15 +2426,19 @@ export async function publishApprovedLyrics(
         return { memory: updated, result: updated, write: true };
       });
 
-      await mutateJobsDoc(deps.store, (jDoc) => {
-        const job = jDoc.jobs.find((j) => catalogPathFromLyricsClientInput(j.trackKey) === canon);
-        if (job && !isActiveJobState(job.state)) {
-          job.state = 'PUBLISHED';
-          job.stageLabel = STAGE_LABELS.PUBLISHED;
-          job.logs.push(makeLog('PUBLISHED', 'success', `متن همگام‌سازی‌شده با موفقیت توسط ${actor} منتشر شد (${syncedLines.length} خط).`));
-          job.updatedAt = Date.now();
-        }
-      });
+      try {
+        await mutateJobsDoc(deps.store, (jDoc) => {
+          const job = jDoc.jobs.find((j) => catalogPathFromLyricsClientInput(j.trackKey) === canon);
+          if (job && !isActiveJobState(job.state)) {
+            job.state = 'PUBLISHED';
+            job.stageLabel = STAGE_LABELS.PUBLISHED;
+            job.logs.push(makeLog('PUBLISHED', 'success', `متن همگام‌سازی‌شده با موفقیت توسط ${actor} منتشر شد (${syncedLines.length} خط).`));
+            job.updatedAt = Date.now();
+          }
+        });
+      } catch (err) {
+        console.warn(`[ai-lyrics-studio] Non-fatal jobs sync warning on publish for "${canon}":`, err);
+      }
 
       return { rag: nextRag, publishedEntry, backupCreated: Boolean(backupSnap) };
     },

@@ -27,6 +27,8 @@ export function validateLyricsSegments(
     acousticSummary?: AcousticAnalysisSummary | null;
     expectedLanguage?: TrackLanguageSelection;
     languageLocked?: boolean;
+    /** When true (explicit human save/approve/publish), language/script mismatches remain visible warnings instead of blocking errors. */
+    allowOperatorLanguageOverride?: boolean;
   },
 ): {
   segments: StudioLyricSegment[];
@@ -38,9 +40,15 @@ export function validateLyricsSegments(
   const languageLocked = Boolean(
     opts.languageLocked && expectedLanguage && expectedLanguage !== 'auto',
   );
+  const allowOperatorLanguageOverride = Boolean(opts.allowOperatorLanguageOverride);
   const issues: ValidationIssue[] = [];
 
-  const sorted = [...rawSegments].sort((a, b) => a.startMs - b.startMs);
+  const sorted = [...rawSegments].sort((a, b) => {
+    const sa = Math.max(0, Math.round(Number(a.startMs) || 0));
+    const sb = Math.max(0, Math.round(Number(b.startMs) || 0));
+    if (sa !== sb) return sa - sb;
+    return Math.round(Number(a.endMs) || 0) - Math.round(Number(b.endMs) || 0);
+  });
 
   let highConfidenceCount = 0;
   let needsReviewCount = 0;
@@ -112,7 +120,8 @@ export function validateLyricsSegments(
     }
 
     if (idx > 0) {
-      const prev = sorted[idx - 1];
+      const prevStartMs = Math.max(0, Math.round(Number(sorted[idx - 1].startMs) || 0));
+      const prev = { ...sorted[idx - 1], startMs: prevStartMs };
       if (startMs < prev.startMs) {
         hasInvalidError = true;
         const msg = 'ترتیب زمانی بخش‌ها صعودی نیست.';
@@ -259,8 +268,8 @@ export function validateLyricsSegments(
         languageLocked,
       );
       for (const oi of orthoIssues) {
-        // Human-corrected / approved lines downgrade errors to reviewable warnings so operators can intentionally keep mixed-language verses
-        const effectiveSeverity = isHumanLocked ? 'warning' : oi.severity;
+        // Human-corrected / approved lines or explicit operator save/approve/publish downgrade language mismatches to warnings
+        const effectiveSeverity = isHumanLocked || allowOperatorLanguageOverride ? 'warning' : oi.severity;
         if (effectiveSeverity === 'error') {
           hasInvalidError = true;
         } else {

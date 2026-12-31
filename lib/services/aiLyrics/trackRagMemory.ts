@@ -11,8 +11,8 @@ import type {
 
 const RAG_DOC_PREFIX = 'ai_lyrics_rag_';
 const RAG_INDEX_DOC_ID = 'ai_lyrics_rag_index';
-const MAX_VERSIONS_PER_TRACK = 30;
-const MAX_CORRECTIONS_PER_TRACK = 120;
+const MAX_VERSIONS_PER_TRACK = 20;
+const MAX_CORRECTIONS_PER_TRACK = 100;
 
 export type TrackRagIndexEntry = Pick<
   TrackRagMemory,
@@ -119,13 +119,29 @@ function normalizeRagMemory(memory: TrackRagMemory, canon: string): TrackRagMemo
       resolved: false,
     }));
 
+  // Compact older version snapshots (> newest 5) to keep MongoDB documents comfortably small
+  const rawVersions = (memory.versions || []).slice(-MAX_VERSIONS_PER_TRACK);
+  const compactCutoff = Math.max(0, rawVersions.length - 5);
+  const versions = rawVersions.map((snap, idx) => {
+    if (idx >= compactCutoff || !Array.isArray(snap.segments)) return snap;
+    return {
+      ...snap,
+      segments: snap.segments.map((seg) => ({
+        ...seg,
+        candidates: undefined,
+        wordFlags: undefined,
+        validationIssues: undefined,
+      })),
+    };
+  });
+
   return {
     ...memory,
     version: 1,
     trackKey: canon,
     uncertainPhrases,
     manualCorrections: (memory.manualCorrections || []).slice(-MAX_CORRECTIONS_PER_TRACK),
-    versions: (memory.versions || []).slice(-MAX_VERSIONS_PER_TRACK),
+    versions,
     updatedAt: Date.now(),
   };
 }
@@ -199,7 +215,11 @@ export async function mutateTrackRagMemory<R = TrackRagMemory>(
   });
 
   if (savedNormalized) {
-    await upsertRagIndexEntry(store, savedNormalized);
+    try {
+      await upsertRagIndexEntry(store, savedNormalized);
+    } catch (err) {
+      console.warn(`[trackRagMemory] Non-fatal index update warning for "${canon}":`, err);
+    }
   }
   return result;
 }

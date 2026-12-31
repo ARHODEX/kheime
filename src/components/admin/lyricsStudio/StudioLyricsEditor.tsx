@@ -395,7 +395,7 @@ export function StudioLyricsEditor({
             <AdminButton
               size="sm"
               variant="primary"
-              disabled={Boolean(busyAction) || jobRunning || segments.length === 0 || (!hasUnsavedChanges && !validation?.canPublish)}
+              disabled={Boolean(busyAction) || jobRunning || nonInstrumentalCount === 0}
               onClick={() => {
                 if (hasUnsavedChanges) {
                   onApproveDraft();
@@ -416,7 +416,7 @@ export function StudioLyricsEditor({
             <AdminButton
               size="sm"
               variant="primary"
-              disabled={Boolean(busyAction) || jobRunning || segments.length === 0 || (!hasUnsavedChanges && validation !== null && !validation.canPublish)}
+              disabled={Boolean(busyAction) || jobRunning || nonInstrumentalCount === 0}
               onClick={onApproveDraft}
               title={
                 hasUnsavedChanges

@@ -616,11 +616,11 @@ export class MontiboxDataStore {
               filter,
               {
                 $set: {
-                  _id: id,
                   payload: out.next,
                   _rev: expectedRev + 1,
                   updatedAt: new Date(),
                 },
+                $setOnInsert: { _id: id as any },
               },
               {
                 upsert: expectedRev === 0,

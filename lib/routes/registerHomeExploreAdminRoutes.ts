@@ -441,7 +441,7 @@ function resolveNewReleaseItem(
     try {
       const full = containInsideStorage(storageDir, rel);
       if (full && fs.existsSync(full)) {
-        const files = fs.readdirSync(full).filter((f) => /\.(mp3|flac|m4a|wav|ogg)$/i.test(f));
+        const files = fs.readdirSync(full).filter((f) => !f.startsWith('.') && /\.(mp3|flac|m4a|wav|ogg)$/i.test(f));
         if (files[0]) cover = `/api/cover?file=${encodeURIComponent(`${rel}/${files[0]}`)}`;
       }
     } catch {
@@ -464,7 +464,7 @@ function resolveNewReleaseItem(
     try {
       const full = containInsideStorage(storageDir, rel);
       if (full && fs.existsSync(full)) {
-        const files = fs.readdirSync(full).filter((f) => /\.(mp3|flac|m4a|wav|ogg)$/i.test(f));
+        const files = fs.readdirSync(full).filter((f) => !f.startsWith('.') && /\.(mp3|flac|m4a|wav|ogg)$/i.test(f));
         if (files[0]) cover = `/api/cover?file=${encodeURIComponent(`${rel}/${files[0]}`)}`;
       }
     } catch {

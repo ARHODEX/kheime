@@ -482,7 +482,7 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     if (!selectedTrackKey) return;
     setBusyAction('approve');
     try {
-      // Auto-save pending edits before approving so operator never gets trapped by disabled button
+      // Auto-save pending edits before approving so operator never gets trapped by unsaved state
       if (hasUnsavedChanges) {
         const saved = await saveTrackDraft({
           trackKey: selectedTrackKey,
@@ -508,14 +508,6 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
               }
             : prev,
         );
-        if (!saved.validation.canPublish) {
-          const firstErr = saved.validation.issues.find((i) => i.severity === 'error')?.message;
-          flashNotice(
-            'error',
-            `تغییرات ذخیره شد اما هنوز قابل تأیید نیست${firstErr ? `: ${firstErr}` : '.'}`,
-          );
-          return;
-        }
       }
       const res = await approveTrackDraft(selectedTrackKey);
       setEditedSegments(res.draftSegments);

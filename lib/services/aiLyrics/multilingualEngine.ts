@@ -569,10 +569,13 @@ export function checkLanguageOrthography(
   }
 
   // 3) Locked Arabic / Turkish / Azerbaijani suspected of being translated into Persian
-  const hasStrongPersianExclusive = /[پچژگ]/.test(trimmed) || /(^|\s)(ن?می)\u200c/.test(trimmed);
+  // Note: Iraqi/Gulf Arabic dialects legitimately use گ/چ (e.g. گلبي, چفوف, ابچي), so for locked 'ar'
+  // require actual Persian verbal morphology (می‌/نمی‌) or strong Persian score without Arabic markers.
+  const hasPersianMiVerb = /(^|\s)(ن?می)\u200c/.test(trimmed);
+  const hasStrongPersianOnly = /[پژ]/.test(trimmed) || hasPersianMiVerb;
   const clearNonArabicPersianLine =
     lockedSelection !== 'ar' ||
-    hasStrongPersianExclusive ||
+    hasStrongPersianOnly ||
     (detected.scores.fa >= 4.2 && detected.scores.ar < 1.5);
   if (
     isLocked &&

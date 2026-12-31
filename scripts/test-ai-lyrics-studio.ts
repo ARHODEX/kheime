@@ -41,6 +41,7 @@ import {
   saveStudioAudioSettings,
 } from '../lib/services/aiLyrics/geminiAudioEngine';
 import {
+  checkLanguageOrthography,
   computeCer,
   computeWer,
   findLexiconSuggestions,
@@ -1049,6 +1050,122 @@ async function runTests() {
     );
 
     console.log('✓ Test 10 passed: model auto-upgrade from flash-lite, Persian ZWNJ/morphology preservation, FA+AR mixed roundtrip, duration rounding clamp, and detailed approve/publish errors verified');
+
+    // ─── Test 11: Real-World Save/Approve/Publish Hardening (ALL tracks unblockable) ───
+    const messyTrackRel = 'Singles/messy-iraqi-persian.mp3';
+    const messyCatalog: StudioCatalogTrack[] = [
+      ...badCatalog,
+      { path: messyTrackRel, trackId: 'tr_messy_qa', title: 'روضه دوزبانه عراقی و فارسی', artist: 'مداح', duration: 20 },
+    ];
+    await setTrackLanguagePreference(store, messyTrackRel, 'ar', true, 'admin_qa', messyCatalog);
+
+    // Automated validation still warns/errors on pure locked-TR receiving Arabic script
+    const trWithArabic = validateLyricsSegments(
+      [
+        {
+          id: 'tr_ar_1',
+          text: 'اللهم صل على محمد وآل محمد',
+          startMs: 0,
+          endMs: 4000,
+          confidence: 0.9,
+          level: 'line',
+          status: 'recognized',
+          origin: 'raw_ai',
+          alignmentSource: 'acoustic_onset_snapped',
+          acousticSupportScore: 0.8,
+          estimated: false,
+          reviewCategory: 'high_confidence',
+        },
+      ],
+      { durationMs: 10_000, expectedLanguage: 'tr', languageLocked: true },
+    );
+    assert.strictEqual(
+      trWithArabic.summary.issues.some((i) => i.code === 'SCRIPT_MISMATCH' && i.severity === 'error'),
+      true,
+      'Automated validation must still flag locked-TR Arabic script as error',
+    );
+
+    // Iraqi Arabic گ/چ must NOT trigger TRANSLATION_SUSPECTED on locked 'ar'
+    const iraqiLine = checkLanguageOrthography(
+      'يا خويه گلبي يحترك وابچي عليك بكل ليل',
+      identifySegmentLanguage('يا خويه گلبي يحترك وابچي عليك بكل ليل', 'ar'),
+      'ar',
+      true,
+    );
+    assert.strictEqual(
+      iraqiLine.some((i) => i.code === 'TRANSLATION_SUSPECTED'),
+      false,
+      'Iraqi Arabic dialect with گ/چ must not trigger TRANSLATION_SUSPECTED',
+    );
+
+    // Save -> Approve -> Publish with stray blank line, 5s VBR overshoot, inverted range, and out-of-order lines
+    const messySave = await saveTrackDraftEdits(store, {
+      trackKey: messyTrackRel,
+      segments: [
+        {
+          id: 'm_late',
+          text: 'شب غم و سوز کربلا می‌سوزم در هوای تو',
+          startMs: 18_000,
+          endMs: 25_000, // 5s past 20s track duration (VBR drift)
+          confidence: 0.8,
+          level: 'line',
+          status: 'recognized',
+          origin: 'raw_ai',
+          alignmentSource: 'acoustic_onset_snapped',
+          acousticSupportScore: 0.8,
+          estimated: false,
+          reviewCategory: 'high_confidence',
+        },
+        {
+          id: 'm_blank',
+          text: '   ',
+          startMs: 5000,
+          endMs: 6000,
+          confidence: 0.5,
+          level: 'line',
+          status: 'recognized',
+          origin: 'raw_ai',
+          alignmentSource: 'estimated_drift_corrected',
+          acousticSupportScore: 0.2,
+          estimated: true,
+          reviewCategory: 'invalid',
+        },
+        {
+          id: 'm_first',
+          text: 'يا خويه گلبي يحترك وابچي عليك',
+          startMs: 2000,
+          endMs: 1500, // inverted range
+          confidence: 0.85,
+          level: 'line',
+          status: 'recognized',
+          origin: 'raw_ai',
+          alignmentSource: 'acoustic_onset_snapped',
+          acousticSupportScore: 0.8,
+          estimated: false,
+          reviewCategory: 'high_confidence',
+        },
+      ],
+      actor: 'admin_qa',
+      musicIndex: messyCatalog,
+    });
+    assert.strictEqual(messySave.validation.canPublish, true, 'Messy track save must auto-sanitize and be publishable');
+    assert.strictEqual(messySave.rag.draftSegments.length, 2, 'Stray blank AI line must be dropped automatically');
+    assert.strictEqual(messySave.rag.draftSegments[0].id, 'm_first', 'Lines must be sorted chronologically');
+    assert.ok(messySave.rag.draftSegments[1].endMs <= 20_000, 'Overshoot beyond known track duration must be clamped');
+
+    const messyApproved = await approveTrackLyricsDraft(store, messyTrackRel, 'admin_qa', 'ok', {
+      musicIndex: messyCatalog,
+    });
+    assert.strictEqual(messyApproved.rag.draftStatus, 'approved');
+
+    const messyPublished = await publishApprovedLyrics(
+      { store, storageDir, getMusicIndex: () => messyCatalog },
+      messyTrackRel,
+      'admin_qa',
+    );
+    assert.strictEqual(messyPublished.publishedEntry.syncedLines?.length, 2);
+    console.log('✓ Test 11 passed: Iraqi Arabic گ/چ, stray blank AI lines, VBR overshoot, inverted/unsorted timestamps, and operator override save/approve/publish verified');
+
     console.log('\nALL AI LYRICS STUDIO ACCEPTANCE TESTS PASSED SUCCESSFULLY.');
   } finally {
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
