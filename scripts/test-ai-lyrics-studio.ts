@@ -1450,26 +1450,25 @@ async function runTests() {
     );
     console.log('✓ Test 13 passed: full Arabic tashkeel prompts, Persian exclusion, non-blocking warning, Pass-2 vocalization upgrade, and adaptive tashkeel learning verified');
 
-    // TEST 14: OpenAI & GPT-4o Provider and Proxy Integration
+    // TEST 14: OpenAI & gpt-6.3-astra Provider and Responses API Proxy Integration
     // 14a. Model detection and base URL defaults
-    assert.strictEqual(isOpenAiModel('gpt-4o'), true);
-    assert.strictEqual(isOpenAiModel('gpt-4o-mini'), true);
-    assert.strictEqual(isOpenAiModel('gpt-5.4'), true);
-    assert.strictEqual(isOpenAiModel('gpt-6'), true);
+    assert.strictEqual(isOpenAiModel('gpt-6.3-astra'), true);
     assert.strictEqual(isOpenAiModel('gemini-helium'), false);
     assert.strictEqual(isOpenAiModel('gemini-4-hydrogen'), false);
     assert.strictEqual(DEFAULT_OPENAI_BASE_URL, 'https://sub.omniai.cc/v1');
     assert.strictEqual(getOpenAiBaseUrl(), 'https://sub.omniai.cc/v1');
     assert.strictEqual(getOpenAiBaseUrl('https://custom.api/v1/'), 'https://custom.api/v1');
 
-    // 14b. Catalog verification
-    const gpt4oInCatalog = GEMINI_MODEL_CATALOG.find((m) => m.id === 'gpt-4o');
-    assert.ok(gpt4oInCatalog, 'GPT-4o must be present in GEMINI_MODEL_CATALOG');
-    assert.strictEqual(gpt4oInCatalog.provider, 'openai');
+    // 14b. Catalog verification: ONLY gpt-6.3-astra should remain for OpenAI
+    const openAiCatalogModels = GEMINI_MODEL_CATALOG.filter((m) => m.provider === 'openai');
+    assert.strictEqual(openAiCatalogModels.length, 1, 'Only gpt-6.3-astra must remain as OpenAI catalog model');
+    assert.strictEqual(openAiCatalogModels[0].id, 'gpt-6.3-astra');
 
-    const gpt4oInStudio = STUDIO_AUDIO_MODEL_CATALOG.find((m) => m.id === 'gpt-4o');
-    assert.ok(gpt4oInStudio, 'GPT-4o must be present in STUDIO_AUDIO_MODEL_CATALOG');
-    assert.strictEqual(gpt4oInStudio.provider, 'openai');
+    assert.strictEqual(
+      STUDIO_AUDIO_MODEL_CATALOG.some((m) => isOpenAiModel(m.id)),
+      false,
+      'Text-only / non-working OpenAI models must not appear in STUDIO_AUDIO_MODEL_CATALOG',
+    );
 
     // 14c. Public settings payload reflects OpenAI key and proxy URL
     const publicPayload = await getGeminiPublicPayload(store);
@@ -1483,7 +1482,7 @@ async function runTests() {
       isTest: true,
       overrideConfig: {
         enabled: true,
-        model: 'gpt-4o',
+        model: 'gpt-6.3-astra',
         thinkingLevel: 'low',
         timeoutMs: 30000,
         cacheEnabled: false,
@@ -1500,7 +1499,7 @@ async function runTests() {
     }
     if (origOpenAiKey) process.env.OPENAI_API_KEY = origOpenAiKey;
 
-    console.log('✓ Test 14 passed: OpenAI GPT-4o model detection, catalog specs, OmniAI proxy URL defaults, public payload flags, and key validation verified');
+    console.log('✓ Test 14 passed: OpenAI gpt-6.3-astra model detection, cleaned catalog, OmniAI Responses proxy defaults, public payload flags, and key validation verified');
 
     console.log('\nALL AI LYRICS STUDIO ACCEPTANCE TESTS PASSED SUCCESSFULLY.');
   } finally {

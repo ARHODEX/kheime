@@ -50,177 +50,37 @@ export const GEMINI_MODEL_CATALOG: GeminiModelCatalogItem[] = [
     defaultThinkingLevel: 'low',
   },
   {
-    id: 'gpt-4o',
-    label: 'GPT-4o (OpenAI)',
-    description: 'مدل پرچمدار و هوشمند OpenAI با درک زبانی عمیق، دقت ترجمه فوق‌العاده و پشتیبانی صوتی.',
+    id: 'gpt-6.3-astra',
+    label: 'GPT-6.3 Astra (OpenAI)',
+    description: 'مدل فعال و تاییدشده OpenAI Astra روی پروکسی OmniAI (/v1/responses) با دقت بالا در ترجمه و درک بافت مذهبی.',
     badge: 'OpenAI',
     provider: 'openai',
     supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'gpt-4o-mini',
-    label: 'GPT-4o Mini (OpenAI)',
-    description: 'مدل سریع، ارزان و سبک OpenAI؛ مناسب برای پردازش‌های پرتکرار و ترجمه‌های مکرر.',
-    badge: 'سریع OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
-    defaultThinkingLevel: 'minimal',
-  },
-  {
-    id: 'gpt-6',
-    label: 'GPT-6 (Astra)',
-    description: 'مدل پرچمدار نسل جدید GPT-6 Astra با بافت 1,050,000 توکن.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'medium',
-  },
-  {
-    id: 'gpt-6-astra',
-    label: 'GPT-6 Astra',
-    description: 'نسخه بهینه‌شده Astra برای تحلیل‌های پیچیده و استخراج دقیق.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'medium',
-  },
-  {
-    id: 'gpt-6.3',
-    label: 'GPT-6.3',
-    description: 'نسخه پیشرفته GPT-6.3 با دقت استثنایی در ترجمه و پردازش صوتی.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'medium',
-  },
-  {
-    id: 'gpt-6.1-terra',
-    label: 'GPT-6.1 Terra',
-    description: 'مدل قدرتمند Terra با سرعت بالا و контекست یک میلیون توکن.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'medium',
-  },
-  {
-    id: 'gpt-6.1-sol',
-    label: 'GPT-6.1 Sol',
-    description: 'مدل تخصصی Sol با بهینه‌سازی زبانی و پشتیبانی از واریانت‌های متنوع.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'medium',
-  },
-  {
-    id: 'gpt-6-sol',
-    label: 'GPT-6 Sol',
-    description: 'نسخه پایه Sol برای پردازش‌های سنگین.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'medium',
-  },
-  {
-    id: 'gpt-6-luna',
-    label: 'GPT-6 Luna',
-    description: 'مدل خلاق و دقیق Luna.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'medium',
-  },
-  {
-    id: 'gpt-5.6',
-    label: 'GPT-5.6 (Sol)',
-    description: 'مدل قدرتمند سری GPT-5.6.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'gpt-5.6-sol',
-    label: 'GPT-5.6 Sol',
-    description: 'نسخه Sol از سری ۵.۶.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'gpt-5.6-terra',
-    label: 'GPT-5.6 Terra',
-    description: 'نسخه Terra از سری ۵.۶.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'gpt-5.6-luna',
-    label: 'GPT-5.6 Luna',
-    description: 'نسخه Luna از سری ۵.۶.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'gpt-5.5',
-    label: 'GPT-5.5',
-    description: 'مدل استاندارد پیشرفته GPT-5.5.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'gpt-5.2',
-    label: 'GPT-5.2',
-    description: 'مدل پرسرعت و دقیق GPT-5.2.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'gpt-5.4',
-    label: 'GPT-5.4',
-    description: 'مدل پیشرفته سری GPT-5 از سرویس ابری OmniAI با پنجره بافت یک میلیون توکن.',
-    badge: 'OmniAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'gpt-5.4-mini',
-    label: 'GPT-5.4 Mini',
-    description: 'نسخه سبک و اقتصادی GPT-5.4.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-    defaultThinkingLevel: 'minimal',
-  },
-  {
-    id: 'gpt-5.3-codex-spark',
-    label: 'GPT-5.3 Codex Spark',
-    description: 'مدل تخصصی کدنویسی و پردازش متن.',
-    badge: 'Codex',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'codex-mini-latest',
-    label: 'Codex Mini',
-    description: 'مدل سبک کدکس.',
-    badge: 'Codex',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium'],
     defaultThinkingLevel: 'low',
   },
 ];
+
+const REMOVED_OPENAI_MODELS = new Set([
+  'gpt-4o',
+  'gpt-4o-mini',
+  'gpt-6',
+  'gpt-6-astra',
+  'gpt-6.3',
+  'gpt-6.1-terra',
+  'gpt-6.1-sol',
+  'gpt-6-sol',
+  'gpt-6-luna',
+  'gpt-5.6',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
+  'gpt-5.5',
+  'gpt-5.2',
+  'gpt-5.4',
+  'gpt-5.4-mini',
+  'gpt-5.3-codex-spark',
+  'codex-mini-latest',
+]);
 
 const DEPRECATED_MODELS = new Set([
   'gemini-1.5-flash',
@@ -230,6 +90,7 @@ const DEPRECATED_MODELS = new Set([
   'gemini-2.0-pro',
   'gemini-2.0-flash-thinking',
   'lyria-realtime-exp',
+  ...REMOVED_OPENAI_MODELS,
 ]);
 
 const VALID_THINKING_LEVELS: GeminiThinkingLevel[] = ['minimal', 'low', 'medium', 'high'];
@@ -407,10 +268,15 @@ function normalizeConfig(partial?: Partial<GeminiAiConfig>): GeminiAiConfig {
   const defaults = getDefaultGeminiConfig();
   let model = defaults.model;
   if (partial?.model) {
-    try {
-      model = validateGeminiModelId(partial.model);
-    } catch {
-      model = defaults.model;
+    const rawTrimmed = String(partial.model).trim();
+    if (REMOVED_OPENAI_MODELS.has(rawTrimmed.toLowerCase())) {
+      model = 'gpt-6.3-astra';
+    } else {
+      try {
+        model = validateGeminiModelId(rawTrimmed);
+      } catch {
+        model = defaults.model;
+      }
     }
   }
   const thinkingRaw = String(partial?.thinkingLevel || defaults.thinkingLevel) as GeminiThinkingLevel;

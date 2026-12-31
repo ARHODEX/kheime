@@ -1441,12 +1441,15 @@ export async function smartTranslateEnglishTitleToPersian(
     let durationMs = 0;
 
     if (isOpenAi) {
+      const reasoningEffort =
+        thinkingLevel === 'high' ? 'high' : thinkingLevel === 'medium' ? 'medium' : 'low';
       const completion = await callOpenAiChatCompletion({
         model,
         messages: [
           { role: 'system', content: SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION },
           { role: 'user', content: inputParts.join('\n') },
         ],
+        reasoningEffort,
         timeoutMs,
         customBaseUrl: config.openaiBaseUrl,
       });
@@ -1460,6 +1463,7 @@ export async function smartTranslateEnglishTitleToPersian(
           sourceTitle: cleanEn,
           status: 'error',
           durationMs,
+          ...completion.usage,
           isTest: opts?.isTest,
           error: 'پاسخ معتبری به زبان فارسی از مدل OpenAI دریافت نشد.',
         });

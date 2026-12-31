@@ -103,11 +103,11 @@ export async function startStudioJob(payload: {
 }
 
 export async function updateStudioAudioSettings(payload: {
-  preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen' | 'gpt-4o';
+  preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
   thinkingLevel: 'low' | 'medium' | 'high';
 }): Promise<{
   settings: {
-    preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen' | 'gpt-4o';
+    preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
     thinkingLevel: 'low' | 'medium' | 'high';
   };
 }> {

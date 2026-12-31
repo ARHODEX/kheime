@@ -106,11 +106,11 @@ function coerceSegmentLanguage(raw: unknown): SegmentLanguageCode | undefined {
 export const STUDIO_AUDIO_SETTINGS_DOC_ID = 'ai_lyrics_studio_settings';
 
 export interface StudioAudioModelSpec {
-  id: 'gemini-helium' | 'gemini-4-hydrogen' | 'gpt-4o';
+  id: 'gemini-helium' | 'gemini-4-hydrogen';
   label: string;
   description: string;
   defaultThinkingLevel: 'low' | 'medium' | 'high';
-  provider?: 'gemini' | 'openai';
+  provider?: 'gemini';
 }
 
 export const STUDIO_AUDIO_MODEL_CATALOG: StudioAudioModelSpec[] = [
@@ -128,17 +128,10 @@ export const STUDIO_AUDIO_MODEL_CATALOG: StudioAudioModelSpec[] = [
     defaultThinkingLevel: 'medium',
     provider: 'gemini',
   },
-  {
-    id: 'gpt-4o',
-    label: 'GPT-4o (OpenAI)',
-    description: 'مدل چندرسانه‌ای پیشرفته OpenAI با پردازش مستقیم صوتی یا متنی بر اساس کلید OpenAI.',
-    defaultThinkingLevel: 'medium',
-    provider: 'openai',
-  },
 ];
 
 export interface StudioAudioSettings {
-  preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen' | 'gpt-4o';
+  preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
   thinkingLevel: 'low' | 'medium' | 'high';
   updatedAt?: number;
   updatedBy?: string;
@@ -165,7 +158,7 @@ export async function loadStudioAudioSettings(
     if (!raw || typeof raw !== 'object') return fallback;
     const rawModel = String(raw.preferredModel || 'auto').trim();
     const preferredModel: StudioAudioSettings['preferredModel'] =
-      rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' || rawModel === 'gpt-4o' ? rawModel : 'auto';
+      rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' ? rawModel : 'auto';
     const rawThinking = String(raw.thinkingLevel || 'medium').trim();
     const thinkingLevel: StudioAudioSettings['thinkingLevel'] =
       rawThinking === 'low' || rawThinking === 'high' ? rawThinking : 'medium';
@@ -188,7 +181,7 @@ export async function saveStudioAudioSettings(
   const current = await loadStudioAudioSettings(store);
   const rawModel = String(input.preferredModel ?? current.preferredModel).trim();
   const preferredModel: StudioAudioSettings['preferredModel'] =
-    rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' || rawModel === 'gpt-4o' ? rawModel : 'auto';
+    rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' ? rawModel : 'auto';
   const rawThinking = String(input.thinkingLevel ?? current.thinkingLevel).trim();
   const thinkingLevel: StudioAudioSettings['thinkingLevel'] =
     rawThinking === 'low' || rawThinking === 'high' ? rawThinking : 'medium';
@@ -486,12 +479,15 @@ export async function resolveStudioGeminiRuntime(opts?: {
   let autoUpgradedFrom: string | undefined;
 
   const explicit = String(opts?.overrideModel || '').trim();
-  if (explicit && !isWeakLiteAudioModel(explicit)) {
+  if (explicit && !isWeakLiteAudioModel(explicit) && !isOpenAiModel(explicit)) {
     chosenModel = explicit;
-  } else if (studioSettings.preferredModel !== 'auto' && !isWeakLiteAudioModel(studioSettings.preferredModel)) {
+  } else if (
+    studioSettings.preferredModel !== 'auto' &&
+    !isWeakLiteAudioModel(studioSettings.preferredModel)
+  ) {
     chosenModel = studioSettings.preferredModel;
-  } else if (isWeakLiteAudioModel(configuredGlobalModel)) {
-    // Auto-upgrade away from weak flash-lite models for audio transcription accuracy
+  } else if (isWeakLiteAudioModel(configuredGlobalModel) || isOpenAiModel(configuredGlobalModel)) {
+    // Auto-upgrade away from weak flash-lite or text-only OpenAI models (e.g. gpt-6.3-astra) for native audio transcription
     chosenModel = 'gemini-helium';
     autoUpgradedFrom = configuredGlobalModel;
   } else {

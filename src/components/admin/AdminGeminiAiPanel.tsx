@@ -435,7 +435,7 @@ export function AdminGeminiAiPanel({ adminFetch, isOwner }: Props) {
                 )}
               </div>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                پروکسی: <code dir="ltr" className="font-mono text-slate-300">{data.openaiBaseUrl || 'https://sub.omniai.cc/v1'}</code> (GPT-4o و سری GPT-5/6)
+                پروکسی: <code dir="ltr" className="font-mono text-slate-300">{data.openaiBaseUrl || 'https://sub.omniai.cc/v1'}</code> (مدل فعال: <code dir="ltr" className="font-mono text-sky-300">gpt-6.3-astra</code>)
               </p>
             </div>
           </div>
