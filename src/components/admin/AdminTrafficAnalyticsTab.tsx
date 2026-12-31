@@ -51,6 +51,9 @@ interface TrafficReport {
     clientErrors: number;
   }>;
   countries: Array<{ code: string; label: string; visits: number; sharePct: number }>;
+  regions?: Array<{ name: string; visits: number; sharePct: number }>;
+  referrers?: Array<{ source: string; visits: number; sharePct: number }>;
+  searchKeywords?: Array<{ keyword: string; visits: number }>;
   devices: Array<{ key: TrafficDeviceKey; label: string; visits: number; sharePct: number }>;
   errorBreakdown: Array<{ status: string; count: number; sharePct: number }>;
   topPaths: Array<{ path: string; visits: number }>;
@@ -593,6 +596,61 @@ export function AdminTrafficAnalyticsTab({ adminFetch, onDownloadExport }: Props
                         </div>
                         <span className="shrink-0 font-semibold tabular-nums text-slate-100">
                           {faNum(item.count)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Referring Sites, Search Keywords & Cities/Regions */}
+          {((report.referrers?.length || 0) > 0 || (report.searchKeywords?.length || 0) > 0 || (report.regions?.length || 0) > 0) ? (
+            <div className="grid gap-4 lg:grid-cols-3">
+              {(report.searchKeywords?.length || 0) > 0 ? (
+                <section className="rounded-xl border border-white/[0.08] bg-[#111419] p-5">
+                  <h4 className="mb-3 text-sm font-semibold text-slate-100">کلمات کلیدی جستجو</h4>
+                  <div className="divide-y divide-white/[0.05]">
+                    {report.searchKeywords!.map((item) => (
+                      <div key={item.keyword} className="flex items-center justify-between gap-3 py-2 text-xs">
+                        <span className="truncate text-teal-200">{item.keyword}</span>
+                        <span className="shrink-0 font-semibold tabular-nums text-slate-100">
+                          {faNum(item.visits)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
+              {(report.referrers?.length || 0) > 0 ? (
+                <section className="rounded-xl border border-white/[0.08] bg-[#111419] p-5">
+                  <h4 className="mb-3 text-sm font-semibold text-slate-100">سایت‌های ارجاع‌دهنده</h4>
+                  <div className="divide-y divide-white/[0.05]">
+                    {report.referrers!.map((item) => (
+                      <div key={item.source} className="flex items-center justify-between gap-3 py-2 text-xs">
+                        <span className="truncate font-mono text-[11px] text-slate-300" dir="ltr">
+                          {item.source}
+                        </span>
+                        <span className="shrink-0 font-semibold tabular-nums text-slate-100">
+                          {faNum(item.visits)} ({faNum(item.sharePct)}٪)
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
+              {(report.regions?.length || 0) > 0 ? (
+                <section className="rounded-xl border border-white/[0.08] bg-[#111419] p-5">
+                  <h4 className="mb-3 text-sm font-semibold text-slate-100">شهر / استان</h4>
+                  <div className="divide-y divide-white/[0.05]">
+                    {report.regions!.map((item) => (
+                      <div key={item.name} className="flex items-center justify-between gap-3 py-2 text-xs">
+                        <span className="truncate text-slate-200">{item.name}</span>
+                        <span className="shrink-0 font-semibold tabular-nums text-slate-100">
+                          {faNum(item.visits)} ({faNum(item.sharePct)}٪)
                         </span>
                       </div>
                     ))}

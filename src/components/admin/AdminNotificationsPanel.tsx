@@ -754,6 +754,69 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
 
       <AdminSection title={editing ? 'ویرایش اعلان' : 'ارسال یا زمان‌بندی اعلان جدید'}>
         <div className="space-y-4">
+          {!editing && (
+            <div className="rounded-[var(--kh-radius-md)] border border-white/[0.07] bg-white/[0.02] p-3 space-y-2">
+              <p className="text-[11px] font-semibold text-slate-400">قالب‌های سریع مناسبتی و یادآور</p>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  {
+                    label: 'شب جمعه و دعای کمیل',
+                    title: 'شب جمعه؛ زمزمه دعای کمیل و یادآوری کربلا',
+                    body: 'در این شب زیارتی، گلچینی از مناجات‌ها و نواهای شب جمعه در خیمه آماده است.',
+                    category: 'recommendation',
+                    actionUrl: '/explore',
+                    deepLink: 'khime://explore',
+                    nextThursday: true,
+                  },
+                  {
+                    label: 'گلچین انتشار گروهی',
+                    title: 'گلچین نواهای جدید منتشر شد',
+                    body: 'مجموعه تازه‌ای از نواهای برگزیده هم‌اکنون در خیمه در دسترس است. بشنوید.',
+                    category: 'release',
+                    actionUrl: '/latest',
+                    deepLink: 'khime://latest',
+                    nextThursday: false,
+                  },
+                  {
+                    label: 'مناسبت مذهبی',
+                    title: 'ویژه‌نامه نواهای مناسبتی در خیمه',
+                    body: 'گزیده‌ای از بهترین نواها و روضه‌های این مناسبت را یکجا بشنوید.',
+                    category: 'announcement',
+                    actionUrl: '/explore',
+                    deepLink: 'khime://explore',
+                    nextThursday: false,
+                  },
+                ].map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    onClick={() => {
+                      setTitle(tpl.title);
+                      setBody(tpl.body);
+                      setCategory(tpl.category);
+                      setActionUrl(tpl.actionUrl);
+                      setDeepLink(tpl.deepLink);
+                      if (tpl.nextThursday) {
+                        const now = new Date();
+                        const daysUntilThu = (4 - now.getDay() + 7) % 7 || 7;
+                        const target = new Date(now);
+                        target.setDate(now.getDate() + daysUntilThu);
+                        target.setHours(21, 0, 0, 0);
+                        const pad = (n: number) => String(n).padStart(2, '0');
+                        setScheduledLocal(
+                          `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(target.getHours())}:${pad(target.getMinutes())}`,
+                        );
+                      }
+                      toast.success(`قالب «${tpl.label}» اعمال شد`);
+                    }}
+                    className="rounded-lg border border-teal-500/25 bg-teal-500/10 px-2.5 py-1 text-[11px] font-medium text-teal-200 hover:bg-teal-500/20 cursor-pointer"
+                  >
+                    {tpl.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="md:col-span-2">
               <label className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">عنوان</label>
@@ -813,7 +876,7 @@ export function AdminNotificationsPanel({ adminFetch }: Props) {
                 type="datetime-local"
                 value={scheduledLocal}
                 onChange={(e) => setScheduledLocal(e.target.value)}
-                className={`${adminInputClass} kh-ltr`}
+                className={`${adminInputClass} kh-ltr [color-scheme:dark]`}
               />
             </div>
           </div>

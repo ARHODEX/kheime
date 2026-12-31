@@ -118,6 +118,9 @@ export function applyOverrideToTrack(
         next.createdDate = ts;
         next.createdAt = ts;
       }
+    } else if (override.created_date === null) {
+      next.createdDate = null;
+      next.createdAt = null;
     }
   } else if (override.createdAt !== undefined || override.createdDate !== undefined) {
     const ts = Number(override.createdAt ?? override.createdDate ?? 0);

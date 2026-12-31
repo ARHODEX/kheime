@@ -16,9 +16,9 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
-type BilingualScope = 'tracks' | 'albums' | 'artists' | 'playlists' | 'namayehs' | 'site_settings';
+type BilingualScope = 'tracks' | 'albums' | 'artists' | 'genres' | 'playlists' | 'namayehs' | 'site_settings';
 type ScopeDisplayMode = 'fa' | 'en' | 'bilingual';
-type ScanFilter = 'all' | 'missing_en' | 'missing_fa' | 'has_en_check' | 'unscanned';
+type ScanFilter = 'all' | 'missing_en' | 'missing_fa' | 'missing_fa_pure_en' | 'has_en_check' | 'unscanned';
 type Verdict = 'ok' | 'fake_or_mismatch' | 'finglish' | 'missing_en' | 'missing_fa' | 'needs_review';
 type AuditStatus = 'pending' | 'approved' | 'rejected' | 'applied';
 
@@ -90,7 +90,8 @@ type Props = {
 const SCOPE_META: Record<BilingualScope, { label: string; hint: string }> = {
   tracks: { label: 'نواها و ترک‌ها', hint: 'عنوان فارسی و انگلیسی (تشخیص عنوان فیک)' },
   albums: { label: 'آلبوم‌ها', hint: 'نام فارسی و انگلیسی مجموعه‌ها' },
-  artists: { label: 'هنرمندان و مداحان', hint: 'نام هنری فارسی و لاتین' },
+  artists: { label: 'هنرمندان و مداحان', hint: 'نام هنری فارسی و لاتین (ثبت‌شده + کاتالوگ)' },
+  genres: { label: 'سبک‌ها و ژانرها', hint: 'نام فارسی و انگلیسی سبک‌های کاتالوگ' },
   playlists: { label: 'پلی‌لیست‌ها و کتابخانه‌ها', hint: 'نام فهرست‌های پخش ویژه' },
   namayehs: { label: 'نمایه‌ها', hint: 'عنوان فارسی و انگلیسی نمایه' },
   site_settings: { label: 'تنظیمات سایت و PWA', hint: 'متن‌های منو، بخش‌ها و اپلیکیشن' },
@@ -501,6 +502,7 @@ export function AdminBilingualAiPanel({ adminFetch, isOwner }: Props) {
                 <option value="has_en_check">بررسی صحت عنوان انگلیسی فعلی</option>
                 <option value="missing_en">فاقد عنوان انگلیسی</option>
                 <option value="missing_fa">فاقد عنوان فارسی (فینگلیش)</option>
+                <option value="missing_fa_pure_en">فاقد عنوان فارسی (عنوان کاملاً انگلیسی)</option>
                 <option value="all">همه موارد</option>
               </select>
             </label>

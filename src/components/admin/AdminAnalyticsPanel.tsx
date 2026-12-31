@@ -38,7 +38,10 @@ import {
 } from './AdminAnalyticsExpansionTabs';
 import type { ProductAnalyticsOverviewReport } from '../../shared/analyticsEvents';
 
-type Props = { adminFetch: (url: string, init?: RequestInit) => Promise<Response> };
+type Props = {
+  adminFetch: (url: string, init?: RequestInit) => Promise<Response>;
+  onNavigateTab?: (tab: string) => void;
+};
 type DeviceFilter = 'all' | 'web' | 'ios' | 'android' | 'unknown';
 type Granularity = 'day' | 'week' | 'month';
 type ChartTab = 'plays_dau' | 'listen_logins' | 'engagement';
@@ -498,18 +501,41 @@ type RankRowProps = {
   value: string;
   barPct: number;
   barColor: string;
+  coverUrl?: string;
+  onSubtitleClick?: () => void;
 };
 
-const RankRow: React.FC<RankRowProps> = ({ rank, title, subtitle, value, barPct, barColor }) => (
+const RankRow: React.FC<RankRowProps> = ({ rank, title, subtitle, value, barPct, barColor, coverUrl, onSubtitleClick }) => (
   <div className="space-y-1.5 py-2.5 first:pt-0 last:pb-0">
     <div className="flex items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-3">
         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-white/[0.05] text-[10px] font-semibold tabular-nums text-slate-400">
           {faNum(rank)}
         </span>
+        {coverUrl ? (
+          <img
+            src={coverUrl}
+            alt=""
+            className="h-9 w-9 shrink-0 rounded-lg object-cover bg-white/[0.05] border border-white/[0.08]"
+            loading="lazy"
+            onError={(e) => { e.currentTarget.style.display = 'none'; }}
+          />
+        ) : null}
         <div className="min-w-0">
           <p className="truncate text-[12px] font-medium text-slate-100">{title}</p>
-          {subtitle ? <p className="truncate text-[10px] text-slate-500">{subtitle}</p> : null}
+          {subtitle ? (
+            onSubtitleClick ? (
+              <button
+                type="button"
+                onClick={onSubtitleClick}
+                className="truncate text-[10px] text-teal-300/90 hover:text-teal-200 hover:underline cursor-pointer"
+              >
+                {subtitle}
+              </button>
+            ) : (
+              <p className="truncate text-[10px] text-slate-500">{subtitle}</p>
+            )
+          ) : null}
         </div>
       </div>
       <span className="shrink-0 text-[12px] font-semibold tabular-nums text-slate-200">{value}</span>
@@ -530,7 +556,7 @@ const SkeletonBlock: React.FC<{ className?: string }> = ({ className = '' }) => 
   <div className={`animate-pulse rounded-xl border border-white/[0.05] bg-[var(--adm-bg-surface-2)]/40 ${className}`} />
 );
 
-export function AdminAnalyticsPanel({ adminFetch }: Props) {
+export function AdminAnalyticsPanel({ adminFetch, onNavigateTab }: Props) {
   const [preset, setPreset] = useState('30');
   const [device, setDevice] = useState<DeviceFilter>('all');
   const [windowId, setWindowId] = useState('24h');
@@ -563,6 +589,7 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
   const [subTab, setSubTab] = useState<AnalyticsSubTab>('overview');
   const [productReport, setProductReport] = useState<ProductAnalyticsOverviewReport | null>(null);
   const [productLoading, setProductLoading] = useState(false);
+  const [eitaaStats, setEitaaStats] = useState<{ eitaaUsersCount: number; transitionalEitaaCount: number; totalUsers: number } | null>(null);
 
   const buildRangeParams = useCallback(
     (extra?: Record<string, string>) => {
@@ -583,13 +610,26 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
     setError('');
     try {
       const params = buildRangeParams({ device, window: windowId });
-      const res = await adminFetch(`/api/admin/analytics/overview?${params}`);
+      const [res, uStatsRes] = await Promise.all([
+        adminFetch(`/api/admin/analytics/overview?${params}`),
+        adminFetch('/api/admin/users/stats').catch(() => null),
+      ]);
       if (!res.ok) throw new Error('load_failed');
       const payload = await res.json();
       if (!payload?.range || !payload?.period || !payload?.live || !payload?.users) {
         throw new Error('پاسخ نامعتبر از سرور آمار');
       }
       setData(payload);
+      if (uStatsRes?.ok) {
+        const us = await uStatsRes.json().catch(() => null);
+        if (us) {
+          setEitaaStats({
+            eitaaUsersCount: Number(us.eitaaUsersCount || 0),
+            transitionalEitaaCount: Number(us.transitionalEitaaCount || 0),
+            totalUsers: Number(us.totalUsers || 0),
+          });
+        }
+      }
     } catch {
       setError('بارگذاری داده‌های آنالیز انجام نشد');
       setData(null);
@@ -1097,6 +1137,40 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
       ) : data ? (
         <>
           <ProductAnalyticsOverviewStrip report={productReport} onNavigate={setSubTab} />
+
+          {eitaaStats ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-500/20 bg-orange-500/[0.04] px-4 py-3">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src="/assets/eitaa-logo-persian.svg"
+                  alt="ایتا"
+                  className="h-6 w-6 rounded-md object-contain"
+                />
+                <div>
+                  <p className="text-xs font-bold text-slate-100">جامعه کاربران ایتا</p>
+                  <p className="text-[11px] text-slate-400">
+                    {faNum(eitaaStats.eitaaUsersCount)} کاربر فعال ایتا · {faNum(eitaaStats.transitionalEitaaCount)} انتقالی به وب/اپ
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-semibold tabular-nums text-orange-300">
+                  {eitaaStats.totalUsers > 0
+                    ? `${faNum(Math.round(((eitaaStats.eitaaUsersCount + eitaaStats.transitionalEitaaCount) / eitaaStats.totalUsers) * 100))}٪ از کل کاربران`
+                    : '—'}
+                </span>
+                {onNavigateTab ? (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('users')}
+                    className="rounded-lg border border-orange-400/25 bg-orange-500/10 px-2.5 py-1 text-[11px] font-semibold text-orange-200 hover:bg-orange-500/20 cursor-pointer"
+                  >
+                    مشاهده کاربران
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
 
           {/* Primary KPI Row */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
@@ -1978,7 +2052,20 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                               className="border-b border-white/[0.04] last:border-0 hover:bg-white/[0.02] transition-colors"
                             >
                               <td className="py-2.5 pr-2 font-mono text-slate-500 tabular-nums">{idx + 1}</td>
-                              <td className="py-2.5 px-2 font-bold text-slate-100 whitespace-nowrap">{a.name}</td>
+                              <td className="py-2.5 px-2 font-bold text-slate-100 whitespace-nowrap">
+                                {onNavigateTab ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigateTab('artists')}
+                                    className="text-teal-300 hover:text-teal-200 hover:underline cursor-pointer"
+                                    title="باز کردن در مدیریت هنرمندان"
+                                  >
+                                    {a.name}
+                                  </button>
+                                ) : (
+                                  a.name
+                                )}
+                              </td>
                               <td className="py-2.5 px-2 text-teal-300 tabular-nums">{faNum(a.trackPlays)}</td>
                               <td className="py-2.5 px-2 text-sky-300 tabular-nums">{faNum(a.namayehViews)}</td>
                               <td className="py-2.5 px-2 text-slate-400 tabular-nums">
@@ -2047,6 +2134,8 @@ export function AdminAnalyticsPanel({ adminFetch }: Props) {
                         value={`${faNum(t.playCount)} پخش`}
                         barPct={(t.playCount / topTrackMax) * 100}
                         barColor="#2dd4bf"
+                        coverUrl={`/api/cover?file=${encodeURIComponent(t.path)}`}
+                        onSubtitleClick={onNavigateTab ? () => onNavigateTab('artists') : undefined}
                       />
                       <div className="mt-1.5 flex flex-wrap gap-3 pr-9 text-[10px] tabular-nums">
                         <span style={{ color: DEVICE_COLORS.web }}>وب {faNum(t.playsByDevice?.web)}</span>

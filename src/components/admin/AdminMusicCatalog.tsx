@@ -472,11 +472,22 @@ function TrackInspectorDrawer({
                   تاریخ انتشار
                   <input
                     type="date"
-                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white text-left outline-none focus:border-teal-500/60"
+                    className="mt-1.5 w-full bg-[var(--kh-bg-canvas)] border border-white/[0.1] rounded-xl px-3 py-2 text-sm text-white text-left outline-none [color-scheme:dark] focus:border-teal-500/60"
                     dir="ltr"
                     value={form.created_date}
                     onChange={(e) => setForm((f) => ({ ...f, created_date: e.target.value }))}
                   />
+                  {form.created_date ? (
+                    <span className="mt-1 block text-[11px] font-normal text-teal-300">
+                      معادل شمسی:{' '}
+                      {(() => {
+                        const d = new Date(`${form.created_date}T00:00:00Z`);
+                        return Number.isNaN(d.getTime())
+                          ? '—'
+                          : d.toLocaleDateString('fa-IR', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+                      })()}
+                    </span>
+                  ) : null}
                 </label>
               </div>
 

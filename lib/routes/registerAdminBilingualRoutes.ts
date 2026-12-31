@@ -27,6 +27,7 @@ const VALID_SCOPES = new Set<BilingualScope>([
   'tracks',
   'albums',
   'artists',
+  'genres',
   'playlists',
   'namayehs',
   'site_settings',
@@ -36,6 +37,7 @@ const VALID_FILTERS = new Set<ScanFilter>([
   'all',
   'missing_en',
   'missing_fa',
+  'missing_fa_pure_en',
   'has_en_check',
   'unscanned',
 ]);

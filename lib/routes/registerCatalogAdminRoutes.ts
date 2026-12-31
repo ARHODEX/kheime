@@ -590,8 +590,23 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
     if (patch.category != null) overridePatch.category = patch.category;
     if (patch.year !== undefined) overridePatch.year = patch.year;
     if (patch.trackNo !== undefined) overridePatch.trackNo = patch.trackNo;
-      if (patch.created_date !== undefined) {
-        const iso = patch.created_date ? String(patch.created_date).trim() : null;
+      const rawPatchDate =
+        patch.created_date !== undefined
+          ? patch.created_date
+          : (patch as Record<string, unknown>).releaseDate !== undefined
+            ? (patch as Record<string, unknown>).releaseDate
+            : (patch as Record<string, unknown>).publishedAt !== undefined
+              ? (patch as Record<string, unknown>).publishedAt
+              : (patch as Record<string, unknown>).createdDate !== undefined
+                ? (patch as Record<string, unknown>).createdDate
+                : undefined;
+      if (rawPatchDate !== undefined) {
+        const rawStr = rawPatchDate ? String(rawPatchDate).trim() : '';
+        const iso = rawStr
+          ? /^\d{10,}$/.test(rawStr)
+            ? new Date(Number(rawStr)).toISOString().slice(0, 10)
+            : rawStr.slice(0, 10)
+          : null;
         overridePatch.created_date = iso || null;
         if (iso) {
           const parsedTs = Date.parse(iso);
@@ -599,6 +614,9 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
             overridePatch.createdDate = parsedTs;
             overridePatch.createdAt = parsedTs;
           }
+        } else {
+          overridePatch.createdDate = null;
+          overridePatch.createdAt = null;
         }
       }
       if ((patch as TrackMetadataOverride).lyricsSlug !== undefined) {
@@ -635,13 +653,26 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
         const oldCachedTrack = cache.tracks[rel]?.track as Record<string, unknown> | undefined;
         const oldCreatedDate = Number(oldCachedTrack?.createdAt || oldCachedTrack?.createdDate || 0);
         const oldCreatedDateIso = typeof oldCachedTrack?.created_date === 'string' ? oldCachedTrack.created_date : null;
-        const createdDateExplicitlyChanged = 'created_date' in patch;
+        const createdDateExplicitlyChanged =
+          'created_date' in patch || 'createdDate' in overridePatch || 'createdAt' in overridePatch;
 
         const track = await indexSingleTrackFromFile(fullPath, rel);
 
         // createdDate/createdAt must never be overwritten by a metadata edit unless the admin
         // explicitly sent a new created_date in this patch request.
-        if (!createdDateExplicitlyChanged) {
+        if (createdDateExplicitlyChanged) {
+          const trackRec = track as Record<string, unknown>;
+          if ('created_date' in overridePatch) {
+            trackRec.created_date = overridePatch.created_date ?? null;
+          }
+          if (overridePatch.createdDate) {
+            trackRec.createdDate = overridePatch.createdDate;
+            trackRec.createdAt = overridePatch.createdAt || overridePatch.createdDate;
+          } else if (overridePatch.created_date === null) {
+            trackRec.createdDate = null;
+            trackRec.createdAt = null;
+          }
+        } else {
           if (oldCreatedDateIso && !track.created_date) (track as Record<string, unknown>).created_date = oldCreatedDateIso;
           if (oldCreatedDate) {
             (track as Record<string, unknown>).createdDate = oldCreatedDate;

@@ -987,16 +987,29 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
       const names = await store.listUsernames();
       let totalPlaylists = 0;
       let totalLikes = 0;
+      let eitaaUsersCount = 0;
+      let transitionalEitaaCount = 0;
       for (const username of names) {
         const row = await store.getUserRow(username);
         if (!row) continue;
         totalPlaylists += row.playlists.length;
         totalLikes += row.favorites.length;
+        const p = (row.profile || {}) as Record<string, unknown>;
+        const isEitaa =
+          p.signupSource === 'eitaa' ||
+          p.originSource === 'eitaa' ||
+          Boolean(p.eitaaUserId || p.eitaaId || p.eitaa_id || p.eitaaUsername);
+        if (isEitaa) {
+          if (p.transitionalFromEitaa) transitionalEitaaCount += 1;
+          else eitaaUsersCount += 1;
+        }
       }
       res.json({
         totalUsers: names.filter(Boolean).length,
         totalPlaylists,
         totalLikes,
+        eitaaUsersCount,
+        transitionalEitaaCount,
       });
     } catch (e) {
       console.error('admin/users/stats', e);
@@ -1015,6 +1028,10 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
         displayName: String(profile.displayName || safeUname),
         profilePic: profile.profilePic,
         role: profile.role || 'user',
+        signupSource: profile.signupSource || null,
+        originSource: profile.originSource || null,
+        eitaaUsername: profile.eitaaUsername || null,
+        transitionalFromEitaa: Boolean(profile.transitionalFromEitaa),
         createdAt: Number(profile.createdAt) || 0,
         referralCode: profile.referralCode || null,
         playlistsCount: row.playlists.length,
@@ -1029,7 +1046,10 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
     res.setHeader('Cache-Control', 'private, no-store');
     try {
       const query = parseListQuery(req, { defaultLimit: 50, maxLimit: 100 });
+      const filter = String(req.query.filter || 'all').trim();
       const names = (await store.listUsernames()).filter(Boolean);
+      let eitaaCount = 0;
+      let eitaaTransitionalCount = 0;
       const summaries = await Promise.all(
         names.map(async (username) => {
           const row = await store.getUserRow(username);
@@ -1037,11 +1057,23 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
           const profile = row.profile as Record<string, unknown>;
           const uname = safePublicUsername(profile, row.username);
           const displayName = String(profile.displayName || uname);
+          const isEitaa =
+            profile.signupSource === 'eitaa' ||
+            profile.originSource === 'eitaa' ||
+            Boolean(profile.eitaaUserId || profile.eitaaId || profile.eitaa_id || profile.eitaaUsername);
+          const isTransitional = Boolean(profile.transitionalFromEitaa);
+          if (isEitaa) {
+            if (isTransitional) eitaaTransitionalCount += 1;
+            else eitaaCount += 1;
+          }
+          if (filter === 'eitaa' && !(isEitaa && !isTransitional)) return null;
+          if (filter === 'eitaa-transitional' && !isTransitional) return null;
           if (query.q) {
             const low = query.q.toLowerCase();
             if (
               !uname.toLowerCase().includes(low) &&
-              !displayName.toLowerCase().includes(low)
+              !displayName.toLowerCase().includes(low) &&
+              !String(profile.eitaaUsername || '').toLowerCase().includes(low)
             ) {
               return null;
             }
@@ -1051,6 +1083,10 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
             displayName,
             profilePic: profile.profilePic,
             role: profile.role || 'user',
+            signupSource: profile.signupSource || (isEitaa ? 'eitaa' : undefined),
+            originSource: profile.originSource || undefined,
+            eitaaUsername: profile.eitaaUsername || null,
+            transitionalFromEitaa: isTransitional,
             createdAt: Number(profile.createdAt) || 0,
             referralCode: profile.referralCode || null,
             playlistsCount: row.playlists.length,
@@ -1067,6 +1103,10 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
         limit: page.limit,
         offset: page.offset,
         hasMore: page.hasMore,
+        counts: {
+          eitaa: eitaaCount,
+          eitaaTransitional: eitaaTransitionalCount,
+        },
       });
     } catch (e) {
       console.error('Error listing users:', e);

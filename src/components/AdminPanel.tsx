@@ -2731,7 +2731,10 @@ export default function AdminPanel() {
             </div>
           ) : activeTab === 'analytics' ? (
             <div className="max-w-[1440px] mx-auto space-y-6">
-              <AdminAnalyticsPanel adminFetch={adminFetch} />
+              <AdminAnalyticsPanel
+                adminFetch={adminFetch}
+                onNavigateTab={(tab) => setActiveTab(tab as typeof activeTab)}
+              />
               <div className="rounded-[var(--kh-radius-lg)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] overflow-hidden">
                 <button
                   type="button"

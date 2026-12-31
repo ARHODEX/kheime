@@ -316,6 +316,8 @@ export const AdminUsersPanel: React.FC<Props> = ({
             totalUsers: sd.totalUsers ?? 0,
             totalArtists: sd.totalArtists ?? 0,
             preRegisteredCount: sd.preRegisteredCount ?? 0,
+            eitaaUsersCount: sd.eitaaUsersCount ?? 0,
+            transitionalEitaaCount: sd.transitionalEitaaCount ?? 0,
             onlineNowCount: sd.onlineNowCount ?? 0,
             suspendedCount: sd.suspendedCount ?? 0,
             totalPlaylists: sd.totalPlaylists ?? 0,
@@ -867,6 +869,14 @@ export const AdminUsersPanel: React.FC<Props> = ({
                             <p className="truncate font-bold text-white max-w-[12rem]">{u.displayName}</p>
                             {u.isArtist ? (
                               <BadgeCheck size={13} className="shrink-0 text-teal-400" />
+                            ) : null}
+                            {(u.signupSource === 'eitaa' || u.originSource === 'eitaa' || u.transitionalFromEitaa || u.eitaaUsername) ? (
+                              <img
+                                src="/assets/eitaa-logo-persian.svg"
+                                alt="ایتا"
+                                title={u.transitionalFromEitaa ? 'انتقالی از ایتا' : 'کاربر ایتا'}
+                                className="h-4 w-4 shrink-0 rounded-sm object-contain"
+                              />
                             ) : null}
                             {u.isSuspended ? (
                               <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">

@@ -14,16 +14,19 @@ import {
   setManyTrackOverrides,
   type TrackMetadataOverride,
 } from './musicMetadataOverrides';
+import { loadCatalogGenreRegistry, saveCatalogGenreRegistry } from './catalogGenreRegistry';
 import { loadNamayehCatalog, saveNamayehCatalog } from './namayehStore';
 import { containsLatinScript, containsPersianScript } from './smartAudioMetadata';
 
 export const BILINGUAL_I18N_CONFIG_DOC_ID = 'bilingual_i18n_config';
 export const BILINGUAL_AUDIT_DOC_ID = 'bilingual_ai_audit';
+export const CATALOG_GENRE_I18N_DOC_ID = 'catalog_genre_i18n';
 
 export type BilingualScope =
   | 'tracks'
   | 'albums'
   | 'artists'
+  | 'genres'
   | 'playlists'
   | 'namayehs'
   | 'site_settings';
@@ -129,6 +132,7 @@ export function getDefaultBilingualConfig(): BilingualI18nConfig {
       tracks: 'fa',
       albums: 'fa',
       artists: 'fa',
+      genres: 'fa',
       playlists: 'fa',
       namayehs: 'fa',
       site_settings: 'fa',
@@ -204,6 +208,7 @@ export async function loadBilingualConfig(store: MontiboxDataStore): Promise<Bil
       tracks: validMode(existingModes.tracks),
       albums: validMode(existingModes.albums),
       artists: validMode(existingModes.artists),
+      genres: validMode(existingModes.genres),
       playlists: validMode(existingModes.playlists),
       namayehs: validMode(existingModes.namayehs),
       site_settings: validMode(existingModes.site_settings),
@@ -231,6 +236,7 @@ export async function saveBilingualConfig(
       tracks: validMode(pm.tracks, cur.scopeDisplayModes.tracks),
       albums: validMode(pm.albums, cur.scopeDisplayModes.albums),
       artists: validMode(pm.artists, cur.scopeDisplayModes.artists),
+      genres: validMode(pm.genres, cur.scopeDisplayModes.genres),
       playlists: validMode(pm.playlists, cur.scopeDisplayModes.playlists),
       namayehs: validMode(pm.namayehs, cur.scopeDisplayModes.namayehs),
       site_settings: validMode(pm.site_settings, cur.scopeDisplayModes.site_settings),
@@ -370,6 +376,7 @@ async function collectScopeCandidates(
   if (scope === 'artists') {
     const usernames = await store.listUsernames();
     const out: RawScanCandidate[] = [];
+    const seenArtistKeys = new Set<string>();
     for (const u of usernames) {
       const row = await store.getUserRow(u);
       if (!row) continue;
@@ -378,6 +385,9 @@ async function collectScopeCandidates(
       const stageFa = String(p.stageName || p.displayName || '').trim();
       const nameEn = String(p.nameEn || '').trim();
       const hasFa = containsPersianScript(stageFa);
+      if (stageFa) seenArtistKeys.add(stageFa.toLowerCase());
+      if (nameEn) seenArtistKeys.add(nameEn.toLowerCase());
+      seenArtistKeys.add(row.username.toLowerCase());
       out.push({
         scope: 'artists',
         targetKey: row.username,
@@ -386,7 +396,56 @@ async function collectScopeCandidates(
         currentEn: nameEn || (!hasFa && containsLatinScript(stageFa) ? stageFa : ''),
       });
     }
+    // Also include catalog-only artist names from musicIndex (especially English-only artist tags)
+    for (const t of musicIndex) {
+      const names = Array.isArray(t?.artists) && t.artists.length > 0
+        ? t.artists.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+        : t?.artist
+          ? [String(t.artist).trim()]
+          : [];
+      for (const rawName of names) {
+        if (!rawName || rawName === 'Unknown Artist') continue;
+        const low = rawName.toLowerCase();
+        if (seenArtistKeys.has(low)) continue;
+        seenArtistKeys.add(low);
+        const hasFa = containsPersianScript(rawName);
+        out.push({
+          scope: 'artists',
+          targetKey: `catalog::${low}`,
+          context: 'هنرمند کاتالوگ',
+          currentFa: hasFa ? rawName : '',
+          currentEn: !hasFa && containsLatinScript(rawName) ? rawName : '',
+        });
+      }
+    }
     return out;
+  }
+
+  if (scope === 'genres') {
+    const [registry, genreI18n] = await Promise.all([
+      loadCatalogGenreRegistry(store).catch(() => [] as string[]),
+      store.loadAppDocument<Record<string, { fa?: string; en?: string }>>(CATALOG_GENRE_I18N_DOC_ID).catch(() => null),
+    ]);
+    const map = genreI18n && typeof genreI18n === 'object' ? genreI18n : {};
+    const names = new Set<string>(registry.filter(Boolean));
+    for (const t of musicIndex) {
+      if (!Array.isArray(t?.genres)) continue;
+      for (const g of t.genres) {
+        const s = String(g || '').trim();
+        if (s) names.add(s);
+      }
+    }
+    return Array.from(names).map((g) => {
+      const saved = map[g];
+      const hasFa = containsPersianScript(g);
+      return {
+        scope: 'genres' as const,
+        targetKey: g,
+        context: 'سبک / ژانر',
+        currentFa: String(saved?.fa || (hasFa ? g : '')).trim(),
+        currentEn: String(saved?.en || (!hasFa && containsLatinScript(g) ? g : '')).trim(),
+      };
+    });
   }
 
   if (scope === 'playlists') {
@@ -451,7 +510,7 @@ export async function buildBilingualOverview(
     loadBilingualAuditDoc(store),
   ]);
 
-  const scopes: BilingualScope[] = ['tracks', 'albums', 'artists', 'playlists', 'namayehs', 'site_settings'];
+  const scopes: BilingualScope[] = ['tracks', 'albums', 'artists', 'genres', 'playlists', 'namayehs', 'site_settings'];
   const summaries: BilingualScopeSummary[] = [];
 
   for (const scope of scopes) {
@@ -513,10 +572,28 @@ Critical rules:
 3. Missing English title:
    - Provide an accurate, concise, dignified English title/name in suggestedEn (translate descriptive titles naturally; cleanly romanize sacred/proper names like "Karbala", "Ashura", "Imam Hussain", or reciter names like "Mahmoud Karimi"). Verdict: "missing_en".
 4. Always keep the Persian script clean (ی/ک, zero-width non-joiner where natural). Never invent fake facts.
-5. Give a very short Persian explanation in "reason" (under 15 words).
-6. Return ONLY valid JSON matching the requested schema, keeping the exact same "id" for each item.`;
+5. For scope "genres": provide crisp, standard bilingual labels (e.g. نوحه <-> Noheh / Lamentation, شور <-> Shour / Rhythmic Chant, مناجات <-> Monajat / Supplication).
+6. If currentFa is empty and currentEn is pure English (NOT Finglish), translate it into natural, dignified Persian in suggestedFa while keeping currentEn (cleaned if needed) in suggestedEn (verdict: "missing_fa").
+7. Give a very short Persian explanation in "reason" (under 15 words).
+8. Return ONLY valid JSON matching the requested schema, keeping the exact same "id" for each item.`;
 
-export type ScanFilter = 'all' | 'missing_en' | 'missing_fa' | 'has_en_check' | 'unscanned';
+export type ScanFilter =
+  | 'all'
+  | 'missing_en'
+  | 'missing_fa'
+  | 'missing_fa_pure_en'
+  | 'has_en_check'
+  | 'unscanned';
+
+const COMMON_ENGLISH_WORDS_RE =
+  /\b(the|and|for|with|from|into|over|under|about|night|day|time|love|heart|tears|cry|rain|sky|light|dark|soul|god|lord|peace|mercy|grace|pain|grief|sorrow|hope|faith|dream|prayer|pray|song|track|album|mix|live|part|vol|version|acoustic|instrumental|intro|outro|echo|whisper|silence|shadow|flame|fire|river|ocean|wind|storm|star|moon|sun|earth|heaven|angel|king|father|mother|brother|sister|child|world|life|death|blood|sword|flag|tent|desert|road|path|home|forever|never|always|again|remember|calling|rise|fall|mourning|lament|chant|supplication|ode|elegy|hymn|anthem|salute|blessing|martyr|shrine|pilgrim|lantern)\b/i;
+
+function isLikelyPureEnglishText(text: string): boolean {
+  const s = text.trim();
+  if (!s || containsPersianScript(s)) return false;
+  if (!containsLatinScript(s)) return false;
+  return COMMON_ENGLISH_WORDS_RE.test(s) || /^[A-Za-z0-9\s\-_'"():.,!&]+$/.test(s);
+}
 
 export async function runBilingualAiScan(opts: {
   store: MontiboxDataStore;
@@ -572,6 +649,13 @@ export async function runBilingualAiScan(opts: {
     pool = candidates.filter((c) => c.currentFa && !c.currentEn);
   } else if (filter === 'missing_fa') {
     pool = candidates.filter((c) => !c.currentFa && c.currentEn);
+  } else if (filter === 'missing_fa_pure_en') {
+    const pureEn = candidates.filter((c) => !c.currentFa && c.currentEn && isLikelyPureEnglishText(c.currentEn));
+    pool = pureEn.sort((a, b) => {
+      const aMatch = COMMON_ENGLISH_WORDS_RE.test(a.currentEn) ? 1 : 0;
+      const bMatch = COMMON_ENGLISH_WORDS_RE.test(b.currentEn) ? 1 : 0;
+      return bMatch - aMatch;
+    });
   } else if (filter === 'has_en_check') {
     pool = candidates.filter((c) => c.currentEn);
   }
@@ -858,6 +942,7 @@ export async function applyBilingualAuditItems(opts: {
   const hasPlaylists = targets.some((t) => t.scope === 'playlists');
   const hasNamayehs = targets.some((t) => t.scope === 'namayehs');
   const hasSiteSettings = targets.some((t) => t.scope === 'site_settings');
+  const hasGenres = targets.some((t) => t.scope === 'genres');
 
   const suggestionsRaw = hasPlaylists ? ((await store.loadAppDocument<any>('suggestions_config')) || {}) : null;
   let suggestionsDirty = false;
@@ -867,6 +952,12 @@ export async function applyBilingualAuditItems(opts: {
 
   const bilingualCfg = hasSiteSettings ? await loadBilingualConfig(store) : null;
   let bilingualCfgDirty = false;
+
+  const genreI18nDoc = hasGenres
+    ? (((await store.loadAppDocument<Record<string, { fa?: string; en?: string }>>(CATALOG_GENRE_I18N_DOC_ID)) || {}) as Record<string, { fa?: string; en?: string }>)
+    : null;
+  let genreRegistry = hasGenres ? await loadCatalogGenreRegistry(store).catch(() => [] as string[]) : [];
+  let genresDirty = false;
 
   for (const item of targets) {
     try {
@@ -935,13 +1026,76 @@ export async function applyBilingualAuditItems(opts: {
         if (matched === 0) throw new Error(`Album not found: ${item.targetKey}`);
         catalogDirty = true;
       } else if (item.scope === 'artists') {
-        const row = await store.getUserRow(item.targetKey);
-        if (!row) throw new Error(`Artist not found: ${item.targetKey}`);
-        const prof = (row.profile && typeof row.profile === 'object' ? { ...row.profile } : {}) as Record<string, unknown>;
-        if (nextFa) prof.stageName = nextFa;
-        if (nextEn) prof.nameEn = nextEn;
-        row.profile = prof;
-        await store.saveUserRow(row);
+        if (item.targetKey.startsWith('catalog::')) {
+          const oldLow = item.targetKey.slice('catalog::'.length).toLowerCase();
+          let matched = 0;
+          for (const t of musicIndex as Array<Record<string, unknown>>) {
+            const curArtist = String(t.artist || '').trim();
+            const curArtists = Array.isArray(t.artists)
+              ? t.artists.map((x) => String(x || '').trim()).filter(Boolean)
+              : [];
+            const hitSingle = curArtist.toLowerCase() === oldLow;
+            const hitArr = curArtists.some((a) => a.toLowerCase() === oldLow);
+            if (!hitSingle && !hitArr) continue;
+            const p = String(t.path || '');
+            if (!p) continue;
+            const nextDisplay = nextFa || curArtist;
+            const nextArtists = curArtists.length
+              ? curArtists.map((a) => (a.toLowerCase() === oldLow ? nextDisplay : a))
+              : [nextDisplay];
+            t.artist = hitSingle ? nextDisplay : curArtist;
+            t.artists = nextArtists;
+            trackOverrides.set(p, {
+              ...(trackOverrides.get(p) || {}),
+              artist: String(t.artist || ''),
+              artists: nextArtists,
+            });
+            if (cache.tracks && cache.tracks[p]) {
+              const cachedTrack = { ...(cache.tracks[p].track as Record<string, unknown>) };
+              cachedTrack.artist = t.artist;
+              cachedTrack.artists = nextArtists;
+              cache.tracks[p].track = cachedTrack as any;
+              cacheDirty = true;
+            }
+            matched += 1;
+          }
+          if (matched === 0) throw new Error(`Catalog artist not found: ${item.targetKey}`);
+          catalogDirty = true;
+        } else {
+          const row = await store.getUserRow(item.targetKey);
+          if (!row) throw new Error(`Artist not found: ${item.targetKey}`);
+          const prof = (row.profile && typeof row.profile === 'object' ? { ...row.profile } : {}) as Record<string, unknown>;
+          if (nextFa) prof.stageName = nextFa;
+          if (nextEn) prof.nameEn = nextEn;
+          row.profile = prof;
+          await store.saveUserRow(row);
+        }
+      } else if (item.scope === 'genres' && genreI18nDoc) {
+        const oldName = item.targetKey;
+        const newCanonical = nextFa || oldName;
+        genreI18nDoc[newCanonical] = { fa: newCanonical, ...(nextEn ? { en: nextEn } : {}) };
+        if (nextFa && nextFa !== oldName) {
+          delete genreI18nDoc[oldName];
+          genreRegistry = genreRegistry.map((g) => (g === oldName ? nextFa : g));
+          for (const t of musicIndex as Array<Record<string, unknown>>) {
+            if (!Array.isArray(t.genres)) continue;
+            if (!t.genres.some((g) => String(g || '').trim() === oldName)) continue;
+            const nextGenres = [...new Set(t.genres.map((g) => (String(g || '').trim() === oldName ? nextFa : String(g || '').trim())).filter(Boolean))];
+            t.genres = nextGenres;
+            const p = String(t.path || '');
+            if (p) {
+              trackOverrides.set(p, { ...(trackOverrides.get(p) || {}), genres: nextGenres });
+              if (cache.tracks && cache.tracks[p]) {
+                const cachedTrack = { ...(cache.tracks[p].track as Record<string, unknown>) };
+                cachedTrack.genres = nextGenres;
+                cache.tracks[p].track = cachedTrack as any;
+                cacheDirty = true;
+              }
+            }
+          }
+          catalogDirty = true;
+        }
+        genresDirty = true;
       } else if (item.scope === 'playlists' && suggestionsRaw) {
         const list = Array.isArray(suggestionsRaw.customDailyPlaylists) ? suggestionsRaw.customDailyPlaylists : [];
         const pl = list.find((x: any) => String(x?.id || '') === item.targetKey);
@@ -1022,6 +1176,12 @@ export async function applyBilingualAuditItems(opts: {
     bilingualCfg.updatedAt = now;
     bilingualCfg.updatedBy = actor;
     await store.saveAppDocument(BILINGUAL_I18N_CONFIG_DOC_ID, bilingualCfg);
+  }
+  if (genresDirty && genreI18nDoc) {
+    await store.saveAppDocument(CATALOG_GENRE_I18N_DOC_ID, genreI18nDoc);
+    if (genreRegistry.length > 0) {
+      await saveCatalogGenreRegistry(store, genreRegistry);
+    }
   }
 
   await saveBilingualAuditDoc(store, auditDoc);

@@ -18,8 +18,11 @@ interface DayTrafficBucket {
   serverErrors: number;
   clientErrors: number;
   byCountry: Record<string, number>;
+  byRegion?: Record<string, number>;
   byDevice: Record<string, number>;
   byStatus: Record<string, number>;
+  byReferrer?: Record<string, number>;
+  bySearchKeyword?: Record<string, number>;
   topPaths: Record<string, number>;
   topErrorPaths: Record<string, number>;
 }
@@ -65,6 +68,20 @@ export interface TrafficAnalyticsReport {
     label: string;
     visits: number;
     sharePct: number;
+  }>;
+  regions: Array<{
+    name: string;
+    visits: number;
+    sharePct: number;
+  }>;
+  referrers: Array<{
+    source: string;
+    visits: number;
+    sharePct: number;
+  }>;
+  searchKeywords: Array<{
+    keyword: string;
+    visits: number;
   }>;
   devices: Array<{
     key: TrafficDeviceKey;
@@ -170,8 +187,11 @@ function emptyDay(date: string): DayTrafficBucket {
     serverErrors: 0,
     clientErrors: 0,
     byCountry: {},
+    byRegion: {},
     byDevice: {},
     byStatus: {},
+    byReferrer: {},
+    bySearchKeyword: {},
     topPaths: {},
     topErrorPaths: {},
   };
@@ -200,11 +220,14 @@ function sanitizePath(raw: string): string {
 
 function readCountryCode(req: Request): string {
   const candidates = [
+    req.headers['ar-real-country'],
     req.headers['cf-ipcountry'],
     req.headers['x-vercel-ip-country'],
     req.headers['x-parspack-country'],
     req.headers['x-geoip-country'],
     req.headers['x-country-code'],
+    req.headers['x-forwarded-country'],
+    req.headers['cloudfront-viewer-country'],
   ];
   for (const raw of candidates) {
     const val = (Array.isArray(raw) ? raw[0] : raw || '').toString().trim().toUpperCase();
@@ -212,7 +235,66 @@ function readCountryCode(req: Request): string {
       return val;
     }
   }
+  const acceptLang = String(req.headers['accept-language'] || '').toLowerCase();
+  if (acceptLang.includes('fa-ir') || acceptLang.startsWith('fa')) {
+    return 'IR';
+  }
   return 'UNKNOWN';
+}
+
+function readRegionCity(req: Request): string {
+  const candidates = [
+    req.headers['cf-ipcity'],
+    req.headers['x-vercel-ip-city'],
+    req.headers['x-parspack-city'],
+    req.headers['x-geoip-city'],
+    req.headers['ar-real-city'],
+    req.headers['cf-region'],
+    req.headers['x-geoip-region'],
+    req.headers['x-region-name'],
+  ];
+  for (const raw of candidates) {
+    const val = (Array.isArray(raw) ? raw[0] : raw || '').toString().trim();
+    if (!val || val.toLowerCase() === 'unknown') continue;
+    try {
+      return decodeURIComponent(val).replace(/[\u0000-\u001f\u007f<>]/g, '').slice(0, 48);
+    } catch {
+      return val.slice(0, 48);
+    }
+  }
+  return '';
+}
+
+function parseReferrerAndKeyword(req: Request): { referrer: string; keyword: string } {
+  const rawRef = String(req.headers.referer || req.headers.referrer || '').trim();
+  if (!rawRef) return { referrer: '', keyword: '' };
+  try {
+    const parsed = new URL(rawRef);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const selfHost = String(req.headers.host || '').toLowerCase().split(':')[0].replace(/^www\./, '');
+    if (!host || (selfHost && host === selfHost)) return { referrer: '', keyword: '' };
+    let keyword = '';
+    const isSearch =
+      host.includes('google.') ||
+      host.includes('bing.') ||
+      host.includes('yandex.') ||
+      host.includes('duckduckgo.') ||
+      host.includes('yahoo.') ||
+      host.includes('torob.') ||
+      host.includes('search.');
+    if (isSearch) {
+      for (const p of ['q', 'query', 'p', 'text', 'wd']) {
+        const val = parsed.searchParams.get(p);
+        if (val && val.trim()) {
+          keyword = val.trim().replace(/[\u0000-\u001f\u007f<>]/g, '').slice(0, 80);
+          break;
+        }
+      }
+    }
+    return { referrer: host.slice(0, 80), keyword };
+  } catch {
+    return { referrer: '', keyword: '' };
+  }
 }
 
 export function classifyTrafficDevice(req: Request): TrafficDeviceKey {
@@ -354,9 +436,23 @@ export async function recordTrafficEvent(
     const visitorHash = crypto.createHash('sha256').update(`${doc.salt}:${dateKey}:${ip}|${ua}`).digest('hex').slice(0, 16);
     if (!isDuplicateVisit(`${visitorHash}:${pathStr}`, now)) {
       const country = readCountryCode(req);
+      const region = readRegionCity(req);
       const device = classifyTrafficDevice(req);
+      const { referrer, keyword } = parseReferrerAndKeyword(req);
       day.visits += 1;
       bumpCapped(day.byCountry, country, 1, 80);
+      if (region) {
+        if (!day.byRegion) day.byRegion = {};
+        bumpCapped(day.byRegion, region, 1, 60);
+      }
+      if (referrer) {
+        if (!day.byReferrer) day.byReferrer = {};
+        bumpCapped(day.byReferrer, referrer, 1, 60);
+      }
+      if (keyword) {
+        if (!day.bySearchKeyword) day.bySearchKeyword = {};
+        bumpCapped(day.bySearchKeyword, keyword, 1, 80);
+      }
       bumpCapped(day.byDevice, device, 1, 10);
       bumpCapped(day.topPaths, pathStr, 1, MAX_KEYS_PER_DAY);
       changed = true;
@@ -454,8 +550,11 @@ export async function buildTrafficAnalyticsReport(
   let previousVisits = 0;
   let previousErrors = 0;
   const byCountry: Record<string, number> = {};
+  const byRegion: Record<string, number> = {};
   const byDevice: Record<string, number> = {};
   const byStatus: Record<string, number> = {};
+  const byReferrer: Record<string, number> = {};
+  const bySearchKeyword: Record<string, number> = {};
   const topPathsMap: Record<string, number> = {};
   const topErrorPathsMap: Record<string, number> = {};
 
@@ -476,11 +575,20 @@ export async function buildTrafficAnalyticsReport(
       for (const [k, n] of Object.entries(bucket.byCountry || {})) {
         byCountry[k] = (byCountry[k] || 0) + Number(n || 0);
       }
+      for (const [k, n] of Object.entries(bucket.byRegion || {})) {
+        byRegion[k] = (byRegion[k] || 0) + Number(n || 0);
+      }
       for (const [k, n] of Object.entries(bucket.byDevice || {})) {
         byDevice[k] = (byDevice[k] || 0) + Number(n || 0);
       }
       for (const [k, n] of Object.entries(bucket.byStatus || {})) {
         byStatus[k] = (byStatus[k] || 0) + Number(n || 0);
+      }
+      for (const [k, n] of Object.entries(bucket.byReferrer || {})) {
+        byReferrer[k] = (byReferrer[k] || 0) + Number(n || 0);
+      }
+      for (const [k, n] of Object.entries(bucket.bySearchKeyword || {})) {
+        bySearchKeyword[k] = (bySearchKeyword[k] || 0) + Number(n || 0);
       }
       for (const [k, n] of Object.entries(bucket.topPaths || {})) {
         topPathsMap[k] = (topPathsMap[k] || 0) + Number(n || 0);
@@ -548,6 +656,21 @@ export async function buildTrafficAnalyticsReport(
     .sort((a, b) => b.count - a.count)
     .slice(0, 10);
 
+  const regions = Object.entries(byRegion)
+    .map(([name, count]) => ({ name, visits: count, sharePct: pct(count, visits) }))
+    .sort((a, b) => b.visits - a.visits)
+    .slice(0, 12);
+
+  const referrers = Object.entries(byReferrer)
+    .map(([source, count]) => ({ source, visits: count, sharePct: pct(count, visits) }))
+    .sort((a, b) => b.visits - a.visits)
+    .slice(0, 12);
+
+  const searchKeywords = Object.entries(bySearchKeyword)
+    .map(([keyword, count]) => ({ keyword, visits: count }))
+    .sort((a, b) => b.visits - a.visits)
+    .slice(0, 15);
+
   return {
     range: { days, from, to: today, timezone: 'UTC' },
     generatedAt: Date.now(),
@@ -567,6 +690,9 @@ export async function buildTrafficAnalyticsReport(
     },
     series,
     countries,
+    regions,
+    referrers,
+    searchKeywords,
     devices,
     errorBreakdown,
     topPaths,
