@@ -45,11 +45,28 @@ export interface AdminCsrfOptions {
   allowedHosts: string[];
 }
 
+function normalizeRequestHostname(req: Request): string | null {
+  const rawHost = String(req.hostname || req.headers.host || '').trim().toLowerCase();
+  if (!rawHost) return null;
+  if (rawHost.startsWith('[')) {
+    const end = rawHost.indexOf(']');
+    return end > 0 ? rawHost.slice(0, end + 1) : rawHost;
+  }
+  return rawHost.split(':')[0] || null;
+}
+
+function isTrustedHostname(candidate: string | null, trustedHosts: Set<string>, reqHostname: string | null): boolean {
+  if (!candidate) return false;
+  if (trustedHosts.has(candidate)) return true;
+  if (reqHostname && candidate === reqHostname) return true;
+  return false;
+}
+
 /**
  * Centralized CSRF defense for mutating /api/admin/* requests.
  * - Rejects cross-site Sec-Fetch-Site headers.
- * - Validates Origin (or Referer fallback) strictly against an explicit trusted host allowlist
- *   (never trusts arbitrary X-Forwarded-Host headers).
+ * - Validates Origin (or Referer fallback) against the explicit trusted host allowlist
+ *   or an exact same-origin match with the server's request hostname (never trusts arbitrary X-Forwarded-Host).
  * - When both Origin and Referer are absent, requires a custom anti-CSRF header
  *   (X-Khime-Client or X-Requested-With: XMLHttpRequest).
  */
@@ -68,6 +85,8 @@ export function createAdminCsrfMiddleware(options: AdminCsrfOptions) {
       return;
     }
 
+    const reqHostname = normalizeRequestHostname(req);
+
     const originHeader = req.headers.origin;
     if (typeof originHeader === 'string' && originHeader.trim().length > 0) {
       const originRaw = originHeader.trim();
@@ -76,7 +95,7 @@ export function createAdminCsrfMiddleware(options: AdminCsrfOptions) {
         return;
       }
       const originHost = parseHostname(originRaw);
-      if (!originHost || !trustedHosts.has(originHost)) {
+      if (!isTrustedHostname(originHost, trustedHosts, reqHostname)) {
         res.status(403).json({ error: 'csrf_origin_denied' });
         return;
       }
@@ -87,7 +106,7 @@ export function createAdminCsrfMiddleware(options: AdminCsrfOptions) {
     const refererHeader = req.headers.referer;
     if (typeof refererHeader === 'string' && refererHeader.trim().length > 0) {
       const refererHost = parseHostname(refererHeader.trim());
-      if (!refererHost || !trustedHosts.has(refererHost)) {
+      if (!isTrustedHostname(refererHost, trustedHosts, reqHostname)) {
         res.status(403).json({ error: 'csrf_referer_denied' });
         return;
       }

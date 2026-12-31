@@ -25,6 +25,7 @@ import {
   TrendingUp,
   UserCheck,
   UserPlus,
+  UserRound,
   Users,
   X,
 } from 'lucide-react';
@@ -42,6 +43,14 @@ import {
 } from 'recharts';
 import { toast } from 'sonner';
 import { UserAvatar } from '../../features/khime/components/UserAvatar';
+import { AdminButton, AdminPageHeader } from './ui/AdminPrimitives';
+import {
+  AdminUserBehaviorTab,
+  BehaviorMetricsCards,
+  type BehaviorSummary,
+  type PersonalizedRecommendations,
+} from './AdminUserBehaviorTab';
+import { AdminGuestsView } from './AdminGuestsView';
 
 export type AdminUserSummary = {
   username: string;
@@ -108,6 +117,7 @@ type AdminUserDetail = AdminUserSummary & {
 
 type UsersStats = {
   totalUsers: number;
+  guestCount?: number;
   totalArtists?: number;
   preRegisteredCount?: number;
   eitaaUsersCount?: number;
@@ -139,9 +149,9 @@ type CountsSummary = {
   suspended: number;
 };
 
-type FilterId = 'all' | 'pre-registration' | 'eitaa' | 'eitaa-transitional' | 'online' | 'suspended';
+type FilterId = 'all' | 'eitaa' | 'eitaa-transitional' | 'pre-registration' | 'online' | 'suspended' | 'guests';
 type SortId = 'newest' | 'lastSeen' | 'plays' | 'listen' | 'playlists' | 'favorites' | 'name';
-type InspectorTab = 'overview' | 'history' | 'library' | 'recent';
+type InspectorTab = 'overview' | 'behavior' | 'history' | 'library' | 'recent';
 
 type Props = {
   adminFetch: (input: string, init?: RequestInit) => Promise<Response>;
@@ -164,6 +174,7 @@ const FILTER_OPTIONS: Array<{ id: FilterId; label: string }> = [
   { id: 'pre-registration', label: 'پیش‌ثبت‌نام' },
   { id: 'online', label: 'آنلاین' },
   { id: 'suspended', label: 'مسدودشده' },
+  { id: 'guests', label: 'کاربران مهمان' },
 ];
 
 const SORT_OPTIONS: Array<{ id: SortId; label: string }> = [
@@ -259,6 +270,11 @@ export const AdminUsersPanel: React.FC<Props> = ({
   const [total, setTotal] = useState(0);
   const [filter, setFilter] = useState<FilterId>('all');
   const [sort, setSort] = useState<SortId>('newest');
+  const [guestCount, setGuestCount] = useState<number>(stats.guestCount ?? 0);
+  const [guestRowsInAll, setGuestRowsInAll] = useState<BehaviorSummary[]>([]);
+  const [selectedGuest, setSelectedGuest] = useState<BehaviorSummary | null>(null);
+  const [selectedGuestRecs, setSelectedGuestRecs] = useState<PersonalizedRecommendations | null>(null);
+  const [selectedGuestLoading, setSelectedGuestLoading] = useState(false);
   const [leaderboard, setLeaderboard] = useState<{
     topByListenTime: LeaderboardEntry[];
     topByPlays: LeaderboardEntry[];
@@ -284,6 +300,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
 
   const loadData = useCallback(
     async (silent = false, targetPage = 1, append = false) => {
+      if (filter === 'guests') return;
       if (!silent) setLoading(true);
       try {
         const params = new URLSearchParams({
@@ -294,10 +311,16 @@ export const AdminUsersPanel: React.FC<Props> = ({
         });
         if (searchQuery.trim()) params.set('q', searchQuery.trim());
 
-        const [listRes, statsRes, lbRes] = await Promise.all([
+        const guestParams = new URLSearchParams({ limit: '50' });
+        if (searchQuery.trim()) guestParams.set('q', searchQuery.trim());
+
+        const [listRes, statsRes, lbRes, guestsRes] = await Promise.all([
           adminFetch(`/api/admin/users?${params}`),
           targetPage === 1 && !append ? adminFetch('/api/admin/users/stats') : Promise.resolve(null),
           targetPage === 1 && !append ? adminFetch('/api/admin/users/leaderboard?limit=5') : Promise.resolve(null),
+          filter === 'all' && targetPage === 1 && !append
+            ? adminFetch(`/api/admin/users/guests?${guestParams}`).catch(() => null)
+            : Promise.resolve(null),
         ]);
 
         if (listRes.ok) {
@@ -310,10 +333,22 @@ export const AdminUsersPanel: React.FC<Props> = ({
           if (data.counts) setCounts(data.counts);
         }
 
+        if (guestsRes?.ok) {
+          const gd = await guestsRes.json().catch(() => null);
+          if (gd && Array.isArray(gd.guests)) {
+            setGuestRowsInAll(gd.guests);
+            if (typeof gd.total === 'number') setGuestCount(gd.total);
+          }
+        } else if (filter !== 'all') {
+          setGuestRowsInAll([]);
+        }
+
         if (statsRes?.ok) {
           const sd = await statsRes.json();
+          if (typeof sd.guestCount === 'number') setGuestCount(sd.guestCount);
           onStatsUpdateRef.current({
             totalUsers: sd.totalUsers ?? 0,
+            guestCount: sd.guestCount ?? 0,
             totalArtists: sd.totalArtists ?? 0,
             preRegisteredCount: sd.preRegisteredCount ?? 0,
             eitaaUsersCount: sd.eitaaUsersCount ?? 0,
@@ -491,43 +526,29 @@ export const AdminUsersPanel: React.FC<Props> = ({
 
   return (
     <div className="space-y-5" dir="rtl">
-      {/* Header */}
-      <div className="flex flex-col gap-4 border-b border-white/[0.06] pb-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
-            مدیریت و بررسی کاربران
-          </h2>
-          <p className="mt-1 text-xs text-slate-400">
-            مدیریت مستقل کاربران عادی — آرتیست‌ها به‌صورت جداگانه در بخش مدیریت آرتیست‌ها ثبت و نگهداری می‌شوند
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => onNavigateTab('artists')}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-white/20 hover:bg-white/[0.06]"
-          >
-            <BadgeCheck size={14} className="text-teal-400" />
-            مدیریت آرتیست‌ها ({faNum(stats.totalArtists ?? counts.artist)})
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('analytics')}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:border-white/20 hover:bg-white/[0.06]"
-          >
-            <BarChart2 size={14} className="text-sky-400" />
-            آنالیز کل
-          </button>
-          <button
-            type="button"
-            onClick={onOpenAddUser}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-teal-500"
-          >
-            <UserPlus size={14} />
-            افزودن کاربر
-          </button>
-        </div>
-      </div>
+      {/* Unified Header */}
+      <AdminPageHeader
+        icon={<Users size={18} />}
+        title="کاربران و جامعه"
+        description="مدیریت مستقل کاربران عادی، کاربران ایتا و تحلیل رفتار کاربران مهمان (آرتیست‌ها در بخش مجزا نگهداری می‌شوند)."
+        meta={`${faNum(stats.totalUsers)} عضو · ${faNum(guestCount || stats.guestCount || 0)} مهمان`}
+        actions={
+          <>
+            <AdminButton variant="secondary" size="sm" onClick={() => onNavigateTab('artists')}>
+              <BadgeCheck size={14} className="text-teal-400" />
+              آرتیست‌ها ({faNum(stats.totalArtists ?? counts.artist)})
+            </AdminButton>
+            <AdminButton variant="secondary" size="sm" onClick={() => onNavigateTab('analytics')}>
+              <BarChart2 size={14} className="text-sky-400" />
+              آنالیز کل
+            </AdminButton>
+            <AdminButton variant="primary" size="sm" onClick={onOpenAddUser}>
+              <UserPlus size={14} />
+              افزودن کاربر
+            </AdminButton>
+          </>
+        }
+      />
 
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
@@ -762,7 +783,9 @@ export const AdminUsersPanel: React.FC<Props> = ({
                             ? counts.online
                             : opt.id === 'suspended'
                               ? counts.suspended
-                              : undefined;
+                              : opt.id === 'guests'
+                                ? (guestCount || stats.guestCount || 0)
+                                : undefined;
                 return (
                   <button
                     key={opt.id}
@@ -770,8 +793,12 @@ export const AdminUsersPanel: React.FC<Props> = ({
                     onClick={() => setFilter(opt.id)}
                     className={`whitespace-nowrap shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                       active
-                        ? 'bg-[var(--kh-accent-soft)] text-teal-300 ring-1 ring-inset ring-teal-400/35'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? opt.id === 'guests'
+                          ? 'bg-indigo-500/25 text-indigo-100 ring-1 ring-inset ring-indigo-400/45'
+                          : 'bg-[var(--kh-accent-soft)] text-teal-300 ring-1 ring-inset ring-teal-400/35'
+                        : opt.id === 'guests'
+                          ? 'text-indigo-200/80 hover:text-indigo-100'
+                          : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
                     {opt.label}
@@ -785,32 +812,41 @@ export const AdminUsersPanel: React.FC<Props> = ({
               })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-[210px]">
-                <Search size={13} className="pointer-events-none absolute right-2.5 top-2.5 text-slate-500" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => onSearchQueryChange(e.target.value)}
-                  placeholder="نام، @یوزرنیم یا ۴ رقم آخر شماره…"
-                  className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] py-1.5 pr-8 pl-3 text-xs text-white placeholder:text-slate-600 outline-none focus:border-[var(--kh-border-accent)]"
-                />
-              </div>
+            {filter !== 'guests' ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-[210px]">
+                  <Search size={13} className="pointer-events-none absolute right-2.5 top-2.5 text-slate-500" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => onSearchQueryChange(e.target.value)}
+                    placeholder="نام، @یوزرنیم یا ۴ رقم آخر شماره…"
+                    className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] py-1.5 pr-8 pl-3 text-xs text-white placeholder:text-slate-600 outline-none focus:border-[var(--kh-border-accent)]"
+                  />
+                </div>
 
-              <select
-                value={sort}
-                onChange={(e) => setSort(e.target.value as SortId)}
-                className="rounded-lg border border-white/10 bg-[var(--adm-bg-input)] px-2.5 py-1.5 text-xs font-semibold text-slate-200 outline-none focus:border-[var(--kh-border-accent)]"
-              >
-                {SORT_OPTIONS.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    مرتب‌سازی: {s.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <select
+                  value={sort}
+                  onChange={(e) => setSort(e.target.value as SortId)}
+                  className="rounded-lg border border-white/10 bg-[var(--adm-bg-input)] px-2.5 py-1.5 text-xs font-semibold text-slate-200 outline-none focus:border-[var(--kh-border-accent)]"
+                >
+                  {SORT_OPTIONS.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      مرتب‌سازی: {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
           </div>
         </div>
+
+        {filter === 'guests' ? (
+          <div className="p-4">
+            <AdminGuestsView adminFetch={adminFetch} onCountChange={setGuestCount} />
+          </div>
+        ) : (
+        <>
 
         <div className="overflow-x-auto">
           <table className="admin-stack w-full text-right text-xs">
@@ -825,7 +861,7 @@ export const AdminUsersPanel: React.FC<Props> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05]">
-              {loading && users.length === 0 ? (
+              {loading && users.length === 0 && guestRowsInAll.length === 0 ? (
                 Array.from({ length: 5 }).map((_, idx) => (
                   <tr key={idx}>
                     <td colSpan={6} className="px-4 py-3.5">
@@ -833,19 +869,122 @@ export const AdminUsersPanel: React.FC<Props> = ({
                     </td>
                   </tr>
                 ))
-              ) : users.length === 0 ? (
+              ) : users.length === 0 && (filter !== 'all' || guestRowsInAll.length === 0) ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-12 text-center text-slate-500">
                     کاربری با این مشخصات یافت نشد
                   </td>
                 </tr>
               ) : (
-                users.map((u) => (
+                <>
+                {filter === 'all'
+                  ? guestRowsInAll.map((g) => {
+                      const platLabel =
+                        g.platform === 'eitaa'
+                          ? 'ایتا'
+                          : g.platform === 'android'
+                            ? 'اندروید'
+                            : g.platform === 'ios'
+                              ? 'iOS'
+                              : g.platform === 'pwa'
+                                ? 'PWA'
+                                : 'وب';
+                      return (
+                        <tr
+                          key={`guest:${g.id}`}
+                          onClick={async () => {
+                            setSelectedGuest(g);
+                            setSelectedGuestRecs(null);
+                            setSelectedGuestLoading(true);
+                            try {
+                              const r = await adminFetch(`/api/admin/users/guests/${encodeURIComponent(g.id)}`);
+                              if (r.ok) {
+                                const d = await r.json();
+                                setSelectedGuest(d.guest || g);
+                                setSelectedGuestRecs(d.recommendations || null);
+                              }
+                            } finally {
+                              setSelectedGuestLoading(false);
+                            }
+                          }}
+                          className="cursor-pointer bg-indigo-500/[0.06] transition-colors hover:bg-indigo-500/[0.11]"
+                        >
+                          <td className="px-4 py-3" data-label="کاربر">
+                            <div className="flex items-center gap-3">
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-500/15 text-indigo-200">
+                                <UserRound size={16} />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <p className="truncate font-bold text-indigo-100">کاربر مهمان</p>
+                                  {g.linkedUsername ? (
+                                    <span className="text-[10px] font-medium text-emerald-300">
+                                      · متصل به @{g.linkedUsername}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p className="mt-0.5 truncate font-mono text-[11px] text-indigo-200/70 max-w-[12rem]" dir="ltr">
+                                  {g.id}
+                                </p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3" data-label="احراز هویت">
+                            <div className="space-y-0.5">
+                              <p className="text-[11px] font-semibold text-indigo-200">مهمان بدون حساب · {platLabel}</p>
+                              <p className="text-[10px] text-slate-400 truncate max-w-[12rem]">
+                                {g.topGenres?.length
+                                  ? g.topGenres.slice(0, 2).map((x) => x.name).join(' · ')
+                                  : g.segments?.slice(0, 2).join(' · ') || 'در حال کشف'}
+                              </p>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 tabular-nums" data-label="آمار">
+                            <div className="space-y-0.5">
+                              <p className="font-semibold text-slate-100">
+                                {faNum(g.totalPlays)} پخش ·{' '}
+                                <span className="text-indigo-200">{formatDuration(g.totalListenSec)}</span>
+                              </p>
+                              <p className="text-[10px] text-slate-400">
+                                {faNum(g.sessionCount)} نشست · {faNum(g.recentSearches?.length || 0)} جستجو
+                              </p>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3" data-label="آخرین حضور">
+                            <div className="space-y-0.5">
+                              <p className="text-[11px] text-slate-200">{formatRelativeTime(g.lastSeenAt)}</p>
+                              <p className="text-[10px] text-indigo-200/70">{platLabel}</p>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-[11px] text-slate-400 tabular-nums" data-label="عضویت">
+                            {formatRelativeTime(g.firstSeenAt)}
+                          </td>
+                          <td className="px-4 py-3 text-left" data-label="مدیریت">
+                            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-indigo-300/20 bg-indigo-500/15 text-indigo-100">
+                              <Eye size={14} />
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  : null}
+                {users.map((u) => {
+                  const isEitaaUser = Boolean(
+                    u.signupSource === 'eitaa' ||
+                      u.originSource === 'eitaa' ||
+                      u.transitionalFromEitaa ||
+                      u.eitaaUsername,
+                  );
+                  return (
                   <tr
                     key={u.username}
                     onClick={() => void openInspector(u.username, u)}
-                    className={`cursor-pointer transition-colors hover:bg-white/[0.03] ${
-                      u.isSuspended ? 'bg-rose-500/[0.03]' : ''
+                    className={`cursor-pointer transition-colors ${
+                      u.isSuspended
+                        ? 'bg-rose-500/[0.04] hover:bg-rose-500/[0.08]'
+                        : isEitaaUser
+                          ? 'bg-orange-500/[0.05] hover:bg-orange-500/[0.09]'
+                          : 'hover:bg-white/[0.03]'
                     }`}
                   >
                     <td className="px-4 py-3" data-label="کاربر">
@@ -869,14 +1008,6 @@ export const AdminUsersPanel: React.FC<Props> = ({
                             <p className="truncate font-bold text-white max-w-[12rem]">{u.displayName}</p>
                             {u.isArtist ? (
                               <BadgeCheck size={13} className="shrink-0 text-teal-400" />
-                            ) : null}
-                            {(u.signupSource === 'eitaa' || u.originSource === 'eitaa' || u.transitionalFromEitaa || u.eitaaUsername) ? (
-                              <img
-                                src="/assets/eitaa-logo-persian.svg"
-                                alt="ایتا"
-                                title={u.transitionalFromEitaa ? 'انتقالی از ایتا' : 'کاربر ایتا'}
-                                className="h-4 w-4 shrink-0 rounded-sm object-contain"
-                              />
                             ) : null}
                             {u.isSuspended ? (
                               <span className="shrink-0 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-300">
@@ -1038,7 +1169,9 @@ export const AdminUsersPanel: React.FC<Props> = ({
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })}
+                </>
               )}
             </tbody>
           </table>
@@ -1055,6 +1188,8 @@ export const AdminUsersPanel: React.FC<Props> = ({
             </button>
           </div>
         ) : null}
+        </>
+        )}
       </div>
 
       {/* Rich User Inspector Modal */}
@@ -1132,6 +1267,10 @@ export const AdminUsersPanel: React.FC<Props> = ({
               <div className="flex flex-wrap items-center gap-1">
                 {[
                   { id: 'overview', label: 'خلاصه و مدیریت حساب' },
+                  {
+                    id: 'behavior',
+                    label: `رفتار، علایق و دنبال‌شده‌ها (${faNum(inspectorUser.followingCount || 0)})`,
+                  },
                   {
                     id: 'history',
                     label: `تاریخچه شنیدن (${faNum(inspectorUser.listeningHistory?.length || 0)})`,
@@ -1520,6 +1659,8 @@ export const AdminUsersPanel: React.FC<Props> = ({
                     </div>
                   </div>
                 </>
+              ) : inspectorTab === 'behavior' ? (
+                <AdminUserBehaviorTab adminFetch={adminFetch} username={inspectorUser.username} />
               ) : inspectorTab === 'history' ? (
                 <div className="space-y-3">
                   <div className="relative max-w-sm">
@@ -1659,6 +1800,49 @@ export const AdminUsersPanel: React.FC<Props> = ({
                     </div>
                   )}
                 </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Guest Behavior Inspector Modal (from All Users tab) */}
+      {selectedGuest ? (
+        <div
+          className="fixed inset-0 z-[245] flex items-center justify-center bg-black/80 p-3 sm:p-6 backdrop-blur-sm"
+          dir="rtl"
+          onClick={() => setSelectedGuest(null)}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-indigo-400/25 bg-[var(--adm-bg-canvas)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] bg-indigo-500/[0.08] px-5 py-4">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-indigo-200">پروفایل رفتاری کاربر مهمان</p>
+                <p className="mt-0.5 truncate font-mono text-sm font-bold text-white kh-ltr">{selectedGuest.id}</p>
+                <p className="mt-1 text-[11px] text-slate-300 kh-num">
+                  اولین بازدید: {formatRelativeTime(selectedGuest.firstSeenAt)} · آخرین حضور:{' '}
+                  {formatRelativeTime(selectedGuest.lastSeenAt)}
+                  {selectedGuest.linkedUsername ? ` · تبدیل‌شده به @${selectedGuest.linkedUsername}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedGuest(null)}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:bg-white/10"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 custom-scrollbar">
+              {selectedGuestLoading ? (
+                <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-400">
+                  <RefreshCw size={15} className="animate-spin" />
+                  در حال بارگذاری پیشنهادها…
+                </div>
+              ) : (
+                <BehaviorMetricsCards behavior={selectedGuest} recommendations={selectedGuestRecs} />
               )}
             </div>
           </div>

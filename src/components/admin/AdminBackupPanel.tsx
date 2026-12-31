@@ -23,6 +23,7 @@ import {
 import { toast } from 'sonner';
 import {
   createPlatformBackup,
+  deleteAllPlatformBackups,
   deletePlatformBackup,
   executePlatformRestore,
   fetchBackupAudit,
@@ -131,6 +132,9 @@ export function AdminBackupPanel({
   const [createRecoveryPoint, setCreateRecoveryPoint] = useState(true);
 
   const [deleteTarget, setDeleteTarget] = useState<BackupRecordView | null>(null);
+  const [deleteAllOpen, setDeleteAllOpen] = useState(false);
+  const [deleteAllPassword, setDeleteAllPassword] = useState('');
+  const [deleteAllError, setDeleteAllError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     if (!isOwner) {
@@ -389,9 +393,35 @@ export function AdminBackupPanel({
     }
   };
 
-  const navItems: Array<{ id: SubTab; label: string }> = [
+  const handleDeleteAll = async () => {
+    const pw = deleteAllPassword;
+    if (!pw.trim()) {
+      setDeleteAllError('رمز عبور مدیر کل را وارد کنید.');
+      return;
+    }
+    setDeleteAllError(null);
+    setBusyAction('delete-all');
+    try {
+      const res = await deleteAllPlatformBackups(adminFetch, pw);
+      toast.success(
+        `${res.deletedCount.toLocaleString('fa-IR')} نسخه پشتیبان با موفقیت حذف شد.` +
+          (res.failed?.length ? ` (${res.failed.length.toLocaleString('fa-IR')} مورد خطا داشت)` : ''),
+      );
+      setDeleteAllOpen(false);
+      setDeleteAllPassword('');
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'حذف همه بکاپ‌ها ناموفق بود.';
+      setDeleteAllError(msg);
+      toast.error(msg);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const navItems: Array<{ id: SubTab; label: string; count?: number }> = [
     { id: 'overview', label: 'نمای کلی و ایجاد' },
-    { id: 'history', label: `تاریخچه و تأیید (${backups.length})` },
+    { id: 'history', label: 'تاریخچه و تأیید', count: backups.length },
     { id: 'restore', label: 'مرکز بازیابی' },
     { id: 'policy', label: 'زمان‌بندی و نگهداری' },
     { id: 'destinations', label: 'مقصدها و وابستگی‌ها' },
@@ -401,6 +431,7 @@ export function AdminBackupPanel({
   return (
     <div className="max-w-[1440px] mx-auto space-y-5">
       <AdminPageHeader
+        icon={<Archive size={18} />}
         title="پلتفرم بکاپ و بازیابی"
         description="نسخه‌برداری رمزنگاری‌شده AES-256-GCM، بکاپ افزایشی رسانه‌ها، تأیید یکپارچگی و بازیابی کنترل‌شده."
         actions={
@@ -409,6 +440,9 @@ export function AdminBackupPanel({
             بروزرسانی
           </AdminButton>
         }
+        subTabs={navItems}
+        activeSubTab={subTab}
+        onSubTabChange={(id) => setSubTab(id as SubTab)}
       />
 
       {error ? (
@@ -444,27 +478,6 @@ export function AdminBackupPanel({
           <span className="text-[11px] font-mono kh-ltr text-[var(--kh-accent)]">{activeJob.id}</span>
         </div>
       ) : null}
-
-      {/* Internal sub-tabs */}
-      <div className="flex items-center gap-1 border-b border-[var(--kh-border-subtle)] overflow-x-auto">
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setSubTab(item.id)}
-            className={`relative px-3 py-2.5 text-[12.5px] whitespace-nowrap transition-colors cursor-pointer ${
-              subTab === item.id
-                ? 'text-[var(--kh-text-primary)] font-semibold'
-                : 'text-[var(--kh-text-muted)] hover:text-[var(--kh-text-secondary)]'
-            }`}
-          >
-            {item.label}
-            {subTab === item.id ? (
-              <span className="absolute bottom-0 right-2 left-2 h-[2px] rounded-full bg-[var(--kh-accent)]" />
-            ) : null}
-          </button>
-        ))}
-      </div>
 
       {subTab === 'overview' && overview ? (
         <div className="space-y-5">
@@ -597,6 +610,23 @@ export function AdminBackupPanel({
         <AdminSection
           title="تاریخچه بکاپ‌ها و تأیید یکپارچگی"
           description="هر بکاپ پس از رمزنگاری با بررسی GCM Auth Tag، SHA-256 و خوانایی tar بررسی می‌شود."
+          actions={
+            backups.length > 0 && isOwner ? (
+              <AdminButton
+                variant="danger"
+                size="sm"
+                onClick={() => {
+                  setDeleteAllPassword('');
+                  setDeleteAllError(null);
+                  setDeleteAllOpen(true);
+                }}
+                disabled={Boolean(busyAction) || Boolean(activeJob)}
+              >
+                <Trash2 size={14} />
+                حذف همه بک‌آپ‌ها
+              </AdminButton>
+            ) : undefined
+          }
           noPadding
         >
           {backups.length === 0 ? (
@@ -1129,6 +1159,74 @@ export function AdminBackupPanel({
         <p className="text-xs leading-relaxed text-[var(--kh-text-secondary)]">
           آیا از حذف دائمی آرشیو <span className="font-mono kh-ltr text-[var(--kh-text-primary)]">{deleteTarget?.filename}</span> مطمئن هستید؟ در صورتی که بکاپ افزایشی به این نسخه وابسته باشد، سیستم از حذف آن جلوگیری خواهد کرد.
         </p>
+      </AdminModal>
+
+      {/* Delete All Backups Modal */}
+      <AdminModal
+        open={deleteAllOpen}
+        onClose={() => {
+          if (busyAction === 'delete-all') return;
+          setDeleteAllOpen(false);
+          setDeleteAllPassword('');
+          setDeleteAllError(null);
+        }}
+        title="حذف همه نسخه‌های پشتیبان"
+        subtitle={`${backups.length.toLocaleString('fa-IR')} آرشیو برای حذف دائمی`}
+        footer={
+          <>
+            <AdminButton
+              variant="ghost"
+              disabled={busyAction === 'delete-all'}
+              onClick={() => {
+                setDeleteAllOpen(false);
+                setDeleteAllPassword('');
+                setDeleteAllError(null);
+              }}
+            >
+              انصراف
+            </AdminButton>
+            <AdminButton
+              variant="danger"
+              onClick={() => void handleDeleteAll()}
+              disabled={busyAction === 'delete-all' || !deleteAllPassword.trim()}
+            >
+              <Trash2 size={14} />
+              {busyAction === 'delete-all' ? 'در حال حذف…' : 'تأیید و حذف همه'}
+            </AdminButton>
+          </>
+        }
+      >
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleDeleteAll();
+          }}
+        >
+          <div className="rounded-[var(--kh-radius-md)] border border-red-500/30 bg-red-500/10 px-3 py-2.5 text-xs text-red-200 leading-relaxed">
+            این عملیات <strong>تمامی نسخه‌های پشتیبان</strong> ثبت‌شده در سرور را به‌صورت دائمی حذف می‌کند و قابل بازگشت نیست.
+          </div>
+          <label className="block space-y-1.5 text-xs">
+            <span className="block text-[var(--kh-text-secondary)] font-medium">
+              برای تأیید هویت، رمز عبور مدیر کل (Admin Panel) را وارد کنید
+            </span>
+            <input
+              type="password"
+              value={deleteAllPassword}
+              onChange={(e) => {
+                setDeleteAllPassword(e.target.value);
+                if (deleteAllError) setDeleteAllError(null);
+              }}
+              placeholder="رمز عبور پنل ادمین"
+              className={`${adminInputClass} kh-ltr`}
+              autoComplete="current-password"
+              autoFocus
+            />
+          </label>
+          {deleteAllError ? (
+            <p className="text-xs text-red-300">{deleteAllError}</p>
+          ) : null}
+        </form>
       </AdminModal>
     </div>
   );

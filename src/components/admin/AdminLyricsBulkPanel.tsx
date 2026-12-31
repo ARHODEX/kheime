@@ -10,6 +10,7 @@ import {
   Archive,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { adminFetch } from '../../lib/adminFetch';
 
 type ImportStats = {
   importItems: number;
@@ -29,10 +30,6 @@ type ImportResult = {
   stats: ImportStats;
   storedTotal: number;
 };
-
-function adminFetch(input: string, init?: RequestInit) {
-  return fetch(input, { ...init, credentials: 'include', cache: 'no-store' });
-}
 
 const REASON_FA: Record<string, string> = {
   not_found: 'در کاتالوگ یافت نشد',

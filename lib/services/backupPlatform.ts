@@ -1857,6 +1857,37 @@ export class BackupPlatformService {
     return true;
   }
 
+  deleteAllBackups(actor: string): { deletedCount: number; freedBytes: number } {
+    if (this.activeJob) {
+      throw new Error('یک عملیات بکاپ یا بازیابی در حال اجرا است؛ لطفاً پس از اتمام آن تلاش کنید.');
+    }
+    let deletedCount = 0;
+    let freedBytes = 0;
+    for (const row of this.registry.backups) {
+      const full = this.getBackupFilePath(row);
+      try {
+        if (fs.existsSync(full)) {
+          const st = fs.statSync(full);
+          freedBytes += st.size || row.sizeBytes || 0;
+          fs.unlinkSync(full);
+        }
+      } catch {
+        /* continue removing remaining archives */
+      }
+      const sidecar = path.join(this.manifestsDir, `${row.id}.manifest.json`);
+      try {
+        if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+      } catch {
+        /* non-critical */
+      }
+      deletedCount += 1;
+    }
+    this.registry.backups = [];
+    this.saveRegistry();
+    this.pushAudit(actor, 'backup.delete_all', 'all', 'success', `deleted=${deletedCount}, freedBytes=${freedBytes}`);
+    return { deletedCount, freedBytes };
+  }
+
   applyRetentionPolicy(actor = 'scheduler'): { expired: string[]; deleted: string[] } {
     const { retainCount, retainDays, autoDeleteExpired } = this.registry.policy;
     const now = Date.now();

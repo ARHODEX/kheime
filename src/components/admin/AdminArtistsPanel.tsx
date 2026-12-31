@@ -25,6 +25,7 @@ import { normalizePhone } from '../../shared/phoneNormalize';
 import { UserAvatar } from '../../features/khime/components/UserAvatar';
 import { AdminArtistDetailView } from './AdminArtistDetailView';
 import AdminManagersTab from './AdminManagersTab';
+import { AdminButton, AdminPageHeader } from './ui/AdminPrimitives';
 
 type ArtistFilter = 'verified' | 'official' | 'auto' | 'pending';
 
@@ -433,82 +434,59 @@ export function AdminArtistsPanel({
 
   return (
     <div className="space-y-6 animate-in fade-in" dir="rtl">
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-black text-white">مدیریت آرتیست‌ها، مداحان و مدیران برنامه</h1>
-          <p className="text-sm text-slate-400 mt-1">
-            پروفایل رسمی مداحان، همگام‌سازی خودکار نواها و مدیریت دسترسی مدیران برنامه هر آرتیست در یک بخش یکپارچه.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {isOwner ? (
-            <div className="inline-flex items-center rounded-xl bg-[var(--kh-bg-canvas)] border border-white/10 p-1">
-              <button
-                type="button"
-                onClick={() => switchSubTab('artists')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-colors inline-flex items-center gap-1.5 ${
-                  subTab === 'artists' ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <BadgeCheck size={14} />
-                آرتیست‌ها و مداحان
-              </button>
-              <button
-                type="button"
-                onClick={() => switchSubTab('managers')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-colors inline-flex items-center gap-1.5 ${
-                  subTab === 'managers' ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]' : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <ShieldCheck size={14} />
-                مدیران برنامه
-                {Object.keys(managersByArtist).length > 0 ? (
-                  <span className="tabular-nums opacity-85">({fmtNum(Object.keys(managersByArtist).length)})</span>
-                ) : null}
-              </button>
-            </div>
-          ) : null}
-
-          {subTab === 'artists' ? (
+      {/* Unified Header */}
+      <AdminPageHeader
+        icon={<BadgeCheck size={18} />}
+        title="آرتیست‌ها و مدیران برنامه"
+        description="پروفایل رسمی مداحان، همگام‌سازی خودکار نواها و مدیریت دسترسی مدیران برنامه در یک نما."
+        actions={
+          subTab === 'artists' ? (
             <>
-              <button
-                type="button"
+              <AdminButton
+                variant="primary"
+                size="sm"
                 disabled={syncingCatalog}
                 onClick={() => void syncFromCatalog()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-[var(--kh-accent-ink)] text-xs font-black transition-colors disabled:opacity-50"
                 title="تمام نواهای کاتالوگ را اسکن می‌کند، القاب مثل حاج/کربلایی را یکپارچه کرده و پروفایل‌های جاافتاده را می‌سازد"
               >
-                {syncingCatalog ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-                همگام‌سازی هوشمند آرتیست‌ها از نواها
-              </button>
-
-              <button
-                type="button"
+                {syncingCatalog ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                همگام‌سازی هوشمند
+              </AdminButton>
+              <AdminButton
+                variant={showPhoneVerify ? 'primary' : 'secondary'}
+                size="sm"
                 onClick={() => setShowPhoneVerify((v) => !v)}
-                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black border transition-colors ${
-                  showPhoneVerify
-                    ? 'bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)] border-[var(--kh-border-accent)]'
-                    : 'bg-white/5 hover:bg-white/10 text-slate-200 border-white/10'
-                }`}
               >
-                <BadgeCheck size={15} />
+                <BadgeCheck size={14} />
                 تأیید با شماره تماس
-              </button>
-
-              <button
-                type="button"
+              </AdminButton>
+              <AdminButton
+                variant="secondary"
+                size="sm"
                 onClick={() => void load(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold border border-white/10"
                 title="بازخوانی"
               >
                 <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-              </button>
+              </AdminButton>
             </>
-          ) : null}
-        </div>
-      </div>
+          ) : undefined
+        }
+        subTabs={
+          isOwner
+            ? [
+                { id: 'artists', label: 'آرتیست‌ها و مداحان', icon: <BadgeCheck size={13} /> },
+                {
+                  id: 'managers',
+                  label: 'مدیران برنامه',
+                  icon: <ShieldCheck size={13} />,
+                  count: Object.keys(managersByArtist).length,
+                },
+              ]
+            : undefined
+        }
+        activeSubTab={subTab}
+        onSubTabChange={(id) => switchSubTab(id as 'artists' | 'managers')}
+      />
 
       {subTab === 'managers' && isOwner ? (
         <div className="rounded-[var(--kh-radius-lg)] bg-[var(--kh-bg-elevated)] border border-white/[0.06] p-5">

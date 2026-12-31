@@ -1336,7 +1336,7 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
   app.delete('/api/admin/catalog/category', adminAuthenticate, async (req, res) => {
     const label = String(req.body?.label || req.query?.label || '').trim();
     if (!label) return res.status(400).json({ error: 'label_required' });
-    const reassign = String(req.body?.reassignTo || '???? ????').trim() || '???? ????';
+    const reassign = String(req.body?.reassignTo || req.query?.reassignTo || 'بدون دسته').trim() || 'بدون دسته';
 
     const doc = await loadBrowseCategoryPages(store);
     doc.pages = doc.pages.filter((p) => p.label !== label);
@@ -1602,7 +1602,7 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
   });
 
   app.delete('/api/admin/catalog/track', adminAuthenticate, async (req, res) => {
-    const rel = String(req.body?.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    const rel = String(req.body?.path || req.query?.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
     if (!rel) return res.status(400).json({ error: 'path_required' });
     const fullPath = safeStoragePath(storageDir, rel);
     if (!fullPath) return res.status(400).json({ error: 'invalid_path' });

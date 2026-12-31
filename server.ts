@@ -148,6 +148,24 @@ import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoute
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { reportAppEntity } from './lib/services/musicReports';
 import { extractReportForensics } from './lib/utils/reportForensics';
+import {
+    createAntiScraperGuardMiddleware,
+    getAntiScraperConfig,
+    getAntiScraperStats,
+    updateAntiScraperConfig,
+} from './lib/utils/antiScraperGuard';
+import {
+    createFullPermissions,
+    normalizeAdminPermissions,
+    type AdminPermissions,
+} from './lib/utils/adminPermissions';
+import { registerBehaviorAnalyticsRoutes } from './lib/routes/registerBehaviorAnalyticsRoutes';
+import {
+    buildBehaviorSummary,
+    computePersonalizedRecommendations as computeBehaviorRecs,
+    loadBehaviorDoc,
+    sanitizeGuestId,
+} from './lib/services/behaviorAnalytics';
 import { resolveReportReason } from './src/shared/reportReasons';
 import { containInsideStorage } from './lib/utils/storagePath';
 import { registerPlaylistPlayRoutes } from './lib/routes/registerPlaylistPlayRoutes';
@@ -596,6 +614,7 @@ async function startServer() {
             : false,
         crossOriginEmbedderPolicy: false,
         crossOriginResourcePolicy: { policy: 'cross-origin' },
+        referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
         frameguard: process.env.NODE_ENV === 'production' && !process.env.CSP_HEADER_VALUE ? { action: 'sameorigin' } : false,
     }));
     app.use(applyEitaaFrameHeaders);
@@ -934,6 +953,14 @@ async function startServer() {
         next();
     });
 
+    // Smart Anti-Scraper Guard: blocks CLI/Python/ripping libraries on protected API/stream routes
+    // while leaving real browsers, native Khime apps, health checks, updates, and OG cards untouched.
+    app.use(
+        createAntiScraperGuardMiddleware({
+            resolveIp: (req) => resolveClientIp(req).ip,
+        }),
+    );
+
     const sessionStore = store.mongo
         ? MongoStore.create({
               mongoUrl: process.env.MONGO_URI!,
@@ -993,6 +1020,18 @@ async function startServer() {
         const envPass = String(process.env.ADMIN_PASSWORD || '');
         return { envUser, envPass, enabled: Boolean(envUser && envPass) };
     };
+    // Allow safe method-override tunneling (POST + X-HTTP-Method-Override: PUT|PATCH|DELETE)
+    // on admin/manager APIs so CDNs/proxies that block or strip bodies on PUT/PATCH/DELETE still work.
+    // Mounted before adminCsrfMiddleware and auth gates so all security checks run identically.
+    app.use(['/api/admin', '/api/manager'], (req, _res, next) => {
+        if (req.method === 'POST') {
+            const override = String(req.headers['x-http-method-override'] || '').trim().toUpperCase();
+            if (override === 'PUT' || override === 'PATCH' || override === 'DELETE') {
+                req.method = override;
+            }
+        }
+        next();
+    });
     app.use('/api/admin', adminCsrfMiddleware, async (req, res, next) => {
         const pathOnly = (req.originalUrl || '').split('?')[0];
         if (pathOnly === '/api/admin/login') return next();
@@ -1355,6 +1394,9 @@ async function startServer() {
         passwordHash: string;
         role: 'owner' | 'limited';
         createdAt: number;
+        displayName?: string;
+        telegramUserId?: string;
+        permissions?: AdminPermissions;
         twoFactorEnabled?: boolean;
         twoFactorSecret?: string;
         sessionInvalidatedAfter?: number;
@@ -3005,19 +3047,44 @@ async function startServer() {
         const cfg = await loadSuggestionsConfig();
         const refreshMs = cfg.dailyRefreshMinutes * 60 * 1000;
         const period = Math.floor(Date.now() / refreshMs);
-        const username = (req as any).session?.user?.username as string | undefined;
+        const username =
+            ((req as any).authUser?.username as string | undefined) ||
+            ((req as any).session?.user?.username as string | undefined);
+        const guestId = sanitizeGuestId(req.query.guestId || req.headers['x-khime-guest-id']);
         let personalize: { username: string; preferredGenres: string[] } | undefined;
+        let behaviorSummary: ReturnType<typeof buildBehaviorSummary> | null = null;
+        try {
+            const bDoc = await loadBehaviorDoc(store);
+            const bProfile = (username && bDoc.users[username]) || (guestId && bDoc.guests[guestId]) || null;
+            if (bProfile) behaviorSummary = buildBehaviorSummary(bProfile);
+        } catch {
+            /* ignore behavior load error */
+        }
+        const behaviorGenres = (behaviorSummary?.topGenres || []).slice(0, 5).map((g) => g.name);
         if (username) {
             const row = await store.getUserRow(username);
-            const preferredGenres = extractUserPreferredGenres(row);
-            personalize = { username, preferredGenres };
+            const savedGenres = extractUserPreferredGenres(row);
+            const mergedGenres = [...new Set([...savedGenres, ...behaviorGenres])];
+            personalize = { username, preferredGenres: mergedGenres };
+        } else if (guestId && behaviorGenres.length > 0) {
+            personalize = { username: `guest:${guestId}`, preferredGenres: behaviorGenres };
         }
-        const cacheTag = username || 'anon';
+        const cacheTag = username || (guestId ? `guest:${guestId}` : 'anon');
         const homeOnly = String(req.query.scope || '') !== 'all';
-        const cacheKey = `daily:${period}:${cfg.cacheBustNonce}:u:${cacheTag}:scope:${homeOnly ? 'home' : 'all'}`;
+        const sig = behaviorGenres.slice(0, 3).join(',');
+        const cacheKey = `daily:${period}:${cfg.cacheBustNonce}:u:${cacheTag}:g:${sig}:scope:${homeOnly ? 'home' : 'all'}`;
         if (dailySuggestCache[cacheKey]) return res.json(dailySuggestCache[cacheKey].payload);
 
-        const payload = await buildDailySuggestionsPayload(cfg, personalize, { homeOnly });
+        const basePayload = await buildDailySuggestionsPayload(cfg, personalize, { homeOnly });
+        const payload = {
+            ...basePayload,
+            personalized: {
+                audience: username ? 'user' : guestId ? 'guest' : 'anonymous',
+                topGenres: behaviorSummary?.topGenres?.slice(0, 5) || [],
+                topArtists: behaviorSummary?.topArtists?.slice(0, 5) || [],
+                favoritePlaylists: behaviorSummary?.topPlaylists?.slice(0, 6) || [],
+            },
+        };
         guardCacheSize();
         dailySuggestCache[cacheKey] = { generatedAt: Date.now(), payload };
         res.json(payload);
@@ -3239,11 +3306,100 @@ async function startServer() {
     // 1. If history >= 5 tracks -> use history-based recommendation.
     // 2. Else if user has selected genres -> use preference-based recommendation.
     // 3. Otherwise -> return onboarding state.
-    app.get('/api/suggestions/foryou', authenticate, async (req, res) => {
+    app.get('/api/suggestions/foryou', async (req, res) => {
+        res.setHeader('Cache-Control', 'private, no-store');
         await reloadMusicIndexFromCacheIfStale();
 
-        const username = req.session.user.username;
         const dayKey = todayKey();
+        const username =
+            ((req as any).authUser?.username as string | undefined) ||
+            ((req as any).session?.user?.username as string | undefined) ||
+            '';
+        const guestId = sanitizeGuestId(req.query.guestId || req.headers['x-khime-guest-id']);
+
+        let bDoc: Awaited<ReturnType<typeof loadBehaviorDoc>> | null = null;
+        try {
+            bDoc = await loadBehaviorDoc(store);
+        } catch {
+            bDoc = null;
+        }
+        const bProfile = bDoc
+            ? (username && bDoc.users[username]) || (guestId && bDoc.guests[guestId]) || null
+            : null;
+        const bSummary = bProfile ? buildBehaviorSummary(bProfile) : null;
+        const bRecs = computeBehaviorRecs(bProfile, musicIndex as unknown as Array<Record<string, unknown>>, TASTE_PLAYLIST_SIZE);
+        const buildBehaviorExtras = () => ({
+            audience: username ? 'user' : guestId ? 'guest' : 'anonymous',
+            favoritePlaylists: (bSummary?.topPlaylists || []).slice(0, 8),
+            recommendedArtists: bRecs.artists,
+            recommendedGenres: bRecs.genres,
+            behaviorSignals: bSummary
+                ? {
+                      totalPlays: bSummary.totalPlays,
+                      totalListenSec: bSummary.totalListenSec,
+                      topGenres: bSummary.topGenres.slice(0, 5),
+                      topArtists: bSummary.topArtists.slice(0, 5),
+                      recentSearches: bSummary.recentSearches.slice(0, 5),
+                      segments: bSummary.segments,
+                  }
+                : null,
+        });
+
+        // Guest & Anonymous personalized "پیشنهاد ویژه" powered directly by behavior analytics
+        if (!username) {
+            const indexByPathGuest = new Map<string, any>();
+            for (const t of musicIndex) {
+                if (t?.path) indexByPathGuest.set(t.path, t);
+            }
+            const guestTracks = bRecs.tracks
+                .map((rec) => {
+                    const base = indexByPathGuest.get(rec.path);
+                    if (!base) return null;
+                    return { ...projectTrack(base), recommendationReason: rec.reason };
+                })
+                .filter(Boolean);
+            const coverTrack = guestTracks.find((t: any) => t?.hasCover) || guestTracks[0] || null;
+            const topGenre = bSummary?.topGenres?.[0]?.name || null;
+            const topArtist = bSummary?.topArtists?.[0]?.name || null;
+            const tasteLabel = [topArtist, topGenre].filter(Boolean).join(' و ');
+            return res.json({
+                date: dayKey,
+                type: 'history',
+                playlist: guestTracks.length
+                    ? {
+                          id: `foryou:guest:${dayKey}:${guestId || 'anon'}`,
+                          kind: 'taste' as const,
+                          name: 'پیشنهاد ویژه برای شما',
+                          description: tasteLabel
+                              ? `چیده‌شده بر اساس علاقه شما به ${tasteLabel}.`
+                              : 'مجموعه‌ای پیشنهادی بر اساس محبوب‌ترین و تازه‌ترین نواهای خیمه.',
+                          coverPath: coverTrack?.hasCover ? coverTrack.path : null,
+                          coverMosaic: pickMosaic(guestTracks, 4),
+                          trackCount: guestTracks.length,
+                          tracks: guestTracks,
+                      }
+                    : null,
+                diversityApplied: true,
+                explanations: bRecs.basedOn,
+                confidence: bProfile && bProfile.totalPlays >= 5 ? 0.65 : 0.25,
+                sections: {
+                    dailyNawa: bRecs.tracks.slice(0, 8).map((rec) => {
+                        const base = indexByPathGuest.get(rec.path);
+                        return base ? { track: projectTrack(base), score: rec.score, reason: rec.reason } : null;
+                    }).filter(Boolean),
+                    preferredArtists: bRecs.artists.slice(0, 4).map((artist) => ({
+                        artist,
+                        score: 1,
+                        explanation: `بر اساس فعالیت شنیداری و جستجوهای شما`,
+                        tracks: guestTracks.filter((t: any) => t?.artist === artist).slice(0, 4),
+                    })),
+                    recommendedCollections: [],
+                    similarContent: [],
+                    newRelevantContent: [],
+                },
+                ...buildBehaviorExtras(),
+            });
+        }
 
         const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'User not found' });
@@ -3447,9 +3603,10 @@ async function startServer() {
                     type: 'history',
                     playlist: buildHistoryPlaylistPayload(historyTracks),
                     diversityApplied: v2Rec.diversityApplied,
-                    explanations: v2Rec.explanations,
+                    explanations: [...new Set([...(bRecs.basedOn || []), ...(v2Rec.explanations || [])])],
                     confidence: v2Rec.profile.confidence,
                     sections: buildRecommendationSectionsPayload(),
+                    ...buildBehaviorExtras(),
                 });
             }
         }
@@ -3487,6 +3644,7 @@ async function startServer() {
                             t?.path && t?.title ? t : projectTrack(t),
                         ),
                     },
+                    ...buildBehaviorExtras(),
                 });
             }
 
@@ -3518,11 +3676,31 @@ async function startServer() {
                     date: dayKey,
                     type: 'preferences',
                     playlist: buildPrefsPlaylistPayload(prefTracks),
+                    ...buildBehaviorExtras(),
                 });
             }
         }
 
-        // 3) Catalog has music — never show "pick genres" when we can serve a mix.
+        // 3) If behavior analytics has activity (e.g., converted guest / search / playlist plays), personalize from it!
+        if (bRecs.tracks.length > 0 && bProfile && bProfile.totalPlays > 0) {
+            const bTracks = bRecs.tracks
+                .map((rec) => {
+                    const base = indexByPath[rec.path];
+                    return base ? { ...projectTrack(base), recommendationReason: rec.reason } : null;
+                })
+                .filter(Boolean);
+            if (bTracks.length > 0) {
+                return res.json({
+                    date: dayKey,
+                    type: 'history',
+                    playlist: buildHistoryPlaylistPayload(bTracks),
+                    explanations: bRecs.basedOn,
+                    ...buildBehaviorExtras(),
+                });
+            }
+        }
+
+        // 4) Catalog has music — never show "pick genres" when we can serve a mix.
         if (musicIndex.length > 0) {
             const pool = musicIndex.slice();
             shuffleInPlace(pool, rng);
@@ -3534,6 +3712,7 @@ async function startServer() {
                 playlist: usePrefs
                     ? buildPrefsPlaylistPayload(tracks)
                     : buildHistoryPlaylistPayload(tracks),
+                ...buildBehaviorExtras(),
             });
         }
 
@@ -6995,12 +7174,34 @@ async function startServer() {
         storageDir,
     });
     backupPlatform.startScheduler();
+    const verifyOwnerPassword = async (candidate: string): Promise<boolean> => {
+        const raw = String(candidate || '');
+        if (!raw) return false;
+        const envPass = String(process.env.ADMIN_PASSWORD || '');
+        if (envPass) {
+            const a = Buffer.from(raw, 'utf8');
+            const b = Buffer.from(envPass, 'utf8');
+            if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
+        }
+        const admins = await getAdminUsers();
+        const owners = admins.filter((a) => a.role === 'owner');
+        for (const owner of owners) {
+            if (await bcrypt.compare(raw, owner.passwordHash)) return true;
+        }
+        return false;
+    };
     registerBackupPlatformRoutes(app, {
         backupPlatform,
         ownerAuthenticate,
+        verifyOwnerPassword,
         logActivity: (req, action, details) => {
             void logActivity(req, action, details);
         },
+    });
+    registerBehaviorAnalyticsRoutes(app, {
+        store,
+        adminAuthenticate,
+        getMusicIndex: () => musicIndex,
     });
 
     let khimebanRef: KhimebanService | null = null;
@@ -8354,11 +8555,21 @@ async function startServer() {
     // --- Admin Users Management Endpoints ---
     app.get('/api/admin/admins', ownerAuthenticate, async (req, res) => {
         const admins = await getAdminUsers();
-        res.json({ admins: admins.map(a => ({ username: a.username, role: a.role, createdAt: a.createdAt })) });
+        res.json({
+            admins: admins.map(a => ({
+                username: a.username,
+                displayName: a.displayName || a.username,
+                role: a.role,
+                telegramUserId: a.telegramUserId || '',
+                permissions: a.role === 'owner' ? createFullPermissions() : normalizeAdminPermissions(a.permissions),
+                twoFactorEnabled: Boolean(a.twoFactorEnabled),
+                createdAt: a.createdAt,
+            })),
+        });
     });
 
     app.post('/api/admin/admins', ownerAuthenticate, async (req, res) => {
-        const { username, password, role } = req.body;
+        const { username, password, role, displayName, telegramUserId, permissions } = req.body || {};
         if (!username || !password || !role) return res.status(400).json({ error: 'Missing fields' });
         if (role !== 'limited') return res.status(400).json({ error: 'Only limited admins can be created' });
         if (!hasStrongPassword(password)) {
@@ -8372,15 +8583,66 @@ async function startServer() {
         if (!normalized) return res.status(400).json({ error: 'Invalid username' });
         if (admins.some(a => normalizeAdminUsername(a.username) === normalized)) return res.status(400).json({ error: 'Admin already exists' });
         
+        const normalizedPermissions = normalizeAdminPermissions(permissions);
         admins.push({
             username: normalized,
+            displayName: String(displayName || '').trim().slice(0, 80) || normalized,
+            telegramUserId: String(telegramUserId || '').trim().replace(/[^0-9@a-zA-Z_]/g, '').slice(0, 64),
+            permissions: normalizedPermissions,
             passwordHash: await bcrypt.hash(password, 10),
             role: 'limited',
             createdAt: Date.now()
         });
         await saveAdminUsers(admins);
-        
+        void logActivity(req, 'admin_created', { username: normalized });
         res.json({ success: true });
+    });
+
+    app.put('/api/admin/admins/:username/permissions', ownerAuthenticate, async (req, res) => {
+        const normalizedTarget = normalizeAdminUsername(req.params.username);
+        const admins = await getAdminUsers();
+        const idx = admins.findIndex((a) => normalizeAdminUsername(a.username) === normalizedTarget);
+        if (idx === -1) return res.status(404).json({ error: 'Admin not found' });
+        if (admins[idx].role === 'owner') return res.status(400).json({ error: 'Cannot modify owner permissions' });
+
+        if (req.body?.displayName !== undefined) {
+            admins[idx].displayName = String(req.body.displayName || '').trim().slice(0, 80) || admins[idx].username;
+        }
+        if (req.body?.telegramUserId !== undefined) {
+            admins[idx].telegramUserId = String(req.body.telegramUserId || '').trim().replace(/[^0-9@a-zA-Z_]/g, '').slice(0, 64);
+        }
+        if (req.body?.permissions !== undefined) {
+            admins[idx].permissions = normalizeAdminPermissions(req.body.permissions);
+        }
+        await saveAdminUsers(admins);
+        void logActivity(req, 'admin_permissions_updated', { username: admins[idx].username });
+        res.json({
+            success: true,
+            admin: {
+                username: admins[idx].username,
+                displayName: admins[idx].displayName || admins[idx].username,
+                role: admins[idx].role,
+                telegramUserId: admins[idx].telegramUserId || '',
+                permissions: normalizeAdminPermissions(admins[idx].permissions),
+            },
+        });
+    });
+
+    app.get('/api/admin/security/anti-scraper', ownerAuthenticate, (_req, res) => {
+        res.json({
+            config: getAntiScraperConfig(),
+            stats: getAntiScraperStats(),
+        });
+    });
+
+    app.put('/api/admin/security/anti-scraper', ownerAuthenticate, (req, res) => {
+        const updated = updateAntiScraperConfig((req.body || {}) as Record<string, unknown>);
+        void logActivity(req, 'anti_scraper_updated', updated);
+        res.json({
+            success: true,
+            config: updated,
+            stats: getAntiScraperStats(),
+        });
     });
 
     app.delete('/api/admin/admins/:username', ownerAuthenticate, async (req, res) => {
@@ -9325,15 +9587,25 @@ async function startServer() {
             : { eligible: false, claimed: false, code: null as string | null };
         const profile = sanitizePublicProfile(rawProfile);
         let isAdmin = !!(req.session.adminRole || row.username === 'admin');
-        if (!isAdmin) {
+        let adminPermissions: AdminPermissions | null = null;
+        if (req.session.adminRole === 'owner') {
+            adminPermissions = createFullPermissions();
+        } else if (req.session.adminRole === 'limited' || !isAdmin) {
             const admins = await getAdminUsers();
-            isAdmin = admins.some((a) => a.username === row.username);
+            const foundAdmin = admins.find((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(row.username));
+            if (foundAdmin) {
+                isAdmin = true;
+                adminPermissions = foundAdmin.role === 'owner'
+                    ? createFullPermissions()
+                    : normalizeAdminPermissions(foundAdmin.permissions);
+            }
         }
         res.json({
             authenticated: true,
             authMethod: getRequestAuthMethod(req) || 'session_cookie',
             sessionId: sid,
             adminRole: req.session.adminRole || null,
+            adminPermissions,
             user: {
                 id: row.id,
                 ...profile,

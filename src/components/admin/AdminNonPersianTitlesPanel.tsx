@@ -8,7 +8,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { authFetchInit } from '../../lib/accessToken';
+import { adminFetch } from '../../lib/adminFetch';
 import { Skeleton } from '../ui/Skeleton';
 
 type LangFilter = 'all' | 'en' | 'tr' | 'az' | 'latin';
@@ -68,7 +68,7 @@ export function AdminNonPersianTitlesPanel({ isOwner }: { isOwner: boolean }) {
     try {
       const qs = new URLSearchParams({ lang: targetLang, limit: '200' });
       if (targetQuery.trim()) qs.set('q', targetQuery.trim());
-      const res = await fetch(`/api/admin/ai/non-persian-titles?${qs.toString()}`, authFetchInit());
+      const res = await adminFetch(`/api/admin/ai/non-persian-titles?${qs.toString()}`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || 'خطا در اسکن عنوان‌ها');
       setCounts(data.counts || { total: 0, en: 0, tr: 0, az: 0, latin: 0 });
@@ -89,8 +89,7 @@ export function AdminNonPersianTitlesPanel({ isOwner }: { isOwner: boolean }) {
   const suggestOne = async (row: NonPersianTrackRow, silent = false): Promise<string | null> => {
     setSuggestingPath(row.path);
     try {
-      const res = await fetch('/api/admin/ai/non-persian-titles/suggest', {
-        ...authFetchInit(),
+      const res = await adminFetch('/api/admin/ai/non-persian-titles/suggest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -145,8 +144,7 @@ export function AdminNonPersianTitlesPanel({ isOwner }: { isOwner: boolean }) {
     }
     setSavingPath(row.path);
     try {
-      const res = await fetch('/api/admin/ai/non-persian-titles/apply', {
-        ...authFetchInit(),
+      const res = await adminFetch('/api/admin/ai/non-persian-titles/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: row.path, titleFa }),
@@ -186,8 +184,7 @@ export function AdminNonPersianTitlesPanel({ isOwner }: { isOwner: boolean }) {
     }
     setBatchSaving(true);
     try {
-      const res = await fetch('/api/admin/ai/non-persian-titles/apply', {
-        ...authFetchInit(),
+      const res = await adminFetch('/api/admin/ai/non-persian-titles/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ updates: updates.map(({ path, titleFa }) => ({ path, titleFa })) }),

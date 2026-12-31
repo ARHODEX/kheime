@@ -22,6 +22,7 @@ import { toast } from 'sonner';
 import { LyricsBadge } from '../khime/components/tracks/LyricsBadge';
 import { CatalogLyricsModal } from './AdminCatalogModals';
 import type { CatalogTrack } from '../../lib/adminCatalogApi';
+import { adminFetch, readAdminErrorMessage } from '../../lib/adminFetch';
 
 type ScanMode = 'missing_only' | 'missing_and_plain' | 'all';
 type ScanResultStatus = 'synced' | 'plain' | 'not_found' | 'no_english_title' | 'skipped' | 'error';
@@ -107,10 +108,6 @@ type ReviewQueueCounts = {
   partial: number;
   mismatch: number;
 };
-
-function adminFetch(input: string, init?: RequestInit) {
-  return fetch(input, { ...init, credentials: 'include', cache: 'no-store' });
-}
 
 function fmtDuration(sec: number): string {
   if (!sec || !Number.isFinite(sec) || sec <= 0) return '—';
@@ -375,11 +372,11 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
     setReviewBusyId(id);
     try {
       const res = await adminFetch(`/api/admin/lyrics/review-queue/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('reject_failed');
+      if (!res.ok) throw new Error(await readAdminErrorMessage(res, 'خطا در حذف مورد'));
       toast.success('مورد از صف تأیید حذف شد.');
       await loadReviewQueue();
-    } catch {
-      toast.error('خطا در حذف مورد.');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message ? err.message : 'خطا در حذف مورد.');
     } finally {
       setReviewBusyId(null);
     }
@@ -389,12 +386,12 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
     setBulkApproving(true);
     try {
       const res = await adminFetch(`/api/admin/lyrics/review-queue${onlyMismatch ? '?onlyMismatch=1' : ''}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(await readAdminErrorMessage(res, 'خطا در پاک‌سازی صف'));
       const data = await res.json().catch(() => ({} as { removed?: number }));
-      if (!res.ok) throw new Error('clear_failed');
       toast.success(`${(data.removed ?? 0).toLocaleString('fa-IR')} مورد حذف شد.`);
       await loadReviewQueue();
-    } catch {
-      toast.error('خطا در پاک‌سازی صف.');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message ? err.message : 'خطا در پاک‌سازی صف.');
     } finally {
       setBulkApproving(false);
     }
@@ -406,13 +403,13 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
       const res = await adminFetch(`/api/admin/lyrics/entry?path=${encodeURIComponent(path)}`, {
         method: 'DELETE',
       });
-      if (!res.ok) throw new Error('delete_failed');
+      if (!res.ok) throw new Error(await readAdminErrorMessage(res, 'خطا در حذف متن'));
       toast.success('متن نوا حذف شد.');
       setConfirmDeletePath(null);
       await loadOverview();
       onCatalogChanged?.();
-    } catch {
-      toast.error('خطا در حذف متن.');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message ? err.message : 'خطا در حذف متن.');
     } finally {
       setDeletingPath(null);
     }
@@ -854,7 +851,7 @@ export function AdminLyricsAutoScanPanel({ onCatalogChanged }: { onCatalogChange
                             type="button"
                             disabled={busy}
                             onClick={() => void rejectReviewItem(it.id)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-rose-500/20 text-slate-300 hover:text-rose-200 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
                           >
                             <X size={13} />
                             <span>رد و حذف</span>

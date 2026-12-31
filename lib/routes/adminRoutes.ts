@@ -11,6 +11,7 @@ import { hashFmPassword } from '../utils/fmPassword';
 import { sendApiError } from '../utils/http';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
 import { logActivity, getAdminUsers } from './authRoutes';
+import { loadBehaviorDoc } from '../services/behaviorAnalytics';
 import {
   getOnlineUsers,
   getPublicJamIds,
@@ -1004,12 +1005,15 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
           else eitaaUsersCount += 1;
         }
       }
+      const behaviorDoc = await loadBehaviorDoc(store).catch(() => null);
+      const guestCount = behaviorDoc ? Object.keys(behaviorDoc.guests || {}).length : 0;
       res.json({
         totalUsers: names.filter(Boolean).length,
         totalPlaylists,
         totalLikes,
         eitaaUsersCount,
         transitionalEitaaCount,
+        guestCount,
       });
     } catch (e) {
       console.error('admin/users/stats', e);

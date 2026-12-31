@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { adminFetch } from '../../lib/adminFetch';
 
 type ManagerPermissions = {
   uploadMusic: boolean;
@@ -28,7 +29,11 @@ const PERM_LABELS: { key: keyof ManagerPermissions; label: string }[] = [
 ];
 
 function defaultAdminFetch(url: string, init?: RequestInit) {
-  return fetch(url, { ...init, credentials: 'include', headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) } });
+  const headers = new Headers(init?.headers);
+  if (!headers.has('Content-Type') && init?.body && !(init.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return adminFetch(url, { ...init, headers });
 }
 
 function PermBadges({ permissions }: { permissions: ManagerPermissions }) {

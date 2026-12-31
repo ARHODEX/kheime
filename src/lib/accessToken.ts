@@ -45,6 +45,9 @@ export function authFetchInit(init?: RequestInit): RequestInit {
         Boolean(document.querySelector('meta[name="khime-eitaa-mode"][content="1"]')));
     headers.set('X-Khime-Client', isEitaa ? 'eitaa' : 'web');
   }
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'XMLHttpRequest');
+  }
   return {
     credentials: 'include',
     cache: 'no-store',

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { clearKhimeCaches } from '../lib/cacheReset';
+import { adminFetch } from '../lib/adminFetch';
 import {
   Users,
   Search,
@@ -78,6 +79,7 @@ import { AdminGeminiAiPanel } from './admin/AdminGeminiAiPanel';
 import { AdminIntegrationsPanel } from './admin/AdminIntegrationsPanel';
 import { AdminDeepLinksSection } from './admin/AdminDeepLinksSection';
 import { AdminSiteLinksSection } from './admin/AdminSiteLinksSection';
+import { AdminAdminsSecurityPanel } from './admin/AdminAdminsSecurityPanel';
 import AdminPlaylistsWorkspace, { type DailyPlaylistEditorRow } from './admin/AdminPlaylistsWorkspace';
 import {
   ALL_VALID_ADMIN_TABS,
@@ -85,6 +87,7 @@ import {
   getVisibleWorkspaces,
   type AdminTabId,
 } from './admin/ui/adminNavConfig';
+import type { AdminPermissions } from '../../lib/utils/adminPermissions';
 import {
   AdminButton,
   AdminCommandPalette,
@@ -108,13 +111,6 @@ import {
   translateVisitLogNote,
 } from '../lib/adminPersian';
 
-function adminFetch(input: string, init?: RequestInit): Promise<Response> {
-  const headers = new Headers(init?.headers);
-  if (!headers.has('X-Khime-Client')) headers.set('X-Khime-Client', 'web');
-  if (!headers.has('X-Requested-With')) headers.set('X-Requested-With', 'XMLHttpRequest');
-  return fetch(input, { ...init, headers, credentials: 'include', cache: 'no-store' });
-}
-
 function formatOnlineNowPlaying(song: unknown): string {
   if (song == null) return '';
   if (typeof song === 'string') return song.trim();
@@ -134,10 +130,7 @@ function formatOnlineNowPlaying(song: unknown): string {
 }
 
 
-function AdminUsersTab({ activeTab }: { activeTab: string }) {
-  const [admins, setAdmins] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [newAdmin, setNewAdmin] = useState({ username: '', password: '' });
+function AdminUsersTab({ activeTab, isOwner }: { activeTab: string; isOwner: boolean }) {
   const [newOwnerCredentials, setNewOwnerCredentials] = useState({
     currentPassword: '',
     username: '',
@@ -161,24 +154,10 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
 
   useEffect(() => {
     if (activeTab === 'admins') {
-      void loadAdmins();
       void loadSecurityProfile();
       void loadSessions();
     }
   }, [activeTab]);
-
-  const loadAdmins = async () => {
-    setLoading(true);
-    try {
-      const res = await adminFetch('/api/admin/admins');
-      if (res.ok) {
-        const data = await res.json();
-        setAdmins(data.admins || []);
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const loadSecurityProfile = async () => {
     try {
@@ -201,42 +180,6 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
       setSessions(Array.isArray(data.sessions) ? data.sessions : []);
     } finally {
       setSessionsLoading(false);
-    }
-  };
-
-  const addAdmin = async () => {
-    if (!newAdmin.username || !newAdmin.password) return toast.error('نام کاربری و رمز را وارد کنید');
-    try {
-      const res = await adminFetch('/api/admin/admins', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...newAdmin, role: 'limited' })
-      });
-      if (res.ok) {
-        toast.success('مدیر اضافه شد');
-        setNewAdmin({ username: '', password: '' });
-        loadAdmins();
-      } else {
-        const d = await res.json();
-        toast.error(d.error || 'ناموفق');
-      }
-    } catch {
-      toast.error('خطای شبکه');
-    }
-  };
-
-  const deleteAdmin = async (username: string) => {
-    if (!confirm('حذف admin ' + username + '?')) return;
-    try {
-      const res = await adminFetch(`/api/admin/admins/${username}`, { method: 'DELETE' });
-      if (res.ok) {
-        toast.success('مدیر حذف شد');
-        loadAdmins();
-      } else {
-        toast.error('ناموفق');
-      }
-    } catch {
-      toast.error('خطای شبکه');
     }
   };
 
@@ -285,7 +228,6 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
         const data = await res.json().catch(() => ({}));
         toast.success('اطلاعات ورود با موفقیت به‌روز شد');
         setNewOwnerCredentials({ currentPassword: '', username: data?.username || '', password: '' });
-        void loadAdmins();
         void loadSecurityProfile();
       } else {
         const d = await res.json();
@@ -374,106 +316,10 @@ function AdminUsersTab({ activeTab }: { activeTab: string }) {
   if (activeTab !== 'admins') return null;
 
   return (
-    <div className="max-w-[1280px] mx-auto space-y-6">
-      <AdminPageHeader
-        title="نقش‌های مدیر و امنیت"
-        description="مدیریت حساب‌های مدیر محدود، اطلاعات ورود مالک، تأیید دو مرحله‌ای و نشست‌های فعال پیشخوان."
-      />
-
-      <AdminSection
-        title="حساب‌های مدیریت"
-        description={`${admins.length.toLocaleString('fa-IR')} حساب ثبت‌شده`}
-        noPadding
-      >
-        {loading ? (
-          <AdminLoadingState />
-        ) : admins.length === 0 ? (
-          <AdminEmptyState icon={<Shield size={28} />} title="حساب مدیری یافت نشد" />
-        ) : (
-          <div className="divide-y divide-[var(--kh-border-subtle)]">
-            {admins.map((a) => (
-              <div
-                key={a.username}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-5 hover:bg-white/[0.02] transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm text-[var(--kh-text-primary)] kh-ltr">{a.username}</span>
-                    <span className="text-[11px] font-medium text-[var(--kh-text-muted)]">·</span>
-                    <span
-                      className={`text-xs font-semibold ${
-                        a.role === 'owner' ? 'text-[var(--kh-accent-hover)]' : 'text-[var(--kh-text-secondary)]'
-                      }`}
-                    >
-                      {a.role === 'owner' ? 'مالک کل' : 'مدیر محدود'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[var(--kh-text-muted)] mt-0.5 kh-num">
-                    تاریخ ایجاد: {new Date(a.createdAt).toLocaleDateString('fa-IR')}
-                  </p>
-                </div>
-                {a.role !== 'owner' && (
-                  <div className="flex items-center gap-2">
-                    <AdminButton
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        setAdminPasswordDraft('');
-                        setAdminPasswordTarget(a.username);
-                      }}
-                    >
-                      بازنشانی رمز
-                    </AdminButton>
-                    <AdminButton variant="danger" size="sm" onClick={() => deleteAdmin(a.username)}>
-                      حذف
-                    </AdminButton>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </AdminSection>
+    <div className="max-w-[1440px] mx-auto space-y-6">
+      <AdminAdminsSecurityPanel adminFetch={adminFetch} isOwner={isOwner} />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <AdminSection
-          title="افزودن مدیر محدود"
-          description="مدیران محدود به آمار، وضعیت و بازخوردها دسترسی دارند اما تنظیمات اصلی را تغییر نمی‌دهند."
-        >
-          <div className="space-y-3">
-            <div>
-              <label htmlFor="new-admin-user" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
-                نام کاربری
-              </label>
-              <input
-                id="new-admin-user"
-                type="text"
-                placeholder="username"
-                value={newAdmin.username}
-                onChange={(e) => setNewAdmin({ ...newAdmin, username: e.target.value })}
-                className={`${adminInputClass} kh-ltr`}
-              />
-            </div>
-            <div>
-              <label htmlFor="new-admin-pass" className="block text-xs font-medium text-[var(--kh-text-secondary)] mb-1.5">
-                رمز عبور
-              </label>
-              <input
-                id="new-admin-pass"
-                type="password"
-                placeholder="••••••••"
-                value={newAdmin.password}
-                onChange={(e) => setNewAdmin({ ...newAdmin, password: e.target.value })}
-                className={`${adminInputClass} kh-ltr`}
-              />
-            </div>
-            <AdminButton variant="primary" className="w-full" onClick={addAdmin}>
-              <UserPlus size={16} aria-hidden />
-              افزودن مدیر
-            </AdminButton>
-          </div>
-        </AdminSection>
-
         <AdminSection
           title="به‌روزرسانی اطلاعات مالک"
           description="برای تغییر امن نام کاربری یا رمز عبور مالک، رمز فعلی خود را وارد کنید."
@@ -780,6 +626,7 @@ export default function AdminPanel() {
   );
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [adminRole, setAdminRole] = useState<'owner' | 'limited' | null>(null);
+  const [adminPermissions, setAdminPermissions] = useState<AdminPermissions | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sidebarSearch, setSidebarSearch] = useState('');
   const [expandedWorkspaces, setExpandedWorkspaces] = useState<Record<string, boolean>>(() => {
@@ -971,6 +818,7 @@ export default function AdminPanel() {
         if (cancelled || !data?.authenticated || !data?.adminRole) return;
         setIsLoggedIn(true);
         setAdminRole(data.adminRole === 'owner' ? 'owner' : 'limited');
+        setAdminPermissions(data.adminPermissions || null);
       })
       .catch(() => undefined);
     return () => {
@@ -1832,6 +1680,7 @@ export default function AdminPanel() {
         const data = await res.json();
         setIsLoggedIn(true);
         setAdminRole(data.role);
+        setAdminPermissions(data.permissions || null);
         setUsersRefreshSignal((n) => n + 1);
       } else {
         const err = await res.json().catch(() => ({}));
@@ -1846,6 +1695,7 @@ export default function AdminPanel() {
   const handleLogout = () => {
     setIsLoggedIn(false);
     setAdminRole(null);
+    setAdminPermissions(null);
     void adminFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     void clearKhimeCaches();
   };
@@ -2005,7 +1855,7 @@ export default function AdminPanel() {
     );
   }
 
-  const visibleWorkspaces = getVisibleWorkspaces(adminRole);
+  const visibleWorkspaces = getVisibleWorkspaces(adminRole, adminPermissions);
   const activeMeta = findAdminTabMeta(activeTab, adminRole);
   const currentWorkspace = activeMeta?.workspace || visibleWorkspaces[0];
 
@@ -2309,24 +2159,7 @@ export default function AdminPanel() {
         >
           {activeTab === 'users' ? (
             <div className="max-w-[1440px] mx-auto space-y-6">
-              <AdminUsersPanel
-                adminFetch={adminFetch}
-                adminRole={adminRole}
-                searchQuery={searchQuery}
-                onSearchQueryChange={setSearchQuery}
-                stats={stats}
-                onStatsUpdate={(patch) => setStats((prev) => ({ ...prev, ...patch }))}
-                onNavigateTab={(tab) => setActiveTab(tab)}
-                onOpenAddUser={() => setAddUserOpen(true)}
-                onOpenPasswordReset={(username) => {
-                  setPasswordDraft('');
-                  setPasswordTarget(username);
-                }}
-                onOpenDeleteUser={(username) => setDeleteTarget(username)}
-                refreshSignal={usersRefreshSignal}
-              />
-
-              {/* Balanced 3-Column System Quick Settings */}
+              {/* Balanced 3-Column System Quick Settings (Moved Above Users List) */}
               <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
                 <AdminSection
                   title="رمز فایل‌منیجر"
@@ -2503,6 +2336,23 @@ export default function AdminPanel() {
                   </div>
                 </AdminSection>
               </div>
+
+              <AdminUsersPanel
+                adminFetch={adminFetch}
+                adminRole={adminRole}
+                searchQuery={searchQuery}
+                onSearchQueryChange={setSearchQuery}
+                stats={stats}
+                onStatsUpdate={(patch) => setStats((prev) => ({ ...prev, ...patch }))}
+                onNavigateTab={(tab) => setActiveTab(tab)}
+                onOpenAddUser={() => setAddUserOpen(true)}
+                onOpenPasswordReset={(username) => {
+                  setPasswordDraft('');
+                  setPasswordTarget(username);
+                }}
+                onOpenDeleteUser={(username) => setDeleteTarget(username)}
+                refreshSignal={usersRefreshSignal}
+              />
             </div>
           ) : activeTab === 'capacity' ? (
             <div className="max-w-[1440px] mx-auto space-y-6">
@@ -2929,7 +2779,7 @@ export default function AdminPanel() {
               )}
             </div>
           ) : activeTab === 'admins' ? (
-            <AdminUsersTab activeTab={activeTab} />
+            <AdminUsersTab activeTab={activeTab} isOwner={adminRole === 'owner'} />
           ) : activeTab === 'settings' ? (
             <div className="max-w-4xl mx-auto space-y-5">
               <AdminPageHeader

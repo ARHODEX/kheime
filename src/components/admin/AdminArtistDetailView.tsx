@@ -43,6 +43,7 @@ import {
 } from 'recharts';
 import { toast } from 'sonner';
 import { UserAvatar } from '../../features/khime/components/UserAvatar';
+import { AdminArtistFollowersSection } from './AdminArtistFollowersSection';
 
 export type ArtistTrackItem = {
   path: string;
@@ -1611,6 +1612,9 @@ export function AdminArtistDetailView({
           )}
         </div>
       </div>
+
+      {/* Followers Section */}
+      <AdminArtistFollowersSection adminFetch={adminFetch} artistUsername={artist.accountId} />
 
       {/* Edit Profile Modal */}
       {editProfileOpen ? (

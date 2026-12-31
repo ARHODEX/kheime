@@ -30,6 +30,7 @@ import {
   Sparkles,
   type LucideIcon,
 } from 'lucide-react';
+import { tabToPanelPermission, type AdminPermissions } from '../../../../lib/utils/adminPermissions';
 
 export type AdminTabId =
   | 'users'
@@ -381,10 +382,20 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
   },
 ];
 
-export function getVisibleWorkspaces(adminRole: 'owner' | 'limited' | null): AdminWorkspace[] {
+export function getVisibleWorkspaces(
+  adminRole: 'owner' | 'limited' | null,
+  adminPermissions?: AdminPermissions | null,
+): AdminWorkspace[] {
   return ADMIN_WORKSPACES.map((ws) => ({
     ...ws,
-    tabs: ws.tabs.filter((t) => !t.ownerOnly || adminRole === 'owner'),
+    tabs: ws.tabs.filter((t) => {
+      if (t.ownerOnly && adminRole !== 'owner') return false;
+      if (adminRole === 'limited' && adminPermissions?.panel) {
+        const permKey = tabToPanelPermission(t.id);
+        if (permKey && adminPermissions.panel[permKey] === false) return false;
+      }
+      return true;
+    }),
   })).filter((ws) => ws.tabs.length > 0);
 }
 

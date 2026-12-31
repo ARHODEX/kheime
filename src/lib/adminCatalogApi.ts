@@ -51,12 +51,7 @@ export type CatalogBrowseItem = {
   track: CatalogTrack | null;
 };
 
-function adminFetch(input: string, init?: RequestInit): Promise<Response> {
-  const headers = new Headers(init?.headers);
-  if (!headers.has('X-Khime-Client')) headers.set('X-Khime-Client', 'web');
-  if (!headers.has('X-Requested-With')) headers.set('X-Requested-With', 'XMLHttpRequest');
-  return fetch(input, { ...init, headers, credentials: 'include', cache: 'no-store' });
-}
+import { adminFetch, readAdminErrorMessage } from './adminFetch';
 
 export async function fetchCatalogSummary() {
   const res = await adminFetch('/api/admin/catalog/summary');
@@ -112,10 +107,10 @@ export async function patchCatalogTrack(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path, metadata }),
   });
-  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { message?: string; error?: string }).message || (data as { error?: string }).error || 'patch_failed');
+    throw new Error(await readAdminErrorMessage(res, 'ذخیره مشخصات نوا ناموفق بود'));
   }
+  const data = await res.json().catch(() => ({}));
   return data as {
     success: boolean;
     version: number;
@@ -232,7 +227,7 @@ export async function renameCatalogGenre(from: string, to: string) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ from, to }),
   });
-  if (!res.ok) throw new Error('rename_genre_failed');
+  if (!res.ok) throw new Error(await readAdminErrorMessage(res, 'تغییر نام سبک ناموفق بود'));
   return res.json() as Promise<{ success: boolean; version: number; updated: number }>;
 }
 
@@ -241,7 +236,7 @@ export async function deleteCatalogGenre(name: string) {
     `/api/admin/catalog/genre?name=${encodeURIComponent(name)}`,
     { method: 'DELETE' },
   );
-  if (!res.ok) throw new Error('delete_genre_failed');
+  if (!res.ok) throw new Error(await readAdminErrorMessage(res, 'حذف سبک ناموفق بود'));
   return res.json() as Promise<{ success: boolean; version: number; updated: number }>;
 }
 
@@ -294,27 +289,28 @@ export async function renameBrowseCategory(from: string, to: string) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ from, to }),
   });
-  if (!res.ok) throw new Error('rename_category_failed');
+  if (!res.ok) throw new Error(await readAdminErrorMessage(res, 'تغییر نام دسته ناموفق بود'));
   return res.json() as Promise<{ success: boolean; version: number; updated: number }>;
 }
 
 export async function deleteBrowseCategory(label: string, reassignTo = 'بدون دسته') {
-  const res = await adminFetch('/api/admin/catalog/category', {
+  const qs = new URLSearchParams({ label, reassignTo });
+  const res = await adminFetch(`/api/admin/catalog/category?${qs.toString()}`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ label, reassignTo }),
   });
-  if (!res.ok) throw new Error('delete_category_failed');
+  if (!res.ok) throw new Error(await readAdminErrorMessage(res, 'حذف دسته ناموفق بود'));
   return res.json();
 }
 
 export async function deleteCatalogTrack(trackPath: string) {
-  const res = await adminFetch('/api/admin/catalog/track', {
+  const res = await adminFetch(`/api/admin/catalog/track?path=${encodeURIComponent(trackPath)}`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path: trackPath }),
   });
-  if (!res.ok) throw new Error('delete_track_failed');
+  if (!res.ok) throw new Error(await readAdminErrorMessage(res, 'حذف نوا ناموفق بود'));
   return res.json() as Promise<{ success: boolean }>;
 }
 

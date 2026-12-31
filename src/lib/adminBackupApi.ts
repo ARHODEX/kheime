@@ -272,6 +272,19 @@ export async function deletePlatformBackup(adminFetch: typeof fetch, id: string)
   );
 }
 
+export async function deleteAllPlatformBackups(
+  adminFetch: typeof fetch,
+  password: string,
+): Promise<{ success: boolean; deletedCount: number; deletedIds: string[]; failed: Array<{ id: string; error: string }> }> {
+  return parseJson(
+    await adminFetch('/api/admin/backup-platform/backups', {
+      method: 'DELETE',
+      headers: CSRF_HEADERS,
+      body: JSON.stringify({ password }),
+    }),
+  );
+}
+
 export async function updateBackupPolicy(
   adminFetch: typeof fetch,
   patch: Partial<BackupPolicy>,

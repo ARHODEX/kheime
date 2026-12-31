@@ -61,11 +61,13 @@ import {
   type CatalogTrack,
 } from '../../lib/adminCatalogApi';
 import { fetchLyricsForPath } from '../../lib/lyricsApi';
+import { adminFetch } from '../../lib/adminFetch';
 import { catalogPathFromLyricsClientInput } from '../../shared/lyricsPath';
 import { AdminGenreMultiSelect, AdminGenreSelect } from './AdminGenreSelect';
 import { LyricsBadge } from '../khime/components/tracks/LyricsBadge';
 import { UnifiedLyricsEditor } from './UnifiedLyricsEditor';
 import { CatalogReleaseNotifyModal } from './AdminCatalogModals';
+import { AdminButton, AdminPageHeader } from './ui/AdminPrimitives';
 
 const PAGE_SIZE = 25;
 
@@ -1558,8 +1560,7 @@ export default function AdminMusicCatalog() {
   const handleReindex = async () => {
     setReindexing(true);
     try {
-      const csrfHeaders = { 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' };
-      const res = await fetch('/api/admin/music-reindex', { method: 'POST', credentials: 'include', headers: csrfHeaders });
+      const res = await adminFetch('/api/admin/music-reindex', { method: 'POST' });
       if (!res.ok) throw new Error('reindex_failed');
       toast.success('بازسازی ایندکس شروع شد');
     } catch {
@@ -1572,9 +1573,8 @@ export default function AdminMusicCatalog() {
   const handleRefreshMetadata = async () => {
     setRefreshingMeta(true);
     try {
-      const csrfHeaders = { 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' };
-      await fetch('/api/admin/music-reindex', { method: 'POST', credentials: 'include', headers: csrfHeaders });
-      const cleanRes = await fetch('/api/admin/catalog/cleanup-artists', { method: 'POST', credentials: 'include', headers: csrfHeaders });
+      await adminFetch('/api/admin/music-reindex', { method: 'POST' });
+      const cleanRes = await adminFetch('/api/admin/catalog/cleanup-artists', { method: 'POST' });
       const cleanData = cleanRes.ok ? await cleanRes.json() as { removed?: number } : { removed: 0 };
       toast.success(`ایندکس بازسازی شد · ${cleanData.removed ?? 0} مداح خالی پاک شد`);
       const artists = await fetchAllCatalogArtistNames(500).catch(() => []);
@@ -1594,8 +1594,8 @@ export default function AdminMusicCatalog() {
       setSelectedPaths((prev) => prev.filter((p) => p !== track.path));
       toast.success('نوحه حذف شد');
       await refreshAll();
-    } catch {
-      toast.error('حذف ناموفق بود');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message ? err.message : 'حذف ناموفق بود');
     }
   };
 
@@ -1807,8 +1807,8 @@ export default function AdminMusicCatalog() {
       setRenameDraft('');
       await reloadGenres();
       toast.success('نام سبک به‌روز شد');
-    } catch {
-      toast.error('تغییر نام ناموفق بود');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message ? err.message : 'تغییر نام ناموفق بود');
     }
   };
 
@@ -1820,8 +1820,8 @@ export default function AdminMusicCatalog() {
       if (mgmtSelected === name) setMgmtSelected(null);
       await reloadGenres();
       toast.success('سبک حذف شد');
-    } catch {
-      toast.error('حذف ناموفق بود');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message ? err.message : 'حذف ناموفق بود');
     }
   };
 
@@ -1882,103 +1882,74 @@ export default function AdminMusicCatalog() {
         onPlay={() => setAudioPaused(false)}
       />
 
-      {/* ── Studio Command Header ── */}
-      <div className="bg-[var(--kh-bg-elevated)] border border-white/[0.08] rounded-[var(--kh-radius-lg)] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <Music size={20} className="text-teal-400 shrink-0" />
-            <h2 className="text-xl font-black text-white tracking-tight">استودیو مدیریت نوحه و مناجات</h2>
-          </div>
-          {summary ? (
-            <p className="text-xs text-slate-400 tabular-nums">
-              {(summary.trackCount ?? 0).toLocaleString('fa-IR')} نوا در کاتالوگ ·{' '}
-              {typeof summary.lyricsWithCount === 'number'
-                ? `${summary.lyricsWithCount.toLocaleString('fa-IR')} دارای متن · `
-                : ''}
-              {catalogGenres.length.toLocaleString('fa-IR')} سبک ·{' '}
-              نسخه {(summary.version ?? 1).toLocaleString('fa-IR')}
-            </p>
-          ) : (
-            <p className="text-xs text-slate-500">در حال بارگذاری اطلاعات کاتالوگ…</p>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTab('upload')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-bold text-slate-200"
-          >
-            <UploadCloud size={14} className="text-teal-400" />
-            آپلود نوا
-          </button>
-
-          <button
-            type="button"
-            disabled={reindexing}
-            onClick={() => void handleReindex()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-xs font-bold text-slate-200 disabled:opacity-50"
-          >
-            <RefreshCw size={14} className={reindexing ? 'animate-spin' : ''} />
-            بازسازی ایندکس
-          </button>
-
-          <button
-            type="button"
-            disabled={refreshingMeta}
-            onClick={() => void handleRefreshMetadata()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 text-xs font-bold text-amber-200 disabled:opacity-50"
-          >
-            <Sparkles size={14} className={refreshingMeta ? 'animate-spin' : ''} />
-            پاکسازی مداحان خالی
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setBatchOpen((cur) => !cur)}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
-              batchOpen || batchJob?.status === 'running'
-                ? 'bg-teal-500/20 border-teal-400/40 text-teal-100'
-                : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-slate-200'
-            }`}
-          >
-            <Wand2 size={14} className={batchJob?.status === 'running' ? 'animate-pulse text-teal-300' : 'text-teal-400'} />
-            {batchJob?.status === 'running' ? 'در حال تکمیل دسته‌ای…' : 'تکمیل دسته‌ای یک‌کلیکه'}
-          </button>
-
-          <button
-            type="button"
-            disabled={publishing}
-            onClick={async () => {
-              setPublishing(true);
-              try {
-                const r = await publishCatalogToApp();
-                toast.success(
-                  `ثبت در اپ: ${r.tracks.toLocaleString('fa-IR')} نوحه · ${r.librarySync.usersUpdated.toLocaleString('fa-IR')} کاربر`,
-                );
-                await reloadSummary();
-              } catch {
-                toast.error('ثبت در اپ ناموفق بود');
-              } finally {
-                setPublishing(false);
-              }
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--kh-accent)] hover:bg-[var(--kh-accent-hover)] text-xs font-black text-[var(--kh-accent-ink)] disabled:opacity-50 "
-          >
-            <Send size={14} />
-            {publishing ? 'در حال انتشار…' : 'انتشار تغییرات در اپ'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setNotifyModal({ allowPublishFirst: true })}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-xs font-bold text-teal-100"
-          >
-            <Bell size={14} />
-            اعلان انتشار
-          </button>
-        </div>
-      </div>
+      {/* ── Unified Studio Header ── */}
+      <AdminPageHeader
+        icon={<Music size={18} />}
+        title="کاتالوگ نوا و مناجات"
+        description="ویرایش سریع متادیتا، سبک‌ها، تاریخ انتشار، کاور و همگام‌سازی زنده با اپلیکیشن."
+        meta={
+          summary
+            ? `${(summary.trackCount ?? 0).toLocaleString('fa-IR')} نوا · ${
+                typeof summary.lyricsWithCount === 'number'
+                  ? `${summary.lyricsWithCount.toLocaleString('fa-IR')} دارای متن · `
+                  : ''
+              }${catalogGenres.length.toLocaleString('fa-IR')} سبک · v${(summary.version ?? 1).toLocaleString('fa-IR')}`
+            : 'در حال بارگذاری…'
+        }
+        actions={
+          <>
+            <AdminButton size="sm" variant="secondary" disabled={reindexing} onClick={() => void handleReindex()}>
+              <RefreshCw size={13} className={reindexing ? 'animate-spin' : ''} />
+              بازسازی ایندکس
+            </AdminButton>
+            <AdminButton size="sm" variant="secondary" disabled={refreshingMeta} onClick={() => void handleRefreshMetadata()}>
+              <Sparkles size={13} className={refreshingMeta ? 'animate-spin text-amber-300' : 'text-amber-300'} />
+              پاکسازی خالی‌ها
+            </AdminButton>
+            <AdminButton
+              size="sm"
+              variant={batchOpen || batchJob?.status === 'running' ? 'primary' : 'secondary'}
+              onClick={() => setBatchOpen((cur) => !cur)}
+            >
+              <Wand2 size={13} className={batchJob?.status === 'running' ? 'animate-pulse' : ''} />
+              {batchJob?.status === 'running' ? 'در حال تکمیل…' : 'تکمیل دسته‌ای'}
+            </AdminButton>
+            <AdminButton
+              size="sm"
+              variant="secondary"
+              onClick={() => setNotifyModal({ allowPublishFirst: true })}
+            >
+              <Bell size={13} className="text-teal-300" />
+              اعلان انتشار
+            </AdminButton>
+            <AdminButton
+              size="sm"
+              variant="primary"
+              disabled={publishing}
+              onClick={async () => {
+                setPublishing(true);
+                try {
+                  const r = await publishCatalogToApp();
+                  toast.success(
+                    `ثبت در اپ: ${r.tracks.toLocaleString('fa-IR')} نوحه · ${r.librarySync.usersUpdated.toLocaleString('fa-IR')} کاربر`,
+                  );
+                  await reloadSummary();
+                } catch {
+                  toast.error('ثبت در اپ ناموفق بود');
+                } finally {
+                  setPublishing(false);
+                }
+              }}
+            >
+              <Send size={13} />
+              {publishing ? 'در حال انتشار…' : 'انتشار در اپ'}
+            </AdminButton>
+          </>
+        }
+        subTabs={tabs.map((t) => ({ id: t.id, label: t.label }))}
+        activeSubTab={tab}
+        onSubTabChange={(id) => setTab(id as 'library' | 'genres' | 'upload')}
+      />
 
       {/* ── One-Click Batch Catalog Completion Studio ── */}
       {batchOpen ? (
@@ -2213,24 +2184,6 @@ export default function AdminMusicCatalog() {
           </div>
         </div>
       ) : null}
-
-      {/* ── Workspace Tabs ── */}
-      <div className="inline-flex flex-wrap rounded-xl bg-[var(--kh-bg-elevated)] border border-white/[0.08] p-1 gap-1">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
-              tab === t.id
-                ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)]'
-                : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
 
       {/* ══════════════════════════════════════════════════════════════
           Library Tab

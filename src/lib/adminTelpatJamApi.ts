@@ -91,6 +91,8 @@ export type TelpatSettingsSnapshot = {
   storeHealth?: TelpatStoreHealth;
 };
 
+import { adminFetch } from './adminFetch';
+
 const JSON_HEADERS: Record<string, string> = {
   'Content-Type': 'application/json',
   'X-Khime-Client': 'web',
@@ -367,9 +369,8 @@ export async function fetchTelpatPolicy() {
 }
 
 export async function updateTelpatPolicy(patch: Partial<TelpatPolicyConfig>) {
-  const response = await fetch('/api/admin/telpat/policy', {
+  const response = await adminFetch('/api/admin/telpat/policy', {
     method: 'PUT',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify(patch),
   });
@@ -458,9 +459,8 @@ export async function launchTelpatCeremony(id: string) {
 }
 
 export async function deleteTelpatCeremony(id: string) {
-  const response = await fetch(`/api/admin/telpat/ceremonies/${encodeURIComponent(id)}`, {
+  const response = await adminFetch(`/api/admin/telpat/ceremonies/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    credentials: 'include',
     headers: JSON_HEADERS,
   });
   return parseJson<{ success: boolean }>(response);

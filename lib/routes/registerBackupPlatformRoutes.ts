@@ -12,6 +12,7 @@ import {
 export type BackupPlatformRouteDeps = {
   backupPlatform: BackupPlatformService;
   ownerAuthenticate: RequestHandler;
+  verifyOwnerPassword?: (password: string) => Promise<boolean>;
   logActivity?: (req: any, action: string, details?: string) => void;
 };
 
@@ -34,7 +35,7 @@ function getActor(req: any): string {
  * plus a signed, expiring HMAC download endpoint under /api/backup-platform/signed/:id.
  */
 export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformRouteDeps): void {
-  const { backupPlatform, ownerAuthenticate, logActivity } = deps;
+  const { backupPlatform, ownerAuthenticate, verifyOwnerPassword, logActivity } = deps;
 
   // Signed expiring download link (used by Telegram delivery when archive exceeds 50MB).
   app.get('/api/backup-platform/signed/:id', (req, res) => {
@@ -252,6 +253,27 @@ export function registerBackupPlatformRoutes(app: Express, deps: BackupPlatformR
       res.json({ success: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'حذف بکاپ با خطا مواجه شد.';
+      res.status(409).json({ message: msg });
+    }
+  });
+
+  app.delete('/api/admin/backup-platform/backups', ownerAuthenticate, async (req, res) => {
+    try {
+      const password = String(req.body?.password || '');
+      if (!password) {
+        res.status(400).json({ message: 'وارد کردن رمز پنل ادمین الزامی است.' });
+        return;
+      }
+      if (!verifyOwnerPassword || !(await verifyOwnerPassword(password))) {
+        logActivity?.(req, 'Backup Delete All Denied', 'invalid_owner_password');
+        res.status(403).json({ message: 'رمز پنل ادمین نادرست است.' });
+        return;
+      }
+      const result = backupPlatform.deleteAllBackups(getActor(req));
+      logActivity?.(req, 'Backup Delete All', `count=${result.deletedCount}, freed=${result.freedBytes}`);
+      res.json({ success: true, ...result });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'حذف همه بک‌آپ‌ها با خطا مواجه شد.';
       res.status(409).json({ message: msg });
     }
   });

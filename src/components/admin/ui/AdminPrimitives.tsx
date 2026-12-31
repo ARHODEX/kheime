@@ -41,29 +41,90 @@ export function AdminButton({
   return <button type={type} className={`${base} ${sizes[size]} ${variants[variant]} ${className}`} {...props} />;
 }
 
+export type AdminHeaderSubTab = {
+  id: string;
+  label: string;
+  count?: number;
+  icon?: React.ReactNode;
+};
+
 export function AdminPageHeader({
   title,
   description,
   actions,
   meta,
+  icon,
+  subTabs,
+  activeSubTab,
+  onSubTabChange,
 }: {
   title: string;
   description?: string;
   actions?: React.ReactNode;
   meta?: React.ReactNode;
+  icon?: React.ReactNode;
+  subTabs?: AdminHeaderSubTab[];
+  activeSubTab?: string;
+  onSubTabChange?: (id: string) => void;
 }) {
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between pb-1">
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[var(--kh-text-primary)]">{title}</h2>
-          {meta ? <span className="text-xs text-[var(--kh-text-muted)] kh-num">{meta}</span> : null}
+    <div className="rounded-[var(--kh-radius-lg)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] overflow-hidden">
+      <div className="flex flex-col gap-3.5 px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex min-w-0 items-start gap-3">
+          {icon ? (
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--kh-border-default)] bg-[var(--adm-bg-surface-2)] text-[var(--kh-accent-hover)]">
+              {icon}
+            </div>
+          ) : null}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <h2 className="text-base sm:text-lg font-bold tracking-tight text-[var(--kh-text-primary)] truncate">
+                {title}
+              </h2>
+              {meta ? (
+                <span className="text-xs text-[var(--kh-text-muted)] kh-num">{meta}</span>
+              ) : null}
+            </div>
+            {description ? (
+              <p className="mt-0.5 text-xs sm:text-[13px] leading-relaxed text-[var(--kh-text-secondary)] max-w-3xl">
+                {description}
+              </p>
+            ) : null}
+          </div>
         </div>
-        {description ? (
-          <p className="mt-1 text-[13px] leading-relaxed text-[var(--kh-text-secondary)] max-w-2xl">{description}</p>
+        {actions ? (
+          <div className="flex flex-wrap items-center gap-2 shrink-0 lg:justify-end">
+            {actions}
+          </div>
         ) : null}
       </div>
-      {actions ? <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div> : null}
+      {subTabs && subTabs.length > 0 && onSubTabChange ? (
+        <div className="flex items-center gap-1 overflow-x-auto border-t border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)]/40 px-4 py-2 sm:px-5 custom-scrollbar">
+          {subTabs.map((t) => {
+            const active = activeSubTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => onSubTabChange(t.id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)] ring-1 ring-inset ring-[var(--kh-border-accent)]'
+                    : 'text-[var(--kh-text-secondary)] hover:bg-white/[0.04] hover:text-[var(--kh-text-primary)]'
+                }`}
+              >
+                {t.icon}
+                <span>{t.label}</span>
+                {typeof t.count === 'number' ? (
+                  <span className="text-[11px] opacity-75 kh-num">
+                    ({t.count.toLocaleString('fa-IR')})
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
     </div>
   );
 }

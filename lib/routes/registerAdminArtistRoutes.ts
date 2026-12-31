@@ -427,6 +427,76 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
     }
   });
 
+  /** List actual followers of an artist with profile summaries. */
+  app.get('/api/admin/artists/:username/followers', adminAuthenticate, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const rawUsername = String(req.params.username || '').trim();
+    if (!rawUsername) return res.status(400).json({ error: 'username_required' });
+    try {
+      const resolvedRow = await resolveUserRowByIdentifier(store, rawUsername);
+      const artistKey = resolvedRow ? resolvedRow.username : rawUsername;
+      const doc = await loadArtistFollows(store);
+      const candidateKeys = new Set<string>([artistKey, rawUsername]);
+      if (resolvedRow?.profile) {
+        const pub = safePublicUsername(resolvedRow.profile as Record<string, unknown>, artistKey);
+        if (pub) candidateKeys.add(pub);
+      }
+      const followerUsernames = new Set<string>();
+      for (const k of candidateKeys) {
+        for (const u of doc.byArtist[k] || []) {
+          if (u) followerUsernames.add(u);
+        }
+      }
+      const q = String(req.query.q || '').trim().toLowerCase();
+      const followers = (
+        await Promise.all(
+          [...followerUsernames].map(async (uname) => {
+            const row = await store.getUserRow(uname).catch(() => null);
+            const p = (row?.profile || {}) as Record<string, unknown>;
+            const publicUname = row ? safePublicUsername(p, row.username) : uname;
+            const displayName = String(p.displayName || p.stageName || publicUname);
+            const isEitaa =
+              p.signupSource === 'eitaa' ||
+              p.originSource === 'eitaa' ||
+              Boolean(p.eitaaUserId || p.eitaaId || p.eitaa_id || p.eitaaUsername);
+            const totalPlays = Array.isArray(row?.listeningHistory)
+              ? (row!.listeningHistory as Array<Record<string, unknown>>).reduce(
+                  (acc, h) => acc + (Number(h?.playCount) || 0),
+                  0,
+                )
+              : 0;
+            return {
+              username: publicUname,
+              displayName,
+              profilePic: p.profilePic ? String(p.profilePic) : null,
+              isArtist: Boolean(p.isArtist || p.role === 'artist'),
+              isEitaa,
+              transitionalFromEitaa: Boolean(p.transitionalFromEitaa),
+              lastSeenAt: Number(p.lastSeenAt || 0) || null,
+              createdAt: Number(p.createdAt || 0) || null,
+              playlistsCount: row?.playlists?.length || 0,
+              favoritesCount: row?.favorites?.length || 0,
+              totalPlays,
+            };
+          }),
+        )
+      )
+        .filter((f) => {
+          if (!q) return true;
+          return f.displayName.toLowerCase().includes(q) || f.username.toLowerCase().includes(q);
+        })
+        .sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0) || b.totalPlays - a.totalPlays);
+
+      res.json({
+        count: followerUsernames.size,
+        followers,
+      });
+    } catch (err) {
+      console.error('[admin/artists/followers]', err);
+      res.status(500).json({ error: 'followers_failed' });
+    }
+  });
+
   /** Search catalog tracks so owner can assign an existing track to an artist. */
   app.get('/api/admin/artists/:username/catalog-search', adminAuthenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');

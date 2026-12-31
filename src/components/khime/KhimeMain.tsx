@@ -110,6 +110,7 @@ import { motion, AnimatePresence, LayoutGroup } from 'motion/react';
 import { APP_LOGO_URL, applyBrandDocumentTitle, BRAND_NAME, SUPPORT } from '../../lib/brand';
 import { getPlaybackDeviceId, getPlaybackDeviceLabel } from '../../lib/playbackDevice';
 import { publicUserLabel } from '../../lib/publicUser';
+import { trackBehaviorEvent, withGuestHeader } from '../../lib/behaviorTracker';
 import { PlaybackDeviceGateModal } from './components/playback/PlaybackDeviceGateModal';
 import { VerifiedBadge } from '../VerifiedBadge';
 const JamView = React.lazy(() => import('../../features/khime/components/views/JamView'));
@@ -1149,6 +1150,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     const logKey = `${pl.owner}:${playlistId}`;
     if (playlistPlayLoggedRef.current === logKey) return;
     playlistPlayLoggedRef.current = logKey;
+    trackBehaviorEvent({
+      eventType: 'playlist',
+      playlistId,
+      playlistName: String(pl.name || playlistId),
+    });
     try {
       const res = await fetch('/api/playlists/play-count', {
         method: 'POST',
@@ -1504,6 +1510,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     void loadPublicPlaylists();
     void loadCommunityPlaylists();
     void loadAvailableGenres();
+    if (!sessionUserRef.current) {
+      void loadForYouPlaylist();
+    }
     const runWhenIdle = (fn: () => void) => {
       if (typeof requestIdleCallback !== 'undefined') {
         requestIdleCallback(() => fn(), { timeout: 2500 });
@@ -3233,7 +3242,6 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   // Client clears suggestion state on account switch so lists never bleed across users.
   const loadForYouPlaylist = useCallback(async () => {
     const owner = sessionUserRef.current;
-    if (!owner) return;
     if (forYouLoadingRef.current) return;
 
     const showLoader = !forYouRef.current;
@@ -3243,7 +3251,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     forYouLoadingRef.current = true;
 
     try {
-      const genres = preferredGenresRef.current;
+      const genres = owner ? preferredGenresRef.current : [];
 
       const applyForYouPayload = (payload: {
         date?: string;
@@ -3302,12 +3310,30 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         });
       };
 
+      // Guests: go straight to behavior-personalized /api/suggestions/foryou
+      if (!owner) {
+        const guestRes = await fetch('/api/suggestions/foryou', withGuestHeader(authFetchInit()));
+        if (sessionUserRef.current !== owner) return;
+        if (guestRes.ok) {
+          const guestData = await guestRes.json();
+          if (applyForYouPayload(guestData)) return;
+        }
+        const dailyRes = await fetch('/api/suggestions/daily', withGuestHeader(authFetchInit()));
+        if (sessionUserRef.current !== owner) return;
+        if (dailyRes.ok) {
+          const daily = await dailyRes.json();
+          const first = (daily.playlists || []).find((p: DailyPlaylist) => p?.tracks?.length);
+          if (first && applyForYouPayload({ date: daily.date, type: 'history', playlist: first })) return;
+        }
+        return;
+      }
+
       // Accounts with saved genres: build from preferences first (how it worked before unified foryou).
       if (genres.length > 0) {
         if (await fetchByPreferences()) return;
       }
 
-      const res = await fetch('/api/suggestions/foryou', authFetchInit());
+      const res = await fetch('/api/suggestions/foryou', withGuestHeader(authFetchInit()));
       if (sessionUserRef.current !== owner) return;
       let foryouData: ForYouResponse | null = null;
       if (res.ok) {
@@ -3323,7 +3349,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       if (await fetchByPreferences()) return;
       if (await fetchMyTaste()) return;
 
-      const dailyRes = await fetch('/api/suggestions/daily', authFetchInit());
+      const dailyRes = await fetch('/api/suggestions/daily', withGuestHeader(authFetchInit()));
       if (sessionUserRef.current !== owner) return;
       if (dailyRes.ok) {
         const daily = await dailyRes.json();
@@ -3362,7 +3388,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const loadDailySuggestions = async () => {
     const owner = sessionUserRef.current;
     try {
-      const res = await fetch('/api/suggestions/daily', authFetchInit());
+      const res = await fetch('/api/suggestions/daily', withGuestHeader(authFetchInit()));
       if (sessionUserRef.current !== owner) return;
       if (!res.ok) return;
       const data = await res.json();
@@ -3381,7 +3407,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     try {
       const res = await fetch(
         `/api/suggestions/daily?scope=all&_=${Date.now()}`,
-        { ...authFetchInit(), cache: 'no-store' },
+        withGuestHeader({ ...authFetchInit(), cache: 'no-store' }),
       );
       if (sessionUserRef.current !== owner) return;
       if (!res.ok) {
@@ -4855,6 +4881,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const searchAbortRef = useRef<AbortController | null>(null);
 
   const fetchSearchResults = async (query: string, ac: AbortController) => {
+    if (query.trim().length >= 2) {
+      trackBehaviorEvent({ eventType: 'search', query: query.trim() });
+    }
     const [oldRes, meiliRes] = await Promise.allSettled([
       fetch(`/api/search?q=${encodeURIComponent(query)}`, { signal: ac.signal }),
       fetch(`/api/search/meili?q=${encodeURIComponent(query)}&type=tracks&limit=20`, { signal: ac.signal }),
@@ -5363,6 +5392,15 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
     setCurrentTrack(track);
     trackingTrackRef.current = track;
+    if (switchingTrack) {
+      trackBehaviorEvent({
+        eventType: 'play',
+        trackPath: track.path,
+        title: track.title || track.name,
+        artist: track.artist,
+        genres: Array.isArray((track as { genres?: string[] }).genres) ? (track as { genres?: string[] }).genres : undefined,
+      });
+    }
     saveLastPlayedTrack(track, initialResumePos, track.duration, true);
     if (view === 'search' && searchResults.tracks.some((t) => t.path === track.path)) {
       setSearchPlayedTracks(rememberSearchPlayedTrack(track));
