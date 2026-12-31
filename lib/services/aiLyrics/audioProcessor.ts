@@ -271,7 +271,7 @@ export function buildOverlappingChunkPlan(
   const rangeEnd = Math.max(rangeStart + 1000, Math.min(safeDuration, Math.round(opts?.rangeEndMs ?? safeDuration)));
 
   const span = rangeEnd - rangeStart;
-  const windowMs = Math.max(20_000, Math.min(120_000, opts?.windowMs ?? 75_000));
+  const windowMs = Math.max(20_000, Math.min(120_000, opts?.windowMs ?? 60_000));
   const overlapMs = Math.max(4_000, Math.min(20_000, opts?.overlapMs ?? 10_000));
 
   if (span <= windowMs + 10_000) {
@@ -383,7 +383,7 @@ export async function extractAudioChunkFile(
           '-i',
           slicePath,
           '-b:a',
-          '48k',
+          '96k',
           '-f',
           'mp3',
           outPath,
@@ -423,7 +423,7 @@ export async function extractAudioChunkFile(
       '-ar',
       String(SAMPLE_RATE),
       '-b:a',
-      '48k',
+      '96k',
       '-f',
       'mp3',
       outPath,

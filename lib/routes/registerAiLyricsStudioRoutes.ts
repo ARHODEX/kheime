@@ -16,6 +16,12 @@ import { discoverCatalogLyricsStatus } from '../services/aiLyrics/trackDiscovery
 import { loadRagIndexMap, loadTrackRagMemory } from '../services/aiLyrics/trackRagMemory';
 import { validateLyricsSegments } from '../services/aiLyrics/validationEngine';
 import {
+  STUDIO_AUDIO_MODEL_CATALOG,
+  isWeakLiteAudioModel,
+  loadStudioAudioSettings,
+  saveStudioAudioSettings,
+} from '../services/aiLyrics/geminiAudioEngine';
+import {
   approveTrackLyricsDraft,
   cancelLyricsStudioJob,
   getStudioDashboardStats,
@@ -116,6 +122,57 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
     } catch (err) {
       console.error('[lyrics-studio/dashboard]', err);
       res.status(500).json({ error: 'dashboard_failed', message: 'خطا در دریافت آمار استودیو.' });
+    }
+  });
+
+  // 1b) Studio Audio Model Settings (separate from global title-translation model)
+  app.get('/api/admin/lyrics-studio/settings', ...guard, async (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const settings = await loadStudioAudioSettings(store);
+      res.json({
+        success: true,
+        settings,
+        models: STUDIO_AUDIO_MODEL_CATALOG,
+      });
+    } catch (err) {
+      console.error('[lyrics-studio/settings GET]', err);
+      res.status(500).json({ error: 'settings_read_failed', message: 'خطا در خواندن تنظیمات مدل صوتی استودیو.' });
+    }
+  });
+
+  app.put('/api/admin/lyrics-studio/settings', ...guard, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const preferredModel = String(body.preferredModel || 'auto').trim();
+      if (
+        preferredModel !== 'auto' &&
+        preferredModel !== 'gemini-helium' &&
+        preferredModel !== 'gemini-4-hydrogen'
+      ) {
+        return res.status(400).json({
+          error: 'invalid_studio_model',
+          message: 'برای استخراج صوتی فقط مدل‌های gemini-helium یا gemini-4-hydrogen (یا حالت خودکار امن) مجاز هستند.',
+        });
+      }
+      const rawThinking = String(body.thinkingLevel || 'medium').trim();
+      const thinkingLevel: 'low' | 'medium' | 'high' =
+        rawThinking === 'low' || rawThinking === 'high' ? rawThinking : 'medium';
+
+      const saved = await saveStudioAudioSettings(
+        store,
+        { preferredModel, thinkingLevel },
+        adminUsername(req),
+      );
+      logActivity?.(req, 'AI Lyrics Studio Settings Updated', `model=${saved.preferredModel} thinking=${saved.thinkingLevel}`);
+      res.json({ success: true, settings: saved, models: STUDIO_AUDIO_MODEL_CATALOG });
+    } catch (err) {
+      console.error('[lyrics-studio/settings PUT]', err);
+      res.status(400).json({
+        error: 'settings_save_failed',
+        message: err instanceof Error ? err.message : 'خطا در ذخیره تنظیمات مدل صوتی.',
+      });
     }
   });
 
@@ -368,6 +425,12 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
       const languageLocked =
         typeof body.languageLocked === 'boolean' ? body.languageLocked : undefined;
 
+      const rawModel = String(body.requestedModel || '').trim();
+      const requestedModel =
+        rawModel && !isWeakLiteAudioModel(rawModel) && (rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen')
+          ? rawModel
+          : undefined;
+
       const actor = adminUsername(req);
       const { job } = await startLyricsStudioJob(publishDeps, {
         trackKey,
@@ -376,12 +439,13 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
         preserveManualCorrections,
         requestedLanguage,
         languageLocked,
+        requestedModel,
         targetRange,
         targetSegmentIds,
         createdBy: actor,
       });
 
-      logActivity?.(req, 'AI Lyrics Studio Job Started', `track=${job.trackKey} mode=${mode} jobId=${job.jobId}`);
+      logActivity?.(req, 'AI Lyrics Studio Job Started', `track=${job.trackKey} mode=${mode} model=${job.modelUsed} jobId=${job.jobId}`);
       res.status(202).json({ success: true, job });
     } catch (err) {
       const e = err as Error & { code?: string; status?: number };

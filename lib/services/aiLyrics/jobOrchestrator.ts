@@ -47,7 +47,10 @@ import {
   alignSegmentsWithWaveform,
 } from './audioAlignmentEngine';
 import {
+  STUDIO_AUDIO_MODEL_CATALOG,
   extractLyricsChunkWithGemini,
+  isWeakLiteAudioModel,
+  loadStudioAudioSettings,
   resolveStudioGeminiRuntime,
 } from './geminiAudioEngine';
 import {
@@ -109,6 +112,7 @@ export type StartJobRequest = {
   preserveManualCorrections?: boolean;
   requestedLanguage?: TrackLanguageSelection;
   languageLocked?: boolean;
+  requestedModel?: string;
   targetRange?: { startMs: number; endMs: number };
   targetSegmentIds?: string[];
   createdBy: string;
@@ -554,11 +558,16 @@ export async function getStudioDashboardStats(deps: {
     estimatedCostUsd += job.estimatedTotalCostUsd || 0;
   }
 
-  const runtime = await resolveStudioGeminiRuntime().catch(() => ({
+  const runtime = await resolveStudioGeminiRuntime({ store: deps.store }).catch(() => ({
     apiKey: '',
     model: 'gemini-helium',
+    configuredGlobalModel: 'gemini-helium',
+    studioPreferredModel: 'auto' as const,
+    autoUpgradedFrom: undefined as string | undefined,
+    thinkingLevel: 'medium' as const,
     config: { enabled: false },
   }));
+  const studioSettings = await loadStudioAudioSettings(deps.store);
 
   const activeJob = jobsDoc.activeJobId
     ? jobsDoc.jobs.find((j) => j.jobId === jobsDoc.activeJobId)
@@ -586,6 +595,11 @@ export async function getStudioDashboardStats(deps: {
     estimatedCostUsd: Number(estimatedCostUsd.toFixed(4)),
     geminiConfigured: Boolean(runtime.apiKey && runtime.config.enabled),
     activeModel: runtime.model,
+    configuredGlobalModel: runtime.configuredGlobalModel,
+    studioPreferredModel: studioSettings.preferredModel,
+    studioThinkingLevel: studioSettings.thinkingLevel,
+    audioModelAutoUpgraded: Boolean(runtime.autoUpgradedFrom),
+    availableAudioModels: STUDIO_AUDIO_MODEL_CATALOG,
   };
 }
 
@@ -609,7 +623,10 @@ export async function startLyricsStudioJob(
   const mode: JobProcessingMode = req.mode || 'full';
   const preserveManualCorrections = req.preserveManualCorrections !== false;
   const runtimeResolver = deps.adapters?.resolveStudioGeminiRuntime || resolveStudioGeminiRuntime;
-  const runtime = await runtimeResolver();
+  const runtime = await runtimeResolver({
+    store: deps.store,
+    overrideModel: req.requestedModel,
+  });
 
   if (mode !== 'recheck_timestamps' && !runtime.apiKey) {
     const err = new Error('کلید GEMINI_API_KEY در سرور تنظیم نشده است.') as Error & { code?: string };
@@ -699,6 +716,7 @@ export async function startLyricsStudioJob(
         state: 'QUEUED',
         mode,
         modelUsed: mode === 'recheck_timestamps' ? 'acoustic-dsp' : runtime.model,
+        ...(mode !== 'recheck_timestamps' && runtime.model ? { requestedModel: runtime.model } : {}),
         thinkingLevel: runtime.thinkingLevel,
         preserveManualCorrections,
         requestedLanguage: effectiveReqLang,
@@ -721,7 +739,7 @@ export async function startLyricsStudioJob(
           makeLog(
             'QUEUED',
             'info',
-            `شروع پردازش توسط ${req.createdBy} (حالت: ${mode}، زبان: ${effectiveReqLang}${effectiveLangLocked ? ' [قفل]' : ''})`,
+            `شروع پردازش توسط ${req.createdBy} (حالت: ${mode}، مدل: ${mode === 'recheck_timestamps' ? 'acoustic-dsp' : runtime.model}، تفکر: ${runtime.thinkingLevel}، زبان: ${effectiveReqLang}${effectiveLangLocked ? ' [قفل]' : ''}${runtime.autoUpgradedFrom ? ` · ارتقاء خودکار از ${runtime.autoUpgradedFrom}` : ''})`,
           ),
         ],
         geminiRequests: [],
@@ -1265,7 +1283,18 @@ async function executeJobPipeline(
           !forceReprocess &&
           rag.audioFingerprint === audioFingerprint &&
           Array.isArray(rag.cachedRawChunks) &&
-          rag.cachedRawChunks.length > 0;
+          rag.cachedRawChunks.length > 0 &&
+          rag.cachedRawChunks.every((c) => {
+            const cachedModel = String(c.modelUsed || '');
+            // Never reuse cached chunks produced by a weak lite model or a different upgraded model
+            if (isWeakLiteAudioModel(cachedModel) && !isWeakLiteAudioModel(job.modelUsed)) {
+              return false;
+            }
+            if (job.requestedModel && cachedModel && cachedModel !== job.requestedModel) {
+              return false;
+            }
+            return true;
+          });
 
         const chunkMap = new Map<number, StudioLyricSegment[]>();
         const updatedCachedChunks: NonNullable<TrackRagMemory['cachedRawChunks']> = canReuseCache
@@ -1354,6 +1383,8 @@ async function executeJobPipeline(
               ragMemory: rag,
               passName: 'pass1_chunk_transcription',
               requestedLanguage: job.requestedLanguage,
+              overrideModel: job.requestedModel,
+              store: deps.store,
               signal: controller.signal,
             },
             job.maxRetries,
@@ -1431,6 +1462,8 @@ async function executeJobPipeline(
                 ragMemory: rag,
                 passName: 'pass2_uncertain_refinement',
                 requestedLanguage: job.requestedLanguage,
+                overrideModel: job.requestedModel,
+                store: deps.store,
                 uncertainFocusLines: win.items,
                 signal: controller.signal,
               },
@@ -1521,6 +1554,8 @@ async function executeJobPipeline(
               ragMemory: rag,
               passName: `targeted_${job.mode}`,
               requestedLanguage: job.requestedLanguage,
+              overrideModel: job.requestedModel,
+              store: deps.store,
               uncertainFocusLines: focusItems,
               signal: controller.signal,
             },
@@ -1793,18 +1828,44 @@ export async function saveTrackDraftEdits(
     const prevSegments = base.draftSegments || [];
     const prevMap = new Map(prevSegments.map((s) => [s.id, s]));
 
+    const knownDurationMs = Math.max(
+      base.durationMs || 0,
+      base.audioInfo?.durationMs || 0,
+      Math.round((Number(track?.duration) || 0) * 1000),
+    );
+
     const normalizedIncoming: StudioLyricSegment[] = input.segments.map((seg, idx) => {
       const old = prevMap.get(seg.id);
       const rawText = String(seg.text || '').trim();
-      const segHint = seg.language || (base.languageLocked ? base.selectedLanguage : undefined);
+      const segHint =
+        base.languageLocked && base.selectedLanguage && base.selectedLanguage !== 'auto'
+          ? base.selectedLanguage
+          : seg.language;
       const det = seg.status === 'instrumental' ? null : identifySegmentLanguage(rawText, segHint);
-      // NEVER corrupt Arabic ي/ك, Turkish ı/İ/ğ/ş/ç/ö/ü, or Azerbaijani ə/Ə/x/q on manual save!
+      // Preserve Arabic ي/ك, Turkish ı/İ/ğ/ş/ç/ö/ü, Azerbaijani ə/Ə/x/q — normalize Persian ی/ک and ZWNJ only for Persian lines!
+      const orthoLang =
+        base.languageLocked &&
+        base.selectedLanguage === 'fa' &&
+        det &&
+        det.language !== 'ar' &&
+        det.language !== 'tr' &&
+        det.language !== 'az' &&
+        !det.isCodeSwitched
+          ? 'fa'
+          : det?.language || seg.language;
       const cleanText =
         seg.status === 'instrumental'
           ? rawText || '[موسیقی / بی‌کلام]'
-          : preserveOrthographyForLanguage(rawText, det?.language || seg.language);
-      const startMs = Math.max(0, Math.round(Number(seg.startMs) || 0));
-      const endMs = Math.max(startMs + 150, Math.round(Number(seg.endMs) || startMs + 500));
+          : preserveOrthographyForLanguage(rawText, orthoLang);
+      let startMs = Math.max(0, Math.round(Number(seg.startMs) || 0));
+      let endMs = Math.max(startMs + 150, Math.round(Number(seg.endMs) || startMs + 500));
+      // Safely clamp tiny rounding overshoots beyond known audio duration (<= 1500ms)
+      if (knownDurationMs > 1000 && endMs > knownDurationMs && endMs - knownDurationMs <= 1500) {
+        endMs = knownDurationMs;
+        if (startMs >= endMs - 150) {
+          startMs = Math.max(0, endMs - 200);
+        }
+      }
 
       const modified =
         !old ||
@@ -1833,8 +1894,7 @@ export async function saveTrackDraftEdits(
     });
 
     const durationMs = Math.max(
-      base.durationMs || 0,
-      base.audioInfo?.durationMs || 0,
+      knownDurationMs,
       normalizedIncoming.length > 0 ? Math.max(...normalizedIncoming.map((s) => s.endMs)) : 0,
     );
 
@@ -1847,6 +1907,12 @@ export async function saveTrackDraftEdits(
     const trackLang = identifyTrackLanguage(validated, base.selectedLanguage, base.languageLocked);
 
     let nextRag = recordManualCorrectionsDiff(base, prevSegments, validated, input.actor);
+    const nextDraftStatus: TrackRagMemory['draftStatus'] =
+      base.draftStatus === 'none' || base.draftStatus === 'rejected'
+        ? 'awaiting_review'
+        : base.draftStatus === 'approved' && !summary.canPublish
+          ? 'awaiting_review'
+          : base.draftStatus;
     nextRag = {
       ...nextRag,
       durationMs,
@@ -1856,7 +1922,7 @@ export async function saveTrackDraftEdits(
       languageUncertain: trackLang.languageUncertain,
       detectedLanguages: trackLang.detectedLanguages,
       codeSwitchSegmentsCount: trackLang.codeSwitchSegmentsCount,
-      draftStatus: base.draftStatus === 'none' || base.draftStatus === 'rejected' ? 'awaiting_review' : base.draftStatus,
+      draftStatus: nextDraftStatus,
     };
 
     if (input.createSnapshot) {
@@ -1999,8 +2065,13 @@ export async function approveTrackLyricsDraft(
     });
 
     if (!summary.canPublish) {
+      const blockingDetails = summary.issues
+        .filter((i) => i.severity === 'error')
+        .slice(0, 3)
+        .map((i) => i.message)
+        .join(' | ');
       throw new Error(
-        `پیش‌نویس دارای خطاهای ساختاری است و قابل تأیید نیست (${summary.invalidCount} خطای ساختاری).`,
+        `پیش‌نویس دارای ${summary.invalidCount} خطای ساختاری است و قابل تأیید نیست${blockingDetails ? `: ${blockingDetails}` : '.'}`,
       );
     }
 
@@ -2127,14 +2198,26 @@ export async function publishApprovedLyrics(
         throw new Error('پیش از انتشار در کاتالوگ، پیش‌نویس باید ابتدا تأیید (Approve) شود.');
       }
 
+      const effectiveDurationMs = Math.max(
+        rag.durationMs || 0,
+        rag.audioInfo?.durationMs || 0,
+        Math.round((Number(track.duration) || 0) * 1000),
+      );
       const { segments: validated, summary: validation } = validateLyricsSegments(rag.draftSegments, {
-        durationMs: rag.durationMs || Math.round((Number(track.duration) || 0) * 1000),
+        durationMs: effectiveDurationMs,
         acousticSummary: rag.acousticSummary,
         expectedLanguage: rag.selectedLanguage,
         languageLocked: rag.languageLocked,
       });
       if (!validation.canPublish) {
-        throw new Error('پیش‌نویس معیارهای اعتبارسنجی انتشار را پاس نکرد.');
+        const blockingDetails = validation.issues
+          .filter((i) => i.severity === 'error')
+          .slice(0, 3)
+          .map((i) => i.message)
+          .join(' | ');
+        throw new Error(
+          `پیش‌نویس معیارهای اعتبارسنجی انتشار را پاس نکرد${blockingDetails ? `: ${blockingDetails}` : '.'}`,
+        );
       }
 
       const syncedLines = validated

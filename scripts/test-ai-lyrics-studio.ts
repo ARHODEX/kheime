@@ -35,7 +35,10 @@ import {
 import {
   buildMultilingualSystemInstruction,
   extractUsageTokensFromInteraction,
+  isWeakLiteAudioModel,
   parseGeminiSegmentsPayload,
+  resolveStudioGeminiRuntime,
+  saveStudioAudioSettings,
 } from '../lib/services/aiLyrics/geminiAudioEngine';
 import {
   computeCer,
@@ -218,6 +221,8 @@ async function runTests() {
           cacheTtlHours: 24,
         },
         model: 'gemini-helium',
+        configuredGlobalModel: 'gemini-helium',
+        studioPreferredModel: 'auto',
         thinkingLevel: 'low',
         timeoutMs: 30_000,
       }),
@@ -851,6 +856,199 @@ async function runTests() {
     assert.strictEqual(reloadedLangRag?.selectedLanguage, 'ar');
 
     console.log('✓ Test 9 passed: Arabic/Turkish/Azerbaijani fidelity, anti-translation guard, lexicon hints, conflict preservation, WER/CER strictness, and language lock persistence verified');
+
+    // ─── Test 10: Persian Quality, Model Auto-Upgrade, ZWNJ & Save/Approve/Publish Roundtrip ───
+    // 10a. Never silently use weak flash-lite models for audio transcription
+    assert.strictEqual(isWeakLiteAudioModel('gemini-3.5-flash-lite'), true);
+    assert.strictEqual(isWeakLiteAudioModel('gemini-helium'), false);
+    assert.strictEqual(isWeakLiteAudioModel('gemini-4-hydrogen'), false);
+
+    const prevGlobalModel = process.env.GEMINI_TRANSLATE_MODEL;
+    process.env.GEMINI_TRANSLATE_MODEL = 'gemini-3.5-flash-lite';
+    try {
+      const upgraded = await resolveStudioGeminiRuntime({ store });
+      assert.strictEqual(
+        isWeakLiteAudioModel(upgraded.model),
+        false,
+        'Audio studio must auto-upgrade away from gemini-3.5-flash-lite',
+      );
+      assert.strictEqual(upgraded.model, 'gemini-helium');
+      assert.ok(upgraded.thinkingLevel !== 'minimal', 'Audio transcription must not run at minimal thinking level');
+
+      await saveStudioAudioSettings(store, { preferredModel: 'gemini-4-hydrogen', thinkingLevel: 'high' }, 'admin_qa');
+      const customRuntime = await resolveStudioGeminiRuntime({ store });
+      assert.strictEqual(customRuntime.model, 'gemini-4-hydrogen', 'Studio override must select gemini-4-hydrogen');
+      assert.strictEqual(customRuntime.thinkingLevel, 'high');
+    } finally {
+      if (prevGlobalModel === undefined) {
+        delete process.env.GEMINI_TRANSLATE_MODEL;
+      } else {
+        process.env.GEMINI_TRANSLATE_MODEL = prevGlobalModel;
+      }
+      await saveStudioAudioSettings(store, { preferredModel: 'auto', thinkingLevel: 'medium' }, 'admin_qa');
+    }
+
+    // 10b. Prompt contract checks for Persian ZWNJ/morphology & Arabic orthography/punctuation
+    const faSys = buildMultilingualSystemInstruction('fa');
+    assert.ok(faSys.includes('می‌آیم') && faSys.includes('نیم‌فاصله'), 'FA prompt must enforce Persian ZWNJ & verb integrity');
+    assert.ok(faSys.includes('Strict Acoustic Timestamps'), 'Prompt must enforce tight acoustic timestamps');
+    const arSys = buildMultilingualSystemInstruction('ar');
+    assert.ok(arSys.includes('ي, ك, ة') && arSys.includes('punctuation'), 'AR prompt must enforce Arabic orthography and punctuation');
+
+    // 10c. Persian ZWNJ repair without corrupting Arabic/Turkish/Azerbaijani
+    assert.strictEqual(
+      preserveOrthographyForLanguage('من با دل شکسته می آیم، نمی روم از خیمه گاه', 'fa'),
+      'من با دل شکسته می‌آیم، نمی‌روم از خیمه‌گاه',
+      'Persian orthography helper must safely restore detached می/نمی + verb ZWNJ and خیمه‌گاه',
+    );
+    assert.strictEqual(
+      preserveOrthographyForLanguage('لبيك يا حسين، كيف حالك؟', 'ar'),
+      'لبيك يا حسين، كيف حالك؟',
+      'Arabic punctuation and ي/ك must remain untouched',
+    );
+
+    // 10d. Persian devotional line containing shared words must NOT misclassify as Arabic
+    const sharedFaLine = identifySegmentLanguage('شب محرم و غم مظلوم در دشت کربلا می‌سوزم', 'fa');
+    assert.strictEqual(sharedFaLine.language, 'fa', `Expected fa, got ${sharedFaLine.language}`);
+
+    // 10e. Full Persian end-to-end Save -> Approve -> Publish roundtrip (with ZWNJ, mixed Arabic refrain, slight rounding overshoot)
+    const faTrackRel = 'persian-qa/miayam-hosein.mp3';
+    const faCatalog: StudioCatalogTrack[] = [
+      ...musicIndex,
+      {
+        path: faTrackRel,
+        trackId: 'tr_fa_qa',
+        title: 'می‌آیم حسین',
+        artist: 'مداح آزمایشی',
+        duration: 12,
+      },
+    ];
+    await setTrackLanguagePreference(store, faTrackRel, 'fa', true, 'admin_qa', faCatalog);
+    const savedFa = await saveTrackDraftEdits(store, {
+      trackKey: faTrackRel,
+      segments: [
+        {
+          id: 'fa_1',
+          text: 'شب محرم، با اشک و ناله می آیم؛',
+          startMs: 1000,
+          endMs: 4200,
+          confidence: 0.9,
+          level: 'line',
+          status: 'recognized',
+          origin: 'raw_ai',
+          alignmentSource: 'acoustic_onset_snapped',
+          acousticSupportScore: 0.85,
+          estimated: false,
+          reviewCategory: 'high_confidence',
+          language: 'fa',
+        },
+        {
+          id: 'fa_2',
+          text: 'لبيك يا حسين، يا أبا عبد الله!',
+          startMs: 4500,
+          endMs: 8200,
+          confidence: 0.92,
+          level: 'line',
+          status: 'recognized',
+          origin: 'raw_ai',
+          alignmentSource: 'acoustic_onset_snapped',
+          acousticSupportScore: 0.88,
+          estimated: false,
+          reviewCategory: 'high_confidence',
+          language: 'ar',
+        },
+        {
+          id: 'fa_3',
+          text: 'نمی روم از این خیمه گاه تا دم آخر.',
+          startMs: 8400,
+          endMs: 12450, // slight 450ms rounding overshoot beyond 12s duration
+          confidence: 0.9,
+          level: 'line',
+          status: 'recognized',
+          origin: 'raw_ai',
+          alignmentSource: 'acoustic_onset_snapped',
+          acousticSupportScore: 0.82,
+          estimated: false,
+          reviewCategory: 'high_confidence',
+          language: 'fa',
+        },
+      ],
+      actor: 'admin_qa',
+      musicIndex: faCatalog,
+    });
+    assert.strictEqual(savedFa.validation.canPublish, true, 'Mixed FA+AR Persian track must pass validation cleanly');
+    assert.strictEqual(
+      savedFa.rag.draftSegments[0].text,
+      'شب محرم، با اشک و ناله می‌آیم؛',
+      'Saved Persian draft must preserve/restore ZWNJ on می‌آیم',
+    );
+    assert.strictEqual(
+      savedFa.rag.draftSegments[1].text,
+      'لبيك يا حسين، يا أبا عبد الله!',
+      'Embedded Arabic refrain inside Persian track must keep Arabic ي/ك/أ',
+    );
+    assert.strictEqual(
+      savedFa.rag.draftSegments[2].endMs,
+      12000,
+      'Small duration rounding overshoot should clamp cleanly to known duration',
+    );
+
+    const approvedFa = await approveTrackLyricsDraft(store, faTrackRel, 'admin_qa');
+    assert.strictEqual(approvedFa.rag.draftStatus, 'approved');
+
+    const publishedFa = await publishApprovedLyrics(
+      {
+        store,
+        storageDir: tmpDir,
+        getMusicIndex: () => faCatalog,
+      },
+      faTrackRel,
+      'admin_qa',
+    );
+    assert.strictEqual(publishedFa.rag.draftStatus, 'published');
+    const liveAfterFa = await loadLyricsDoc(store, { bypassCache: true });
+    const liveFaEntry = findLyricsEntry(
+      liveAfterFa as unknown as { entries: Record<string, Record<string, unknown>> },
+      faTrackRel,
+    ).entry as unknown as { syncedLines?: Array<{ text: string }> };
+    assert.ok(liveFaEntry?.syncedLines?.length === 3);
+    assert.strictEqual(liveFaEntry.syncedLines[0].text, 'شب محرم، با اشک و ناله می‌آیم؛');
+    assert.strictEqual(liveFaEntry.syncedLines[2].text, 'نمی‌روم از این خیمه‌گاه تا دم آخر.');
+
+    // 10f. Blocking validation error message includes exact failing line detail
+    const badTrackRel = 'persian-qa/bad-empty.mp3';
+    const badCatalog: StudioCatalogTrack[] = [
+      ...faCatalog,
+      { path: badTrackRel, trackId: 'tr_bad_qa', title: 'خطای آزمایشی', artist: 'مداح', duration: 10 },
+    ];
+    await saveTrackDraftEdits(store, {
+      trackKey: badTrackRel,
+      segments: [
+        {
+          id: 'bad_1',
+          text: '',
+          startMs: 0,
+          endMs: 2000,
+          confidence: 1,
+          level: 'line',
+          status: 'manually_corrected',
+          origin: 'manually_corrected',
+          alignmentSource: 'manual',
+          acousticSupportScore: 1,
+          estimated: false,
+          reviewCategory: 'high_confidence',
+        },
+      ],
+      actor: 'admin_qa',
+      musicIndex: badCatalog,
+    });
+    await assert.rejects(
+      () => approveTrackLyricsDraft(store, badTrackRel, 'admin_qa'),
+      /خط 1: متن این بخش خالی یا نامعتبر است/,
+      'approveTrackLyricsDraft must surface exact blocking line error message',
+    );
+
+    console.log('✓ Test 10 passed: model auto-upgrade from flash-lite, Persian ZWNJ/morphology preservation, FA+AR mixed roundtrip, duration rounding clamp, and detailed approve/publish errors verified');
     console.log('\nALL AI LYRICS STUDIO ACCEPTANCE TESTS PASSED SUCCESSFULLY.');
   } finally {
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});

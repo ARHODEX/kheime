@@ -1,10 +1,12 @@
 import fsp from 'fs/promises';
 import { GoogleGenAI } from '@google/genai';
+import type { MontiboxDataStore } from '../../persistence/montiboxDataStore';
 import {
   getEffectiveGeminiConfig,
   normalizeThinkingLevelForModel,
   recordGeminiTranslationUsage,
   type GeminiAiConfig,
+  type GeminiThinkingLevel,
 } from '../geminiSettings';
 import type {
   AcousticAnalysisSummary,
@@ -95,6 +97,96 @@ function coerceSegmentLanguage(raw: unknown): SegmentLanguageCode | undefined {
   return undefined;
 }
 
+export const STUDIO_AUDIO_SETTINGS_DOC_ID = 'ai_lyrics_studio_settings';
+
+export interface StudioAudioModelSpec {
+  id: 'gemini-helium' | 'gemini-4-hydrogen';
+  label: string;
+  description: string;
+  defaultThinkingLevel: 'low' | 'medium' | 'high';
+}
+
+export const STUDIO_AUDIO_MODEL_CATALOG: StudioAudioModelSpec[] = [
+  {
+    id: 'gemini-helium',
+    label: 'Gemini Helium',
+    description: 'مدل استاندارد و دقیق برای استخراج صوتی فارسی، عربی، ترکی و آذربایجانی.',
+    defaultThinkingLevel: 'medium',
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen',
+    description: 'دقت زبانی و شعری بالاتر برای مداحی‌های پیچیده فارسی و عربی و تفکیک نیم‌فاصله.',
+    defaultThinkingLevel: 'medium',
+  },
+];
+
+export interface StudioAudioSettings {
+  preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
+  thinkingLevel: 'low' | 'medium' | 'high';
+  updatedAt?: number;
+  updatedBy?: string;
+}
+
+export function isWeakLiteAudioModel(model: string): boolean {
+  const low = String(model || '').trim().toLowerCase();
+  if (!low) return true;
+  return low.includes('flash-lite') || low.includes('-lite');
+}
+
+export async function loadStudioAudioSettings(
+  store?: MontiboxDataStore,
+): Promise<StudioAudioSettings> {
+  const fallback: StudioAudioSettings = {
+    preferredModel: 'auto',
+    thinkingLevel: 'medium',
+  };
+  if (!store) return fallback;
+  try {
+    const raw = await store.loadAppDocument<Partial<StudioAudioSettings> | null>(
+      STUDIO_AUDIO_SETTINGS_DOC_ID,
+    );
+    if (!raw || typeof raw !== 'object') return fallback;
+    const rawModel = String(raw.preferredModel || 'auto').trim();
+    const preferredModel: StudioAudioSettings['preferredModel'] =
+      rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' ? rawModel : 'auto';
+    const rawThinking = String(raw.thinkingLevel || 'medium').trim();
+    const thinkingLevel: StudioAudioSettings['thinkingLevel'] =
+      rawThinking === 'low' || rawThinking === 'high' ? rawThinking : 'medium';
+    return {
+      preferredModel,
+      thinkingLevel,
+      ...(typeof raw.updatedAt === 'number' ? { updatedAt: raw.updatedAt } : {}),
+      ...(typeof raw.updatedBy === 'string' ? { updatedBy: raw.updatedBy } : {}),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export async function saveStudioAudioSettings(
+  store: MontiboxDataStore,
+  input: Partial<StudioAudioSettings>,
+  actor: string,
+): Promise<StudioAudioSettings> {
+  const current = await loadStudioAudioSettings(store);
+  const rawModel = String(input.preferredModel ?? current.preferredModel).trim();
+  const preferredModel: StudioAudioSettings['preferredModel'] =
+    rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' ? rawModel : 'auto';
+  const rawThinking = String(input.thinkingLevel ?? current.thinkingLevel).trim();
+  const thinkingLevel: StudioAudioSettings['thinkingLevel'] =
+    rawThinking === 'low' || rawThinking === 'high' ? rawThinking : 'medium';
+
+  const saved: StudioAudioSettings = {
+    preferredModel,
+    thinkingLevel,
+    updatedAt: Date.now(),
+    updatedBy: actor,
+  };
+  await store.saveAppDocument(STUDIO_AUDIO_SETTINGS_DOC_ID, saved);
+  return saved;
+}
+
 /**
  * Builds a strict, anti-translation multilingual system instruction.
  * Core contract: TRANSCRIPTION ONLY — never translate, paraphrase, or normalize across languages.
@@ -106,12 +198,12 @@ export function buildMultilingualSystemInstruction(
 
   const lockDirective = langTarget
     ? langTarget === 'ar'
-      ? `\nOPERATOR LANGUAGE LOCK: ARABIC (ar).\nTranscribe STRICTLY in Arabic script and orthography. Do NOT translate into Persian. Preserve dialectal words spoken in the audio (Iraqi/Gulf/Levantine/etc.) without silently rewriting them into Modern Standard Arabic. Use Arabic letters ي, ك, ة, ى, أ, إ, ؤ, ئ, ء — NEVER convert them to Persian ی or ک.`
+      ? `\nOPERATOR LANGUAGE LOCK: ARABIC (ar).\nTranscribe STRICTLY in Arabic script and orthography. Do NOT translate into Persian. Preserve dialectal words spoken in the audio (Iraqi/Gulf/Levantine/etc.) without silently rewriting them into Modern Standard Arabic. Use Arabic letters ي, ك, ة, ى, أ, إ, ؤ, ئ, ء — NEVER convert them to Persian ی or ک. Use natural Arabic punctuation (، ؟ !). Double-check word boundaries and hamza placement against the actual audio.`
       : langTarget === 'tr'
         ? `\nOPERATOR LANGUAGE LOCK: TURKISH — TÜRKİYE (tr).\nTranscribe STRICTLY in standard Turkish Latin orthography (ı, İ, ğ, ş, ç, ö, ü). Do NOT translate into Persian, do NOT transliterate into Arabic/Persian script, and do NOT confuse with Azerbaijani (do not emit ə/Ə unless clearly mixed/Azerbaijani).`
         : langTarget === 'az'
           ? `\nOPERATOR LANGUAGE LOCK: AZERBAIJANI TURKISH (az).\nTranscribe STRICTLY in Azerbaijani Latin orthography (ə, Ə, ğ, ı, İ, ö, ş, ü, x, q). Treat Azerbaijani as an independent language — do NOT normalize or rewrite it into Türkiye Turkish (do not turn mən/sən/deyil/üçün/qədər/kərbəla into ben/sen/değil/için/kadar/kerbela), do NOT translate into Persian, and do NOT transliterate into Arabic/Persian script.`
-          : `\nOPERATOR LANGUAGE LOCK: PERSIAN (fa).\nTranscribe STRICTLY in Persian (use Persian ی/ک for Persian words). If an embedded Arabic religious phrase or refrain is sung in Arabic, keep that exact Arabic phrase verbatim in Arabic script and mark its segment language as "ar" or "mixed".`
+          : `\nOPERATOR LANGUAGE LOCK: PERSIAN (fa).\nTranscribe STRICTLY in natural, orthographically accurate Persian (use Persian ی/ک). Preserve EVERY Persian verb prefix/suffix and half-space (ZWNJ U+200C) cleanly — for example: «می‌آیم», «نمی‌روم», «می‌سوزد», «می‌گویم», «می‌خوانم», «دل‌ها», «خیمه‌گاه». NEVER split verbs into broken fragments like «می ایم», «می», or «یم», and NEVER replace a present-tense verb like «می‌آیم» with «آمد». If an embedded Arabic religious phrase or refrain is sung in Arabic, keep that exact Arabic phrase verbatim in Arabic script and mark its segment language as "ar" or "mixed".`
     : `\nLANGUAGE IDENTIFICATION: AUTO.\nIdentify the EXACT spoken/sung language of the track AND of each segment independently from: "fa" (Persian), "ar" (Arabic), "tr" (Turkish Türkiye), "az" (Azerbaijani Turkish), "mixed" (code-switching within a line), or "unknown" (genuinely ambiguous). Never assume Persian by default.`;
 
   const lexiconTerms = getLexiconPromptTerms(requestedLanguage);
@@ -125,17 +217,17 @@ export function buildMultilingualSystemInstruction(
 CRITICAL RULES — TRANSCRIPTION ONLY, NEVER TRANSLATION:
 1. Primary Evidence: Listen directly to the provided audio file. NEVER invent, guess, paraphrase, summarize, or hallucinate lyrics from titles or artist names.
 2. NEVER TRANSLATE: Output MUST stay in the EXACT language spoken/sung in the audio. NEVER translate Arabic, Turkish, or Azerbaijani audio into Persian.
-3. Preserve Original Orthography & Script:
-   - Arabic (ar): ALWAYS preserve Arabic letters (ي, ك, ة, ى, أ, إ, ؤ, ئ, ء). Never convert ي/ك to Persian ی/ک. Preserve Iraqi/dialectal pronunciation faithfully rather than silently forcing MSA.
+3. Preserve Original Orthography, Morphology & Punctuation:
+   - Persian (fa): Use standard Persian letters (ی، ک، پ، چ، ژ، گ) and proper half-space ZWNJ (نیم‌فاصله U+200C) for verb prefixes and plural/compound suffixes (e.g., «می‌آیم»، «نمی‌روم»، «می‌سوزد»، «نمی‌دانم»، «دل‌های»، «خیمه‌گاه»). NEVER break Persian verbs into detached morphemes («می» / «یم» / «ایم») or alter verb tense («می‌آیم» ≠ «آمد»). Use clean Persian punctuation («،»، «؟»، «!»). Keep embedded Arabic refrains verbatim in Arabic script.
+   - Arabic (ar): ALWAYS preserve Arabic letters (ي, ك, ة, ى, أ, إ, ؤ, ئ, ء). Never convert ي/ك to Persian ی/ک. Preserve Iraqi/Gulf/dialectal pronunciation faithfully rather than silently forcing MSA. Maintain accurate word boundaries, hamzas, and Arabic punctuation (، ؟ !).
    - Turkish Türkiye (tr): ALWAYS preserve Turkish Latin diacritics (ı, İ, ğ, ş, ç, ö, ü). Do NOT output Persian/Arabic script for Turkish speech.
    - Azerbaijani (az): ALWAYS preserve Azerbaijani Latin orthography (ə, Ə, ğ, ı, İ, ö, ş, ü, x, q). Keep it strictly distinct from Türkiye Turkish — do not normalize Azerbaijani into Turkish.
-   - Persian (fa): Preserve natural Persian spelling (ی, ک, نیم‌فاصله). Preserve Arabic religious phrases verbatim when sung in Arabic.
 4. Code-Switching: When a track or line switches between languages (e.g. Arabic refrain inside Persian/Azerbaijani elegy, or Turkish & Azerbaijani alternation), transcribe each portion in its actual spoken language and set segment "language" to the matching code ("fa", "ar", "tr", "az", or "mixed").
 5. Uncertainty & Unintelligible Audio: NEVER fabricate confident words over indistinct singing, weeping, crowd noise, or heavy chest-beating/percussion. Set status to "uncertain" (and unintelligible=true if unrecoverable), lower confidence below 0.55, explain in "uncertainReason", and list plausible phonetic alternatives in "alternativeTexts" when genuinely ambiguous.
 6. Repeated Refrains: Preserve repeated refrains/choruses every time they are sung.
 7. Instrumental / Silence Separation: NEVER emit lyrics during silence or pure instrumental/percussion gaps. Emit status "instrumental" with text "[موسیقی / بی‌کلام]" or omit pure silence.
-8. Coarse Local Timestamps: Provide approxStartSec and approxEndSec relative to 0.0s (start of THIS clip) for independent acoustic waveform alignment.
-9. Line Granularity: Break lyrics into natural sung lines/couplets (typically 2–8 seconds per line).
+8. Strict Acoustic Timestamps: Provide approxStartSec and approxEndSec relative to 0.0s (start of THIS clip) anchored tightly to the EXACT audible onset of the first syllable and offset of the last syllable of each sung line. Do NOT include long pauses, breaths, or silence before/after a line, and do NOT let timestamps drift cumulatively across consecutive lines.
+9. Clean Poetic Line Granularity: Break lyrics into complete, natural sung hemistichs/lines/phrases (typically 2–7 seconds per line), never splitting mid-word or awkwardly mid-clause.
 10. Output strictly valid JSON matching the requested schema.${lockDirective}${lexiconBlock}`;
 }
 
@@ -350,22 +442,65 @@ function parseGeminiSegmentsPayload(
 }
 
 /**
- * Resolves effective Gemini runtime config reusing existing `geminiSettings.ts`.
+ * Resolves effective Gemini runtime config for AI Lyrics Studio.
+ * IMPORTANT: Never silently uses weak `*-lite` models (such as `gemini-3.5-flash-lite`)
+ * for multimodal Persian/Arabic audio transcription — auto-upgrades to `gemini-helium`
+ * (or respects explicit Studio override `gemini-helium` / `gemini-4-hydrogen`).
  */
-export async function resolveStudioGeminiRuntime(): Promise<{
+export async function resolveStudioGeminiRuntime(opts?: {
+  store?: MontiboxDataStore;
+  overrideModel?: string;
+  overrideThinkingLevel?: GeminiThinkingLevel;
+}): Promise<{
   apiKey: string;
   config: GeminiAiConfig;
   model: string;
+  configuredGlobalModel: string;
+  studioPreferredModel: StudioAudioSettings['preferredModel'];
+  autoUpgradedFrom?: string;
   thinkingLevel: 'minimal' | 'low' | 'medium' | 'high';
   timeoutMs: number;
 }> {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   const config = await getEffectiveGeminiConfig();
-  const model = config.model || 'gemini-helium';
-  const thinkingLevel = normalizeThinkingLevelForModel(model, config.thinkingLevel || 'low');
+  const studioSettings = await loadStudioAudioSettings(opts?.store);
+  const configuredGlobalModel = config.model || 'gemini-helium';
+
+  let chosenModel = '';
+  let autoUpgradedFrom: string | undefined;
+
+  const explicit = String(opts?.overrideModel || '').trim();
+  if (explicit && !isWeakLiteAudioModel(explicit)) {
+    chosenModel = explicit;
+  } else if (studioSettings.preferredModel !== 'auto' && !isWeakLiteAudioModel(studioSettings.preferredModel)) {
+    chosenModel = studioSettings.preferredModel;
+  } else if (isWeakLiteAudioModel(configuredGlobalModel)) {
+    // Auto-upgrade away from weak flash-lite models for audio transcription accuracy
+    chosenModel = 'gemini-helium';
+    autoUpgradedFrom = configuredGlobalModel;
+  } else {
+    chosenModel = configuredGlobalModel;
+  }
+
+  const desiredThinking: GeminiThinkingLevel =
+    opts?.overrideThinkingLevel ||
+    studioSettings.thinkingLevel ||
+    (config.thinkingLevel && config.thinkingLevel !== 'minimal' ? config.thinkingLevel : 'medium');
+  const rawThinking = desiredThinking === 'minimal' ? 'medium' : desiredThinking;
+  const thinkingLevel = normalizeThinkingLevelForModel(chosenModel, rawThinking);
+
   // Audio processing chunks need at least 60-90s HTTP budget while staying bounded
   const timeoutMs = Math.max(45_000, Math.min(120_000, Math.round(config.timeoutMs || 75_000)));
-  return { apiKey, config, model, thinkingLevel, timeoutMs };
+  return {
+    apiKey,
+    config,
+    model: chosenModel,
+    configuredGlobalModel,
+    studioPreferredModel: studioSettings.preferredModel,
+    ...(autoUpgradedFrom ? { autoUpgradedFrom } : {}),
+    thinkingLevel,
+    timeoutMs,
+  };
 }
 
 export function extractUsageTokensFromInteraction(interaction: unknown): {
@@ -410,6 +545,8 @@ export async function extractLyricsChunkWithGemini(opts: {
   ragMemory: TrackRagMemory | null;
   passName: string;
   requestedLanguage?: TrackLanguageSelection;
+  overrideModel?: string;
+  store?: MontiboxDataStore;
   uncertainFocusLines?: StudioLyricSegment[];
   signal?: AbortSignal;
 }): Promise<{
@@ -417,7 +554,10 @@ export async function extractLyricsChunkWithGemini(opts: {
   detectedClipLanguage?: SegmentLanguageCode;
   trace: GeminiRequestTrace;
 }> {
-  const runtime = await resolveStudioGeminiRuntime();
+  const runtime = await resolveStudioGeminiRuntime({
+    store: opts.store,
+    overrideModel: opts.overrideModel,
+  });
   if (!runtime.apiKey) {
     throw new Error('کلید GEMINI_API_KEY در تنظیمات سرور مقداردهی نشده است.');
   }

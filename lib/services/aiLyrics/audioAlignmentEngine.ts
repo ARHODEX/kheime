@@ -27,11 +27,12 @@ export interface FrameAcousticProfile {
 export function countSyllableWeight(text: string): number {
   const clean = String(text || '')
     .replace(/\[[^\]]+\]/g, '')
-    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/[^\p{L}\p{N}\s\u200c]/gu, '')
+    .replace(/\u200c/g, '')
     .trim();
   if (!clean) return 1;
   // Persian/Arabic vowels & long vowels carry sustained singing duration
-  const longVowels = (clean.match(/[اویاآ]/g) || []).length;
+  const longVowels = (clean.match(/[اویيآىؤئ]/g) || []).length;
   const chars = clean.replace(/\s+/g, '').length;
   const words = clean.split(/\s+/).filter(Boolean).length;
   return Math.max(1, chars * 0.65 + longVowels * 0.8 + words * 0.7);
@@ -473,11 +474,12 @@ export function alignSegmentsWithWaveform(
     const rawStart = Math.max(prevEnd, Math.min(durationMs - 400, Math.round(seg.startMs)));
     const rawEnd = Math.max(rawStart + 400, Math.min(durationMs, Math.round(seg.endMs)));
 
-    // Try snapping start/end against detected acoustic vocal regions
-    const startSnap = snapEdgeToVocalOnset(rawStart, 2200, profile, summary);
+    // Try snapping start/end against detected acoustic vocal regions using tighter radius
+    // so dense Persian/Arabic lines do not jump onto neighboring lines' vocal attacks.
+    const startSnap = snapEdgeToVocalOnset(rawStart, 1200, profile, summary);
     let nextStart = Math.max(prevEnd, startSnap.snappedMs);
     const minEnd = nextStart + 350;
-    const endSnap = snapEdgeToVocalOffset(Math.max(minEnd, rawEnd), nextStart, 2200, summary);
+    const endSnap = snapEdgeToVocalOffset(Math.max(minEnd, rawEnd), nextStart, 1200, summary);
     let nextEnd = Math.max(minEnd, Math.min(durationMs, endSnap.snappedMs));
 
     // Avoid spilling past next segment's start: prefer a detected acoustic gap, then syllable onset split

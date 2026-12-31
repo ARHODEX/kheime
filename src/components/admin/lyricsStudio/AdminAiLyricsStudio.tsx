@@ -50,6 +50,7 @@ import {
   saveTrackDraft,
   startStudioJob,
   subscribeStudioJobStream,
+  updateStudioAudioSettings,
   updateTrackLanguage,
   type DiscoveryTrackItem,
   type TrackStudioContextPayload,
@@ -117,6 +118,10 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
   const [selectedLang, setSelectedLang] = useState<TrackLanguageSelection>('auto');
   const [langLocked, setLangLocked] = useState(false);
 
+  // Studio Audio Model override (independent of global title-translation model)
+  const [studioModelPref, setStudioModelPref] = useState<'auto' | 'gemini-helium' | 'gemini-4-hydrogen'>('auto');
+  const [studioThinkingPref, setStudioThinkingPref] = useState<'low' | 'medium' | 'high'>('medium');
+
   const [monitoredJobId, setMonitoredJobId] = useState<string | null>(null);
   const [streamEpoch, setStreamEpoch] = useState(0);
   const [liveJob, setLiveJob] = useState<LyricsJobRecord | null>(null);
@@ -167,6 +172,12 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
       ]);
       setDashboard(dash);
       setDiscovery(disc);
+      if (dash.studioPreferredModel === 'gemini-helium' || dash.studioPreferredModel === 'gemini-4-hydrogen' || dash.studioPreferredModel === 'auto') {
+        setStudioModelPref(dash.studioPreferredModel);
+      }
+      if (dash.studioThinkingLevel === 'low' || dash.studioThinkingLevel === 'medium' || dash.studioThinkingLevel === 'high') {
+        setStudioThinkingPref(dash.studioThinkingLevel);
+      }
       if (jobsSummary.activeJobId) {
         setMonitoredJobId((prev) => prev || jobsSummary.activeJobId);
       }
@@ -326,6 +337,32 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     }
   };
 
+  const handleStudioModelChange = async (
+    nextModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen',
+    nextThinking: 'low' | 'medium' | 'high',
+  ) => {
+    setStudioModelPref(nextModel);
+    setStudioThinkingPref(nextThinking);
+    setBusyAction('model');
+    try {
+      await updateStudioAudioSettings({
+        preferredModel: nextModel,
+        thinkingLevel: nextThinking,
+      });
+      await loadDashboardAndDiscovery();
+      flashNotice(
+        'success',
+        nextModel === 'auto'
+          ? 'مدل صوتی روی حالت خودکار امن تنظیم شد (ارتقاء خودکار از flash-lite به Gemini Helium).'
+          : `مدل صوتی استودیو روی «${nextModel === 'gemini-4-hydrogen' ? 'Gemini 4 Hydrogen' : 'Gemini Helium'}» (${nextThinking}) ذخیره شد.`,
+      );
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : 'خطا در ذخیره تنظیمات مدل صوتی.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleStartJob = async (
     trackKey: string,
     opts?: {
@@ -337,18 +374,23 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     setBusyAction(`start:${trackKey}`);
     try {
       const isSameTrack = selectedTrackKey === trackKey;
+      const requestedModel =
+        studioModelPref === 'gemini-helium' || studioModelPref === 'gemini-4-hydrogen'
+          ? studioModelPref
+          : undefined;
       const job = await startStudioJob({
         trackKey,
         mode: opts?.mode || 'full',
         forceReprocess: opts?.forceReprocess,
         targetRange: opts?.targetRange,
         preserveManualCorrections: true,
+        ...(requestedModel ? { requestedModel } : {}),
         ...(isSameTrack ? { requestedLanguage: selectedLang, languageLocked: langLocked } : {}),
       });
       setLiveJob(job);
       setMonitoredJobId(job.jobId);
       setStreamEpoch((e) => e + 1);
-      flashNotice('info', `پردازش «${job.title}» آغاز شد.`);
+      flashNotice('info', `پردازش «${job.title}» با مدل ${job.modelUsed} آغاز شد.`);
       if (!isSameTrack) {
         await openTrackStudio(trackKey, true);
       }
@@ -360,8 +402,8 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     }
   };
 
-  const handleSaveDraft = async () => {
-    if (!selectedTrackKey) return;
+  const handleSaveDraft = async (): Promise<boolean> => {
+    if (!selectedTrackKey) return false;
     setBusyAction('save');
     try {
       const res = await saveTrackDraft({
@@ -372,10 +414,31 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
       setEditedSegments(res.draftSegments);
       setValidation(res.validation);
       setHasUnsavedChanges(false);
-      await openTrackStudio(selectedTrackKey, true);
-      flashNotice('success', `پیش‌نویس (${res.draftSegments.length.toLocaleString('fa-IR')} خط) ذخیره شد.`);
+      // Update context in-place so playback position & audio element are NEVER reset on save!
+      setTrackContext((prev) =>
+        prev
+          ? {
+              ...prev,
+              validation: res.validation,
+              rag: prev.rag
+                ? {
+                    ...prev.rag,
+                    draftSegments: res.draftSegments,
+                    draftStatus: res.draftStatus,
+                    versions: res.versions,
+                  }
+                : null,
+            }
+          : prev,
+      );
+      flashNotice(
+        'success',
+        `پیش‌نویس (${res.draftSegments.length.toLocaleString('fa-IR')} خط) ذخیره شد${!res.validation.canPublish ? ` · ${res.validation.invalidCount} خطا نیازمند اصلاح` : ''}.`,
+      );
+      return true;
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : 'خطا در ذخیره پیش‌نویس.');
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -392,7 +455,21 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
       const res = await realignTrackAcoustic(selectedTrackKey);
       setEditedSegments(res.draftSegments);
       setValidation(res.validation);
-      await openTrackStudio(selectedTrackKey, true);
+      setTrackContext((prev) =>
+        prev
+          ? {
+              ...prev,
+              validation: res.validation,
+              rag: prev.rag
+                ? {
+                    ...prev.rag,
+                    draftSegments: res.draftSegments,
+                    acousticSummary: res.acousticSummary,
+                  }
+                : null,
+            }
+          : prev,
+      );
       flashNotice('success', 'هم‌ترازی صوتی بدون مصرف Gemini انجام شد.');
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : 'خطا در هم‌ترازی صوتی.');
@@ -405,11 +482,61 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     if (!selectedTrackKey) return;
     setBusyAction('approve');
     try {
+      // Auto-save pending edits before approving so operator never gets trapped by disabled button
+      if (hasUnsavedChanges) {
+        const saved = await saveTrackDraft({
+          trackKey: selectedTrackKey,
+          segments: editedSegments,
+          createSnapshot: true,
+        });
+        setEditedSegments(saved.draftSegments);
+        setValidation(saved.validation);
+        setHasUnsavedChanges(false);
+        setTrackContext((prev) =>
+          prev
+            ? {
+                ...prev,
+                validation: saved.validation,
+                rag: prev.rag
+                  ? {
+                      ...prev.rag,
+                      draftSegments: saved.draftSegments,
+                      draftStatus: saved.draftStatus,
+                      versions: saved.versions,
+                    }
+                  : null,
+              }
+            : prev,
+        );
+        if (!saved.validation.canPublish) {
+          const firstErr = saved.validation.issues.find((i) => i.severity === 'error')?.message;
+          flashNotice(
+            'error',
+            `تغییرات ذخیره شد اما هنوز قابل تأیید نیست${firstErr ? `: ${firstErr}` : '.'}`,
+          );
+          return;
+        }
+      }
       const res = await approveTrackDraft(selectedTrackKey);
       setEditedSegments(res.draftSegments);
       setValidation(res.validation);
-      await openTrackStudio(selectedTrackKey, true);
-      await loadDashboardAndDiscovery();
+      setTrackContext((prev) =>
+        prev
+          ? {
+              ...prev,
+              validation: res.validation,
+              rag: prev.rag
+                ? {
+                    ...prev.rag,
+                    draftSegments: res.draftSegments,
+                    draftStatus: res.draftStatus,
+                    versions: res.versions,
+                  }
+                : null,
+            }
+          : prev,
+      );
+      void loadDashboardAndDiscovery();
       flashNotice('success', 'پیش‌نویس تأیید شد؛ آماده انتشار در کاتالوگ.');
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : 'خطا در تأیید پیش‌نویس.');
@@ -423,8 +550,10 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     setBusyAction('reject');
     try {
       await rejectTrackDraft(selectedTrackKey);
-      await openTrackStudio(selectedTrackKey, true);
-      await loadDashboardAndDiscovery();
+      setTrackContext((prev) =>
+        prev && prev.rag ? { ...prev, rag: { ...prev.rag, draftStatus: 'rejected' } } : prev,
+      );
+      void loadDashboardAndDiscovery();
       flashNotice('info', 'پیش‌نویس رد شد.');
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : 'خطا در رد پیش‌نویس.');
@@ -438,8 +567,22 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     setBusyAction('publish');
     try {
       const res = await publishTrackLyrics(selectedTrackKey);
-      await openTrackStudio(selectedTrackKey, true);
-      await loadDashboardAndDiscovery();
+      setTrackContext((prev) =>
+        prev
+          ? {
+              ...prev,
+              liveLyrics: res.publishedEntry,
+              rag: prev.rag
+                ? {
+                    ...prev.rag,
+                    draftStatus: res.draftStatus,
+                    versions: res.versions,
+                  }
+                : null,
+            }
+          : prev,
+      );
+      void loadDashboardAndDiscovery();
       onCatalogChanged?.();
       flashNotice(
         'success',
@@ -515,14 +658,65 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
               hint: `از ${dashboard.totalTracks.toLocaleString('fa-IR')} نوا`,
             },
             {
-              label: 'وضعیت سرویس',
-              value: dashboard.geminiConfigured ? 'آماده' : 'بدون کلید API',
-              hint: dashboard.geminiConfigured ? dashboard.activeModel : 'نیازمند GEMINI_API_KEY',
+              label: 'مدل صوتی فعال',
+              value: dashboard.geminiConfigured ? dashboard.activeModel : 'بدون کلید API',
+              hint: dashboard.geminiConfigured
+                ? dashboard.audioModelAutoUpgraded
+                  ? `ارتقاء خودکار از ${dashboard.configuredGlobalModel || 'flash-lite'}`
+                  : `تفکر: ${dashboard.studioThinkingLevel || 'medium'}`
+                : 'نیازمند GEMINI_API_KEY',
               tone: dashboard.geminiConfigured ? 'accent' : 'danger',
             },
           ]}
         />
       ) : null}
+
+      {/* Studio Audio Model Selector (separate from fast flash-lite title translation) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-[var(--kh-text-secondary)]">
+          <Sparkles size={13} className="text-[var(--kh-accent)] shrink-0" />
+          <span className="font-semibold text-[var(--kh-text-primary)]">مدل استخراج صوتی:</span>
+          {dashboard?.audioModelAutoUpgraded ? (
+            <span className="text-amber-300">
+              تنظیم عمومی روی <span className="kh-ltr font-mono">{dashboard.configuredGlobalModel}</span> بود و برای دقت فارسی/عربی به‌صورت خودکار به <span className="kh-ltr font-mono">gemini-helium</span> ارتقاء یافت.
+            </span>
+          ) : (
+            <span className="text-[var(--kh-text-muted)]">
+              مجزا از مدل ترجمه عنوان (برای فارسی و عربی مدل‌های Lite استفاده نمی‌شود).
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="انتخاب مدل استخراج صوتی"
+            value={studioModelPref}
+            disabled={busyAction === 'model' || jobIsActive}
+            onChange={(e) => {
+              const next = e.target.value as 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
+              void handleStudioModelChange(next, studioThinkingPref);
+            }}
+            className={`${adminSelectClass} !py-1 !text-xs`}
+          >
+            <option value="auto">خودکار امن (Gemini Helium)</option>
+            <option value="gemini-helium">Gemini Helium (متعادل)</option>
+            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (دقت زبانی بالا)</option>
+          </select>
+          <select
+            aria-label="انتخاب سطح تفکر صوتی"
+            value={studioThinkingPref}
+            disabled={busyAction === 'model' || jobIsActive}
+            onChange={(e) => {
+              const next = e.target.value as 'low' | 'medium' | 'high';
+              void handleStudioModelChange(studioModelPref, next);
+            }}
+            className={`${adminSelectClass} !py-1 !text-xs`}
+          >
+            <option value="low">تفکر: کم</option>
+            <option value="medium">تفکر: متوسط (پیشنهادی)</option>
+            <option value="high">تفکر: بالا</option>
+          </select>
+        </div>
+      </div>
 
       {notice ? (
         <div
@@ -870,6 +1064,8 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
                 hasUnsavedChanges={hasUnsavedChanges}
                 busyAction={busyAction}
                 jobRunning={jobIsActive}
+                actionNotice={notice}
+                onDismissNotice={() => setNotice(null)}
                 onAutoFollowChange={setAutoFollow}
                 onSelectSegment={handleSelectSegment}
                 onChangeSegments={(next) => {

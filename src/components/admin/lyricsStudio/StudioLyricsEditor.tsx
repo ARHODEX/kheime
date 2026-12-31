@@ -52,6 +52,8 @@ export interface StudioLyricsEditorProps {
   hasUnsavedChanges: boolean;
   busyAction: string | null;
   jobRunning: boolean;
+  actionNotice?: { type: 'success' | 'error' | 'info'; message: string } | null;
+  onDismissNotice?: () => void;
   onAutoFollowChange: (val: boolean) => void;
   onSelectSegment: (seg: StudioLyricSegment, seekAlso?: boolean) => void;
   onChangeSegments: (next: StudioLyricSegment[]) => void;
@@ -132,6 +134,8 @@ export function StudioLyricsEditor({
   hasUnsavedChanges,
   busyAction,
   jobRunning,
+  actionNotice,
+  onDismissNotice,
   onAutoFollowChange,
   onSelectSegment,
   onChangeSegments,
@@ -391,26 +395,83 @@ export function StudioLyricsEditor({
             <AdminButton
               size="sm"
               variant="primary"
-              disabled={Boolean(busyAction) || jobRunning || hasUnsavedChanges || !validation?.canPublish}
-              onClick={() => setPublishConfirmOpen(true)}
+              disabled={Boolean(busyAction) || jobRunning || segments.length === 0 || (!hasUnsavedChanges && !validation?.canPublish)}
+              onClick={() => {
+                if (hasUnsavedChanges) {
+                  onApproveDraft();
+                } else {
+                  setPublishConfirmOpen(true);
+                }
+              }}
+              title={hasUnsavedChanges ? 'ابتدا تغییرات ذخیره و دوباره تأیید می‌شود' : 'انتشار نهایی در کاتالوگ عمومی'}
             >
               <Send size={13} />
-              انتشار در کاتالوگ
+              {busyAction === 'publish'
+                ? 'در حال انتشار…'
+                : hasUnsavedChanges
+                  ? 'ذخیره و تأیید مجدد'
+                  : 'انتشار در کاتالوگ'}
             </AdminButton>
           ) : (
             <AdminButton
               size="sm"
               variant="primary"
-              disabled={Boolean(busyAction) || jobRunning || !validation?.canPublish || hasUnsavedChanges || segments.length === 0}
+              disabled={Boolean(busyAction) || jobRunning || segments.length === 0 || (!hasUnsavedChanges && validation !== null && !validation.canPublish)}
               onClick={onApproveDraft}
-              title={hasUnsavedChanges ? 'ابتدا پیش‌نویس را ذخیره کنید' : 'تأیید نهایی پیش‌نویس'}
+              title={
+                hasUnsavedChanges
+                  ? 'تغییرات ابتدا ذخیره شده و سپس تأیید نهایی انجام می‌شود'
+                  : 'تأیید نهایی پیش‌نویس'
+              }
             >
               <CheckCircle2 size={13} />
-              تأیید نهایی
+              {busyAction === 'approve'
+                ? 'در حال تأیید…'
+                : hasUnsavedChanges
+                  ? 'ذخیره و تأیید'
+                  : 'تأیید نهایی'}
             </AdminButton>
           )}
         </div>
       </div>
+
+      {/* Inline Editor Notice & Exact Blocking Validation Explanation (always visible where operator clicks) */}
+      {actionNotice ? (
+        <div
+          className={`flex items-center justify-between gap-3 px-3 py-2 rounded-[var(--kh-radius-sm)] border text-xs ${
+            actionNotice.type === 'success'
+              ? 'bg-[var(--kh-accent-soft)] border-[var(--kh-border-accent)] text-teal-200'
+              : actionNotice.type === 'error'
+                ? 'bg-red-500/10 border-red-500/30 text-red-300'
+                : 'bg-sky-500/10 border-sky-500/30 text-sky-200'
+          }`}
+        >
+          <span className="leading-relaxed">{actionNotice.message}</span>
+          {onDismissNotice ? (
+            <button
+              type="button"
+              onClick={onDismissNotice}
+              className="text-[11px] opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+            >
+              بستن
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {validation && !validation.canPublish && !hasUnsavedChanges ? (
+        <div className="flex items-start gap-2 px-3 py-2 rounded-[var(--kh-radius-sm)] border border-red-500/30 bg-red-500/10 text-xs text-red-300 leading-relaxed">
+          <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+          <span>
+            مانع تأیید/انتشار ({validation.invalidCount.toLocaleString('fa-IR')} خطا):{' '}
+            {validation.issues
+              .filter((i) => i.severity === 'error')
+              .slice(0, 2)
+              .map((i) => i.message)
+              .join(' · ') || 'ساختار متن یا زمان‌بندی نامعتبر است.'}
+          </span>
+        </div>
+      ) : null}
 
       {/* Main Workspace Split: Hairline-divided lyrics list + clean inspector */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">

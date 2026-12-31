@@ -271,6 +271,7 @@ export interface LyricsJobRecord {
   state: LyricsStudioJobState;
   mode: JobProcessingMode;
   modelUsed: string;
+  requestedModel?: string;
   thinkingLevel: string;
   preserveManualCorrections: boolean;
   targetRange?: { startMs: number; endMs: number };
@@ -425,4 +426,14 @@ export interface StudioDashboardStats {
   estimatedCostUsd: number;
   geminiConfigured: boolean;
   activeModel: string;
+  configuredGlobalModel?: string;
+  studioPreferredModel?: string | null;
+  studioThinkingLevel?: 'low' | 'medium' | 'high';
+  audioModelAutoUpgraded?: boolean;
+  availableAudioModels?: Array<{
+    id: string;
+    label: string;
+    description: string;
+    defaultThinkingLevel: 'low' | 'medium' | 'high';
+  }>;
 }

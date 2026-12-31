@@ -88,6 +88,7 @@ export async function startStudioJob(payload: {
   preserveManualCorrections?: boolean;
   requestedLanguage?: TrackLanguageSelection;
   languageLocked?: boolean;
+  requestedModel?: string;
   targetRange?: { startMs: number; endMs: number };
   targetSegmentIds?: string[];
 }): Promise<LyricsJobRecord> {
@@ -98,6 +99,23 @@ export async function startStudioJob(payload: {
   });
   const data = await parseJsonOrThrow<{ job: LyricsJobRecord }>(res, 'خطا در شروع پردازش هوشمند');
   return data.job;
+}
+
+export async function updateStudioAudioSettings(payload: {
+  preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
+  thinkingLevel: 'low' | 'medium' | 'high';
+}): Promise<{
+  settings: {
+    preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
+    thinkingLevel: 'low' | 'medium' | 'high';
+  };
+}> {
+  const res = await adminFetch('/api/admin/lyrics-studio/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res, 'خطا در ذخیره تنظیمات مدل صوتی استودیو');
 }
 
 export async function updateTrackLanguage(
