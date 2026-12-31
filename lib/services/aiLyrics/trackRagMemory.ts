@@ -16,7 +16,14 @@ const MAX_CORRECTIONS_PER_TRACK = 120;
 
 export type TrackRagIndexEntry = Pick<
   TrackRagMemory,
-  'trackKey' | 'draftStatus' | 'lastProcessedAt' | 'attemptsCount' | 'lastJobId'
+  | 'trackKey'
+  | 'draftStatus'
+  | 'lastProcessedAt'
+  | 'attemptsCount'
+  | 'lastJobId'
+  | 'detectedLanguage'
+  | 'languageLocked'
+  | 'languageUncertain'
 > & { updatedAt: number };
 
 export function trackKeyToRagDocId(rawTrackKey: string): string {
@@ -90,13 +97,25 @@ export async function loadRagIndexMap(
 
 function normalizeRagMemory(memory: TrackRagMemory, canon: string): TrackRagMemory {
   const uncertainPhrases = (memory.draftSegments || [])
-    .filter((s) => s.status === 'uncertain' || s.reviewCategory === 'uncertain')
+    .filter(
+      (s) =>
+        s.status === 'uncertain' ||
+        s.reviewCategory === 'uncertain' ||
+        s.reviewCategory === 'conflicting' ||
+        Boolean(s.unintelligible),
+    )
     .map((s) => ({
       segmentId: s.id,
       text: s.text,
       startMs: s.startMs,
       endMs: s.endMs,
-      reason: s.uncertainReason || 'عبارت نیازمند بازبینی انسانی',
+      reason:
+        s.uncertainReason ||
+        (s.reviewCategory === 'conflicting'
+          ? 'اختلاف بین کاندیداهای بازشنوایی'
+          : s.unintelligible
+            ? 'صدای نامفهوم'
+            : 'عبارت نیازمند بازبینی انسانی'),
       resolved: false,
     }));
 
@@ -124,6 +143,9 @@ async function upsertRagIndexEntry(store: MontiboxDataStore, normalized: TrackRa
         lastProcessedAt: normalized.lastProcessedAt,
         attemptsCount: normalized.attemptsCount,
         lastJobId: normalized.lastJobId,
+        detectedLanguage: normalized.detectedLanguage,
+        languageLocked: normalized.languageLocked,
+        languageUncertain: normalized.languageUncertain,
         updatedAt: normalized.updatedAt,
       };
       return {
@@ -244,6 +266,16 @@ export function buildTrackRagPromptContext(
 
   const lines: string[] = [];
   lines.push(`TRACK_CONTEXT (isolated to track "${memory.title}" by "${memory.artist}", duration ${Math.round(memory.durationMs / 1000)}s):`);
+
+  if (memory.languageLocked && memory.selectedLanguage && memory.selectedLanguage !== 'auto') {
+    lines.push(
+      `Operator-locked track language: "${memory.selectedLanguage}" — transcribe strictly in this language and orthography; NEVER translate into Persian.`,
+    );
+  } else if (memory.detectedLanguage && memory.detectedLanguage !== 'unknown') {
+    lines.push(
+      `Previously observed language on this track: "${memory.detectedLanguage}" (verify directly from audio — switch per segment if code-switching occurs).`,
+    );
+  }
 
   // Nearby operator manual corrections (within +-35s of current window)
   const nearbyCorrections = (memory.manualCorrections || [])

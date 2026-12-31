@@ -9,6 +9,7 @@ import type {
   JobProcessingMode,
   LyricsJobRecord,
   StudioLyricSegment,
+  TrackLanguageSelection,
 } from '../../src/shared/aiLyricsTypes';
 import { loadLyricsDoc } from '../services/lyricsStore';
 import { discoverCatalogLyricsStatus } from '../services/aiLyrics/trackDiscovery';
@@ -27,6 +28,7 @@ import {
   retryLyricsStudioJob,
   rollbackTrackLyricsVersion,
   saveTrackDraftEdits,
+  setTrackLanguagePreference,
   startLyricsStudioJob,
   subscribeJobEvents,
   type StudioCatalogTrack,
@@ -72,6 +74,8 @@ const VALID_MODES = new Set<JobProcessingMode>([
   'recheck_timestamps',
   'recheck_uncertain',
 ]);
+
+const VALID_TRACK_LANGS = new Set<TrackLanguageSelection>(['auto', 'fa', 'ar', 'tr', 'az']);
 
 export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioRouteDeps): void {
   const { store, storageDir, adminAuthenticate, getMusicIndex, adminUsername, logActivity } = deps;
@@ -208,6 +212,8 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
         ? validateLyricsSegments(rag.draftSegments, {
             durationMs,
             acousticSummary: rag.acousticSummary,
+            expectedLanguage: rag.selectedLanguage,
+            languageLocked: rag.languageLocked,
           }).summary
         : null;
 
@@ -355,12 +361,21 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
         ? body.targetSegmentIds.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 60)
         : undefined;
 
+      const rawLang = String(body.requestedLanguage || '').trim().toLowerCase() as TrackLanguageSelection;
+      const requestedLanguage: TrackLanguageSelection | undefined = VALID_TRACK_LANGS.has(rawLang)
+        ? rawLang
+        : undefined;
+      const languageLocked =
+        typeof body.languageLocked === 'boolean' ? body.languageLocked : undefined;
+
       const actor = adminUsername(req);
       const { job } = await startLyricsStudioJob(publishDeps, {
         trackKey,
         mode,
         forceReprocess,
         preserveManualCorrections,
+        requestedLanguage,
+        languageLocked,
         targetRange,
         targetSegmentIds,
         createdBy: actor,
@@ -448,6 +463,45 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
     } catch (err) {
       console.error('[lyrics-studio/tracks/draft]', err);
       res.status(400).json({ error: 'draft_save_failed', message: err instanceof Error ? err.message : 'خطا در ذخیره پیش‌نویس.' });
+    }
+  });
+
+  // 9b) Operator Track Language Preference / Lock
+  app.put('/api/admin/lyrics-studio/tracks/language', ...guard, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const trackKey = String(body.trackKey || body.path || '').trim();
+      if (!trackKey) {
+        return res.status(400).json({ error: 'track_key_required', message: 'مسیر نوا مشخص نشده است.' });
+      }
+      const rawLang = String(body.language || 'auto').trim().toLowerCase() as TrackLanguageSelection;
+      const language: TrackLanguageSelection = VALID_TRACK_LANGS.has(rawLang) ? rawLang : 'auto';
+      const locked = Boolean(body.locked) && language !== 'auto';
+
+      const result = await setTrackLanguagePreference(
+        store,
+        trackKey,
+        language,
+        locked,
+        adminUsername(req),
+        getMusicIndex(),
+      );
+
+      res.json({
+        success: true,
+        selectedLanguage: result.rag.selectedLanguage || 'auto',
+        languageLocked: Boolean(result.rag.languageLocked),
+        detectedLanguage: result.rag.detectedLanguage,
+        languageConfidence: result.rag.languageConfidence,
+        languageUncertain: result.rag.languageUncertain,
+        validation: result.validation,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: 'language_update_failed',
+        message: err instanceof Error ? err.message : 'خطا در ذخیره تنظیم زبان نوا.',
+      });
     }
   });
 

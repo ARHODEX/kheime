@@ -1,20 +1,32 @@
 import type {
   AcousticAnalysisSummary,
+  SegmentLanguageCode,
+  SegmentWordFlag,
   StudioLyricSegment,
+  TrackLanguageSelection,
   ValidationIssue,
   ValidationReviewCategory,
   ValidationSummary,
 } from '../../../src/shared/aiLyricsTypes';
+import {
+  checkLanguageOrthography,
+  findLexiconSuggestions,
+  identifySegmentLanguage,
+  identifyTrackLanguage,
+} from './multilingualEngine';
 
 /**
- * Independent Structural & Acoustic Alignment Validation Engine.
+ * Independent Structural, Acoustic & Multilingual Validation Engine.
  * Never assumes Gemini's output or raw timestamps are valid without verification.
+ * Preserves Arabic, Turkish (Türkiye), Azerbaijani Turkish, and Persian fidelity.
  */
 export function validateLyricsSegments(
   rawSegments: StudioLyricSegment[],
   opts: {
     durationMs: number;
     acousticSummary?: AcousticAnalysisSummary | null;
+    expectedLanguage?: TrackLanguageSelection;
+    languageLocked?: boolean;
   },
 ): {
   segments: StudioLyricSegment[];
@@ -22,6 +34,10 @@ export function validateLyricsSegments(
 } {
   const durationMs = Math.max(0, Math.round(Number(opts.durationMs) || 0));
   const acoustic = opts.acousticSummary || null;
+  const expectedLanguage = opts.expectedLanguage;
+  const languageLocked = Boolean(
+    opts.languageLocked && expectedLanguage && expectedLanguage !== 'auto',
+  );
   const issues: ValidationIssue[] = [];
 
   const sorted = [...rawSegments].sort((a, b) => a.startMs - b.startMs);
@@ -29,11 +45,16 @@ export function validateLyricsSegments(
   let highConfidenceCount = 0;
   let needsReviewCount = 0;
   let uncertainCount = 0;
+  let conflictingCount = 0;
+  let unintelligibleCount = 0;
+  let languageUncertainCount = 0;
+  let codeSwitchCount = 0;
   let invalidCount = 0;
   let estimatedCount = 0;
   let acousticVerifiedCount = 0;
   let confSum = 0;
   let acousticSum = 0;
+  const detectedLanguages: Partial<Record<SegmentLanguageCode, number>> = {};
 
   const validatedSegments: StudioLyricSegment[] = sorted.map((seg, idx) => {
     const segIssues: string[] = [];
@@ -43,6 +64,10 @@ export function validateLyricsSegments(
     const confidence = Math.max(0, Math.min(1, Number(seg.confidence) || 0));
     const acousticSupportScore = Math.max(0, Math.min(1, Number(seg.acousticSupportScore) || 0));
     const estimated = Boolean(seg.estimated);
+    const isHumanLocked = seg.status === 'manually_corrected' || seg.status === 'approved';
+    const hasConflict =
+      seg.reviewCategory === 'conflicting' ||
+      (Array.isArray(seg.wordFlags) && seg.wordFlags.some((f) => f.reason === 'conflict'));
 
     let hasInvalidError = false;
     let hasWarning = false;
@@ -180,7 +205,116 @@ export function validateLyricsSegments(
       }
     }
 
-    if (seg.status === 'uncertain') {
+    // ─── Multilingual Identification, Orthography & Non-Destructive Lexicon Checks ───
+    let segLang: SegmentLanguageCode | undefined = seg.language;
+    let segLangConf = seg.languageConfidence;
+    let segLangUncertain = Boolean(seg.languageUncertain);
+    let segCodeSwitched = Boolean(seg.isCodeSwitched);
+    let mergedWordFlags: SegmentWordFlag[] = Array.isArray(seg.wordFlags)
+      ? seg.wordFlags.filter((f) => f.reason !== 'lexicon_hint' && f.reason !== 'orthography')
+      : [];
+
+    if (seg.status !== 'instrumental' && text) {
+      const det = identifySegmentLanguage(text, languageLocked ? expectedLanguage : seg.language);
+      const preferExisting =
+        seg.language &&
+        seg.language !== 'unknown' &&
+        (det.language === 'unknown' || det.uncertain) &&
+        (seg.languageConfidence ?? 0) >= 0.72;
+
+      segLang = det.isCodeSwitched
+        ? 'mixed'
+        : preferExisting
+          ? seg.language
+          : det.language;
+      segLangConf = preferExisting ? seg.languageConfidence : det.confidence;
+      segLangUncertain = preferExisting ? false : det.uncertain || segLang === 'unknown';
+      segCodeSwitched = det.isCodeSwitched || segLang === 'mixed';
+
+      if (segLang) {
+        detectedLanguages[segLang] = (detectedLanguages[segLang] || 0) + 1;
+      }
+      if (segCodeSwitched) {
+        codeSwitchCount += 1;
+      }
+      if (segLangUncertain && !isHumanLocked) {
+        languageUncertainCount += 1;
+        hasWarning = true;
+        const msg = det.reason || 'تشخیص زبان این خط با قطعیت کافی انجام نشده است.';
+        segIssues.push(msg);
+        issues.push({
+          segmentId: seg.id,
+          segmentIndex: idx,
+          code: 'LANGUAGE_UNCERTAIN',
+          severity: 'warning',
+          message: `خط ${idx + 1}: ${msg}`,
+        });
+      }
+
+      // Orthography & anti-translation guards
+      const orthoIssues = checkLanguageOrthography(
+        text,
+        det,
+        expectedLanguage,
+        languageLocked,
+      );
+      for (const oi of orthoIssues) {
+        // Human-corrected / approved lines downgrade errors to reviewable warnings so operators can intentionally keep mixed-language verses
+        const effectiveSeverity = isHumanLocked ? 'warning' : oi.severity;
+        if (effectiveSeverity === 'error') {
+          hasInvalidError = true;
+        } else {
+          hasWarning = true;
+        }
+        segIssues.push(oi.message);
+        issues.push({
+          segmentId: seg.id,
+          segmentIndex: idx,
+          code: oi.code,
+          severity: effectiveSeverity,
+          message: `خط ${idx + 1}: ${oi.message}`,
+        });
+        if (oi.code === 'PERSIAN_ORTHOGRAPHY_IN_ARABIC' || oi.code === 'TR_AZ_ORTHOGRAPHY_WARNING') {
+          mergedWordFlags.push({
+            word: text.split(/\s+/)[0] || '',
+            index: 0,
+            reason: 'orthography',
+            note: oi.message,
+          });
+        }
+      }
+
+      // Non-destructive devotional lexicon hints (never auto-replaces text)
+      const lexHints = findLexiconSuggestions(text, segLang);
+      if (lexHints.length > 0) {
+        mergedWordFlags = [...mergedWordFlags, ...lexHints];
+      }
+    }
+
+    if (seg.unintelligible && !isHumanLocked) {
+      unintelligibleCount += 1;
+      hasWarning = true;
+      const msg = seg.uncertainReason || 'صدا در این بخش نامفهوم یا پوشیده از همهمه/ساز است — نیاز به شنیدن مستقیم.';
+      segIssues.push(msg);
+      issues.push({
+        segmentId: seg.id,
+        segmentIndex: idx,
+        code: 'UNINTELLIGIBLE_AUDIO',
+        severity: 'warning',
+        message: `خط ${idx + 1}: ${msg}`,
+      });
+    } else if (hasConflict && !isHumanLocked) {
+      hasWarning = true;
+      const msg = seg.uncertainReason || 'اختلاف بین دو بازشنوایی — انتخاب کاندیدای درست با شنیدن صوت لازم است.';
+      segIssues.push(msg);
+      issues.push({
+        segmentId: seg.id,
+        segmentIndex: idx,
+        code: 'CANDIDATE_CONFLICT',
+        severity: 'warning',
+        message: `خط ${idx + 1}: ${msg}`,
+      });
+    } else if (seg.status === 'uncertain') {
       hasWarning = true;
       const msg = seg.uncertainReason || 'عبارت نامطمئن — نیازمند بازبینی انسانی.';
       segIssues.push(msg);
@@ -191,7 +325,7 @@ export function validateLyricsSegments(
         severity: 'warning',
         message: `خط ${idx + 1}: ${msg}`,
       });
-    } else if (confidence < 0.68 && seg.status !== 'manually_corrected' && seg.status !== 'approved') {
+    } else if (confidence < 0.68 && !isHumanLocked) {
       hasWarning = true;
       const msg = `اطمینان پایین مدل (${Math.round(confidence * 100)}%).`;
       segIssues.push(msg);
@@ -218,12 +352,19 @@ export function validateLyricsSegments(
     if (hasInvalidError) {
       reviewCategory = 'invalid';
       invalidCount += 1;
-    } else if (seg.status === 'uncertain' || (confidence < 0.55 && seg.status !== 'manually_corrected' && seg.status !== 'approved')) {
+    } else if (hasConflict && !isHumanLocked) {
+      reviewCategory = 'conflicting';
+      conflictingCount += 1;
+    } else if (
+      seg.status === 'uncertain' ||
+      (seg.unintelligible && !isHumanLocked) ||
+      (segLangUncertain && !isHumanLocked) ||
+      (confidence < 0.55 && !isHumanLocked)
+    ) {
       reviewCategory = 'uncertain';
       uncertainCount += 1;
     } else if (
-      seg.status === 'manually_corrected' ||
-      seg.status === 'approved' ||
+      isHumanLocked ||
       (!hasWarning && !estimated && confidence >= 0.8 && acousticSupportScore >= 0.55)
     ) {
       reviewCategory = 'high_confidence';
@@ -260,23 +401,33 @@ export function validateLyricsSegments(
       estimated,
       reviewCategory,
       origin: nextOrigin,
+      ...(segLang ? { language: segLang } : {}),
+      ...(segLangConf !== undefined ? { languageConfidence: segLangConf } : {}),
+      languageUncertain: segLangUncertain,
+      isCodeSwitched: segCodeSwitched,
+      ...(mergedWordFlags.length > 0 ? { wordFlags: mergedWordFlags } : { wordFlags: undefined }),
       validationIssues: segIssues,
     };
   });
+
+  // Track-level language summary keeps counts consistent
+  const trackLang = identifyTrackLanguage(validatedSegments, expectedLanguage, languageLocked);
 
   const nonInstrumentalCount = validatedSegments.filter((s) => s.status !== 'instrumental').length;
   const total = validatedSegments.length;
   const overallCategory: ValidationReviewCategory =
     invalidCount > 0 || nonInstrumentalCount === 0
       ? 'invalid'
-      : uncertainCount > 0
-        ? 'uncertain'
-        : needsReviewCount > Math.ceil(total * 0.25)
-          ? 'needs_review'
-          : 'high_confidence';
+      : conflictingCount > 0
+        ? 'conflicting'
+        : uncertainCount > 0
+          ? 'uncertain'
+          : needsReviewCount > Math.ceil(total * 0.25)
+            ? 'needs_review'
+            : 'high_confidence';
 
   const valid = invalidCount === 0 && nonInstrumentalCount > 0;
-  // Never automatically allow publish if structural errors exist or no lyric lines exist
+  // Never automatically allow publish if structural or hard anti-translation errors exist
   const canPublish = valid;
 
   return {
@@ -289,6 +440,13 @@ export function validateLyricsSegments(
       highConfidenceCount,
       needsReviewCount,
       uncertainCount,
+      conflictingCount,
+      unintelligibleCount,
+      languageUncertainCount,
+      codeSwitchCount,
+      detectedLanguages: Object.keys(trackLang.detectedLanguages).length > 0
+        ? trackLang.detectedLanguages
+        : detectedLanguages,
       invalidCount,
       estimatedCount,
       acousticVerifiedCount,

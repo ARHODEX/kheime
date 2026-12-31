@@ -9,13 +9,23 @@ import {
 import type {
   AcousticAnalysisSummary,
   GeminiRequestTrace,
+  SegmentLanguageCode,
+  SegmentWordFlag,
   StudioLyricSegment,
+  TrackLanguageSelection,
   TrackRagMemory,
+  TranscriptionCandidate,
 } from '../../../src/shared/aiLyricsTypes';
 import type { AudioChunkSpec } from './audioProcessor';
+import {
+  getLexiconPromptTerms,
+  identifySegmentLanguage,
+  preserveOrthographyForLanguage,
+} from './multilingualEngine';
 import { buildTrackRagPromptContext } from './trackRagMemory';
 
 let cachedAudioGeminiClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
+let cachedTranscribeClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
 
 function getSharedGeminiClient(apiKey: string, timeoutMs: number): GoogleGenAI {
   if (
@@ -38,34 +48,154 @@ function getSharedGeminiClient(apiKey: string, timeoutMs: number): GoogleGenAI {
   return client;
 }
 
-const LYRICS_EXTRACTION_SYSTEM_INSTRUCTION = `You are an expert Persian, Arabic, and Shia religious lamentation / elegy (نوحه، مرثیه، مداحی، مناجات) audio transcription specialist working inside Khime AI Lyrics Studio.
+/**
+ * Dedicated v1beta client for `gemini-3.5-transcribe` per official SDK requirements.
+ * Never falls back to fabricated output if unavailable or unconfigured.
+ */
+function getDedicatedTranscribeClient(apiKey: string, timeoutMs: number): GoogleGenAI {
+  if (
+    cachedTranscribeClient &&
+    cachedTranscribeClient.apiKey === apiKey &&
+    cachedTranscribeClient.timeoutMs === timeoutMs
+  ) {
+    return cachedTranscribeClient.client;
+  }
+  const client = new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      timeout: timeoutMs,
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+  cachedTranscribeClient = { apiKey, timeoutMs, client };
+  return client;
+}
 
-CRITICAL RULES — FOLLOW STRICTLY:
-1. Primary Evidence: Listen directly to the provided audio file. NEVER invent, guess, paraphrase, or hallucinate lyrics based on track titles or artist names.
-2. Exact Transcription: Preserve exact spoken/sung words in their original language (Persian, Arabic religious phrases, Turkish/Azeri if present). Preserve repeated refrains (شور/زمزمه/ترجیع‌بند) every time they are sung.
-3. No Fabrication for Unclear Audio: If a word or phrase is indistinct, overlapped by crowd noise, weeping, or heavy sineh-zani, set status to "uncertain", provide your closest phonetic/lexical hearing with a short "uncertainReason", and lower confidence below 0.55.
-4. Instrumental / Silence Separation: NEVER transcribe lyrics during instrumental music, pauses, or drum/chest-beating interludes without vocals. Either omit silent gaps or emit a segment with status "instrumental" and text "[موسیقی / بی‌کلام]".
-5. Coarse Local Timestamps: Provide approxStartSec and approxEndSec relative to the START (0.0s) of THIS audio clip so our independent acoustic waveform alignment layer can anchor them to exact vocal onsets.
-6. Line Granularity: Break lyrics into natural sung lines/couplets (typically 2 to 8 seconds per line). Do not merge entire verses into one 30-second block.
-7. Output strictly valid JSON matching the requested schema.`;
+const VALID_SEGMENT_LANGS = new Set<SegmentLanguageCode>([
+  'fa',
+  'ar',
+  'tr',
+  'az',
+  'mixed',
+  'unknown',
+]);
+
+function coerceSegmentLanguage(raw: unknown): SegmentLanguageCode | undefined {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return undefined;
+  if (VALID_SEGMENT_LANGS.has(s as SegmentLanguageCode)) return s as SegmentLanguageCode;
+  if (s === 'fa+ar' || s === 'ar+fa' || s === 'tr+az' || s === 'az+tr' || s.includes('+')) return 'mixed';
+  if (s.startsWith('ara') || s === 'arabic') return 'ar';
+  if (s.startsWith('tur') && !s.includes('az')) return 'tr';
+  if (s.startsWith('aze') || s === 'azeri' || s === 'azerbaijani') return 'az';
+  if (s.startsWith('per') || s === 'farsi' || s === 'persian') return 'fa';
+  return undefined;
+}
+
+/**
+ * Builds a strict, anti-translation multilingual system instruction.
+ * Core contract: TRANSCRIPTION ONLY — never translate, paraphrase, or normalize across languages.
+ */
+export function buildMultilingualSystemInstruction(
+  requestedLanguage?: TrackLanguageSelection,
+): string {
+  const langTarget = requestedLanguage && requestedLanguage !== 'auto' ? requestedLanguage : null;
+
+  const lockDirective = langTarget
+    ? langTarget === 'ar'
+      ? `\nOPERATOR LANGUAGE LOCK: ARABIC (ar).\nTranscribe STRICTLY in Arabic script and orthography. Do NOT translate into Persian. Preserve dialectal words spoken in the audio (Iraqi/Gulf/Levantine/etc.) without silently rewriting them into Modern Standard Arabic. Use Arabic letters ي, ك, ة, ى, أ, إ, ؤ, ئ, ء — NEVER convert them to Persian ی or ک.`
+      : langTarget === 'tr'
+        ? `\nOPERATOR LANGUAGE LOCK: TURKISH — TÜRKİYE (tr).\nTranscribe STRICTLY in standard Turkish Latin orthography (ı, İ, ğ, ş, ç, ö, ü). Do NOT translate into Persian, do NOT transliterate into Arabic/Persian script, and do NOT confuse with Azerbaijani (do not emit ə/Ə unless clearly mixed/Azerbaijani).`
+        : langTarget === 'az'
+          ? `\nOPERATOR LANGUAGE LOCK: AZERBAIJANI TURKISH (az).\nTranscribe STRICTLY in Azerbaijani Latin orthography (ə, Ə, ğ, ı, İ, ö, ş, ü, x, q). Treat Azerbaijani as an independent language — do NOT normalize or rewrite it into Türkiye Turkish (do not turn mən/sən/deyil/üçün/qədər/kərbəla into ben/sen/değil/için/kadar/kerbela), do NOT translate into Persian, and do NOT transliterate into Arabic/Persian script.`
+          : `\nOPERATOR LANGUAGE LOCK: PERSIAN (fa).\nTranscribe STRICTLY in Persian (use Persian ی/ک for Persian words). If an embedded Arabic religious phrase or refrain is sung in Arabic, keep that exact Arabic phrase verbatim in Arabic script and mark its segment language as "ar" or "mixed".`
+    : `\nLANGUAGE IDENTIFICATION: AUTO.\nIdentify the EXACT spoken/sung language of the track AND of each segment independently from: "fa" (Persian), "ar" (Arabic), "tr" (Turkish Türkiye), "az" (Azerbaijani Turkish), "mixed" (code-switching within a line), or "unknown" (genuinely ambiguous). Never assume Persian by default.`;
+
+  const lexiconTerms = getLexiconPromptTerms(requestedLanguage);
+  const lexiconBlock =
+    lexiconTerms.length > 0
+      ? `\nREFERENCE DEVOTIONAL TERMINOLOGY (spelling aid ONLY — audio always wins; never insert a term that is not actually sung):\n- ${lexiconTerms.join('\n- ')}`
+      : '';
+
+  return `You are an expert multilingual audio transcription specialist for Persian (fa), Arabic (ar), Turkish (tr), Azerbaijani Turkish (az), and Shia devotional lamentations (نوحه، مرثیه، مداحی، لطمية، عزاء، mersiye، mərsiyə) working inside Khime AI Lyrics Studio.
+
+CRITICAL RULES — TRANSCRIPTION ONLY, NEVER TRANSLATION:
+1. Primary Evidence: Listen directly to the provided audio file. NEVER invent, guess, paraphrase, summarize, or hallucinate lyrics from titles or artist names.
+2. NEVER TRANSLATE: Output MUST stay in the EXACT language spoken/sung in the audio. NEVER translate Arabic, Turkish, or Azerbaijani audio into Persian.
+3. Preserve Original Orthography & Script:
+   - Arabic (ar): ALWAYS preserve Arabic letters (ي, ك, ة, ى, أ, إ, ؤ, ئ, ء). Never convert ي/ك to Persian ی/ک. Preserve Iraqi/dialectal pronunciation faithfully rather than silently forcing MSA.
+   - Turkish Türkiye (tr): ALWAYS preserve Turkish Latin diacritics (ı, İ, ğ, ş, ç, ö, ü). Do NOT output Persian/Arabic script for Turkish speech.
+   - Azerbaijani (az): ALWAYS preserve Azerbaijani Latin orthography (ə, Ə, ğ, ı, İ, ö, ş, ü, x, q). Keep it strictly distinct from Türkiye Turkish — do not normalize Azerbaijani into Turkish.
+   - Persian (fa): Preserve natural Persian spelling (ی, ک, نیم‌فاصله). Preserve Arabic religious phrases verbatim when sung in Arabic.
+4. Code-Switching: When a track or line switches between languages (e.g. Arabic refrain inside Persian/Azerbaijani elegy, or Turkish & Azerbaijani alternation), transcribe each portion in its actual spoken language and set segment "language" to the matching code ("fa", "ar", "tr", "az", or "mixed").
+5. Uncertainty & Unintelligible Audio: NEVER fabricate confident words over indistinct singing, weeping, crowd noise, or heavy chest-beating/percussion. Set status to "uncertain" (and unintelligible=true if unrecoverable), lower confidence below 0.55, explain in "uncertainReason", and list plausible phonetic alternatives in "alternativeTexts" when genuinely ambiguous.
+6. Repeated Refrains: Preserve repeated refrains/choruses every time they are sung.
+7. Instrumental / Silence Separation: NEVER emit lyrics during silence or pure instrumental/percussion gaps. Emit status "instrumental" with text "[موسیقی / بی‌کلام]" or omit pure silence.
+8. Coarse Local Timestamps: Provide approxStartSec and approxEndSec relative to 0.0s (start of THIS clip) for independent acoustic waveform alignment.
+9. Line Granularity: Break lyrics into natural sung lines/couplets (typically 2–8 seconds per line).
+10. Output strictly valid JSON matching the requested schema.${lockDirective}${lexiconBlock}`;
+}
 
 const SEGMENT_EXTRACTION_SCHEMA = {
   type: 'object',
   properties: {
-    language: { type: 'string', description: 'Primary detected vocal language (e.g. fa, ar, fa+ar, tr, az)' },
-    hasVocals: { type: 'boolean', description: 'False if clip contains only silence or pure instrumental without singing' },
+    language: {
+      type: 'string',
+      enum: ['fa', 'ar', 'tr', 'az', 'mixed', 'unknown'],
+      description: 'Primary detected vocal language of this clip',
+    },
+    hasVocals: {
+      type: 'boolean',
+      description: 'False if clip contains only silence or pure instrumental without singing',
+    },
     segments: {
       type: 'array',
       items: {
         type: 'object',
         properties: {
-          text: { type: 'string', description: 'Exact transcribed line as sung/spoken' },
-          approxStartSec: { type: 'number', description: 'Approximate start time in seconds relative to start of this audio clip (0.0)' },
-          approxEndSec: { type: 'number', description: 'Approximate end time in seconds relative to start of this audio clip' },
-          confidence: { type: 'number', description: 'Confidence between 0.0 and 1.0' },
+          text: {
+            type: 'string',
+            description: 'Exact verbatim transcribed line in the ORIGINAL spoken language (NEVER translated)',
+          },
+          language: {
+            type: 'string',
+            enum: ['fa', 'ar', 'tr', 'az', 'mixed', 'unknown'],
+            description: 'Detected language of this specific line',
+          },
+          languageConfidence: {
+            type: 'number',
+            description: 'Confidence in segment language identification (0.0 to 1.0)',
+          },
+          approxStartSec: {
+            type: 'number',
+            description: 'Approximate start time in seconds relative to start of this audio clip (0.0)',
+          },
+          approxEndSec: {
+            type: 'number',
+            description: 'Approximate end time in seconds relative to start of this audio clip',
+          },
+          confidence: { type: 'number', description: 'Transcription confidence between 0.0 and 1.0' },
           status: { type: 'string', enum: ['recognized', 'uncertain', 'instrumental'] },
-          uncertainReason: { type: 'string', description: 'Required explanation if status is uncertain' },
-          performer: { type: 'string', description: 'Optional performer/speaker role if multiple singers alternate (e.g. مداح / جمع)' },
+          unintelligible: {
+            type: 'boolean',
+            description: 'True when vocals are present but too distorted/masked to transcribe reliably',
+          },
+          uncertainReason: {
+            type: 'string',
+            description: 'Short explanation if status is uncertain or unintelligible',
+          },
+          alternativeTexts: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional plausible alternative transcriptions when audio is ambiguous',
+          },
+          performer: {
+            type: 'string',
+            description: 'Optional performer/speaker role if multiple singers alternate (e.g. مداح / جمع)',
+          },
           isRepeated: { type: 'boolean', description: 'True if line is a repeated refrain or chorus' },
         },
         required: ['text', 'approxStartSec', 'approxEndSec', 'confidence', 'status'],
@@ -77,11 +207,15 @@ const SEGMENT_EXTRACTION_SCHEMA = {
 
 export type GeminiRawSegmentOut = {
   text: string;
+  language?: SegmentLanguageCode;
+  languageConfidence?: number;
   approxStartSec: number;
   approxEndSec: number;
   confidence: number;
   status: 'recognized' | 'uncertain' | 'instrumental';
+  unintelligible?: boolean;
   uncertainReason?: string;
+  alternativeTexts?: string[];
   performer?: string;
   isRepeated?: boolean;
 };
@@ -101,9 +235,12 @@ function makeSegmentId(chunkIndex: number, idx: number, startMs: number): string
   return `seg_${chunkIndex}_${idx}_${startMs.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function parseGeminiSegmentsPayload(rawJsonText: string): {
+function parseGeminiSegmentsPayload(
+  rawJsonText: string,
+  requestedLanguage?: TrackLanguageSelection,
+): {
   hasVocals: boolean;
-  language?: string;
+  language?: SegmentLanguageCode;
   segments: GeminiRawSegmentOut[];
 } {
   const cleaned = String(rawJsonText || '')
@@ -123,38 +260,83 @@ function parseGeminiSegmentsPayload(rawJsonText: string): {
     segments?: Array<Record<string, unknown>>;
   };
 
+  const clipLang = coerceSegmentLanguage(parsed.language);
   const rawList = Array.isArray(parsed.segments) ? parsed.segments : [];
   const segments: GeminiRawSegmentOut[] = [];
 
   for (const item of rawList) {
     if (!item || typeof item !== 'object') continue;
-    const text = String(item.text || '')
-      .replace(/ي/g, 'ی')
-      .replace(/ك/g, 'ک')
-      .trim();
-    const s = Number(item.approxStartSec);
-    const e = Number(item.approxEndSec);
     const statusRaw = String(item.status || 'recognized').toLowerCase();
+    const unintelligible = Boolean(item.unintelligible);
     const status: GeminiRawSegmentOut['status'] =
       statusRaw === 'instrumental'
         ? 'instrumental'
-        : statusRaw === 'uncertain'
+        : statusRaw === 'uncertain' || unintelligible
           ? 'uncertain'
           : 'recognized';
+
+    const rawText = String(item.text || '').trim();
+    const modelSegLang = coerceSegmentLanguage(item.language);
+    const effectiveHint =
+      modelSegLang && modelSegLang !== 'unknown'
+        ? modelSegLang
+        : clipLang && clipLang !== 'unknown'
+          ? clipLang
+          : requestedLanguage && requestedLanguage !== 'auto'
+            ? requestedLanguage
+            : undefined;
+
+    // Detect script/language BEFORE any normalization so Arabic/Turkish/Azerbaijani are NEVER corrupted
+    const detected = status === 'instrumental' ? null : identifySegmentLanguage(rawText, effectiveHint);
+    const resolvedLang: SegmentLanguageCode | undefined =
+      status === 'instrumental'
+        ? undefined
+        : modelSegLang && modelSegLang !== 'unknown'
+          ? detected?.isCodeSwitched
+            ? 'mixed'
+            : modelSegLang
+          : detected?.language;
+
+    // Preserve Arabic ي/ك/ة/أ/إ, Turkish ı/İ/ğ/ş/ç/ö/ü, Azerbaijani ə/Ə/x/q — ONLY normalize pure Persian!
+    const text =
+      status === 'instrumental'
+        ? '[موسیقی / بی‌کلام]'
+        : preserveOrthographyForLanguage(rawText, resolvedLang);
+
+    const s = Number(item.approxStartSec);
+    const e = Number(item.approxEndSec);
 
     if (!text && status !== 'instrumental') continue;
     if (!Number.isFinite(s) || !Number.isFinite(e)) continue;
 
     const confRaw = Number(item.confidence);
-    const confidence = Number.isFinite(confRaw) ? Math.max(0, Math.min(1, confRaw)) : 0.72;
+    let confidence = Number.isFinite(confRaw) ? Math.max(0, Math.min(1, confRaw)) : 0.72;
+    if (unintelligible) confidence = Math.min(confidence, 0.4);
+
+    const langConfRaw = Number(item.languageConfidence);
+    const languageConfidence =
+      Number.isFinite(langConfRaw) && langConfRaw >= 0 && langConfRaw <= 1
+        ? Number(langConfRaw.toFixed(2))
+        : detected?.confidence;
+
+    const alternativeTexts = Array.isArray(item.alternativeTexts)
+      ? item.alternativeTexts
+          .map((alt) => preserveOrthographyForLanguage(String(alt || ''), resolvedLang))
+          .filter((alt) => alt.length > 0 && alt !== text)
+          .slice(0, 4)
+      : undefined;
 
     segments.push({
-      text: status === 'instrumental' ? '[موسیقی / بی‌کلام]' : text,
+      text,
+      ...(resolvedLang ? { language: resolvedLang } : {}),
+      ...(languageConfidence !== undefined ? { languageConfidence } : {}),
       approxStartSec: Math.max(0, s),
       approxEndSec: Math.max(s + 0.35, e),
       confidence,
       status,
-      ...(item.uncertainReason ? { uncertainReason: String(item.uncertainReason).trim().slice(0, 180) } : {}),
+      ...(unintelligible ? { unintelligible: true } : {}),
+      ...(item.uncertainReason ? { uncertainReason: String(item.uncertainReason).trim().slice(0, 220) } : {}),
+      ...(alternativeTexts && alternativeTexts.length > 0 ? { alternativeTexts } : {}),
       ...(item.performer ? { performer: String(item.performer).trim().slice(0, 60) } : {}),
       ...(typeof item.isRepeated === 'boolean' ? { isRepeated: item.isRepeated } : {}),
     });
@@ -162,7 +344,7 @@ function parseGeminiSegmentsPayload(rawJsonText: string): {
 
   return {
     hasVocals: Boolean(parsed.hasVocals ?? segments.length > 0),
-    language: typeof parsed.language === 'string' ? parsed.language : undefined,
+    language: clipLang,
     segments,
   };
 }
@@ -227,10 +409,12 @@ export async function extractLyricsChunkWithGemini(opts: {
   acousticSummary?: AcousticAnalysisSummary;
   ragMemory: TrackRagMemory | null;
   passName: string;
+  requestedLanguage?: TrackLanguageSelection;
   uncertainFocusLines?: StudioLyricSegment[];
   signal?: AbortSignal;
 }): Promise<{
   segments: StudioLyricSegment[];
+  detectedClipLanguage?: SegmentLanguageCode;
   trace: GeminiRequestTrace;
 }> {
   const runtime = await resolveStudioGeminiRuntime();
@@ -240,6 +424,13 @@ export async function extractLyricsChunkWithGemini(opts: {
   if (!runtime.config.enabled) {
     throw new Error('سرویس هوش مصنوعی Gemini در تنظیمات پنل مدیریت غیرفعال است.');
   }
+
+  const effectiveLang: TrackLanguageSelection =
+    opts.requestedLanguage && opts.requestedLanguage !== 'auto'
+      ? opts.requestedLanguage
+      : opts.ragMemory?.languageLocked && opts.ragMemory.selectedLanguage && opts.ragMemory.selectedLanguage !== 'auto'
+        ? opts.ragMemory.selectedLanguage
+        : 'auto';
 
   const chunkDurationSec = Math.max(1, (opts.chunk.endMs - opts.chunk.startMs) / 1000);
   const started = Date.now();
@@ -282,22 +473,28 @@ export async function extractLyricsChunkWithGemini(opts: {
   const uncertainPrompt =
     opts.uncertainFocusLines && opts.uncertainFocusLines.length > 0
       ? [
-          'REFINEMENT TARGET — Focus especially on re-listening to these previously uncertain/low-confidence intervals (times in chunk-local seconds):',
+          'REFINEMENT TARGET — Focus especially on re-listening to these previously uncertain/conflicting intervals (times in chunk-local seconds). If audio still does not confirm clearly, set status="uncertain" and include alternativeTexts:',
           ...opts.uncertainFocusLines.map((u) => {
             const ls = Math.max(0, (u.startMs - opts.chunk.startMs) / 1000).toFixed(2);
             const le = Math.min(chunkDurationSec, (u.endMs - opts.chunk.startMs) / 1000).toFixed(2);
-            return `- [${ls}s - ${le}s] prior attempt: "${u.text}" (reason: ${u.uncertainReason || 'unclear'})`;
+            return `- [${ls}s - ${le}s] prior attempt (${u.language || 'auto'}): "${u.text}" (reason: ${u.uncertainReason || 'unclear'})`;
           }),
         ].join('\n')
       : '';
 
+  const langPromptNote =
+    effectiveLang !== 'auto'
+      ? `Operator language lock is "${effectiveLang}". Transcribe verbatim in "${effectiveLang}" ONLY — NEVER translate into Persian.`
+      : 'Detect the exact language spoken in the clip and per line (fa / ar / tr / az / mixed). NEVER translate into Persian.';
+
   const textPrompt = [
     `Listen carefully to this ${chunkDurationSec.toFixed(1)}-second audio clip from track "${opts.trackTitle}" (Reciter/Artist metadata: "${opts.trackArtist || 'نامشخص'}").`,
     `This clip corresponds to global track window ${(opts.chunk.startMs / 1000).toFixed(1)}s – ${(opts.chunk.endMs / 1000).toFixed(1)}s out of ${(opts.totalDurationMs / 1000).toFixed(1)}s total.`,
+    langPromptNote,
     ...localAcousticHints,
     ragContext,
     uncertainPrompt,
-    'Transcribe every audible vocal line faithfully in chunk-local timestamps (0.0s = start of this clip). Do NOT invent lyrics during silent or instrumental sections.',
+    'Transcribe every audible vocal line verbatim in chunk-local timestamps (0.0s = start of this clip). Do NOT invent lyrics during silent or instrumental sections, and do NOT paraphrase or translate.',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -314,6 +511,7 @@ export async function extractLyricsChunkWithGemini(opts: {
 
   try {
     const ai = getSharedGeminiClient(runtime.apiKey, runtime.timeoutMs);
+    const systemInstruction = buildMultilingualSystemInstruction(effectiveLang);
 
     const requestPromise = ai.interactions.create(
       {
@@ -329,7 +527,7 @@ export async function extractLyricsChunkWithGemini(opts: {
             text: textPrompt,
           },
         ],
-        system_instruction: LYRICS_EXTRACTION_SYSTEM_INSTRUCTION,
+        system_instruction: systemInstruction,
         generation_config: {
           thinking_level: runtime.thinkingLevel,
         },
@@ -379,8 +577,12 @@ export async function extractLyricsChunkWithGemini(opts: {
     const interaction = await Promise.race([requestPromise, timeoutOrAbortPromise]);
     const durationMs = Date.now() - started;
     const rawOut = String((interaction as { output_text?: string | null })?.output_text || '');
-    const parsed = parseGeminiSegmentsPayload(rawOut);
+    const parsed = parseGeminiSegmentsPayload(rawOut, effectiveLang);
     const tokenUsage = extractUsageTokensFromInteraction(interaction);
+    const passSource: TranscriptionCandidate['source'] = opts.passName.startsWith('pass2')
+      ? 'pass2'
+      : 'pass1';
+    const nowTs = Date.now();
 
     const globalSegments: StudioLyricSegment[] = parsed.segments.map((seg, idx) => {
       const globalStart = Math.max(
@@ -392,8 +594,47 @@ export async function extractLyricsChunkWithGemini(opts: {
         Math.min(opts.chunk.endMs, Math.round(opts.chunk.startMs + seg.approxEndSec * 1000)),
       );
 
+      const segId = makeSegmentId(opts.chunk.chunkIndex, idx, globalStart);
+      const candidates: TranscriptionCandidate[] =
+        seg.status === 'instrumental'
+          ? []
+          : [
+              {
+                id: `cand_${passSource}_${idx}_${nowTs.toString(36)}`,
+                text: seg.text,
+                source: passSource,
+                model: runtime.model,
+                confidence: seg.confidence,
+                language: seg.language,
+                at: nowTs,
+              },
+              ...(seg.alternativeTexts || []).map((alt, aiIdx) => ({
+                id: `cand_alt_${idx}_${aiIdx}_${nowTs.toString(36)}`,
+                text: alt,
+                source: passSource,
+                model: runtime.model,
+                confidence: Number(Math.max(0.25, seg.confidence - 0.12).toFixed(2)),
+                language: seg.language,
+                note: 'گزینه جایگزین پیشنهادی مدل',
+                at: nowTs,
+              })),
+            ];
+
+      const wordFlags: SegmentWordFlag[] = [];
+      if (seg.status === 'uncertain' && seg.unintelligible) {
+        const firstWord = seg.text.split(/\s+/)[0];
+        if (firstWord) {
+          wordFlags.push({
+            word: firstWord,
+            index: 0,
+            reason: 'uncertain',
+            note: seg.uncertainReason || 'بخش نامفهوم در صوت اصلی',
+          });
+        }
+      }
+
       return {
-        id: makeSegmentId(opts.chunk.chunkIndex, idx, globalStart),
+        id: segId,
         text: seg.text,
         startMs: globalStart,
         endMs: globalEnd,
@@ -406,6 +647,12 @@ export async function extractLyricsChunkWithGemini(opts: {
         acousticSupportScore: 0,
         estimated: true,
         reviewCategory: seg.status === 'uncertain' ? 'uncertain' : 'needs_review',
+        ...(seg.unintelligible ? { unintelligible: true } : {}),
+        ...(seg.language ? { language: seg.language } : {}),
+        ...(seg.languageConfidence !== undefined ? { languageConfidence: seg.languageConfidence } : {}),
+        ...(seg.language === 'mixed' ? { isCodeSwitched: true } : {}),
+        ...(candidates.length > 0 ? { candidates } : {}),
+        ...(wordFlags.length > 0 ? { wordFlags } : {}),
         ...(seg.uncertainReason ? { uncertainReason: seg.uncertainReason } : {}),
         ...(seg.performer ? { performer: seg.performer } : {}),
         ...(typeof seg.isRepeated === 'boolean' ? { isRepeated: seg.isRepeated } : {}),
@@ -418,7 +665,7 @@ export async function extractLyricsChunkWithGemini(opts: {
       model: runtime.model,
       thinkingLevel: runtime.thinkingLevel,
       sourceTitle: `[AudioLyrics] ${opts.trackTitle} (#${opts.chunk.chunkIndex + 1})`,
-      resultTitle: `${globalSegments.length} lines`,
+      resultTitle: `${globalSegments.length} lines (${parsed.language || effectiveLang})`,
       status: 'ok',
       durationMs,
       ...tokenUsage,
@@ -437,7 +684,11 @@ export async function extractLyricsChunkWithGemini(opts: {
       ...tokenUsage,
     };
 
-    return { segments: globalSegments, trace };
+    return {
+      segments: globalSegments,
+      ...(parsed.language ? { detectedClipLanguage: parsed.language } : {}),
+      trace,
+    };
   } catch (err) {
     const durationMs = Date.now() - started;
     const msg = err instanceof Error ? err.message : String(err);
@@ -463,3 +714,65 @@ export async function extractLyricsChunkWithGemini(opts: {
     }
   }
 }
+
+/**
+ * Optional secondary independent transcription pass using `gemini-3.5-transcribe` on `v1beta`.
+ * Returns raw verbatim text ONLY when live API responds cleanly; never fabricates output.
+ */
+export async function transcribeAudioChunkWithDedicatedModel(opts: {
+  chunk: AudioChunkSpec;
+  requestedLanguage?: TrackLanguageSelection;
+  signal?: AbortSignal;
+}): Promise<{ text: string; model: string; durationMs: number } | null> {
+  const runtime = await resolveStudioGeminiRuntime();
+  if (!runtime.apiKey || !runtime.config.enabled) return null;
+  if (opts.signal?.aborted) return null;
+
+  const started = Date.now();
+  const model = 'gemini-3.5-transcribe';
+  try {
+    const audioBuffer = await fsp.readFile(opts.chunk.filePath);
+    const audioAi = getDedicatedTranscribeClient(runtime.apiKey, Math.min(runtime.timeoutMs, 60_000));
+    const langHint =
+      opts.requestedLanguage && opts.requestedLanguage !== 'auto'
+        ? `Transcribe strictly verbatim in language "${opts.requestedLanguage}" without translating into Persian.`
+        : 'Transcribe strictly verbatim in the original spoken language (Arabic, Turkish, Azerbaijani, or Persian) without translating.';
+
+    const interaction = await audioAi.interactions.create(
+      {
+        model,
+        input: [
+          {
+            type: 'audio',
+            mime_type: opts.chunk.mimeType,
+            data: audioBuffer.toString('base64'),
+          },
+          {
+            type: 'text',
+            text: langHint,
+          },
+        ],
+        store: false,
+      },
+      {
+        timeout: Math.min(runtime.timeoutMs, 60_000),
+        signal: opts.signal,
+        fetchOptions: opts.signal ? { signal: opts.signal } : undefined,
+      },
+    );
+
+    const rawText = String((interaction as { output_text?: string | null })?.output_text || '').trim();
+    if (!rawText) return null;
+    const det = identifySegmentLanguage(rawText, opts.requestedLanguage);
+    return {
+      text: preserveOrthographyForLanguage(rawText, det.language),
+      model,
+      durationMs: Date.now() - started,
+    };
+  } catch {
+    // Graceful opt-out: secondary model is optional and must never break primary pipeline
+    return null;
+  }
+}
+
+export { parseGeminiSegmentsPayload };

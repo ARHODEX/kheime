@@ -47,7 +47,59 @@ export type ValidationReviewCategory =
   | 'high_confidence'
   | 'needs_review'
   | 'uncertain'
+  | 'conflicting'
   | 'invalid';
+
+export type SegmentLanguageCode = 'fa' | 'ar' | 'tr' | 'az' | 'mixed' | 'unknown';
+export type TrackLanguageSelection = 'auto' | 'fa' | 'ar' | 'tr' | 'az';
+
+export const LYRICS_LANGUAGE_LABELS_FA: Record<SegmentLanguageCode | 'auto', string> = {
+  auto: 'تشخیص خودکار',
+  fa: 'فارسی',
+  ar: 'عربی',
+  tr: 'ترکی استانبولی',
+  az: 'ترکی آذربایجانی',
+  mixed: 'ترکیبی (چندزبانه)',
+  unknown: 'نامشخص',
+};
+
+export const LYRICS_LANGUAGE_SHORT_LABELS: Record<SegmentLanguageCode | 'auto', string> = {
+  auto: 'AUTO',
+  fa: 'FA',
+  ar: 'AR',
+  tr: 'TR',
+  az: 'AZ',
+  mixed: 'MIX',
+  unknown: '?',
+};
+
+export const LYRICS_LANGUAGE_NATIVE_LABELS: Record<TrackLanguageSelection, string> = {
+  auto: 'خودکار (Auto)',
+  fa: 'فارسی (FA)',
+  ar: 'العربية (AR)',
+  tr: 'Türkçe (TR)',
+  az: 'Azərbaycan dili (AZ)',
+};
+
+export interface TranscriptionCandidate {
+  id: string;
+  text: string;
+  source: 'pass1' | 'pass2' | 'secondary_transcribe' | 'manual';
+  model?: string;
+  confidence: number;
+  language?: SegmentLanguageCode;
+  disagreementScore?: number;
+  note?: string;
+  at: number;
+}
+
+export interface SegmentWordFlag {
+  word: string;
+  index: number;
+  reason: 'uncertain' | 'conflict' | 'lexicon_hint' | 'orthography';
+  note?: string;
+  suggestion?: string;
+}
 
 export interface WordTimestamp {
   word: string;
@@ -56,6 +108,9 @@ export interface WordTimestamp {
   confidence: number;
   estimated: boolean;
   alignmentSource: AlignmentSource;
+  language?: SegmentLanguageCode;
+  uncertain?: boolean;
+  alternatives?: string[];
 }
 
 export interface StudioLyricSegment {
@@ -72,6 +127,13 @@ export interface StudioLyricSegment {
   estimated: boolean;
   reviewCategory: ValidationReviewCategory;
   uncertainReason?: string;
+  unintelligible?: boolean;
+  language?: SegmentLanguageCode;
+  languageConfidence?: number;
+  languageUncertain?: boolean;
+  isCodeSwitched?: boolean;
+  candidates?: TranscriptionCandidate[];
+  wordFlags?: SegmentWordFlag[];
   performer?: string;
   isRepeated?: boolean;
   chunkIndex?: number;
@@ -131,7 +193,14 @@ export interface ValidationIssue {
     | 'LOW_CONFIDENCE'
     | 'UNCERTAIN_PHRASE'
     | 'ESTIMATED_ALIGNMENT'
-    | 'UNEXPLAINED_GAP';
+    | 'UNEXPLAINED_GAP'
+    | 'LANGUAGE_UNCERTAIN'
+    | 'SCRIPT_MISMATCH'
+    | 'PERSIAN_ORTHOGRAPHY_IN_ARABIC'
+    | 'TR_AZ_ORTHOGRAPHY_WARNING'
+    | 'TRANSLATION_SUSPECTED'
+    | 'CANDIDATE_CONFLICT'
+    | 'UNINTELLIGIBLE_AUDIO';
   severity: 'error' | 'warning' | 'info';
   message: string;
 }
@@ -144,6 +213,11 @@ export interface ValidationSummary {
   highConfidenceCount: number;
   needsReviewCount: number;
   uncertainCount: number;
+  conflictingCount?: number;
+  unintelligibleCount?: number;
+  languageUncertainCount?: number;
+  codeSwitchCount?: number;
+  detectedLanguages?: Partial<Record<SegmentLanguageCode, number>>;
   invalidCount: number;
   estimatedCount: number;
   acousticVerifiedCount: number;
@@ -228,6 +302,12 @@ export interface LyricsJobRecord {
   totalCachedTokens?: number;
   totalTokens?: number;
   retryCount?: number;
+  requestedLanguage?: TrackLanguageSelection;
+  languageLocked?: boolean;
+  detectedLanguage?: SegmentLanguageCode;
+  languageConfidence?: number;
+  languageUncertain?: boolean;
+  detectedLanguages?: Partial<Record<SegmentLanguageCode, number>>;
   errorMessage?: string;
   recoverableError?: string;
 }
@@ -293,6 +373,13 @@ export interface TrackRagMemory {
   lastJobId?: string;
   lastProcessedAt?: number;
   attemptsCount: number;
+  selectedLanguage?: TrackLanguageSelection;
+  languageLocked?: boolean;
+  detectedLanguage?: SegmentLanguageCode;
+  languageConfidence?: number;
+  languageUncertain?: boolean;
+  detectedLanguages?: Partial<Record<SegmentLanguageCode, number>>;
+  codeSwitchSegmentsCount?: number;
   versions: LyricsVersionSnapshot[];
   updatedAt: number;
 }
@@ -316,6 +403,9 @@ export interface DiscoveryTrackItem {
   attemptsCount: number;
   draftStatus: TrackRagMemory['draftStatus'];
   lastJobId?: string;
+  detectedLanguage?: SegmentLanguageCode;
+  languageLocked?: boolean;
+  languageUncertain?: boolean;
   hasCover: boolean;
 }
 

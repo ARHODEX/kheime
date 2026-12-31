@@ -26,12 +26,24 @@ import {
   retryLyricsStudioJob,
   rollbackTrackLyricsVersion,
   saveTrackDraftEdits,
+  setTrackLanguagePreference,
   startLyricsStudioJob,
   subscribeJobEvents,
   type OrchestratorAdapters,
   type StudioCatalogTrack,
 } from '../lib/services/aiLyrics/jobOrchestrator';
-import { extractUsageTokensFromInteraction } from '../lib/services/aiLyrics/geminiAudioEngine';
+import {
+  buildMultilingualSystemInstruction,
+  extractUsageTokensFromInteraction,
+  parseGeminiSegmentsPayload,
+} from '../lib/services/aiLyrics/geminiAudioEngine';
+import {
+  computeCer,
+  computeWer,
+  findLexiconSuggestions,
+  identifySegmentLanguage,
+  preserveOrthographyForLanguage,
+} from '../lib/services/aiLyrics/multilingualEngine';
 import {
   extractAudioChunkFile,
   prepareAudioWorkspace,
@@ -627,7 +639,13 @@ async function runTests() {
       ['fix_unc'],
     );
     assert.ok(afterTargetedPass2.some((s) => s.id === 'keep_hi'), 'Adjacent high_confidence line must survive targeted Pass-2');
-    assert.ok(afterTargetedPass2.some((s) => s.text === 'خط اصلاح‌شده'), 'Targeted uncertain line must be replaced');
+    const reconciled = afterTargetedPass2.find((s) => s.id === 'fix_unc');
+    assert.ok(reconciled, 'Targeted segment must remain present for operator review');
+    assert.strictEqual(reconciled!.reviewCategory, 'conflicting', 'Disagreeing Pass-2 output must flag segment as conflicting instead of silently overwriting');
+    assert.ok(
+      reconciled!.candidates?.some((c) => c.text === 'خط اصلاح‌شده'),
+      'Alternate Pass-2 candidate must be preserved on segment',
+    );
 
     // 8e. Honest token extraction (zero fabrication)
     assert.deepStrictEqual(extractUsageTokensFromInteraction({}), {});
@@ -668,7 +686,171 @@ async function runTests() {
       await ws.cleanup();
     }
 
-    console.log('✓ Test 8 passed: Concurrent publishing, endTime, retryability, seam dedup, Pass-2 preservation, tokens, instrumental gaps, and PCM chunking verified');
+    console.log('✓ Test 8 passed: Concurrent publishing, endTime, retryability, seam dedup, Pass-2 candidate preservation, tokens, instrumental gaps, and PCM chunking verified');
+
+    // ─── TEST 9: Stage 4 Multilingual Transcription, Orthography, Lexicon, Conflicts & Language Lock ───
+    // 9a. Arabic orthography preservation in parser & helper (NEVER convert ي/ك to Persian ی/ک!)
+    const arSample = 'لبيك يا حسين في كربلاء السلام عليك يا أبا عبد الله';
+    const parsedAr = parseGeminiSegmentsPayload(
+      JSON.stringify({
+        language: 'ar',
+        hasVocals: true,
+        segments: [
+          {
+            text: arSample,
+            language: 'ar',
+            languageConfidence: 0.96,
+            approxStartSec: 1,
+            approxEndSec: 4.5,
+            confidence: 0.92,
+            status: 'recognized',
+            alternativeTexts: ['لبيك يا حسين في کربلاء'],
+          },
+        ],
+      }),
+      'ar',
+    );
+    assert.strictEqual(parsedAr.segments[0].text, arSample, 'Arabic ي/ك/ة/أ letters must NEVER be rewritten to Persian ی/ک');
+    assert.strictEqual(parsedAr.segments[0].language, 'ar');
+    assert.strictEqual(parsedAr.segments[0].alternativeTexts?.length, 1);
+    assert.strictEqual(preserveOrthographyForLanguage('السلام عليك في كربلاء', 'ar'), 'السلام عليك في كربلاء');
+    // Persian explicitly keeps ی/ک normalization
+    assert.strictEqual(preserveOrthographyForLanguage('سلام بر حسین در كربلا', 'fa'), 'سلام بر حسین در کربلا');
+
+    // 9b. Turkish vs Azerbaijani separation & diacritic preservation
+    const trDet = identifySegmentLanguage('Yüreğim yanıyor Kerbela için Hüseyin kardeş ağlama');
+    const azDet = identifySegmentLanguage('Mən sənə qurbanam ya Hüseyn Kərbəla qəribidir Əbəlfəzl');
+    assert.strictEqual(trDet.language, 'tr', 'Turkish sentence must be identified as tr');
+    assert.strictEqual(azDet.language, 'az', 'Azerbaijani sentence must be identified as az');
+    const trParsed = parseGeminiSegmentsPayload(
+      JSON.stringify({
+        language: 'tr',
+        hasVocals: true,
+        segments: [{ text: 'Gözlerim ağlar şehitler için Fırat', approxStartSec: 0, approxEndSec: 3, confidence: 0.9, status: 'recognized' }],
+      }),
+      'tr',
+    );
+    assert.strictEqual(trParsed.segments[0].text, 'Gözlerim ağlar şehitler için Fırat');
+    const azParsed = parseGeminiSegmentsPayload(
+      JSON.stringify({
+        language: 'az',
+        hasVocals: true,
+        segments: [{ text: 'Sənin üçün ağlaram məzlum Əbəlfəzl xeymə', approxStartSec: 0, approxEndSec: 3, confidence: 0.9, status: 'recognized' }],
+      }),
+      'az',
+    );
+    assert.strictEqual(azParsed.segments[0].text, 'Sənin üçün ağlaram məzlum Əbəlfəzl xeymə');
+
+    // 9c. Mixed / code-switching line detection
+    const mixedDet = identifySegmentLanguage('دلم تنگ کربلاست لبيك يا حسين يا أبا عبد الله');
+    assert.strictEqual(mixedDet.language, 'mixed', 'Persian+Arabic code-switched line must be detected as mixed');
+    assert.strictEqual(mixedDet.isCodeSwitched, true);
+
+    // 9d. Anti-translation & script mismatch guard blocks publish on locked non-Persian tracks
+    const translatedCheck = validateLyricsSegments(
+      [
+        {
+          id: 'tr_bad_1',
+          text: 'ای کاش ما هم با شما بودیم در شب عاشورا',
+          startMs: 1000,
+          endMs: 4000,
+          confidence: 0.9,
+          level: 'line',
+          status: 'recognized',
+          origin: 'raw_ai',
+          alignmentSource: 'acoustic_onset_snapped',
+          acousticSupportScore: 0.8,
+          estimated: false,
+          reviewCategory: 'high_confidence',
+        },
+      ],
+      { durationMs: 10_000, expectedLanguage: 'tr', languageLocked: true },
+    );
+    assert.strictEqual(translatedCheck.summary.canPublish, false, 'Persian script on locked Turkish track must block publish');
+    assert.ok(
+      translatedCheck.summary.issues.some((i) => i.code === 'SCRIPT_MISMATCH' || i.code === 'TRANSLATION_SUSPECTED'),
+      'Must emit SCRIPT_MISMATCH or TRANSLATION_SUSPECTED error',
+    );
+
+    // 9e. Non-destructive Arabic Persian-yeh/kaf warning & lexicon hints
+    const arOrthoCheck = validateLyricsSegments(
+      [
+        {
+          id: 'ar_yk_1',
+          text: 'السلام علیک یا سید الشهداء فی کربلاء',
+          startMs: 1000,
+          endMs: 4000,
+          confidence: 0.9,
+          level: 'line',
+          status: 'recognized',
+          origin: 'raw_ai',
+          alignmentSource: 'acoustic_onset_snapped',
+          acousticSupportScore: 0.8,
+          estimated: false,
+          reviewCategory: 'high_confidence',
+          language: 'ar',
+        },
+      ],
+      { durationMs: 10_000, expectedLanguage: 'ar', languageLocked: true },
+    );
+    assert.strictEqual(
+      arOrthoCheck.segments[0].text,
+      'السلام علیک یا سید الشهداء فی کربلاء',
+      'Validation must NEVER silently auto-replace text',
+    );
+    assert.ok(
+      arOrthoCheck.summary.issues.some((i) => i.code === 'PERSIAN_ORTHOGRAPHY_IN_ARABIC'),
+      'Must warn when Persian ی/ک leaks into Arabic segment',
+    );
+    const azLexHints = findLexiconSuggestions('Məzlum Ebelfezl qardaşım', 'az');
+    assert.ok(azLexHints.some((h) => h.suggestion === 'Əbəlfəzl'), 'Lexicon should suggest Əbəlfəzl non-destructively');
+
+    // 9f. WER/CER preserves diacritics (losing ə / ı / ğ / ş / ö / ü MUST count as errors!)
+    assert.strictEqual(computeWer('Kərbəla üçün', 'Kərbəla üçün').rate, 0);
+    assert.ok(computeWer('Kərbəla üçün', 'Kerbela icin').rate > 0, 'WER must penalize folding ə/ü to e/i');
+    assert.ok(computeCer('Fırat', 'Firat').rate > 0, 'CER must penalize folding dotless ı to i');
+
+    // 9g. Anti-translation system prompt contract
+    const azSys = buildMultilingualSystemInstruction('az');
+    assert.ok(azSys.includes('NEVER TRANSLATE'), 'Prompt must explicitly prohibit translation');
+    assert.ok(azSys.includes('AZERBAIJANI') && azSys.includes('ə'), 'AZ prompt must enforce Azerbaijani orthography');
+
+    // 9h. Operator language lock persists & manual Arabic edit is NOT corrupted
+    const langPref = await setTrackLanguagePreference(store, track1Rel, 'ar', true, 'admin_qa', musicIndex);
+    assert.strictEqual(langPref.rag.selectedLanguage, 'ar');
+    assert.strictEqual(langPref.rag.languageLocked, true);
+    const savedArabicManual = await saveTrackDraftEdits(store, {
+      trackKey: track1Rel,
+      segments: [
+        {
+          id: 'ar_manual_keep',
+          text: 'لبيك يا حسين يا أبا عبد الله',
+          startMs: 1000,
+          endMs: 3500,
+          confidence: 1,
+          level: 'line',
+          status: 'manually_corrected',
+          origin: 'manually_corrected',
+          alignmentSource: 'manual',
+          acousticSupportScore: 1,
+          estimated: false,
+          reviewCategory: 'high_confidence',
+          language: 'ar',
+        },
+      ],
+      actor: 'admin_qa',
+      musicIndex,
+    });
+    assert.strictEqual(
+      savedArabicManual.rag.draftSegments[0].text,
+      'لبيك يا حسين يا أبا عبد الله',
+      'Manual draft save must preserve Arabic ي/ك/أ without Persian conversion',
+    );
+    const reloadedLangRag = await loadTrackRagMemory(store, track1Rel);
+    assert.strictEqual(reloadedLangRag?.languageLocked, true);
+    assert.strictEqual(reloadedLangRag?.selectedLanguage, 'ar');
+
+    console.log('✓ Test 9 passed: Arabic/Turkish/Azerbaijani fidelity, anti-translation guard, lexicon hints, conflict preservation, WER/CER strictness, and language lock persistence verified');
     console.log('\nALL AI LYRICS STUDIO ACCEPTANCE TESTS PASSED SUCCESSFULLY.');
   } finally {
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});

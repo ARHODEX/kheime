@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Crosshair,
   History,
@@ -18,15 +21,19 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import type {
-  AcousticAnalysisSummary,
-  LyricsVersionSnapshot,
-  StudioLyricSegment,
-  TrackRagManualCorrection,
-  TrackRagMemory,
-  ValidationSummary,
+import {
+  LYRICS_LANGUAGE_LABELS_FA,
+  LYRICS_LANGUAGE_SHORT_LABELS,
+  type AcousticAnalysisSummary,
+  type LyricsVersionSnapshot,
+  type SegmentLanguageCode,
+  type StudioLyricSegment,
+  type TrackRagManualCorrection,
+  type TrackRagMemory,
+  type TranscriptionCandidate,
+  type ValidationSummary,
 } from '../../../shared/aiLyricsTypes';
-import { AdminButton, AdminModal, adminInputClass } from '../ui/AdminPrimitives';
+import { AdminButton, AdminModal } from '../ui/AdminPrimitives';
 import { formatMsToTimestamp } from './StudioAudioWaveformPlayer';
 
 export interface StudioLyricsEditorProps {
@@ -58,55 +65,55 @@ export interface StudioLyricsEditorProps {
   onRollbackVersion: (versionId: string) => void;
 }
 
-function segmentStatusBadge(seg: StudioLyricSegment): { label: string; cls: string } {
-  if (seg.status === 'instrumental') {
-    return { label: 'بی‌کلام', cls: 'bg-white/[0.06] text-[var(--kh-text-muted)] border-white/10' };
-  }
-  if (seg.reviewCategory === 'invalid') {
-    return { label: 'خطا', cls: 'bg-red-500/15 text-red-300 border-red-500/30' };
-  }
-  if (seg.status === 'approved') {
-    return { label: 'تأییدشده', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' };
-  }
-  if (seg.status === 'manually_corrected') {
-    return { label: 'اصلاح دستی', cls: 'bg-teal-500/15 text-teal-200 border-teal-500/35' };
-  }
-  if (seg.status === 'uncertain' || seg.reviewCategory === 'uncertain') {
-    return { label: 'نامطمئن', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' };
-  }
-  if (seg.reviewCategory === 'high_confidence') {
-    return { label: 'مطمئن', cls: 'bg-teal-500/10 text-teal-300 border-teal-500/25' };
-  }
-  return { label: 'نیازمند بررسی', cls: 'bg-sky-500/10 text-sky-300 border-sky-500/25' };
+function getLineDirection(lang?: SegmentLanguageCode, text?: string): 'rtl' | 'ltr' {
+  if (lang === 'tr' || lang === 'az') return 'ltr';
+  if (lang === 'fa' || lang === 'ar') return 'rtl';
+  const raw = String(text || '');
+  const latinCount = (raw.match(/[A-Za-zƏəĞğİıÖöŞşÜüÇç]/g) || []).length;
+  const arCount = (raw.match(/[\u0600-\u06FF]/g) || []).length;
+  return latinCount > arCount ? 'ltr' : 'rtl';
 }
 
-function alignmentSourceBadge(seg: StudioLyricSegment): { label: string; cls: string } {
-  if (seg.alignmentSource === 'manual') {
-    return { label: 'زمان دستی', cls: 'text-teal-300 border-teal-500/30 bg-teal-500/10' };
-  }
-  if (seg.alignmentSource === 'acoustic_onset_snapped') {
-    return { label: 'تراز صوتی دقیق', cls: 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10' };
-  }
-  if (seg.alignmentSource === 'acoustic_region_dp') {
-    return { label: 'تراز منطقه‌ای صدا', cls: 'text-sky-300 border-sky-500/30 bg-sky-500/10' };
-  }
-  return { label: 'تراز تخمینی', cls: 'text-amber-300 border-amber-500/30 bg-amber-500/10' };
+function quietSegmentStateLabel(seg: StudioLyricSegment): { text: string; cls: string } {
+  if (seg.status === 'instrumental') return { text: 'بی‌کلام', cls: 'text-[var(--kh-text-muted)]' };
+  if (seg.reviewCategory === 'invalid') return { text: 'خطا', cls: 'text-red-300 font-semibold' };
+  if (seg.reviewCategory === 'conflicting') return { text: 'اختلاف کاندیدا', cls: 'text-orange-300 font-semibold' };
+  if (seg.unintelligible) return { text: 'نامفهوم', cls: 'text-amber-300 font-semibold' };
+  if (seg.languageUncertain) return { text: 'ابهام زبان', cls: 'text-amber-300' };
+  if (seg.status === 'approved') return { text: 'تأییدشده', cls: 'text-emerald-300' };
+  if (seg.status === 'manually_corrected') return { text: 'اصلاح دستی', cls: 'text-[var(--kh-accent-hover)]' };
+  if (seg.status === 'uncertain' || seg.reviewCategory === 'uncertain') return { text: 'نامطمئن', cls: 'text-amber-300' };
+  if (seg.reviewCategory === 'high_confidence') return { text: 'مطمئن', cls: 'text-teal-300/90' };
+  return { text: 'بازبینی', cls: 'text-[var(--kh-text-muted)]' };
 }
 
 function draftStatusLabel(status: TrackRagMemory['draftStatus']): { label: string; cls: string } {
   switch (status) {
     case 'approved':
-      return { label: 'تأییدشده (آماده انتشار)', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' };
+      return { label: 'تأییدشده (آماده انتشار)', cls: 'text-emerald-300' };
     case 'published':
-      return { label: 'منتشرشده در کاتالوگ', cls: 'bg-teal-500/15 text-teal-200 border-teal-500/35' };
+      return { label: 'منتشرشده', cls: 'text-[var(--kh-accent-hover)]' };
     case 'awaiting_review':
-      return { label: 'در انتظار بازبینی', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' };
+      return { label: 'در انتظار بازبینی', cls: 'text-amber-300' };
     case 'in_progress':
-      return { label: 'در حال پردازش', cls: 'bg-sky-500/15 text-sky-300 border-sky-500/35' };
+      return { label: 'در حال پردازش', cls: 'text-sky-300' };
     case 'rejected':
-      return { label: 'ردشده', cls: 'bg-red-500/15 text-red-300 border-red-500/35' };
+      return { label: 'ردشده', cls: 'text-red-300' };
     default:
-      return { label: 'بدون پیش‌نویس', cls: 'bg-white/[0.06] text-[var(--kh-text-muted)] border-white/10' };
+      return { label: 'بدون پیش‌نویس', cls: 'text-[var(--kh-text-muted)]' };
+  }
+}
+
+function candidateSourceLabel(src: TranscriptionCandidate['source']): string {
+  switch (src) {
+    case 'pass1':
+      return 'بازشنوایی ۱';
+    case 'pass2':
+      return 'بازشنوایی ۲';
+    case 'secondary_transcribe':
+      return 'مدل دوم';
+    case 'manual':
+      return 'دستی';
   }
 }
 
@@ -137,12 +144,12 @@ export function StudioLyricsEditor({
   onPublishLyrics,
   onRollbackVersion,
 }: StudioLyricsEditorProps) {
-  const [inspectorTab, setInspectorTab] = useState<'validation' | 'rag' | 'versions'>('validation');
+  const [inspectorTab, setInspectorTab] = useState<'review' | 'versions' | 'rag'>('review');
+  const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
   const [publishConfirmOpen, setPublishConfirmOpen] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<LyricsVersionSnapshot | null>(null);
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  // Determine which segment matches live playhead
   const playingSegmentId = useMemo(() => {
     const match = segments.find((s) => currentTimeMs >= s.startMs && currentTimeMs <= s.endMs);
     return match?.id || null;
@@ -167,10 +174,27 @@ export function StudioLyricsEditor({
               origin: 'manually_corrected',
               alignmentSource: 'manual',
               estimated: false,
+              unintelligible: false,
+              uncertainReason: undefined,
             }
           : s,
       ),
     );
+  };
+
+  const applyCandidate = (segId: string, candidateText: string) => {
+    updateSeg(segId, {
+      text: candidateText,
+      confidence: 1,
+      reviewCategory: 'high_confidence',
+    });
+  };
+
+  const applyLexiconSuggestion = (seg: StudioLyricSegment, wordIdx: number, suggestion: string) => {
+    const parts = seg.text.trim().split(/\s+/);
+    if (wordIdx < 0 || wordIdx >= parts.length) return;
+    parts[wordIdx] = suggestion;
+    updateSeg(seg.id, { text: parts.join(' ') });
   };
 
   const nudgeTime = (id: string, field: 'startMs' | 'endMs', deltaMs: number) => {
@@ -192,7 +216,6 @@ export function StudioLyricsEditor({
     const seg = segments[idx];
     const span = seg.endMs - seg.startMs;
     if (span < 500) return;
-    // Prefer splitting at current audio playhead if inside this segment; else midpoint
     const splitAt =
       currentTimeMs > seg.startMs + 250 && currentTimeMs < seg.endMs - 250
         ? currentTimeMs
@@ -280,140 +303,144 @@ export function StudioLyricsEditor({
 
   const statusInfo = draftStatusLabel(draftStatus);
   const nonInstrumentalCount = segments.filter((s) => s.status !== 'instrumental' && s.text.trim()).length;
+  const conflictsCount = validation?.conflictingCount || 0;
+  const issuesCount = validation?.issues.filter((i) => i.severity !== 'info').length || 0;
 
   return (
     <div className="space-y-4">
-      {/* Studio Action Toolbar */}
-      <div className="rounded-[var(--kh-radius-lg)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] p-3.5 sm:p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className={`px-2.5 py-1 rounded-md border text-xs font-bold ${statusInfo.cls}`}>
-              {statusInfo.label}
-            </span>
-
-            {validation ? (
-              <span
-                className={`px-2.5 py-1 rounded-md border text-xs font-semibold ${
-                  validation.canPublish
-                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
-                    : 'bg-red-500/10 text-red-300 border-red-500/30'
-                }`}
-              >
+      {/* Quiet Status Summary & Actions Row (zero-pill metadata) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 py-1">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+          <span className={`font-semibold ${statusInfo.cls}`}>{statusInfo.label}</span>
+          {validation ? (
+            <>
+              <span className="text-[var(--kh-text-muted)]">·</span>
+              <span className={validation.canPublish ? 'text-[var(--kh-text-secondary)]' : 'text-red-300 font-semibold'}>
                 {validation.canPublish
-                  ? `ساختار معتبر (${validation.acousticVerifiedCount} صوتی / ${validation.estimatedCount} تخمینی)`
-                  : `${validation.invalidCount} خطای ساختاری (اصلاح لازم)`}
+                  ? `معتبر (${validation.acousticVerifiedCount.toLocaleString('fa-IR')} صوتی)`
+                  : `${validation.invalidCount.toLocaleString('fa-IR')} خطای انتشار`}
               </span>
-            ) : null}
+              {conflictsCount > 0 ? (
+                <>
+                  <span className="text-[var(--kh-text-muted)]">·</span>
+                  <span className="text-orange-300 tabular-nums">
+                    {conflictsCount.toLocaleString('fa-IR')} اختلاف کاندیدا
+                  </span>
+                </>
+              ) : null}
+              {validation.uncertainCount > 0 ? (
+                <>
+                  <span className="text-[var(--kh-text-muted)]">·</span>
+                  <span className="text-amber-300 tabular-nums">
+                    {validation.uncertainCount.toLocaleString('fa-IR')} نامطمئن
+                  </span>
+                </>
+              ) : null}
+            </>
+          ) : null}
+          {hasUnsavedChanges ? (
+            <>
+              <span className="text-[var(--kh-text-muted)]">·</span>
+              <span className="text-amber-300 font-semibold">تغییرات ذخیره‌نشده</span>
+            </>
+          ) : null}
+        </div>
 
-            {hasUnsavedChanges ? (
-              <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[11px] font-bold">
-                تغییرات ذخیره‌نشده
-              </span>
-            ) : null}
-          </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <AdminButton
+            size="sm"
+            variant="ghost"
+            onClick={() => onAutoFollowChange(!autoFollow)}
+          >
+            {autoFollow ? '✓ اسکرول خودکار' : 'اسکرول خودکار'}
+          </AdminButton>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <AdminButton
-              size="sm"
-              variant={autoFollow ? 'primary' : 'secondary'}
-              onClick={() => onAutoFollowChange(!autoFollow)}
-            >
-              اسکرول خودکار
-            </AdminButton>
+          <AdminButton
+            size="sm"
+            variant="secondary"
+            disabled={Boolean(busyAction) || segments.length === 0}
+            onClick={onSaveDraft}
+          >
+            <Save size={13} />
+            {busyAction === 'save' ? 'در حال ذخیره…' : 'ذخیره'}
+          </AdminButton>
 
-            <AdminButton
-              size="sm"
-              variant="secondary"
-              disabled={Boolean(busyAction) || segments.length === 0}
-              onClick={onSaveDraft}
-            >
-              <Save size={13} />
-              {busyAction === 'save' ? 'در حال ذخیره…' : 'ذخیره پیش‌نویس'}
-            </AdminButton>
+          <AdminButton
+            size="sm"
+            variant="secondary"
+            disabled={Boolean(busyAction) || jobRunning || segments.length === 0}
+            onClick={onAcousticRealign}
+            title="هم‌ترازی مجدد تایم‌کدها با امواج صوتی بدون تماس با Gemini"
+          >
+            <Activity size={13} />
+            هم‌ترازی صوتی
+          </AdminButton>
 
-            <AdminButton
-              size="sm"
-              variant="secondary"
-              disabled={Boolean(busyAction) || jobRunning || segments.length === 0}
-              onClick={onAcousticRealign}
-              title="هم‌ترازی مجدد تایم‌کدها با امواج صوتی بدون تماس با Gemini API"
-            >
-              <Activity size={13} />
-              هم‌ترازی صوتی
-            </AdminButton>
+          <AdminButton
+            size="sm"
+            variant="secondary"
+            disabled={Boolean(busyAction) || jobRunning || segments.length === 0}
+            onClick={onRecheckUncertain}
+            title="بازشنوایی هدفمند خط‌های نامطمئن و دارای اختلاف"
+          >
+            <Sparkles size={13} />
+            بازشنوایی نامطمئن‌ها
+          </AdminButton>
 
-            <AdminButton
-              size="sm"
-              variant="secondary"
-              disabled={Boolean(busyAction) || jobRunning || segments.length === 0}
-              onClick={onRecheckUncertain}
-              title="بازشنوایی فقط خط‌های نامطمئن و کم‌اطمینان با Gemini"
-            >
-              <Sparkles size={13} />
-              بازشنوایی نامطمئن‌ها
-            </AdminButton>
-
-            {draftStatus !== 'approved' && draftStatus !== 'published' ? (
-              <AdminButton
-                size="sm"
-                variant="secondary"
-                disabled={Boolean(busyAction) || jobRunning || !validation?.canPublish || hasUnsavedChanges}
-                onClick={onApproveDraft}
-                title={hasUnsavedChanges ? 'ابتدا پیش‌نویس را ذخیره کنید' : 'تأیید نهایی پیش‌نویس'}
-              >
-                <CheckCircle2 size={13} className="text-emerald-300" />
-                تأیید نهایی
-              </AdminButton>
-            ) : null}
-
+          {draftStatus === 'approved' ? (
             <AdminButton
               size="sm"
               variant="primary"
-              disabled={
-                Boolean(busyAction) ||
-                jobRunning ||
-                hasUnsavedChanges ||
-                draftStatus !== 'approved' ||
-                !validation?.canPublish
-              }
+              disabled={Boolean(busyAction) || jobRunning || hasUnsavedChanges || !validation?.canPublish}
               onClick={() => setPublishConfirmOpen(true)}
-              title={
-                draftStatus !== 'approved'
-                  ? 'ابتدا روی دکمه «تأیید نهایی» کلیک کنید'
-                  : 'انتشار ایمن در کاتالوگ عمومی خیمه'
-              }
             >
               <Send size={13} />
               انتشار در کاتالوگ
             </AdminButton>
-          </div>
+          ) : (
+            <AdminButton
+              size="sm"
+              variant="primary"
+              disabled={Boolean(busyAction) || jobRunning || !validation?.canPublish || hasUnsavedChanges || segments.length === 0}
+              onClick={onApproveDraft}
+              title={hasUnsavedChanges ? 'ابتدا پیش‌نویس را ذخیره کنید' : 'تأیید نهایی پیش‌نویس'}
+            >
+              <CheckCircle2 size={13} />
+              تأیید نهایی
+            </AdminButton>
+          )}
         </div>
       </div>
 
-      {/* Main Split: Synchronized Segment List + Validation/RAG/Versions Sidebar */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        {/* Segments Editor Column */}
-        <div className="xl:col-span-8 rounded-[var(--kh-radius-lg)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)]/40">
-            <div className="text-xs font-bold text-[var(--kh-text-primary)]">
-              بخش‌های متن و تایم‌کد ({segments.length.toLocaleString('fa-IR')} سطر)
+      {/* Main Workspace Split: Hairline-divided lyrics list + clean inspector */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        {/* Lyrics Timeline Column */}
+        <div className="xl:col-span-8 min-w-0">
+          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[var(--kh-border-default)]">
+            <div className="text-xs font-semibold text-[var(--kh-text-secondary)] tabular-nums">
+              متن و زمان‌بندی · {segments.length.toLocaleString('fa-IR')} سطر
             </div>
             <AdminButton size="sm" variant="ghost" onClick={() => addSegmentAfter(segments.length - 1)}>
               <Plus size={13} /> افزودن سطر
             </AdminButton>
           </div>
 
-          <div className="max-h-[560px] overflow-y-auto divide-y divide-[var(--kh-border-subtle)] p-2 space-y-1.5 custom-scrollbar">
+          <div className="max-h-[600px] overflow-y-auto divide-y divide-[var(--kh-border-subtle)] custom-scrollbar">
             {segments.length === 0 ? (
-              <div className="py-12 text-center text-xs text-[var(--kh-text-muted)]">
-                هنوز سطری وجود ندارد. می‌توانید پردازش AI را شروع کنید یا به‌صورت دستی سطر اضافه نمایید.
+              <div className="py-14 text-center text-xs text-[var(--kh-text-muted)]">
+                هنوز سطری استخراج نشده است. می‌توانید پردازش هوشمند را شروع کنید یا به‌صورت دستی سطر اضافه نمایید.
               </div>
             ) : (
               segments.map((seg, idx) => {
                 const isPlayingRow = playingSegmentId === seg.id;
                 const isSelected = activeSegmentId === seg.id;
-                const stBadge = segmentStatusBadge(seg);
-                const alBadge = alignmentSourceBadge(seg);
+                const lineDir = getLineDirection(seg.language, seg.text);
+                const stateInfo = quietSegmentStateLabel(seg);
+                const candidates = (seg.candidates || []).filter((c) => c.text.trim().length > 0);
+                const uniqueAltCandidates = candidates.filter((c) => c.text.trim() !== seg.text.trim());
+                const lexHints = (seg.wordFlags || []).filter((f) => f.reason === 'lexicon_hint' && f.suggestion);
+                const hasExtras = uniqueAltCandidates.length > 0 || lexHints.length > 0 || isSelected || expandedRowId === seg.id;
+                const langShort = seg.language ? LYRICS_LANGUAGE_SHORT_LABELS[seg.language] : '';
 
                 return (
                   <div
@@ -422,19 +449,19 @@ export function StudioLyricsEditor({
                       rowRefs.current[seg.id] = el;
                     }}
                     onClick={() => onSelectSegment(seg, false)}
-                    className={`rounded-[var(--kh-radius-md)] border p-2.5 sm:p-3 transition-colors space-y-2 ${
+                    className={`py-3 px-2.5 transition-colors space-y-2 ${
                       isPlayingRow
-                        ? 'border-[var(--kh-accent)] bg-[var(--kh-accent-soft)]'
+                        ? 'bg-[var(--kh-accent-soft)]'
                         : isSelected
-                          ? 'border-[var(--kh-border-strong)] bg-[var(--adm-bg-surface-2)]'
-                          : 'border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)]/40 hover:bg-[var(--adm-bg-surface-2)]/60'
+                          ? 'bg-white/[0.03]'
+                          : 'hover:bg-white/[0.02]'
                     }`}
                   >
-                    {/* Header Row: Index, Badges, Timestamps, Action Icons */}
+                    {/* Quiet Single-Line Metadata & Controls */}
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] font-mono text-[var(--kh-text-muted)] kh-ltr w-6">
-                          #{idx + 1}
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                        <span className="font-mono text-[var(--kh-text-muted)] kh-ltr tabular-nums w-6">
+                          {idx + 1}
                         </span>
                         <button
                           type="button"
@@ -443,24 +470,52 @@ export function StudioLyricsEditor({
                             onSelectSegment(seg, true);
                           }}
                           title="پخش از همین لحظه"
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--kh-accent)]/15 text-[var(--kh-accent-hover)] hover:bg-[var(--kh-accent)]/25 text-[11px] font-mono kh-ltr cursor-pointer"
+                          className="inline-flex items-center gap-1 font-mono text-[var(--kh-accent-hover)] hover:underline kh-ltr tabular-nums cursor-pointer"
                         >
                           <Play size={10} />
                           {formatMsToTimestamp(seg.startMs)} → {formatMsToTimestamp(seg.endMs)}
                         </button>
-
-                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${stBadge.cls}`}>
-                          {stBadge.label}
-                        </span>
-                        <span className={`px-1.5 py-0.5 rounded border text-[10px] ${alBadge.cls}`}>
-                          {alBadge.label}
-                        </span>
-                        <span className="text-[10px] text-[var(--kh-text-muted)] kh-ltr">
-                          {Math.round(seg.confidence * 100)}%
-                        </span>
+                        {langShort && seg.status !== 'instrumental' ? (
+                          <>
+                            <span className="text-[var(--kh-text-muted)]">·</span>
+                            <span
+                              className="font-mono text-[10px] text-[var(--kh-text-secondary)] kh-ltr"
+                              title={seg.language ? LYRICS_LANGUAGE_LABELS_FA[seg.language] : undefined}
+                            >
+                              {langShort}
+                              {seg.isCodeSwitched ? '⇄' : ''}
+                            </span>
+                          </>
+                        ) : null}
+                        <span className="text-[var(--kh-text-muted)]">·</span>
+                        <span className={stateInfo.cls}>{stateInfo.text}</span>
+                        {seg.alignmentSource === 'estimated_drift_corrected' ? (
+                          <>
+                            <span className="text-[var(--kh-text-muted)]">·</span>
+                            <span className="text-amber-300/80">تخمینی</span>
+                          </>
+                        ) : null}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1">
+                      <div className="flex items-center gap-0.5">
+                        {uniqueAltCandidates.length > 0 || lexHints.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedRowId((cur) => (cur === seg.id ? null : seg.id));
+                            }}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] text-orange-300 hover:bg-white/[0.06] cursor-pointer"
+                            title="مشاهده گزینه‌های جایگزین و پیشنهادهای املایی"
+                          >
+                            <span>
+                              {uniqueAltCandidates.length > 0
+                                ? `${uniqueAltCandidates.length} گزینه`
+                                : `${lexHints.length} پیشنهاد`}
+                            </span>
+                            {expandedRowId === seg.id ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -468,8 +523,8 @@ export function StudioLyricsEditor({
                             onReprocessRange(Math.max(0, seg.startMs - 2000), seg.endMs + 2000);
                           }}
                           disabled={jobRunning}
-                          title="بازپردازش هوشمند فقط همین بازه"
-                          className="p-1 rounded text-[var(--kh-text-muted)] hover:text-[var(--kh-accent-hover)] hover:bg-white/[0.06] disabled:opacity-40 cursor-pointer"
+                          title="بازشنوایی فقط همین بازه"
+                          className="p-1 rounded text-[var(--kh-text-muted)] hover:text-[var(--kh-accent-hover)] hover:bg-white/[0.06] disabled:opacity-35 cursor-pointer"
                         >
                           <RefreshCw size={12} />
                         </button>
@@ -479,7 +534,7 @@ export function StudioLyricsEditor({
                             e.stopPropagation();
                             splitSegment(seg.id);
                           }}
-                          title="تقسیم سطر در موقعیت پخش (یا وسط)"
+                          title="تقسیم سطر در لحظه پخش"
                           className="p-1 rounded text-[var(--kh-text-muted)] hover:text-white hover:bg-white/[0.06] cursor-pointer"
                         >
                           <Scissors size={12} />
@@ -503,7 +558,7 @@ export function StudioLyricsEditor({
                             e.stopPropagation();
                             addSegmentAfter(idx);
                           }}
-                          title="افزودن سطر زیر این خط"
+                          title="افزودن سطر جدید"
                           className="p-1 rounded text-[var(--kh-text-muted)] hover:text-white hover:bg-white/[0.06] cursor-pointer"
                         >
                           <Plus size={12} />
@@ -515,112 +570,183 @@ export function StudioLyricsEditor({
                             deleteSeg(seg.id);
                           }}
                           title="حذف سطر"
-                          className="p-1 rounded text-red-400/75 hover:text-red-300 hover:bg-red-500/10 cursor-pointer"
+                          className="p-1 rounded text-[var(--kh-text-muted)] hover:text-red-300 hover:bg-red-500/10 cursor-pointer"
                         >
                           <Trash2 size={12} />
                         </button>
                       </div>
                     </div>
 
-                    {/* Text Edit Input */}
+                    {/* Auto-direction text input (LTR for Turkish/Azerbaijani, RTL for Arabic/Persian) */}
                     <input
                       type="text"
+                      dir={lineDir}
                       value={seg.text}
                       onChange={(e) => updateSeg(seg.id, { text: e.target.value })}
-                      placeholder="متن خوانده‌شده در این بازه..."
-                      className={`${adminInputClass} text-sm font-medium`}
+                      placeholder="متن خوانده‌شده در این بازه…"
+                      className={`w-full rounded-[var(--kh-radius-sm)] bg-[var(--adm-bg-canvas)]/70 border border-[var(--kh-border-subtle)] focus:border-[var(--kh-accent)] focus:outline-none px-3 py-2 text-sm text-[var(--kh-text-primary)] placeholder:text-[var(--kh-text-muted)] ${
+                        lineDir === 'ltr' ? 'text-left' : 'text-right'
+                      }`}
                     />
 
-                    {/* Fine Timestamp Controls */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-2 kh-ltr">
-                        <div className="inline-flex items-center gap-1 rounded border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)] px-1.5 py-0.5">
-                          <span className="text-[var(--kh-text-muted)]">Start:</span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              nudgeTime(seg.id, 'startMs', -100);
-                            }}
-                            className="px-1 hover:text-white cursor-pointer"
-                          >
-                            -0.1s
-                          </button>
-                          <span className="font-mono text-[var(--kh-text-primary)]">
-                            {(seg.startMs / 1000).toFixed(2)}s
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              nudgeTime(seg.id, 'startMs', 100);
-                            }}
-                            className="px-1 hover:text-white cursor-pointer"
-                          >
-                            +0.1s
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              updateSeg(seg.id, {
-                                startMs: Math.min(seg.endMs - 200, Math.max(0, currentTimeMs)),
-                              });
-                            }}
-                            title="تنظیم زمان شروع برابر با لحظه فعلی پخش"
-                            className="px-1 text-[var(--kh-accent-hover)] hover:underline cursor-pointer flex items-center gap-0.5"
-                          >
-                            <Crosshair size={10} /> Pin
-                          </button>
-                        </div>
-
-                        <div className="inline-flex items-center gap-1 rounded border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)] px-1.5 py-0.5">
-                          <span className="text-[var(--kh-text-muted)]">End:</span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              nudgeTime(seg.id, 'endMs', -100);
-                            }}
-                            className="px-1 hover:text-white cursor-pointer"
-                          >
-                            -0.1s
-                          </button>
-                          <span className="font-mono text-[var(--kh-text-primary)]">
-                            {(seg.endMs / 1000).toFixed(2)}s
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              nudgeTime(seg.id, 'endMs', 100);
-                            }}
-                            className="px-1 hover:text-white cursor-pointer"
-                          >
-                            +0.1s
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              updateSeg(seg.id, {
-                                endMs: Math.max(seg.startMs + 250, currentTimeMs),
-                              });
-                            }}
-                            title="تنظیم زمان پایان برابر با لحظه فعلی پخش"
-                            className="px-1 text-[var(--kh-accent-hover)] hover:underline cursor-pointer flex items-center gap-0.5"
-                          >
-                            <Crosshair size={10} /> Pin
-                          </button>
-                        </div>
+                    {/* Warning message if any */}
+                    {seg.uncertainReason || (seg.validationIssues && seg.validationIssues.length > 0) ? (
+                      <div className="text-[11px] text-amber-300/90 leading-relaxed">
+                        {seg.uncertainReason || seg.validationIssues?.[0]}
                       </div>
+                    ) : null}
 
-                      {seg.uncertainReason || (seg.validationIssues && seg.validationIssues.length > 0) ? (
-                        <div className="text-amber-300/90 text-[11px]">
-                          {seg.uncertainReason || seg.validationIssues?.[0]}
-                        </div>
-                      ) : null}
-                    </div>
+                    {/* Expandable Candidates, Non-Destructive Lexicon Hints & Fine Timing */}
+                    {hasExtras ? (
+                      <div className="space-y-2 pt-1">
+                        {uniqueAltCandidates.length > 0 ? (
+                          <div className="space-y-1 pr-2 border-r border-orange-400/40">
+                            <div className="text-[10px] text-orange-300/90">
+                              کاندیداهای جایگزین (ابتدا با صوت گوش دهید و سپس انتخاب کنید):
+                            </div>
+                            {uniqueAltCandidates.map((cand) => (
+                              <div
+                                key={cand.id}
+                                className="flex items-center justify-between gap-2 text-xs py-1"
+                              >
+                                <span
+                                  dir={getLineDirection(cand.language, cand.text)}
+                                  className="text-[var(--kh-text-secondary)] flex-1 min-w-0 truncate"
+                                >
+                                  {cand.text}
+                                  <span className="text-[10px] text-[var(--kh-text-muted)] mx-1.5">
+                                    ({candidateSourceLabel(cand.source)}
+                                    {typeof cand.disagreementScore === 'number'
+                                      ? ` · ${Math.round(cand.disagreementScore * 100)}% تفاوت`
+                                      : ''}
+                                    )
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    applyCandidate(seg.id, cand.text);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/[0.07] hover:bg-[var(--kh-accent-soft)] hover:text-[var(--kh-accent-hover)] text-[10px] text-[var(--kh-text-primary)] shrink-0 cursor-pointer"
+                                >
+                                  <Check size={10} />
+                                  انتخاب
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+
+                        {lexHints.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--kh-text-muted)]">
+                            <span>پیشنهاد املایی (اختیاری):</span>
+                            {lexHints.slice(0, 4).map((hint, hi) => (
+                              <button
+                                key={`${hint.word}-${hi}`}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (hint.suggestion) {
+                                    applyLexiconSuggestion(seg, hint.index, hint.suggestion);
+                                  }
+                                }}
+                                title={hint.note}
+                                className="inline-flex items-center gap-1 text-[var(--kh-accent-hover)] hover:underline cursor-pointer"
+                              >
+                                <span className="line-through text-[var(--kh-text-muted)]">{hint.word}</span>
+                                <span>→</span>
+                                <span>{hint.suggestion}</span>
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+
+                        {isSelected ? (
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--kh-text-muted)] kh-ltr pt-0.5">
+                            <div className="inline-flex items-center gap-1.5">
+                              <span>Start</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  nudgeTime(seg.id, 'startMs', -100);
+                                }}
+                                className="px-1 hover:text-white cursor-pointer"
+                              >
+                                -0.1s
+                              </button>
+                              <span className="font-mono text-[var(--kh-text-primary)] tabular-nums">
+                                {(seg.startMs / 1000).toFixed(2)}s
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  nudgeTime(seg.id, 'startMs', 100);
+                                }}
+                                className="px-1 hover:text-white cursor-pointer"
+                              >
+                                +0.1s
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  updateSeg(seg.id, {
+                                    startMs: Math.min(seg.endMs - 200, Math.max(0, currentTimeMs)),
+                                  });
+                                }}
+                                title="تنظیم شروع برابر با لحظه پخش"
+                                className="inline-flex items-center gap-0.5 text-[var(--kh-accent-hover)] hover:underline cursor-pointer"
+                              >
+                                <Crosshair size={10} /> Pin
+                              </button>
+                            </div>
+
+                            <div className="inline-flex items-center gap-1.5">
+                              <span>End</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  nudgeTime(seg.id, 'endMs', -100);
+                                }}
+                                className="px-1 hover:text-white cursor-pointer"
+                              >
+                                -0.1s
+                              </button>
+                              <span className="font-mono text-[var(--kh-text-primary)] tabular-nums">
+                                {(seg.endMs / 1000).toFixed(2)}s
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  nudgeTime(seg.id, 'endMs', 100);
+                                }}
+                                className="px-1 hover:text-white cursor-pointer"
+                              >
+                                +0.1s
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  updateSeg(seg.id, {
+                                    endMs: Math.max(seg.startMs + 250, currentTimeMs),
+                                  });
+                                }}
+                                title="تنظیم پایان برابر با لحظه پخش"
+                                className="inline-flex items-center gap-0.5 text-[var(--kh-accent-hover)] hover:underline cursor-pointer"
+                              >
+                                <Crosshair size={10} /> Pin
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })
@@ -628,13 +754,13 @@ export function StudioLyricsEditor({
           </div>
         </div>
 
-        {/* Right Inspector: Validation / Isolated Track RAG / Versions & Rollback */}
-        <div className="xl:col-span-4 rounded-[var(--kh-radius-lg)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-surface)] overflow-hidden">
-          <div className="flex border-b border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)]/40 p-1.5 gap-1">
+        {/* Right Inspector Column (flat hairline tabs, no nested cards) */}
+        <div className="xl:col-span-4 min-w-0">
+          <div className="flex border-b border-[var(--kh-border-default)] gap-4">
             {[
-              { id: 'validation', label: 'اعتبارسنجی', icon: AlertTriangle, count: validation?.issues.length },
-              { id: 'rag', label: 'حافظه اختصاصی ترک', icon: Layers, count: manualCorrections.length },
-              { id: 'versions', label: 'نسخه‌ها و بازگشت', icon: History, count: versions.length },
+              { id: 'review', label: 'بازبینی', icon: AlertTriangle, count: issuesCount },
+              { id: 'versions', label: 'تاریخچه', icon: History, count: versions.length },
+              { id: 'rag', label: 'حافظه ترک', icon: Layers, count: manualCorrections.length },
             ].map((t) => {
               const Icon = t.icon;
               const active = inspectorTab === t.id;
@@ -642,49 +768,53 @@ export function StudioLyricsEditor({
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => setInspectorTab(t.id as 'validation' | 'rag' | 'versions')}
-                  className={`flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+                  onClick={() => setInspectorTab(t.id as 'review' | 'versions' | 'rag')}
+                  className={`inline-flex items-center gap-1.5 pb-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)]'
-                      : 'text-[var(--kh-text-secondary)] hover:text-white'
+                      ? 'border-[var(--kh-accent)] text-[var(--kh-text-primary)]'
+                      : 'border-transparent text-[var(--kh-text-muted)] hover:text-[var(--kh-text-secondary)]'
                   }`}
                 >
                   <Icon size={12} />
                   <span>{t.label}</span>
-                  {typeof t.count === 'number' && t.count > 0 ? (
-                    <span className="text-[10px] opacity-75">({t.count})</span>
+                  {t.count > 0 ? (
+                    <span className="text-[11px] opacity-70 tabular-nums">
+                      ({t.count.toLocaleString('fa-IR')})
+                    </span>
                   ) : null}
                 </button>
               );
             })}
           </div>
 
-          <div className="p-3.5 max-h-[540px] overflow-y-auto space-y-3 text-xs custom-scrollbar">
-            {inspectorTab === 'validation' ? (
+          <div className="pt-3 max-h-[560px] overflow-y-auto space-y-2.5 text-xs custom-scrollbar">
+            {inspectorTab === 'review' ? (
               <>
-                {validation ? (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="p-2.5 rounded border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)]/50">
-                      <div className="text-[11px] text-[var(--kh-text-muted)]">تأیید صوتی واقعی</div>
-                      <div className="text-base font-bold text-emerald-300 mt-0.5 kh-num">
-                        {validation.acousticVerifiedCount.toLocaleString('fa-IR')}
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)]/50">
-                      <div className="text-[11px] text-[var(--kh-text-muted)]">تخمین / نیازمند بررسی</div>
-                      <div className="text-base font-bold text-amber-300 mt-0.5 kh-num">
-                        {(validation.estimatedCount + validation.uncertainCount).toLocaleString('fa-IR')}
-                      </div>
-                    </div>
+                {validation?.detectedLanguages && Object.keys(validation.detectedLanguages).length > 0 ? (
+                  <div className="text-[11px] text-[var(--kh-text-secondary)] pb-2 border-b border-[var(--kh-border-subtle)] flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="text-[var(--kh-text-muted)]">ترکیب زبان خطوط:</span>
+                    {Object.entries(validation.detectedLanguages).map(([code, count]) => (
+                      <span key={code} className="tabular-nums">
+                        {LYRICS_LANGUAGE_LABELS_FA[code as SegmentLanguageCode] || code}:{' '}
+                        <strong className="text-[var(--kh-text-primary)]">
+                          {Number(count).toLocaleString('fa-IR')}
+                        </strong>
+                      </span>
+                    ))}
+                    {(validation.codeSwitchCount || 0) > 0 ? (
+                      <span className="text-sky-300 tabular-nums">
+                        · {validation.codeSwitchCount?.toLocaleString('fa-IR')} خط ترکیبی
+                      </span>
+                    ) : null}
                   </div>
                 ) : null}
 
                 {!validation?.issues.length ? (
-                  <div className="py-6 text-center text-emerald-300/90">
-                    هیچ خطای ساختاری یا تداخلی یافت نشد.
+                  <div className="py-8 text-center text-[var(--kh-text-muted)]">
+                    موردی برای بازبینی ثبت نشده است.
                   </div>
                 ) : (
-                  <div className="space-y-1.5">
+                  <div className="divide-y divide-[var(--kh-border-subtle)]">
                     {validation.issues.map((iss, i) => (
                       <button
                         key={i}
@@ -695,12 +825,12 @@ export function StudioLyricsEditor({
                             : undefined;
                           if (target) onSelectSegment(target, true);
                         }}
-                        className={`w-full text-right p-2 rounded border text-[11px] cursor-pointer transition-colors ${
+                        className={`w-full text-right py-2 text-[11px] leading-relaxed cursor-pointer hover:bg-white/[0.03] transition-colors ${
                           iss.severity === 'error'
-                            ? 'border-red-500/35 bg-red-500/10 text-red-200'
+                            ? 'text-red-300'
                             : iss.severity === 'warning'
-                              ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
-                              : 'border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)]/50 text-[var(--kh-text-secondary)]'
+                              ? 'text-amber-200/90'
+                              : 'text-[var(--kh-text-muted)]'
                         }`}
                       >
                         {iss.message}
@@ -710,102 +840,84 @@ export function StudioLyricsEditor({
                 )}
 
                 {draftStatus === 'awaiting_review' ? (
-                  <div className="pt-2 border-t border-[var(--kh-border-subtle)] flex justify-end">
+                  <div className="pt-3 border-t border-[var(--kh-border-subtle)] flex justify-end">
                     <AdminButton size="sm" variant="danger" onClick={onRejectDraft}>
-                      رد کردن پیش‌نویس فعلی
+                      رد پیش‌نویس فعلی
                     </AdminButton>
                   </div>
                 ) : null}
               </>
             ) : null}
 
-            {inspectorTab === 'rag' ? (
-              <div className="space-y-3">
-                <div className="p-2.5 rounded border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)]/50 space-y-1">
-                  <div className="font-bold text-[var(--kh-text-primary)]">پروفایل آکوستیک ایزوله ترک</div>
-                  {acousticSummary ? (
-                    <div className="grid grid-cols-2 gap-1.5 text-[11px] text-[var(--kh-text-secondary)] pt-1">
-                      <span>نواحی آواز: {acousticSummary.vocalRegionsCount}</span>
-                      <span>فواصل بی‌کلام: {acousticSummary.instrumentalGapsCount}</span>
-                      <span>پوشش آواز: {Math.round(acousticSummary.vocalCoverageRatio * 100)}%</span>
-                      <span>نویز پایه: {acousticSummary.noiseFloorDb} dB</span>
-                    </div>
-                  ) : (
-                    <div className="text-[11px] text-[var(--kh-text-muted)]">هنوز تحلیل صوتی ثبت نشده است.</div>
-                  )}
-                </div>
-
-                <div>
-                  <div className="font-bold text-[var(--kh-text-primary)] mb-1.5">
-                    تاریخچه اصلاحات دستی ثبت‌شده در RAG ({manualCorrections.length})
-                  </div>
-                  {manualCorrections.length === 0 ? (
-                    <div className="text-[11px] text-[var(--kh-text-muted)]">
-                      هنوز اصلاح دستی برای این ترک ثبت نشده است. هر ویرایش شما پس از ذخیره در حافظه اختصاصی همین ترک حفظ می‌شود.
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {[...manualCorrections].reverse().slice(0, 20).map((c) => (
-                        <div
-                          key={c.id}
-                          className="p-2 rounded border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)]/50 space-y-1"
-                        >
-                          <div className="flex items-center justify-between text-[10px] text-[var(--kh-text-muted)]">
-                            <span className="kh-ltr">
-                              {formatMsToTimestamp(c.startMs)} – {formatMsToTimestamp(c.endMs)}
-                            </span>
-                            <span>{c.by}</span>
-                          </div>
-                          {c.originalText !== c.correctedText ? (
-                            <div className="text-[11px]">
-                              <div className="line-through text-red-300/70">{c.originalText || '—'}</div>
-                              <div className="text-teal-200">{c.correctedText}</div>
-                            </div>
-                          ) : (
-                            <div className="text-[11px] text-teal-200">{c.note || 'تنظیم زمان'}</div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ) : null}
-
             {inspectorTab === 'versions' ? (
-              <div className="space-y-2">
-                {versions.length === 0 ? (
-                  <div className="py-6 text-center text-[var(--kh-text-muted)]">
-                    هنوز هیچ نسخه‌ای در تاریخچه این ترک ذخیره نشده است.
-                  </div>
-                ) : (
-                  [...versions].reverse().map((ver) => (
-                    <div
-                      key={ver.versionId}
-                      className="p-2.5 rounded border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)]/50 space-y-1.5"
-                    >
+              versions.length === 0 ? (
+                <div className="py-8 text-center text-[var(--kh-text-muted)]">
+                  هنوز نسخه‌ای ذخیره نشده است.
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--kh-border-subtle)]">
+                  {[...versions].reverse().map((ver) => (
+                    <div key={ver.versionId} className="py-2.5 space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[var(--kh-text-primary)]">{ver.action}</span>
-                        <span className="text-[10px] text-[var(--kh-text-muted)] kh-ltr">
+                        <span className="font-semibold text-[var(--kh-text-primary)]">{ver.action}</span>
+                        <span className="text-[10px] text-[var(--kh-text-muted)] kh-ltr tabular-nums">
                           {new Date(ver.createdAt).toLocaleString('fa-IR')}
                         </span>
                       </div>
-                      <div className="text-[11px] text-[var(--kh-text-secondary)]">
-                        {ver.note || ver.source} · {ver.syncedLines?.length || 0} خط · توسط {ver.createdBy}
+                      <div className="text-[11px] text-[var(--kh-text-muted)]">
+                        {ver.note || ver.source} · {(ver.syncedLines?.length || 0).toLocaleString('fa-IR')} خط · {ver.createdBy}
                       </div>
-                      <div className="flex justify-end">
-                        <AdminButton
-                          size="sm"
-                          variant="secondary"
+                      <div className="pt-0.5">
+                        <button
+                          type="button"
                           onClick={() => setRollbackTarget(ver)}
                           disabled={Boolean(busyAction)}
+                          className="inline-flex items-center gap-1 text-[11px] text-[var(--kh-accent-hover)] hover:underline disabled:opacity-40 cursor-pointer"
                         >
-                          <RotateCcw size={12} />
+                          <RotateCcw size={11} />
                           بازگردانی این نسخه
-                        </AdminButton>
+                        </button>
                       </div>
                     </div>
-                  ))
+                  ))}
+                </div>
+              )
+            ) : null}
+
+            {inspectorTab === 'rag' ? (
+              <div className="space-y-3">
+                {acousticSummary ? (
+                  <div className="text-[11px] text-[var(--kh-text-muted)] pb-2 border-b border-[var(--kh-border-subtle)] tabular-nums">
+                    آواز: {acousticSummary.vocalRegionsCount} بازه · بی‌کلام: {acousticSummary.instrumentalGapsCount} · پوشش:{' '}
+                    {Math.round(acousticSummary.vocalCoverageRatio * 100)}٪ · نویز پایه: {acousticSummary.noiseFloorDb} dB
+                  </div>
+                ) : null}
+
+                {manualCorrections.length === 0 ? (
+                  <div className="py-6 text-center text-[var(--kh-text-muted)]">
+                    هنوز اصلاح دستی ثبت نشده است.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--kh-border-subtle)]">
+                    {[...manualCorrections].reverse().slice(0, 20).map((c) => (
+                      <div key={c.id} className="py-2 space-y-0.5">
+                        <div className="flex items-center justify-between text-[10px] text-[var(--kh-text-muted)]">
+                          <span className="kh-ltr tabular-nums">
+                            {formatMsToTimestamp(c.startMs)} – {formatMsToTimestamp(c.endMs)}
+                          </span>
+                          <span>{c.by}</span>
+                        </div>
+                        {c.originalText !== c.correctedText ? (
+                          <div className="text-[11px] space-y-0.5">
+                            <div className="line-through text-red-300/70">{c.originalText || '—'}</div>
+                            <div className="text-teal-200">{c.correctedText}</div>
+                          </div>
+                        ) : (
+                          <div className="text-[11px] text-[var(--kh-text-secondary)]">{c.note || 'تنظیم زمان'}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             ) : null}
@@ -840,10 +952,10 @@ export function StudioLyricsEditor({
       >
         <div className="space-y-2.5 text-xs text-[var(--kh-text-secondary)] leading-relaxed">
           <p>
-            آیا مطمئن هستید که می‌خواهید <strong className="text-white">{nonInstrumentalCount} خط زمان‌بندی‌شده</strong> را برای نوای «{trackTitle}» در کاتالوگ عمومی خیمه منتشر کنید؟
+            آیا از انتشار <strong className="text-white">{nonInstrumentalCount.toLocaleString('fa-IR')} خط زمان‌بندی‌شده</strong> برای نوای «{trackTitle}» در کاتالوگ عمومی خیمه مطمئن هستید؟
           </p>
           <p className="text-[var(--kh-text-muted)]">
-            در صورت وجود متن قبلی، یک نسخه پشتیبان کامل پیش از انتشار در تاریخچه نسخه‌ها ذخیره خواهد شد تا امکان بازگردانی آنی وجود داشته باشد.
+            در صورت وجود متن قبلی، یک نسخه پشتیبان کامل پیش از انتشار در تاریخچه نسخه‌ها ذخیره خواهد شد.
           </p>
         </div>
       </AdminModal>
@@ -874,7 +986,7 @@ export function StudioLyricsEditor({
         }
       >
         <p className="text-xs text-[var(--kh-text-secondary)] leading-relaxed">
-          نسخه فعلی منتشرشده ابتدا بکاپ گرفته می‌شود و سپس متن زنده نوا به نسخه انتخاب‌شده ({rollbackTarget?.syncedLines?.length || 0} خط) بازگردانی خواهد شد.
+          نسخه فعلی منتشرشده ابتدا بکاپ گرفته می‌شود و سپس متن زنده نوا به نسخه انتخاب‌شده ({(rollbackTarget?.syncedLines?.length || 0).toLocaleString('fa-IR')} خط) بازگردانی خواهد شد.
         </p>
       </AdminModal>
     </div>

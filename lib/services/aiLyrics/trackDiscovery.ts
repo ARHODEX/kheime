@@ -169,7 +169,19 @@ export async function discoverCatalogLyricsStatus(
     musicIndex: Array<Record<string, unknown>>;
     lyricsDoc: LyricsDoc;
     jobsByTrack: Map<string, LyricsJobRecord>;
-    ragIndexMap: Map<string, Pick<TrackRagMemory, 'draftStatus' | 'lastProcessedAt' | 'attemptsCount' | 'lastJobId'>>;
+    ragIndexMap: Map<
+      string,
+      Pick<
+        TrackRagMemory,
+        | 'draftStatus'
+        | 'lastProcessedAt'
+        | 'attemptsCount'
+        | 'lastJobId'
+        | 'detectedLanguage'
+        | 'languageLocked'
+        | 'languageUncertain'
+      >
+    >;
   },
   query: DiscoveryQuery = {},
 ): Promise<DiscoveryResult> {
@@ -236,6 +248,15 @@ export async function discoverCatalogLyricsStatus(
       attemptsCount: Math.max(job?.attempts || 0, rag?.attemptsCount || 0),
       draftStatus: rag?.draftStatus || 'none',
       lastJobId: job?.jobId || rag?.lastJobId,
+      ...(job?.detectedLanguage || rag?.detectedLanguage
+        ? { detectedLanguage: job?.detectedLanguage || rag?.detectedLanguage }
+        : {}),
+      ...(typeof (job?.languageLocked ?? rag?.languageLocked) === 'boolean'
+        ? { languageLocked: job?.languageLocked ?? rag?.languageLocked }
+        : {}),
+      ...(typeof (job?.languageUncertain ?? rag?.languageUncertain) === 'boolean'
+        ? { languageUncertain: job?.languageUncertain ?? rag?.languageUncertain }
+        : {}),
       hasCover: Boolean(t.hasCover),
     });
   }

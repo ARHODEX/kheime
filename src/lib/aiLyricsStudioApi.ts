@@ -7,6 +7,7 @@ import type {
   LyricsVersionSnapshot,
   StudioDashboardStats,
   StudioLyricSegment,
+  TrackLanguageSelection,
   TrackRagMemory,
   ValidationSummary,
 } from '../shared/aiLyricsTypes';
@@ -85,6 +86,8 @@ export async function startStudioJob(payload: {
   mode?: JobProcessingMode;
   forceReprocess?: boolean;
   preserveManualCorrections?: boolean;
+  requestedLanguage?: TrackLanguageSelection;
+  languageLocked?: boolean;
   targetRange?: { startMs: number; endMs: number };
   targetSegmentIds?: string[];
 }): Promise<LyricsJobRecord> {
@@ -95,6 +98,26 @@ export async function startStudioJob(payload: {
   });
   const data = await parseJsonOrThrow<{ job: LyricsJobRecord }>(res, 'خطا در شروع پردازش هوشمند');
   return data.job;
+}
+
+export async function updateTrackLanguage(
+  trackKey: string,
+  language: TrackLanguageSelection,
+  locked: boolean,
+): Promise<{
+  selectedLanguage: TrackLanguageSelection;
+  languageLocked: boolean;
+  detectedLanguage?: TrackRagMemory['detectedLanguage'];
+  languageConfidence?: number;
+  languageUncertain?: boolean;
+  validation: ValidationSummary | null;
+}> {
+  const res = await adminFetch('/api/admin/lyrics-studio/tracks/language', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ trackKey, language, locked }),
+  });
+  return parseJsonOrThrow(res, 'خطا در ذخیره تنظیم زبان نوا');
 }
 
 export async function pauseStudioJob(jobId: string): Promise<LyricsJobRecord> {

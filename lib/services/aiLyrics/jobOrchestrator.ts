@@ -24,6 +24,7 @@ import type {
   ProcessingLogEntry,
   StudioDashboardStats,
   StudioLyricSegment,
+  TrackLanguageSelection,
   TrackRagMemory,
   ValidationSummary,
 } from '../../../src/shared/aiLyricsTypes';
@@ -58,6 +59,12 @@ import {
   recordManualCorrectionsDiff,
 } from './trackRagMemory';
 import { validateLyricsSegments } from './validationEngine';
+import {
+  identifySegmentLanguage,
+  identifyTrackLanguage,
+  preserveOrthographyForLanguage,
+  reconcileTranscriptionCandidates,
+} from './multilingualEngine';
 
 const JOBS_DOC_ID = 'ai_lyrics_jobs';
 const ACTIVE_JOB_LEASE_KEY = 'ai_lyrics_studio_active';
@@ -100,6 +107,8 @@ export type StartJobRequest = {
   mode?: JobProcessingMode;
   forceReprocess?: boolean;
   preserveManualCorrections?: boolean;
+  requestedLanguage?: TrackLanguageSelection;
+  languageLocked?: boolean;
   targetRange?: { startMs: number; endMs: number };
   targetSegmentIds?: string[];
   createdBy: string;
@@ -394,6 +403,46 @@ export function mergeRefinedRangeIntoSegments(
     preserveManual &&
     (seg.status === 'manually_corrected' || seg.status === 'approved' || seg.alignmentSource === 'manual');
 
+  // Reconcile disagreements on targeted/Pass-2 segments instead of silently overwriting Pass-1 output!
+  if (targetSet) {
+    const nextById = new Map<string, StudioLyricSegment>();
+    for (const seg of existing) nextById.set(seg.id, seg);
+
+    const addedUnmatched: StudioLyricSegment[] = [];
+    for (const incoming of usableVocalRefined) {
+      let matchedTarget: StudioLyricSegment | undefined;
+      let bestOverlap = 0;
+      for (const id of targetSet) {
+        const cand = nextById.get(id);
+        if (!cand || isLockedSeg(cand)) continue;
+        const ov = Math.min(cand.endMs, incoming.endMs) - Math.max(cand.startMs, incoming.startMs);
+        const minDur = Math.max(1, Math.min(cand.endMs - cand.startMs, incoming.endMs - incoming.startMs));
+        if (ov > bestOverlap && (ov > 300 || ov / minDur >= 0.35)) {
+          bestOverlap = ov;
+          matchedTarget = cand;
+        }
+      }
+      if (matchedTarget) {
+        nextById.set(
+          matchedTarget.id,
+          reconcileTranscriptionCandidates(matchedTarget, incoming, 'pass2', incoming.candidates?.[0]?.model),
+        );
+      } else {
+        addedUnmatched.push(incoming);
+      }
+    }
+
+    const nonCollidingAdded = addedUnmatched.filter((r) => {
+      return !Array.from(nextById.values()).some((k) => {
+        const ov = Math.min(k.endMs, r.endMs) - Math.max(k.startMs, r.startMs);
+        const minDur = Math.max(1, Math.min(k.endMs - k.startMs, r.endMs - r.startMs));
+        return ov > 350 || ov / minDur >= 0.45;
+      });
+    });
+
+    return [...Array.from(nextById.values()), ...nonCollidingAdded].sort((a, b) => a.startMs - b.startMs);
+  }
+
   const kept = existing.filter((seg) => {
     if (isLockedSeg(seg)) return true;
 
@@ -401,15 +450,8 @@ export function mergeRefinedRangeIntoSegments(
     const insideWindow = mid >= windowStartMs && mid <= windowEndMs;
     if (!insideWindow) return true;
 
-    // Targeted Pass-2 refinement: ONLY replace explicitly targeted segments (or uncertain ones);
-    // never wipe adjacent `high_confidence` lines that happened to sit in +/-3000ms context padding!
-    if (targetSet) {
-      if (targetSet.has(seg.id)) return false;
-      return true;
-    }
-
     // Explicit range reprocess (no targetSet): preserve adjacent high_confidence lines unless the refined batch
-    // itself covers that exact line (> 60% time overlap) with usable content.
+    // itself covers that exact line (> 55% time overlap) with usable content.
     if (seg.reviewCategory === 'high_confidence' && seg.status === 'recognized' && seg.confidence >= 0.8) {
       const segDur = Math.max(1, seg.endMs - seg.startMs);
       const replacedByRefined = usableVocalRefined.some((r) => {
@@ -426,7 +468,6 @@ export function mergeRefinedRangeIntoSegments(
     const collidesWithKeptProtected = kept.some((k) => {
       const protectedSeg =
         isLockedSeg(k) ||
-        (targetSet !== null && !targetSet.has(k.id)) ||
         (k.reviewCategory === 'high_confidence' && k.status === 'recognized' && k.confidence >= 0.8);
       if (!protectedSeg) return false;
       const ov = Math.min(k.endMs, r.endMs) - Math.max(k.startMs, r.startMs);
@@ -637,6 +678,16 @@ export async function startLyricsStudioJob(
 
       const existingRag = await loadTrackRagMemory(deps.store, canonKey);
       const now = Date.now();
+      const effectiveReqLang: TrackLanguageSelection =
+        req.requestedLanguage && req.requestedLanguage !== 'auto'
+          ? req.requestedLanguage
+          : existingRag?.languageLocked && existingRag.selectedLanguage
+            ? existingRag.selectedLanguage
+            : req.requestedLanguage || existingRag?.selectedLanguage || 'auto';
+      const effectiveLangLocked =
+        typeof req.languageLocked === 'boolean'
+          ? req.languageLocked && effectiveReqLang !== 'auto'
+          : Boolean(existingRag?.languageLocked && effectiveReqLang !== 'auto');
 
       const newJob: LyricsJobRecord = {
         jobId: provisionalJobId,
@@ -650,6 +701,8 @@ export async function startLyricsStudioJob(
         modelUsed: mode === 'recheck_timestamps' ? 'acoustic-dsp' : runtime.model,
         thinkingLevel: runtime.thinkingLevel,
         preserveManualCorrections,
+        requestedLanguage: effectiveReqLang,
+        languageLocked: effectiveLangLocked,
         ...(req.targetRange ? { targetRange: req.targetRange } : {}),
         ...(req.targetSegmentIds ? { targetSegmentIds: req.targetSegmentIds } : {}),
         attempts: (existingRag?.attemptsCount || 0) + 1,
@@ -668,7 +721,7 @@ export async function startLyricsStudioJob(
           makeLog(
             'QUEUED',
             'info',
-            `شروع پردازش توسط ${req.createdBy} (حالت: ${mode})`,
+            `شروع پردازش توسط ${req.createdBy} (حالت: ${mode}، زبان: ${effectiveReqLang}${effectiveLangLocked ? ' [قفل]' : ''})`,
           ),
         ],
         geminiRequests: [],
@@ -1143,6 +1196,9 @@ async function executeJobPipeline(
         draftStatus: 'in_progress',
         lastJobId: job.jobId,
         attemptsCount: job.attempts,
+        selectedLanguage: job.requestedLanguage || base.selectedLanguage || 'auto',
+        languageLocked:
+          typeof job.languageLocked === 'boolean' ? job.languageLocked : Boolean(base.languageLocked),
       };
       return { memory: next, result: next, write: true };
     });
@@ -1297,6 +1353,7 @@ async function executeJobPipeline(
               acousticSummary,
               ragMemory: rag,
               passName: 'pass1_chunk_transcription',
+              requestedLanguage: job.requestedLanguage,
               signal: controller.signal,
             },
             job.maxRetries,
@@ -1373,6 +1430,7 @@ async function executeJobPipeline(
                 acousticSummary,
                 ragMemory: rag,
                 passName: 'pass2_uncertain_refinement',
+                requestedLanguage: job.requestedLanguage,
                 uncertainFocusLines: win.items,
                 signal: controller.signal,
               },
@@ -1462,6 +1520,7 @@ async function executeJobPipeline(
               acousticSummary,
               ragMemory: rag,
               passName: `targeted_${job.mode}`,
+              requestedLanguage: job.requestedLanguage,
               uncertainFocusLines: focusItems,
               signal: controller.signal,
             },
@@ -1517,7 +1576,15 @@ async function executeJobPipeline(
     const { segments: validatedSegments, summary: validation } = validateLyricsSegments(alignedSegments, {
       durationMs: acousticSummary.durationMs,
       acousticSummary,
+      expectedLanguage: job.requestedLanguage,
+      languageLocked: job.languageLocked,
     });
+
+    const trackLang = identifyTrackLanguage(
+      validatedSegments,
+      job.requestedLanguage,
+      job.languageLocked,
+    );
 
     const syncedLinesForSnap = validatedSegments
       .filter((s) => s.status !== 'instrumental')
@@ -1540,7 +1607,7 @@ async function executeJobPipeline(
       segments: validatedSegments,
       jobId: job.jobId,
       modelUsed: job.modelUsed,
-      note: `پیش‌نویس هوشمند (${validation.highConfidenceCount} مطمئن، ${validation.uncertainCount} نیازمند بررسی، ${validation.estimatedCount} تخمینی)`,
+      note: `پیش‌نویس هوشمند (${trackLang.detectedLanguage.toUpperCase()}، ${validation.highConfidenceCount} مطمئن، ${validation.uncertainCount} نامطمئن، ${validation.conflictingCount || 0} اختلاف)`,
     };
 
     rag = await mutateTrackRagMemory(deps.store, job.trackKey, (existing) => {
@@ -1556,6 +1623,14 @@ async function executeJobPipeline(
           draftStatus: 'awaiting_review',
           lastJobId: job.jobId,
           lastProcessedAt: Date.now(),
+          selectedLanguage: job.requestedLanguage || base.selectedLanguage || 'auto',
+          languageLocked:
+            typeof job.languageLocked === 'boolean' ? job.languageLocked : Boolean(base.languageLocked),
+          detectedLanguage: trackLang.detectedLanguage,
+          languageConfidence: trackLang.languageConfidence,
+          languageUncertain: trackLang.languageUncertain,
+          detectedLanguages: trackLang.detectedLanguages,
+          codeSwitchSegmentsCount: trackLang.codeSwitchSegmentsCount,
         },
         draftSnap,
       );
@@ -1567,12 +1642,16 @@ async function executeJobPipeline(
       j.stageLabel = STAGE_LABELS.AWAITING_REVIEW;
       j.segments = validatedSegments;
       j.validation = validation;
+      j.detectedLanguage = trackLang.detectedLanguage;
+      j.languageConfidence = trackLang.languageConfidence;
+      j.languageUncertain = trackLang.languageUncertain;
+      j.detectedLanguages = trackLang.detectedLanguages;
       j.completedAt = Date.now();
       j.logs.push(
         makeLog(
           'AWAITING_REVIEW',
           'success',
-          `پردازش تکمیل شد: ${validatedSegments.length} خط (${validation.acousticVerifiedCount} تایید صوتی، ${validation.uncertainCount} نامطمئن، ${validation.invalidCount} خطا). آماده بازبینی و ویرایش در استودیو.`,
+          `پردازش تکمیل شد: ${validatedSegments.length} خط | زبان: ${trackLang.detectedLanguage.toUpperCase()} (${Math.round(trackLang.languageConfidence * 100)}٪) | ${validation.acousticVerifiedCount} تایید صوتی، ${validation.conflictingCount || 0} اختلاف، ${validation.uncertainCount} نامطمئن، ${validation.invalidCount} خطا.`,
         ),
       );
       if (doc.activeJobId === jobId) doc.activeJobId = null;
@@ -1716,10 +1795,14 @@ export async function saveTrackDraftEdits(
 
     const normalizedIncoming: StudioLyricSegment[] = input.segments.map((seg, idx) => {
       const old = prevMap.get(seg.id);
-      const cleanText = String(seg.text || '')
-        .replace(/ي/g, 'ی')
-        .replace(/ك/g, 'ک')
-        .trim();
+      const rawText = String(seg.text || '').trim();
+      const segHint = seg.language || (base.languageLocked ? base.selectedLanguage : undefined);
+      const det = seg.status === 'instrumental' ? null : identifySegmentLanguage(rawText, segHint);
+      // NEVER corrupt Arabic ي/ك, Turkish ı/İ/ğ/ş/ç/ö/ü, or Azerbaijani ə/Ə/x/q on manual save!
+      const cleanText =
+        seg.status === 'instrumental'
+          ? rawText || '[موسیقی / بی‌کلام]'
+          : preserveOrthographyForLanguage(rawText, det?.language || seg.language);
       const startMs = Math.max(0, Math.round(Number(seg.startMs) || 0));
       const endMs = Math.max(startMs + 150, Math.round(Number(seg.endMs) || startMs + 500));
 
@@ -1733,7 +1816,7 @@ export async function saveTrackDraftEdits(
       return {
         ...seg,
         id: seg.id || `seg_manual_${Date.now().toString(36)}_${idx}`,
-        text: seg.status === 'instrumental' ? cleanText || '[موسیقی / بی‌کلام]' : cleanText,
+        text: cleanText,
         startMs,
         endMs,
         confidence: modified ? 1 : seg.confidence,
@@ -1741,7 +1824,11 @@ export async function saveTrackDraftEdits(
         origin: modified ? 'manually_corrected' : seg.origin,
         alignmentSource: modified ? 'manual' : seg.alignmentSource,
         estimated: modified ? false : seg.estimated,
+        unintelligible: modified ? false : seg.unintelligible,
         uncertainReason: modified ? undefined : seg.uncertainReason,
+        ...(det && seg.status !== 'instrumental'
+          ? { language: seg.language && seg.language !== 'unknown' && det.uncertain ? seg.language : det.language }
+          : {}),
       };
     });
 
@@ -1754,13 +1841,21 @@ export async function saveTrackDraftEdits(
     const { segments: validated, summary } = validateLyricsSegments(normalizedIncoming, {
       durationMs,
       acousticSummary: base.acousticSummary,
+      expectedLanguage: base.selectedLanguage,
+      languageLocked: base.languageLocked,
     });
+    const trackLang = identifyTrackLanguage(validated, base.selectedLanguage, base.languageLocked);
 
     let nextRag = recordManualCorrectionsDiff(base, prevSegments, validated, input.actor);
     nextRag = {
       ...nextRag,
       durationMs,
       draftSegments: validated,
+      detectedLanguage: trackLang.detectedLanguage,
+      languageConfidence: trackLang.languageConfidence,
+      languageUncertain: trackLang.languageUncertain,
+      detectedLanguages: trackLang.detectedLanguages,
+      codeSwitchSegmentsCount: trackLang.codeSwitchSegmentsCount,
       draftStatus: base.draftStatus === 'none' || base.draftStatus === 'rejected' ? 'awaiting_review' : base.draftStatus,
     };
 
@@ -1838,6 +1933,8 @@ export async function realignTrackAcoustically(
     const { segments: validated, summary: validation } = validateLyricsSegments(aligned, {
       durationMs: summary.durationMs,
       acousticSummary: summary,
+      expectedLanguage: rag.selectedLanguage,
+      languageLocked: rag.languageLocked,
     });
 
     const nextRag = await mutateTrackRagMemory(deps.store, canon, (current) => {
@@ -1848,6 +1945,8 @@ export async function realignTrackAcoustically(
       const reval = validateLyricsSegments(mergedSegs, {
         durationMs: summary.durationMs,
         acousticSummary: summary,
+        expectedLanguage: base.selectedLanguage,
+        languageLocked: base.languageLocked,
       });
       const updated: TrackRagMemory = {
         ...base,
@@ -1895,6 +1994,8 @@ export async function approveTrackLyricsDraft(
     const { segments: validated, summary } = validateLyricsSegments(current.draftSegments, {
       durationMs: current.durationMs || current.audioInfo?.durationMs || 0,
       acousticSummary: current.acousticSummary,
+      expectedLanguage: current.selectedLanguage,
+      languageLocked: current.languageLocked,
     });
 
     if (!summary.canPublish) {
@@ -2029,6 +2130,8 @@ export async function publishApprovedLyrics(
       const { segments: validated, summary: validation } = validateLyricsSegments(rag.draftSegments, {
         durationMs: rag.durationMs || Math.round((Number(track.duration) || 0) * 1000),
         acousticSummary: rag.acousticSummary,
+        expectedLanguage: rag.selectedLanguage,
+        languageLocked: rag.languageLocked,
       });
       if (!validation.canPublish) {
         throw new Error('پیش‌نویس معیارهای اعتبارسنجی انتشار را پاس نکرد.');
@@ -2279,4 +2382,105 @@ export async function rollbackTrackLyricsVersion(
     },
     { leaseTtlMs: deps.adapters?.leaseTtlMs },
   );
+}
+
+/**
+ * Persists operator language preference/lock for a track inside isolated RAG memory
+ * and immediately re-runs validation so anti-translation/orthography warnings update live.
+ */
+export async function setTrackLanguagePreference(
+  store: MontiboxDataStore,
+  trackKey: string,
+  language: TrackLanguageSelection,
+  locked: boolean,
+  actor: string,
+  musicIndex?: StudioCatalogTrack[],
+): Promise<{
+  rag: TrackRagMemory;
+  validation: ValidationSummary | null;
+}> {
+  const canon = catalogPathFromLyricsClientInput(trackKey);
+  const track = musicIndex ? findTrackInCatalog(musicIndex, canon) : null;
+  const effectiveLock = Boolean(locked && language !== 'auto');
+
+  const out = await mutateTrackRagMemory(store, canon, (current) => {
+    const base =
+      current ||
+      createEmptyTrackRagMemory({
+        trackKey: canon,
+        trackId: track?.trackId,
+        title: String(track?.title || track?.name || path.basename(canon)),
+        artist: String(track?.artist || 'نامشخص'),
+        album: track?.album,
+        durationMs: Math.round((Number(track?.duration) || 0) * 1000),
+      });
+
+    let nextSegments = base.draftSegments || [];
+    let validation: ValidationSummary | null = null;
+
+    if (nextSegments.length > 0) {
+      const reval = validateLyricsSegments(nextSegments, {
+        durationMs: base.durationMs || base.audioInfo?.durationMs || 0,
+        acousticSummary: base.acousticSummary,
+        expectedLanguage: language,
+        languageLocked: effectiveLock,
+      });
+      nextSegments = reval.segments;
+      validation = reval.summary;
+    }
+
+    const trackLang = nextSegments.length > 0
+      ? identifyTrackLanguage(nextSegments, language, effectiveLock)
+      : null;
+
+    const nextRag: TrackRagMemory = {
+      ...base,
+      selectedLanguage: language,
+      languageLocked: effectiveLock,
+      draftSegments: nextSegments,
+      ...(trackLang
+        ? {
+            detectedLanguage: trackLang.detectedLanguage,
+            languageConfidence: trackLang.languageConfidence,
+            languageUncertain: trackLang.languageUncertain,
+            detectedLanguages: trackLang.detectedLanguages,
+            codeSwitchSegmentsCount: trackLang.codeSwitchSegmentsCount,
+          }
+        : {}),
+    };
+
+    return {
+      memory: nextRag,
+      result: { rag: nextRag, validation },
+      write: true,
+    };
+  });
+
+  await mutateJobsDoc(store, (doc) => {
+    const job = doc.jobs.find((j) => catalogPathFromLyricsClientInput(j.trackKey) === canon);
+    if (job && !isActiveJobState(job.state)) {
+      job.requestedLanguage = language;
+      job.languageLocked = effectiveLock;
+      if (out.validation) {
+        job.segments = out.rag.draftSegments;
+        job.validation = out.validation;
+      }
+      if (out.rag.detectedLanguage) {
+        job.detectedLanguage = out.rag.detectedLanguage;
+        job.languageConfidence = out.rag.languageConfidence;
+        job.languageUncertain = out.rag.languageUncertain;
+        job.detectedLanguages = out.rag.detectedLanguages;
+      }
+      job.logs.push(
+        makeLog(
+          job.state,
+          'info',
+          `تنظیم زبان توسط ${actor}: ${language}${effectiveLock ? ' (قفل‌شده)' : ' (خودکار/آزاد)'}.`,
+        ),
+      );
+      job.updatedAt = Date.now();
+    }
+  });
+
+  return out;
 }

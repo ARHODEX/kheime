@@ -37,16 +37,14 @@ export interface StudioAudioWaveformPlayerProps {
   onPlaybackRateChange: (rate: number) => void;
   onLoopToggle: () => void;
   onSeekMs: (ms: number) => void;
-  onJumpNextUncertain: () => void;
-  uncertainCount: number;
+  onJumpNextReview: () => void;
+  reviewCount: number;
 }
 
-const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5];
+const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5];
 
 export function StudioAudioWaveformPlayer({
   streamUrl,
-  trackTitle,
-  trackArtist,
   durationMs,
   acousticSummary,
   segments,
@@ -62,8 +60,8 @@ export function StudioAudioWaveformPlayer({
   onPlaybackRateChange,
   onLoopToggle,
   onSeekMs,
-  onJumpNextUncertain,
-  uncertainCount,
+  onJumpNextReview,
+  reviewCount,
 }: StudioAudioWaveformPlayerProps) {
   const waveBoxRef = useRef<HTMLDivElement>(null);
 
@@ -107,21 +105,19 @@ export function StudioAudioWaveformPlayer({
   const handleWaveformClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = waveBoxRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return;
-    // Waveform timeline runs left-to-right (LTR) intentionally for audio scrubbing precision
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     onSeekMs(Math.round(ratio * effectiveDurationMs));
   };
 
   const peaks = useMemo(() => {
     if (acousticSummary?.waveformPeaks?.length) return acousticSummary.waveformPeaks;
-    // Fallback neutral guide bars before acoustic analysis completes
-    return Array.from({ length: 120 }, (_, i) => 0.18 + 0.12 * Math.abs(Math.sin(i * 0.45)));
+    return Array.from({ length: 120 }, (_, i) => 0.16 + 0.12 * Math.abs(Math.sin(i * 0.45)));
   }, [acousticSummary]);
 
   const playheadPct = Math.max(0, Math.min(100, (currentTimeMs / effectiveDurationMs) * 100));
 
   return (
-    <div className="rounded-[var(--kh-radius-lg)] border border-[var(--kh-border-default)] bg-[var(--adm-bg-surface)] p-3.5 sm:p-4 space-y-3">
+    <div className="space-y-2.5 pb-4 border-b border-[var(--kh-border-subtle)]">
       <audio
         ref={audioRef}
         src={streamUrl}
@@ -138,30 +134,98 @@ export function StudioAudioWaveformPlayer({
         }}
       />
 
-      {/* Top Info + Speed + Uncertain Quick Jump */}
+      {/* Interactive Acoustic Waveform (LTR timeline) */}
+      <div
+        ref={waveBoxRef}
+        onClick={handleWaveformClick}
+        dir="ltr"
+        title="کلیک برای پرش به زمان دلخواه روی موج صوتی"
+        className="relative h-14 w-full rounded-[var(--kh-radius-md)] bg-[var(--adm-bg-canvas)] border border-[var(--kh-border-subtle)] overflow-hidden cursor-pointer select-none"
+      >
+        {/* Vocal regions */}
+        {acousticSummary?.regions?.map((reg) => {
+          const left = (reg.startMs / effectiveDurationMs) * 100;
+          const width = Math.max(0.4, ((reg.endMs - reg.startMs) / effectiveDurationMs) * 100);
+          return (
+            <div
+              key={reg.id}
+              style={{ left: `${left}%`, width: `${width}%` }}
+              className={`absolute inset-y-0 pointer-events-none ${
+                reg.kind === 'vocal' ? 'bg-teal-500/[0.08]' : 'bg-teal-500/[0.03]'
+              }`}
+            />
+          );
+        })}
+
+        {/* Review markers along top edge */}
+        {segments.map((seg) => {
+          const left = (seg.startMs / effectiveDurationMs) * 100;
+          const width = Math.max(0.45, ((seg.endMs - seg.startMs) / effectiveDurationMs) * 100);
+          const isAct = seg.id === activeSegmentId;
+          const isInvalid = seg.reviewCategory === 'invalid';
+          const isConflict = seg.reviewCategory === 'conflicting';
+          const isUnc = seg.status === 'uncertain' || seg.reviewCategory === 'uncertain' || Boolean(seg.unintelligible);
+          if (!isAct && !isInvalid && !isConflict && !isUnc) return null;
+          return (
+            <div
+              key={seg.id}
+              style={{ left: `${left}%`, width: `${width}%` }}
+              className={`absolute top-0 h-[3px] pointer-events-none ${
+                isInvalid
+                  ? 'bg-red-400'
+                  : isConflict
+                    ? 'bg-orange-400'
+                    : isAct
+                      ? 'bg-[var(--kh-accent)]'
+                      : 'bg-amber-400/85'
+              }`}
+            />
+          );
+        })}
+
+        {/* Peak bars */}
+        <div className="absolute inset-x-1.5 inset-y-2 flex items-center gap-[1.5px] pointer-events-none">
+          {peaks.map((amp, i) => {
+            const pct = (i / Math.max(1, peaks.length - 1)) * 100;
+            const passed = pct <= playheadPct;
+            const hPct = Math.max(10, Math.min(100, Math.round(amp * 100)));
+            return (
+              <div
+                key={i}
+                style={{ height: `${hPct}%` }}
+                className={`flex-1 rounded-full ${
+                  passed ? 'bg-[var(--kh-accent)]' : 'bg-white/18'
+                }`}
+              />
+            );
+          })}
+        </div>
+
+        {/* Playhead */}
+        <div
+          style={{ left: `${playheadPct}%` }}
+          className="absolute inset-y-0 w-[2px] bg-white pointer-events-none"
+        />
+      </div>
+
+      {/* Compact Control Row */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="min-w-0 flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5">
           <button
             type="button"
             onClick={() => void togglePlay()}
             aria-label={isPlaying ? 'توقف پخش' : 'پخش صوت'}
-            className="w-10 h-10 rounded-full bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] hover:bg-[var(--kh-accent-hover)] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+            className="w-9 h-9 rounded-full bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] hover:bg-[var(--kh-accent-hover)] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
           >
-            {isPlaying ? <Pause size={17} /> : <Play size={17} className="translate-x-[1px]" />}
+            {isPlaying ? <Pause size={15} /> : <Play size={15} className="translate-x-[1px]" />}
           </button>
 
-          <div className="min-w-0">
-            <div className="text-sm font-bold text-[var(--kh-text-primary)] truncate">{trackTitle}</div>
-            <div className="text-xs text-[var(--kh-text-muted)] truncate">{trackArtist}</div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="px-2.5 py-1 rounded-md bg-[var(--adm-bg-canvas)] border border-[var(--kh-border-subtle)] text-xs font-mono text-[var(--kh-accent-hover)] kh-ltr tabular-nums">
-            {formatMsToTimestamp(currentTimeMs)} / {formatMsToTimestamp(effectiveDurationMs)}
+          <span className="text-xs font-mono text-[var(--kh-text-primary)] kh-ltr tabular-nums">
+            {formatMsToTimestamp(currentTimeMs)}
+            <span className="text-[var(--kh-text-muted)]"> / {formatMsToTimestamp(effectiveDurationMs)}</span>
           </span>
 
-          <div className="flex items-center rounded-md border border-[var(--kh-border-default)] bg-[var(--adm-bg-canvas)] p-0.5">
+          <div className="flex items-center gap-0.5 mr-2">
             {SPEED_OPTIONS.map((sp) => (
               <button
                 key={sp}
@@ -169,18 +233,20 @@ export function StudioAudioWaveformPlayer({
                 onClick={() => onPlaybackRateChange(sp)}
                 className={`px-2 py-1 rounded text-[11px] font-mono kh-ltr cursor-pointer transition-colors ${
                   playbackRate === sp
-                    ? 'bg-[var(--kh-accent)] text-[var(--kh-accent-ink)] font-bold'
-                    : 'text-[var(--kh-text-secondary)] hover:text-[var(--kh-text-primary)]'
+                    ? 'bg-white/10 text-[var(--kh-text-primary)] font-semibold'
+                    : 'text-[var(--kh-text-muted)] hover:text-[var(--kh-text-primary)]'
                 }`}
               >
                 {sp}x
               </button>
             ))}
           </div>
+        </div>
 
+        <div className="flex flex-wrap items-center gap-1.5">
           <AdminButton
             size="sm"
-            variant="secondary"
+            variant="ghost"
             onClick={() => onSeekMs(Math.max(0, currentTimeMs - 3000))}
             title="عقب ۳ ثانیه"
           >
@@ -190,7 +256,7 @@ export function StudioAudioWaveformPlayer({
 
           <AdminButton
             size="sm"
-            variant="secondary"
+            variant="ghost"
             onClick={() => onSeekMs(Math.min(effectiveDurationMs, currentTimeMs + 3000))}
             title="جلو ۳ ثانیه"
           >
@@ -209,84 +275,16 @@ export function StudioAudioWaveformPlayer({
             تکرار خط
           </AdminButton>
 
-          {uncertainCount > 0 ? (
-            <AdminButton size="sm" variant="secondary" onClick={onJumpNextUncertain}>
+          {reviewCount > 0 ? (
+            <AdminButton size="sm" variant="secondary" onClick={onJumpNextReview}>
               <AlertTriangle size={13} className="text-amber-300" />
-              <span>نامطمئن بعدی ({uncertainCount.toLocaleString('fa-IR')})</span>
+              <span className="tabular-nums">
+                مورد بعدی ({reviewCount.toLocaleString('fa-IR')})
+              </span>
               <SkipForward size={12} />
             </AdminButton>
           ) : null}
         </div>
-      </div>
-
-      {/* Interactive Acoustic Waveform & Segment Overlay (LTR timeline) */}
-      <div
-        ref={waveBoxRef}
-        onClick={handleWaveformClick}
-        dir="ltr"
-        title="کلیک برای پرش به زمان دلخواه روی موج صوتی"
-        className="relative h-16 w-full rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)] bg-[var(--adm-bg-canvas)] overflow-hidden cursor-pointer select-none"
-      >
-        {/* Detected Vocal Regions highlight */}
-        {acousticSummary?.regions?.map((reg) => {
-          const left = (reg.startMs / effectiveDurationMs) * 100;
-          const width = Math.max(0.4, ((reg.endMs - reg.startMs) / effectiveDurationMs) * 100);
-          return (
-            <div
-              key={reg.id}
-              style={{ left: `${left}%`, width: `${width}%` }}
-              className={`absolute inset-y-0 pointer-events-none ${
-                reg.kind === 'vocal' ? 'bg-teal-500/[0.08]' : 'bg-teal-500/[0.03]'
-              }`}
-            />
-          );
-        })}
-
-        {/* Uncertain & Active Segments Strip at top */}
-        {segments.map((seg) => {
-          const left = (seg.startMs / effectiveDurationMs) * 100;
-          const width = Math.max(0.4, ((seg.endMs - seg.startMs) / effectiveDurationMs) * 100);
-          const isAct = seg.id === activeSegmentId;
-          const isUnc = seg.status === 'uncertain' || seg.reviewCategory === 'uncertain';
-          if (!isAct && !isUnc && seg.reviewCategory !== 'invalid') return null;
-          return (
-            <div
-              key={seg.id}
-              style={{ left: `${left}%`, width: `${width}%` }}
-              className={`absolute top-0 h-1.5 pointer-events-none ${
-                seg.reviewCategory === 'invalid'
-                  ? 'bg-red-400'
-                  : isAct
-                    ? 'bg-[var(--kh-accent)]'
-                    : 'bg-amber-400/80'
-              }`}
-            />
-          );
-        })}
-
-        {/* Normalized Waveform Peak Bars */}
-        <div className="absolute inset-x-1 inset-y-2 flex items-center gap-[1.5px] pointer-events-none">
-          {peaks.map((amp, i) => {
-            const pct = (i / Math.max(1, peaks.length - 1)) * 100;
-            const passed = pct <= playheadPct;
-            const hPct = Math.max(10, Math.min(100, Math.round(amp * 100)));
-            return (
-              <div
-                key={i}
-                style={{ height: `${hPct}%` }}
-                className={`flex-1 rounded-full transition-colors ${
-                  passed ? 'bg-[var(--kh-accent)]' : 'bg-white/20'
-                }`}
-              />
-            );
-          })}
-        </div>
-
-        {/* Playhead Needle */}
-        <div
-          style={{ left: `${playheadPct}%` }}
-          className="absolute inset-y-0 w-[2px] bg-white shadow-[0_0_8px_rgba(255,255,255,0.75)] pointer-events-none"
-        />
       </div>
     </div>
   );
