@@ -6,59 +6,31 @@ import {
   isOpenAiModel,
 } from './openAiClient';
 
+import {
+  AI_MODEL_CATEGORY_LABELS_FA,
+  GEMINI_MODEL_CATALOG,
+  getGeminiCatalogItem,
+  isAudioStudioTranscriptionModel,
+  isTextTaskCompatibleModel,
+  type AiModelCategory,
+  type AiProvider,
+  type GeminiModelCatalogItem,
+  type GeminiThinkingLevel,
+} from '../../src/shared/geminiModels';
+
 export const GEMINI_AI_DOC_ID = 'gemini_ai_config';
 
-export type GeminiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-export type AiProvider = 'gemini' | 'openai';
-
-export interface GeminiModelCatalogItem {
-  id: string;
-  label: string;
-  description: string;
-  badge: string;
-  provider?: AiProvider;
-  supportedThinkingLevels: GeminiThinkingLevel[];
-  defaultThinkingLevel: GeminiThinkingLevel;
-}
-
-export const GEMINI_MODEL_CATALOG: GeminiModelCatalogItem[] = [
-  {
-    id: 'gemini-helium',
-    label: 'Gemini Helium',
-    description: 'بهترین تعادل بین دقت ترجمه فارسی/فینگلیش و سازگاری با کلید رایگان (پیشنهادی).',
-    badge: 'پیشنهادی',
-    provider: 'gemini',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'gemini-3.5-flash-lite',
-    label: 'Gemini 3.5 Flash Lite',
-    description: 'سریع‌ترین پاسخ‌دهی و مصرف سبک‌تر؛ مناسب برای آپلودهای پی‌درپی و تعداد بالا.',
-    badge: 'سریع',
-    provider: 'gemini',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
-    defaultThinkingLevel: 'minimal',
-  },
-  {
-    id: 'gemini-4-hydrogen',
-    label: 'Gemini 4 Hydrogen',
-    description: 'دقت زبانی و درک بافت بالاتر برای عنوان‌های ادبی، شعر و نام‌های ترکیبی.',
-    badge: 'دقت بالا',
-    provider: 'gemini',
-    supportedThinkingLevels: ['low', 'medium', 'high'],
-    defaultThinkingLevel: 'low',
-  },
-  {
-    id: 'gpt-6.3-astra',
-    label: 'GPT-6.3 Astra (OpenAI)',
-    description: 'مدل فعال و تاییدشده OpenAI Astra روی پروکسی OmniAI (/v1/responses) با دقت بالا در ترجمه و درک بافت مذهبی.',
-    badge: 'OpenAI',
-    provider: 'openai',
-    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
-    defaultThinkingLevel: 'low',
-  },
-];
+export {
+  AI_MODEL_CATEGORY_LABELS_FA,
+  GEMINI_MODEL_CATALOG,
+  getGeminiCatalogItem,
+  isAudioStudioTranscriptionModel,
+  isTextTaskCompatibleModel,
+  type AiModelCategory,
+  type AiProvider,
+  type GeminiModelCatalogItem,
+  type GeminiThinkingLevel,
+};
 
 const REMOVED_OPENAI_MODELS = new Set([
   'gpt-4o',
@@ -262,6 +234,24 @@ export function normalizeThinkingLevelForModel(
     return 'low';
   }
   return safeLevel;
+}
+
+export function getUnsupportedTextModelMessage(model: string): string | null {
+  if (isTextTaskCompatibleModel(model)) return null;
+  const meta = getGeminiCatalogItem(model);
+  const catLabel = meta?.category ? AI_MODEL_CATEGORY_LABELS_FA[meta.category] : 'مدالیته تخصصی';
+  return `مدل «${model}» مخصوص ${catLabel} است و برای ترجمه و تحلیل متنی به‌کار نمی‌رود؛ برای این کار از مدل‌های متنی مثل gemini-helium، gemini-4-hydrogen، gemini-4-neon، gemini-4-argon یا gemini-4-carbon استفاده کنید.`;
+}
+
+export function resolveTextCapableGeminiModel(model: string): {
+  model: string;
+  upgradedFrom?: string;
+} {
+  const clean = String(model || '').trim() || 'gemini-helium';
+  if (isTextTaskCompatibleModel(clean)) {
+    return { model: clean };
+  }
+  return { model: 'gemini-helium', upgradedFrom: clean };
 }
 
 function normalizeConfig(partial?: Partial<GeminiAiConfig>): GeminiAiConfig {
