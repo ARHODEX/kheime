@@ -108,6 +108,73 @@ function isRunningJob(job: LyricsJobRecord | null): boolean {
   );
 }
 
+function buildFallbackRag(
+  ctx: TrackStudioContextPayload,
+  patch: Partial<NonNullable<TrackStudioContextPayload['rag']>>,
+): NonNullable<TrackStudioContextPayload['rag']> {
+  return {
+    version: 1,
+    trackKey: ctx.track.trackKey,
+    ...(ctx.track.trackId ? { trackId: ctx.track.trackId } : {}),
+    title: ctx.track.title,
+    artist: ctx.track.artist,
+    ...(ctx.track.album ? { album: ctx.track.album } : {}),
+    durationMs: ctx.track.durationMs || 0,
+    draftSegments: [],
+    manualCorrections: [],
+    uncertainPhrases: [],
+    draftStatus: 'none',
+    attemptsCount: 0,
+    versions: [],
+    updatedAt: Date.now(),
+    ...patch,
+  };
+}
+
+function liveLyricsToInitialSegments(ctx: TrackStudioContextPayload): StudioLyricSegment[] {
+  const lines = Array.isArray(ctx.liveLyrics?.syncedLines) ? ctx.liveLyrics.syncedLines : [];
+  if (lines.length === 0) return [];
+  const trackDurMs = Math.max(0, ctx.track.durationMs || 0);
+  const valid = lines
+    .map((l, idx) => ({
+      timeSec: Number(l?.time),
+      endTimeSec: Number(l?.endTime),
+      text: String(l?.text || '').trim(),
+      isInstrumental: Boolean(l?.isInstrumental),
+      idx,
+    }))
+    .filter((l) => Number.isFinite(l.timeSec) && l.timeSec >= 0 && (l.text.length > 0 || l.isInstrumental))
+    .sort((a, b) => a.timeSec - b.timeSec);
+
+  return valid.map((item, i) => {
+    const startMs = Math.max(0, Math.round(item.timeSec * 1000));
+    const nextStartMs = i + 1 < valid.length ? Math.round(valid[i + 1].timeSec * 1000) : 0;
+    const rawEnd =
+      Number.isFinite(item.endTimeSec) && item.endTimeSec > item.timeSec
+        ? Math.round(item.endTimeSec * 1000)
+        : nextStartMs > startMs + 200
+          ? nextStartMs
+          : trackDurMs > startMs + 300
+            ? Math.min(trackDurMs, startMs + 4000)
+            : startMs + 3500;
+    const endMs = Math.max(startMs + 200, trackDurMs > 1000 ? Math.min(trackDurMs, rawEnd) : rawEnd);
+    return {
+      id: `seg_live_${i}_${startMs}`,
+      text: item.isInstrumental ? item.text || '[موسیقی / بی‌کلام]' : item.text,
+      startMs,
+      endMs,
+      confidence: 1,
+      level: 'line' as const,
+      status: item.isInstrumental ? ('instrumental' as const) : ('approved' as const),
+      origin: 'approved' as const,
+      alignmentSource: 'manual' as const,
+      acousticSupportScore: 1,
+      estimated: false,
+      reviewCategory: 'high_confidence' as const,
+    };
+  });
+}
+
 export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: () => void }) {
   const [dashboard, setDashboard] = useState<StudioDashboardStats | null>(null);
   const [discovery, setDiscovery] = useState<DiscoveryResult | null>(null);
@@ -255,11 +322,15 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
       setHasUnsavedChanges(false);
       try {
         const ctx = await fetchTrackStudioContext(trackKey);
+        const initialSegments =
+          ctx.rag?.draftSegments && ctx.rag.draftSegments.length > 0
+            ? ctx.rag.draftSegments
+            : liveLyricsToInitialSegments(ctx);
         setTrackContext(ctx);
         setResolvedDurationMs(ctx.track.durationMs || 0);
-        setEditedSegments(ctx.rag?.draftSegments || []);
+        setEditedSegments(initialSegments);
         setValidation(ctx.validation);
-        setActiveSegmentId(ctx.rag?.draftSegments?.[0]?.id || null);
+        setActiveSegmentId(initialSegments[0]?.id || null);
         setSelectedLang(ctx.rag?.selectedLanguage || 'auto');
         setLangLocked(Boolean(ctx.rag?.languageLocked));
 
@@ -365,16 +436,24 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
         prev
           ? {
               ...prev,
-              rag: prev.rag
-                ? {
-                    ...prev.rag,
-                    selectedLanguage: res.selectedLanguage,
-                    languageLocked: res.languageLocked,
-                    detectedLanguage: res.detectedLanguage,
-                    languageConfidence: res.languageConfidence,
-                    languageUncertain: res.languageUncertain,
-                  }
-                : null,
+              rag:
+                res.rag ??
+                (prev.rag
+                  ? {
+                      ...prev.rag,
+                      selectedLanguage: res.selectedLanguage,
+                      languageLocked: res.languageLocked,
+                      detectedLanguage: res.detectedLanguage,
+                      languageConfidence: res.languageConfidence,
+                      languageUncertain: res.languageUncertain,
+                    }
+                  : buildFallbackRag(prev, {
+                      selectedLanguage: res.selectedLanguage,
+                      languageLocked: res.languageLocked,
+                      detectedLanguage: res.detectedLanguage,
+                      languageConfidence: res.languageConfidence,
+                      languageUncertain: res.languageUncertain,
+                    })),
             }
           : prev,
       );
@@ -524,17 +603,24 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
           ? {
               ...prev,
               validation: res.validation,
-              rag: prev.rag
-                ? {
-                    ...prev.rag,
-                    draftSegments: res.draftSegments,
-                    draftStatus: res.draftStatus,
-                    versions: res.versions,
-                  }
-                : null,
+              rag:
+                res.rag ??
+                (prev.rag
+                  ? {
+                      ...prev.rag,
+                      draftSegments: res.draftSegments,
+                      draftStatus: res.draftStatus,
+                      versions: res.versions,
+                    }
+                  : buildFallbackRag(prev, {
+                      draftSegments: res.draftSegments,
+                      draftStatus: res.draftStatus,
+                      versions: res.versions,
+                    })),
             }
           : prev,
       );
+      void loadDashboardAndDiscovery();
       flashNotice(
         'success',
         `پیش‌نویس (${res.draftSegments.length.toLocaleString('fa-IR')} خط) ذخیره شد${!res.validation.canPublish ? ` · ${res.validation.invalidCount} خطا نیازمند اصلاح` : ''}.`,
@@ -570,7 +656,11 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
                     draftSegments: res.draftSegments,
                     acousticSummary: res.acousticSummary,
                   }
-                : null,
+                : buildFallbackRag(prev, {
+                    draftSegments: res.draftSegments,
+                    acousticSummary: res.acousticSummary,
+                    draftStatus: 'awaiting_review',
+                  }),
             }
           : prev,
       );
@@ -586,8 +676,12 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     if (!selectedTrackKey) return;
     setBusyAction('approve');
     try {
-      // Auto-save pending edits before approving so operator never gets trapped by unsaved state
-      if (hasUnsavedChanges) {
+      // Save first whenever there are unsaved changes OR the track has no persisted RAG draft yet
+      const needsSaveBeforeApprove =
+        hasUnsavedChanges ||
+        !trackContext?.rag ||
+        (trackContext.rag.draftSegments?.length || 0) === 0;
+      if (needsSaveBeforeApprove) {
         const saved = await saveTrackDraft({
           trackKey: selectedTrackKey,
           segments: editedSegments,
@@ -601,14 +695,20 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
             ? {
                 ...prev,
                 validation: saved.validation,
-                rag: prev.rag
-                  ? {
-                      ...prev.rag,
-                      draftSegments: saved.draftSegments,
-                      draftStatus: saved.draftStatus,
-                      versions: saved.versions,
-                    }
-                  : null,
+                rag:
+                  saved.rag ??
+                  (prev.rag
+                    ? {
+                        ...prev.rag,
+                        draftSegments: saved.draftSegments,
+                        draftStatus: saved.draftStatus,
+                        versions: saved.versions,
+                      }
+                    : buildFallbackRag(prev, {
+                        draftSegments: saved.draftSegments,
+                        draftStatus: saved.draftStatus,
+                        versions: saved.versions,
+                      })),
               }
             : prev,
         );
@@ -621,14 +721,20 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
           ? {
               ...prev,
               validation: res.validation,
-              rag: prev.rag
-                ? {
-                    ...prev.rag,
-                    draftSegments: res.draftSegments,
-                    draftStatus: res.draftStatus,
-                    versions: res.versions,
-                  }
-                : null,
+              rag:
+                res.rag ??
+                (prev.rag
+                  ? {
+                      ...prev.rag,
+                      draftSegments: res.draftSegments,
+                      draftStatus: res.draftStatus,
+                      versions: res.versions,
+                    }
+                  : buildFallbackRag(prev, {
+                      draftSegments: res.draftSegments,
+                      draftStatus: res.draftStatus,
+                      versions: res.versions,
+                    })),
             }
           : prev,
       );
@@ -645,9 +751,18 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     if (!selectedTrackKey) return;
     setBusyAction('reject');
     try {
-      await rejectTrackDraft(selectedTrackKey);
+      const res = await rejectTrackDraft(selectedTrackKey);
       setTrackContext((prev) =>
-        prev && prev.rag ? { ...prev, rag: { ...prev.rag, draftStatus: 'rejected' } } : prev,
+        prev
+          ? {
+              ...prev,
+              rag:
+                res.rag ??
+                (prev.rag
+                  ? { ...prev.rag, draftStatus: 'rejected' }
+                  : buildFallbackRag(prev, { draftStatus: 'rejected', draftSegments: editedSegments })),
+            }
+          : prev,
       );
       void loadDashboardAndDiscovery();
       flashNotice('info', 'پیش‌نویس رد شد.');
@@ -662,19 +777,93 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     if (!selectedTrackKey) return;
     setBusyAction('publish');
     try {
+      let currentStatus = trackContext?.rag?.draftStatus || 'none';
+      const needsSaveBeforePublish =
+        hasUnsavedChanges ||
+        !trackContext?.rag ||
+        (trackContext.rag.draftSegments?.length || 0) === 0;
+
+      if (needsSaveBeforePublish) {
+        const saved = await saveTrackDraft({
+          trackKey: selectedTrackKey,
+          segments: editedSegments,
+          createSnapshot: true,
+        });
+        setEditedSegments(saved.draftSegments);
+        setValidation(saved.validation);
+        setHasUnsavedChanges(false);
+        currentStatus = saved.draftStatus;
+        setTrackContext((prev) =>
+          prev
+            ? {
+                ...prev,
+                validation: saved.validation,
+                rag:
+                  saved.rag ??
+                  (prev.rag
+                    ? {
+                        ...prev.rag,
+                        draftSegments: saved.draftSegments,
+                        draftStatus: saved.draftStatus,
+                        versions: saved.versions,
+                      }
+                    : buildFallbackRag(prev, {
+                        draftSegments: saved.draftSegments,
+                        draftStatus: saved.draftStatus,
+                        versions: saved.versions,
+                      })),
+              }
+            : prev,
+        );
+      }
+
+      if (currentStatus !== 'approved') {
+        const approved = await approveTrackDraft(selectedTrackKey);
+        setEditedSegments(approved.draftSegments);
+        setValidation(approved.validation);
+        setTrackContext((prev) =>
+          prev
+            ? {
+                ...prev,
+                validation: approved.validation,
+                rag:
+                  approved.rag ??
+                  (prev.rag
+                    ? {
+                        ...prev.rag,
+                        draftSegments: approved.draftSegments,
+                        draftStatus: approved.draftStatus,
+                        versions: approved.versions,
+                      }
+                    : buildFallbackRag(prev, {
+                        draftSegments: approved.draftSegments,
+                        draftStatus: approved.draftStatus,
+                        versions: approved.versions,
+                      })),
+              }
+            : prev,
+        );
+      }
+
       const res = await publishTrackLyrics(selectedTrackKey);
       setTrackContext((prev) =>
         prev
           ? {
               ...prev,
               liveLyrics: res.publishedEntry,
-              rag: prev.rag
-                ? {
-                    ...prev.rag,
-                    draftStatus: res.draftStatus,
-                    versions: res.versions,
-                  }
-                : null,
+              rag:
+                res.rag ??
+                (prev.rag
+                  ? {
+                      ...prev.rag,
+                      draftStatus: res.draftStatus,
+                      versions: res.versions,
+                    }
+                  : buildFallbackRag(prev, {
+                      draftSegments: editedSegments,
+                      draftStatus: res.draftStatus,
+                      versions: res.versions,
+                    })),
             }
           : prev,
       );

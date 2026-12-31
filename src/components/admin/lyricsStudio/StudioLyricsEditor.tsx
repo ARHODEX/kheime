@@ -468,46 +468,49 @@ export function StudioLyricsEditor({
             بازشنوایی نامطمئن‌ها
           </AdminButton>
 
-          {draftStatus === 'approved' ? (
+          {draftStatus === 'approved' && !hasUnsavedChanges ? (
             <AdminButton
               size="sm"
               variant="primary"
               disabled={Boolean(busyAction) || jobRunning || nonInstrumentalCount === 0}
-              onClick={() => {
-                if (hasUnsavedChanges) {
-                  onApproveDraft();
-                } else {
-                  setPublishConfirmOpen(true);
-                }
-              }}
-              title={hasUnsavedChanges ? 'ابتدا تغییرات ذخیره و دوباره تأیید می‌شود' : 'انتشار نهایی در کاتالوگ عمومی'}
+              onClick={() => setPublishConfirmOpen(true)}
+              title="انتشار نهایی در کاتالوگ عمومی"
             >
               <Send size={13} />
-              {busyAction === 'publish'
-                ? 'در حال انتشار…'
-                : hasUnsavedChanges
-                  ? 'ذخیره و تأیید مجدد'
-                  : 'انتشار در کاتالوگ'}
+              {busyAction === 'publish' ? 'در حال انتشار…' : 'انتشار در کاتالوگ'}
             </AdminButton>
           ) : (
-            <AdminButton
-              size="sm"
-              variant="primary"
-              disabled={Boolean(busyAction) || jobRunning || nonInstrumentalCount === 0}
-              onClick={onApproveDraft}
-              title={
-                hasUnsavedChanges
-                  ? 'تغییرات ابتدا ذخیره شده و سپس تأیید نهایی انجام می‌شود'
-                  : 'تأیید نهایی پیش‌نویس'
-              }
-            >
-              <CheckCircle2 size={13} />
-              {busyAction === 'approve'
-                ? 'در حال تأیید…'
-                : hasUnsavedChanges
-                  ? 'ذخیره و تأیید'
-                  : 'تأیید نهایی'}
-            </AdminButton>
+            <>
+              <AdminButton
+                size="sm"
+                variant="secondary"
+                disabled={Boolean(busyAction) || jobRunning || nonInstrumentalCount === 0}
+                onClick={onApproveDraft}
+                title={
+                  hasUnsavedChanges
+                    ? 'تغییرات ابتدا ذخیره شده و سپس تأیید نهایی انجام می‌شود'
+                    : 'تأیید نهایی پیش‌نویس'
+                }
+              >
+                <CheckCircle2 size={13} />
+                {busyAction === 'approve'
+                  ? 'در حال تأیید…'
+                  : hasUnsavedChanges
+                    ? 'ذخیره و تأیید'
+                    : 'تأیید نهایی'}
+              </AdminButton>
+
+              <AdminButton
+                size="sm"
+                variant="primary"
+                disabled={Boolean(busyAction) || jobRunning || nonInstrumentalCount === 0}
+                onClick={() => setPublishConfirmOpen(true)}
+                title="ذخیره تغییرات، تأیید و انتشار مستقیم در کاتالوگ عمومی"
+              >
+                <Send size={13} />
+                {busyAction === 'publish' ? 'در حال انتشار…' : 'ذخیره و انتشار'}
+              </AdminButton>
+            </>
           )}
         </div>
       </div>
@@ -832,7 +835,7 @@ export function StudioLyricsEditor({
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   updateSeg(seg.id, {
-                                    startMs: Math.min(seg.endMs - 200, Math.max(0, currentTimeMs)),
+                                    startMs: Math.max(0, Math.min(seg.endMs - 200, Math.round(currentTimeMs))),
                                   });
                                 }}
                                 title="تنظیم شروع برابر با لحظه پخش"
@@ -872,7 +875,7 @@ export function StudioLyricsEditor({
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   updateSeg(seg.id, {
-                                    endMs: Math.max(seg.startMs + 250, currentTimeMs),
+                                    endMs: Math.round(Math.max(seg.startMs + 250, currentTimeMs)),
                                   });
                                 }}
                                 title="تنظیم پایان برابر با لحظه پخش"
@@ -1092,6 +1095,11 @@ export function StudioLyricsEditor({
           <p>
             آیا از انتشار <strong className="text-white">{nonInstrumentalCount.toLocaleString('fa-IR')} خط زمان‌بندی‌شده</strong> برای نوای «{trackTitle}» در کاتالوگ عمومی خیمه مطمئن هستید؟
           </p>
+          {(hasUnsavedChanges || draftStatus !== 'approved') ? (
+            <p className="text-amber-300/90">
+              پیش‌نویس فعلی پیش از انتشار به‌صورت خودکار ذخیره، اعتبارسنجی و تأیید نهایی می‌شود.
+            </p>
+          ) : null}
           <p className="text-[var(--kh-text-muted)]">
             در صورت وجود متن قبلی، یک نسخه پشتیبان کامل پیش از انتشار در تاریخچه نسخه‌ها ذخیره خواهد شد.
           </p>

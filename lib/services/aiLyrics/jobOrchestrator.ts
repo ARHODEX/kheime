@@ -309,10 +309,18 @@ function findTrackInCatalog(
   rawTrackKey: string,
 ): StudioCatalogTrack | null {
   const canon = catalogPathFromLyricsClientInput(rawTrackKey);
+  const canonNfc = canon.replace(/^\/+/, '').normalize('NFC');
   for (const t of musicIndex) {
     if (!t) continue;
     if (t.path && catalogPathFromLyricsClientInput(t.path) === canon) return t;
-    if (t.trackId && String(t.trackId) === rawTrackKey) return t;
+    if (t.trackId && (String(t.trackId) === rawTrackKey || String(t.trackId) === canon)) return t;
+  }
+  if (canonNfc) {
+    for (const t of musicIndex) {
+      if (!t?.path) continue;
+      const tNfc = catalogPathFromLyricsClientInput(t.path).replace(/^\/+/, '').normalize('NFC');
+      if (tNfc === canonNfc) return t;
+    }
   }
   return null;
 }
@@ -1951,12 +1959,25 @@ export async function saveTrackDraftEdits(
     const trackLang = identifyTrackLanguage(validated, base.selectedLanguage, base.languageLocked);
 
     let nextRag = recordManualCorrectionsDiff(base, prevSegments, validated, input.actor);
+    const segmentsChanged =
+      prevSegments.length !== validated.length ||
+      validated.some((seg, i) => {
+        const old = prevSegments[i];
+        return (
+          !old ||
+          old.text.trim() !== seg.text.trim() ||
+          Math.abs(old.startMs - seg.startMs) >= 40 ||
+          Math.abs(old.endMs - seg.endMs) >= 40
+        );
+      });
     const nextDraftStatus: TrackRagMemory['draftStatus'] =
       base.draftStatus === 'none' || base.draftStatus === 'rejected'
         ? 'awaiting_review'
-        : base.draftStatus === 'approved' && !summary.canPublish
+        : base.draftStatus === 'published' && segmentsChanged
           ? 'awaiting_review'
-          : base.draftStatus;
+          : base.draftStatus === 'approved' && (!summary.canPublish || segmentsChanged)
+            ? 'awaiting_review'
+            : base.draftStatus;
     nextRag = {
       ...nextRag,
       durationMs,

@@ -10,11 +10,13 @@ import type {
   LyricsJobRecord,
   StudioLyricSegment,
   TrackLanguageSelection,
+  TrackRagMemory,
 } from '../../src/shared/aiLyricsTypes';
 import { loadLyricsDoc } from '../services/lyricsStore';
 import { discoverCatalogLyricsStatus } from '../services/aiLyrics/trackDiscovery';
 import { loadRagIndexMap, loadTrackRagMemory } from '../services/aiLyrics/trackRagMemory';
 import { validateLyricsSegments } from '../services/aiLyrics/validationEngine';
+import { LYRICS_INDEX, meili } from '../services/meiliClient';
 import {
   STUDIO_AUDIO_MODEL_CATALOG,
   isAllowedStudioAudioModel,
@@ -87,6 +89,46 @@ const VALID_MODES = new Set<JobProcessingMode>([
 ]);
 
 const VALID_TRACK_LANGS = new Set<TrackLanguageSelection>(['auto', 'fa', 'ar', 'tr', 'az']);
+
+function toPublicRag(rag: TrackRagMemory | null): (Omit<TrackRagMemory, 'cachedRawChunks'> & { cachedRawChunksCount?: number }) | null {
+  if (!rag) return null;
+  const { cachedRawChunks, ...rest } = rag;
+  return {
+    ...rest,
+    cachedRawChunksCount: cachedRawChunks?.length || 0,
+  };
+}
+
+function syncPublishedLyricsToMeiliNonBlocking(
+  getMusicIndex: () => StudioCatalogTrack[],
+  trackKey: string,
+  text: string,
+): void {
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return;
+  void (async () => {
+    try {
+      const canon = catalogPathFromLyricsClientInput(trackKey);
+      const track = getMusicIndex().find(
+        (t) => t?.path && catalogPathFromLyricsClientInput(t.path) === canon,
+      ) as (StudioCatalogTrack & { coverUrl?: string; createdDate?: number; created_date?: string }) | undefined;
+      const id = Buffer.from(canon).toString('base64').replace(/[^a-zA-Z0-9]/g, '');
+      await meili.index(LYRICS_INDEX).addDocuments([
+        {
+          id,
+          path: canon,
+          title: String(track?.title || track?.name || ''),
+          artist: String(track?.artist || ''),
+          lyrics: cleanText,
+          coverUrl: String(track?.coverUrl || ''),
+          createdDate: Number(track?.createdDate || track?.created_date || 0),
+        },
+      ]);
+    } catch {
+      /* non-fatal when Meilisearch is disabled or unavailable */
+    }
+  })();
+}
 
 export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioRouteDeps): void {
   const { store, storageDir, adminAuthenticate, getMusicIndex, adminUsername, logActivity } = deps;
@@ -240,11 +282,18 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
 
       const tracks = getMusicIndex();
       const canonInput = catalogPathFromLyricsClientInput(rawKey);
-      const track = tracks.find(
-        (t) =>
-          (t.path && catalogPathFromLyricsClientInput(t.path) === canonInput) ||
-          (t.trackId && String(t.trackId) === rawKey),
-      );
+      const canonNfc = canonInput.replace(/^\/+/, '').normalize('NFC');
+      const track =
+        tracks.find(
+          (t) =>
+            (t.path && catalogPathFromLyricsClientInput(t.path) === canonInput) ||
+            (t.trackId && String(t.trackId) === rawKey),
+        ) ||
+        tracks.find(
+          (t) =>
+            t.path &&
+            catalogPathFromLyricsClientInput(t.path).replace(/^\/+/, '').normalize('NFC') === canonNfc,
+        );
       if (!track || !track.path) {
         return res.status(404).json({ error: 'track_not_found', message: 'نوا در کاتالوگ یافت نشد.' });
       }
@@ -292,14 +341,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
           streamUrl: `/api/stream?file=${encodeURIComponent(trackKey)}`,
         },
         liveLyrics: liveFound.entry || null,
-        rag: rag
-          ? {
-              ...rag,
-              // Keep cached raw chunks internal to save payload size; send chunk count only
-              cachedRawChunksCount: rag.cachedRawChunks?.length || 0,
-              cachedRawChunks: undefined,
-            }
-          : null,
+        rag: toPublicRag(rag),
         validation,
         jobs: trackJobs.slice(0, 15),
         activeJobId: jobsDoc.activeJobId,
@@ -525,6 +567,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
         manualCorrectionsCount: result.rag.manualCorrections.length,
         versions: result.rag.versions,
         validation: result.validation,
+        rag: toPublicRag(result.rag),
       });
     } catch (err) {
       console.error('[lyrics-studio/tracks/draft]', err);
@@ -562,6 +605,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
         languageConfidence: result.rag.languageConfidence,
         languageUncertain: result.rag.languageUncertain,
         validation: result.validation,
+        rag: toPublicRag(result.rag),
       });
     } catch (err) {
       res.status(400).json({
@@ -611,6 +655,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
         draftSegments: result.rag.draftSegments,
         versions: result.rag.versions,
         validation: result.validation,
+        rag: toPublicRag(result.rag),
       });
     } catch (err) {
       console.error('[lyrics-studio/tracks/approve]', err);
@@ -629,7 +674,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
       if (!trackKey) return res.status(400).json({ error: 'track_key_required' });
       const reason = typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 200) : undefined;
       const rag = await rejectTrackLyricsDraft(store, trackKey, adminUsername(req), reason);
-      res.json({ success: true, draftStatus: rag.draftStatus });
+      res.json({ success: true, draftStatus: rag.draftStatus, rag: toPublicRag(rag) });
     } catch (err) {
       res.status(400).json({
         error: 'reject_failed',
@@ -645,6 +690,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
       const trackKey = String(req.body?.trackKey || req.body?.path || '').trim();
       if (!trackKey) return res.status(400).json({ error: 'track_key_required' });
       const result = await publishApprovedLyrics(publishDeps, trackKey, adminUsername(req));
+      syncPublishedLyricsToMeiliNonBlocking(getMusicIndex, result.rag.trackKey, result.publishedEntry.text);
       logActivity?.(
         req,
         'AI Lyrics Published',
@@ -656,6 +702,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
         publishedEntry: result.publishedEntry,
         backupCreated: result.backupCreated,
         versions: result.rag.versions,
+        rag: toPublicRag(result.rag),
       });
     } catch (err) {
       console.error('[lyrics-studio/tracks/publish]', err);
@@ -676,12 +723,14 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
         return res.status(400).json({ error: 'params_required', message: 'مسیر نوا و شناسه نسخه الزامی است.' });
       }
       const result = await rollbackTrackLyricsVersion(publishDeps, trackKey, versionId, adminUsername(req));
+      syncPublishedLyricsToMeiliNonBlocking(getMusicIndex, result.rag.trackKey, result.restoredEntry.text);
       logActivity?.(req, 'AI Lyrics Rollback', `track=${trackKey} version=${versionId}`);
       res.json({
         success: true,
         restoredEntry: result.restoredEntry,
         draftSegments: result.rag.draftSegments,
         versions: result.rag.versions,
+        rag: toPublicRag(result.rag),
       });
     } catch (err) {
       res.status(400).json({

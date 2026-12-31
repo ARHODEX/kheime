@@ -130,6 +130,7 @@ export async function updateTrackLanguage(
   languageConfidence?: number;
   languageUncertain?: boolean;
   validation: ValidationSummary | null;
+  rag?: TrackStudioContextPayload['rag'];
 }> {
   const res = await adminFetch('/api/admin/lyrics-studio/tracks/language', {
     method: 'PUT',
@@ -182,6 +183,7 @@ export async function saveTrackDraft(payload: {
   manualCorrectionsCount: number;
   versions: LyricsVersionSnapshot[];
   validation: ValidationSummary;
+  rag?: TrackStudioContextPayload['rag'];
 }> {
   const res = await adminFetch('/api/admin/lyrics-studio/tracks/draft', {
     method: 'PUT',
@@ -209,6 +211,7 @@ export async function approveTrackDraft(trackKey: string, note?: string): Promis
   draftSegments: StudioLyricSegment[];
   versions: LyricsVersionSnapshot[];
   validation: ValidationSummary;
+  rag?: TrackStudioContextPayload['rag'];
 }> {
   const res = await adminFetch('/api/admin/lyrics-studio/tracks/approve', {
     method: 'POST',
@@ -218,13 +221,16 @@ export async function approveTrackDraft(trackKey: string, note?: string): Promis
   return parseJsonOrThrow(res, 'خطا در تأیید پیش‌نویس');
 }
 
-export async function rejectTrackDraft(trackKey: string, reason?: string): Promise<void> {
+export async function rejectTrackDraft(
+  trackKey: string,
+  reason?: string,
+): Promise<{ draftStatus: TrackRagMemory['draftStatus']; rag?: TrackStudioContextPayload['rag'] }> {
   const res = await adminFetch('/api/admin/lyrics-studio/tracks/reject', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ trackKey, reason }),
   });
-  await parseJsonOrThrow(res, 'خطا در رد پیش‌نویس');
+  return parseJsonOrThrow(res, 'خطا در رد پیش‌نویس');
 }
 
 export async function publishTrackLyrics(trackKey: string): Promise<{
@@ -232,6 +238,7 @@ export async function publishTrackLyrics(trackKey: string): Promise<{
   publishedEntry: LyricsEntry;
   backupCreated: boolean;
   versions: LyricsVersionSnapshot[];
+  rag?: TrackStudioContextPayload['rag'];
 }> {
   const res = await adminFetch('/api/admin/lyrics-studio/tracks/publish', {
     method: 'POST',
@@ -245,6 +252,7 @@ export async function rollbackTrackLyrics(trackKey: string, versionId: string): 
   restoredEntry: LyricsEntry;
   draftSegments: StudioLyricSegment[];
   versions: LyricsVersionSnapshot[];
+  rag?: TrackStudioContextPayload['rag'];
 }> {
   const res = await adminFetch('/api/admin/lyrics-studio/tracks/rollback', {
     method: 'POST',

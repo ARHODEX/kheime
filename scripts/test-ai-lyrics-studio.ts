@@ -6,7 +6,10 @@ import fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
-import type { MontiboxDataStore } from '../lib/persistence/montiboxDataStore';
+import express from 'express';
+import http from 'http';
+import { MontiboxDataStore } from '../lib/persistence/montiboxDataStore';
+import { registerAiLyricsStudioRoutes } from '../lib/routes/registerAiLyricsStudioRoutes';
 import { discoverCatalogLyricsStatus } from '../lib/services/aiLyrics/trackDiscovery';
 import { validateLyricsSegments } from '../lib/services/aiLyrics/validationEngine';
 import { loadTrackRagMemory, loadRagIndexMap } from '../lib/services/aiLyrics/trackRagMemory';
@@ -1505,6 +1508,227 @@ async function runTests() {
     if (origOpenAiKey) process.env.OPENAI_API_KEY = origOpenAiKey;
 
     console.log('✓ Test 14 passed: OpenAI gpt-6.3-astra model detection, cleaned catalog, OmniAI Responses proxy defaults, public payload flags, and key validation verified');
+
+    // TEST 15: Real MontiboxDataStore + HTTP Route Save / Approve / Publish / Re-edit / Rollback & Unicode Path Regression
+    const realStoreRoot = path.join(tmpDir, 'real-store-root');
+    await fsp.mkdir(path.join(realStoreRoot, 'users'), { recursive: true });
+    const prevMongoUri = process.env.MONGO_URI;
+    delete process.env.MONGO_URI;
+    const realStore = new MontiboxDataStore(realStoreRoot);
+    try {
+      invalidateLyricsDocCache();
+      const unicodeArtistNfd = 'آرش'.normalize('NFD');
+      const unicodeArtistNfc = 'آرش'.normalize('NFC');
+      const realTrack1 = 'مهدی رسولی/شب محرم (100%).mp3';
+      const realTrackUnicodeNfd = `${unicodeArtistNfd}/نوای_یونیکد.mp3`;
+      const realTrackUnicodeNfcWithSlash = `/${unicodeArtistNfc}/نوای_یونیکد.mp3`;
+
+      const routeCatalog: StudioCatalogTrack[] = [
+        {
+          path: realTrack1,
+          trackId: 'trk-real-1',
+          title: 'شب محرم',
+          artist: 'مهدی رسولی',
+          duration: 30,
+        },
+        {
+          path: realTrackUnicodeNfd,
+          trackId: 'trk-real-unicode',
+          title: 'نوای یونیکد',
+          artist: unicodeArtistNfc,
+          duration: 25,
+        },
+      ];
+
+      const app = express();
+      app.use(express.json());
+      registerAiLyricsStudioRoutes(app, {
+        store: realStore,
+        storageDir,
+        adminAuthenticate: (_req, _res, next) => next(),
+        getMusicIndex: () => routeCatalog,
+        adminUsername: () => 'admin_test_15',
+      });
+
+      const server = http.createServer(app);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      const baseUrl = `http://127.0.0.1:${port}`;
+
+      try {
+        const callJson = async <T = any>(urlPath: string, init?: RequestInit): Promise<{ status: number; data: T }> => {
+          const resp = await fetch(`${baseUrl}${urlPath}`, {
+            ...init,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(init?.headers || {}),
+            },
+          });
+          const data = (await resp.json()) as T;
+          return { status: resp.status, data };
+        };
+
+        // 15a. Fresh track starts with rag === null, and NFC + leading-slash query matches NFD catalog track
+        const ctx1 = await callJson(`/api/admin/lyrics-studio/tracks/context?trackKey=${encodeURIComponent(realTrack1)}`);
+        assert.strictEqual(ctx1.status, 200);
+        assert.strictEqual(ctx1.data.rag, null, 'Fresh track context must initially have rag === null');
+
+        const ctxUnicode = await callJson(
+          `/api/admin/lyrics-studio/tracks/context?trackKey=${encodeURIComponent(realTrackUnicodeNfcWithSlash)}`,
+        );
+        assert.strictEqual(ctxUnicode.status, 200, 'Unicode NFC + leading-slash context query must match NFD track');
+        assert.strictEqual(ctxUnicode.data.track.trackId, 'trk-real-unicode');
+
+        // 15b. Language preference on fresh track hydrates non-null rag
+        const langRes = await callJson('/api/admin/lyrics-studio/tracks/language', {
+          method: 'PUT',
+          body: JSON.stringify({ trackKey: realTrack1, language: 'fa', locked: true }),
+        });
+        assert.strictEqual(langRes.status, 200);
+        assert.ok(langRes.data.rag, '/tracks/language response must include hydrated rag object');
+        assert.strictEqual(langRes.data.rag.languageLocked, true);
+
+        // 15c. Save -> Approve -> Publish on real MontiboxDataStore returns hydrated rag on every step
+        const initialSegs = [
+          {
+            id: 'manual_1',
+            text: 'سلام بر حسین مظلوم کربلا',
+            startMs: 1200,
+            endMs: 4800,
+            confidence: 1,
+            level: 'line',
+            status: 'manually_corrected',
+            origin: 'manually_corrected',
+            alignmentSource: 'manual',
+            acousticSupportScore: 1,
+            estimated: false,
+            reviewCategory: 'high_confidence',
+            language: 'fa',
+          },
+        ];
+
+        const save1 = await callJson('/api/admin/lyrics-studio/tracks/draft', {
+          method: 'PUT',
+          body: JSON.stringify({ trackKey: realTrack1, segments: initialSegs, createSnapshot: true }),
+        });
+        assert.strictEqual(save1.status, 200);
+        assert.ok(save1.data.rag, '/tracks/draft must return hydrated rag');
+        assert.strictEqual(save1.data.draftStatus, 'awaiting_review');
+        assert.strictEqual(save1.data.rag.draftStatus, 'awaiting_review');
+
+        const approve1 = await callJson('/api/admin/lyrics-studio/tracks/approve', {
+          method: 'POST',
+          body: JSON.stringify({ trackKey: realTrack1 }),
+        });
+        assert.strictEqual(approve1.status, 200);
+        assert.ok(approve1.data.rag, '/tracks/approve must return hydrated rag');
+        assert.strictEqual(approve1.data.draftStatus, 'approved');
+
+        const pub1 = await callJson('/api/admin/lyrics-studio/tracks/publish', {
+          method: 'POST',
+          body: JSON.stringify({ trackKey: realTrack1 }),
+        });
+        assert.strictEqual(pub1.status, 200);
+        assert.ok(pub1.data.rag, '/tracks/publish must return hydrated rag');
+        assert.strictEqual(pub1.data.draftStatus, 'published');
+        assert.strictEqual(pub1.data.publishedEntry.syncedLines?.length, 1);
+
+        const realLiveDoc1 = await loadLyricsDoc(realStore, { bypassCache: true });
+        const realLiveEntry1 = findLyricsEntry(
+          realLiveDoc1 as unknown as { entries: Record<string, Record<string, unknown>> },
+          realTrack1,
+        );
+        assert.strictEqual(
+          (realLiveEntry1.entry as { syncedLines?: unknown[] } | null)?.syncedLines?.length,
+          1,
+          'Real store must persist published lyrics',
+        );
+
+        // 15d. Editing a published track transitions draftStatus back to awaiting_review, re-approve + publish creates backup, rollback works
+        const updatedSegs = [
+          ...initialSegs,
+          {
+            id: 'manual_2',
+            text: 'لبیک یا أبا عبد الله الحسین',
+            startMs: 5200,
+            endMs: 9100,
+            confidence: 1,
+            level: 'line',
+            status: 'manually_corrected',
+            origin: 'manually_corrected',
+            alignmentSource: 'manual',
+            acousticSupportScore: 1,
+            estimated: false,
+            reviewCategory: 'high_confidence',
+            language: 'ar',
+          },
+        ];
+
+        const save2 = await callJson('/api/admin/lyrics-studio/tracks/draft', {
+          method: 'PUT',
+          body: JSON.stringify({ trackKey: realTrack1, segments: updatedSegs, createSnapshot: true }),
+        });
+        assert.strictEqual(save2.status, 200);
+        assert.strictEqual(
+          save2.data.draftStatus,
+          'awaiting_review',
+          'Editing a published draft must move draftStatus back to awaiting_review',
+        );
+
+        const approve2 = await callJson('/api/admin/lyrics-studio/tracks/approve', {
+          method: 'POST',
+          body: JSON.stringify({ trackKey: realTrack1 }),
+        });
+        assert.strictEqual(approve2.status, 200);
+        assert.strictEqual(approve2.data.draftStatus, 'approved');
+
+        const pub2 = await callJson('/api/admin/lyrics-studio/tracks/publish', {
+          method: 'POST',
+          body: JSON.stringify({ trackKey: realTrack1 }),
+        });
+        assert.strictEqual(pub2.status, 200);
+        assert.strictEqual(pub2.data.backupCreated, true, 'Republishing over existing live lyrics must create backup');
+        assert.strictEqual(pub2.data.publishedEntry.syncedLines?.length, 2);
+
+        const backupSnap15 = (pub2.data.versions as Array<{ versionId: string; action: string }>).find(
+          (v) => v.action === 'pre_publish_backup',
+        );
+        assert.ok(backupSnap15, 'Expected pre_publish_backup snapshot in versions');
+        const rbRes15 = await callJson('/api/admin/lyrics-studio/tracks/rollback', {
+          method: 'POST',
+          body: JSON.stringify({ trackKey: realTrack1, versionId: backupSnap15!.versionId }),
+        });
+        assert.strictEqual(rbRes15.status, 200);
+        assert.ok(rbRes15.data.rag, '/tracks/rollback must return hydrated rag');
+        assert.strictEqual(rbRes15.data.restoredEntry.syncedLines?.length, 1);
+
+        // 15e. Unicode NFC save/approve/publish resolves NFD catalog path cleanly
+        const saveUnicode = await callJson('/api/admin/lyrics-studio/tracks/draft', {
+          method: 'PUT',
+          body: JSON.stringify({ trackKey: realTrackUnicodeNfcWithSlash, segments: initialSegs, createSnapshot: true }),
+        });
+        assert.strictEqual(saveUnicode.status, 200);
+        const appUnicode = await callJson('/api/admin/lyrics-studio/tracks/approve', {
+          method: 'POST',
+          body: JSON.stringify({ trackKey: realTrackUnicodeNfcWithSlash }),
+        });
+        assert.strictEqual(appUnicode.status, 200);
+        const pubUnicode = await callJson('/api/admin/lyrics-studio/tracks/publish', {
+          method: 'POST',
+          body: JSON.stringify({ trackKey: realTrackUnicodeNfcWithSlash }),
+        });
+        assert.strictEqual(pubUnicode.status, 200);
+        assert.strictEqual(pubUnicode.data.draftStatus, 'published');
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    } finally {
+      if (prevMongoUri !== undefined) process.env.MONGO_URI = prevMongoUri;
+      invalidateLyricsDocCache();
+    }
+
+    console.log('✓ Test 15 passed: Real MontiboxDataStore + HTTP Save/Approve/Publish/Re-edit/Rollback and Unicode NFC/NFD track resolution verified');
 
     console.log('\nALL AI LYRICS STUDIO ACCEPTANCE TESTS PASSED SUCCESSFULLY.');
   } finally {
