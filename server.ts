@@ -214,12 +214,13 @@ import { isShareCodeFormat, loadUniversalShareMap } from './lib/services/univers
 import { loadSuggestionsConfig, resolveDailyPlaylistTracks } from './lib/services/suggestionsHelper';
 import {
     loadHomeExploreCuration,
+    normalizeCatalogArtistKey,
     resolveCatalogArtistDisplay,
     trackMatchesCatalogArtist,
 } from './lib/services/homeExploreCuration';
 import { buildGenreRowsFromRegistry, enrichGenreRowsWithCoverMosaic, loadCatalogGenreRegistry } from './lib/services/catalogGenreRegistry';
 import { tryIncrementTrackPlayCount } from './lib/services/trackPlayStats';
-import { canUseArtistStudio } from './lib/services/namayehStore';
+import { canUseArtistStudio, getArtistProfile } from './lib/services/namayehStore';
 import { isValidIranMobile, normalizePhone } from './src/shared/phoneNormalize';
 import { parseListQuery, paginateArray } from './lib/utils/apiPagination';
 import { apiVersionMiddleware, sendApiError } from './lib/utils/http';
@@ -2482,19 +2483,93 @@ async function startServer() {
 
     app.get('/api/browse/artist/:artist', async (req, res) => {
         const { artist } = req.params;
-        const account = await resolveArtistUsername(store, artist);
-        if (!account) return res.status(404).json({ error: 'artist_profile_required' });
         const curation = await loadHomeExploreCuration(store);
-        const displayName = resolveCatalogArtistDisplay(artist, curation.catalogArtistAliases);
         const aliases = curation.catalogArtistAliases || {};
-        const tracks = musicIndex.filter((track) =>
-            trackMatchesCatalogArtist(artist, track, aliases),
+        const displayName = resolveCatalogArtistDisplay(artist, aliases);
+
+        let account = await resolveArtistUsername(store, artist);
+        if (!account && displayName && displayName !== artist) {
+            account = await resolveArtistUsername(store, displayName);
+        }
+        let row = account ? await resolveUserRowByIdentifier(store, account) : null;
+        if (!row) {
+            row = await resolveUserRowByIdentifier(store, artist);
+            if (row) account = row.username;
+        }
+        if (!account && !row) {
+            return res.status(404).json({ error: 'artist_profile_required' });
+        }
+
+        const profile = (row?.profile || {}) as Record<string, unknown>;
+        const ap = getArtistProfile(profile);
+        const canonical = row?.username || account || artist;
+        const publicHandle = row ? safePublicUsername(profile, canonical) : canonical;
+        const stage = row ? publicStageName(profile, publicHandle) : displayName;
+        const resolvedDisplayName = displayName || stage || artist;
+
+        const tracks = musicIndex.filter(
+            (track) =>
+                trackMatchesCatalogArtist(artist, track, aliases) ||
+                (stage && stage !== artist && trackMatchesCatalogArtist(stage, track, aliases)) ||
+                (canonical && String(track.artistUsername || '') === canonical),
         );
+
+        const coverOverrides =
+            (await store.loadAppDocument<Record<string, string>>('catalog_artist_covers').catch(() => null)) || {};
+        const overrideKeys = [artist, resolvedDisplayName, stage, canonical, publicHandle]
+            .map((k) => normalizeCatalogArtistKey(String(k || '')))
+            .filter(Boolean);
+        let coverOverride: string | null = null;
+        for (const k of overrideKeys) {
+            if (coverOverrides[k]) {
+                coverOverride = String(coverOverrides[k]).trim();
+                break;
+            }
+        }
+
+        const artistSlug = canonical.replace(/\s+/g, '_');
+        const managerDiskPhoto = fs.existsSync(path.join(storageDir, 'ArtistBanners', artistSlug, 'profile.webp'))
+            ? `/api/artist-photo/${encodeURIComponent(artistSlug)}/profile.webp`
+            : null;
+
+        const fullProfileUrl = String(profile.profilePhotoUrl || '').trim();
+        const shortProfileUrl = String(profile.profilePic || '').trim();
+        const trackWithCover = tracks.find((t) => Boolean(t?.hasCover && t?.path));
+        const fallbackTrackCover = trackWithCover?.path
+            ? `/api/cover?file=${encodeURIComponent(String(trackWithCover.path))}${
+                  trackWithCover.coverBust ? `&v=${trackWithCover.coverBust}` : ''
+              }`
+            : null;
+
+        const resolvedProfilePic =
+            fullProfileUrl || shortProfileUrl || managerDiskPhoto || coverOverride || fallbackTrackCover || null;
+        const resolvedBannerUrl =
+            String(ap.bannerUrl || profile.bannerUrl || '').trim() || null;
+        const resolvedBio = String(ap.bio || profile.bio || '').trim();
+
         const viewer = req.session.user?.username ?? null;
-        const follow = await followState(store, displayName, viewer);
+        const follow = await followState(store, resolvedDisplayName, viewer);
+
         res.json({
+            id: row?.id || undefined,
+            username: publicHandle,
             artist,
-            displayName,
+            displayName: resolvedDisplayName,
+            profilePic: resolvedProfilePic,
+            profilePhotoUrl: resolvedProfilePic,
+            image: resolvedProfilePic,
+            bannerUrl: resolvedBannerUrl,
+            bio: resolvedBio,
+            headline: ap.headline || '',
+            verified: row ? isVerifiedArtist(profile, canonical) : false,
+            isArtist: row ? isArtistUser(profile) : false,
+            artistProfile: {
+                stageName: stage,
+                headline: ap.headline || '',
+                bio: resolvedBio,
+                bannerUrl: resolvedBannerUrl,
+            },
+            trackCount: tracks.length,
             tracks,
             followedByMe: follow.isFollowing,
             followerCount: follow.followerCount,

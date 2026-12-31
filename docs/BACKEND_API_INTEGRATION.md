@@ -775,14 +775,26 @@ Same data as `featuredArtists` in `/api/browse/init`.
 ### 6.6 `GET /api/browse/artist/:artist`
 
 **Auth:** none  
-**Purpose:** Catalog artist name lookup (not registered user profile).
+**Purpose:** Artist browse lookup by stage name, alias, or username — returns tracks, resolved profile photo, banner, verification status, and follow state.
 
 **Response `200`:**
 ```json
 {
-  "artist": "Catalog Artist Name",
-  "displayName": "Resolved Display Name",
-  "tracks": [ /* Track[] */ ]
+  "username": "mahdi_rasouli",
+  "artist": "مهدی رسولی",
+  "displayName": "مهدی رسولی",
+  "profilePic": "/api/user/photo/.../profile.webp?v=...",
+  "profilePhotoUrl": "/api/user/photo/.../profile.webp?v=...",
+  "image": "/api/user/photo/.../profile.webp?v=...",
+  "bannerUrl": "/api/artist/banner/...",
+  "bio": "",
+  "headline": "",
+  "verified": true,
+  "isArtist": true,
+  "trackCount": 12,
+  "tracks": [ /* Track[] */ ],
+  "followedByMe": false,
+  "followerCount": 0
 }
 ```
 
