@@ -50,6 +50,7 @@ export type LyricsMainPanelProps = {
 };
 
 function sourceLabelFa(source: LyricsSource, hasContent: boolean): string {
+  if (source === 'gemini_ai') return 'هوش مصنوعی (Gemini)';
   if (source === 'lrclib') return 'LRCLIB';
   if (source === 'lyrics.ovh') return 'lyrics.ovh';
   if (source === 'import') return 'ایمپورت';

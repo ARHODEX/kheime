@@ -1,5 +1,6 @@
 import fs from 'fs';
 import crypto from 'crypto';
+import os from 'os';
 import path from 'path';
 import type { Db, MongoClient } from 'mongodb';
 import { Binary, MongoClient as MongoClientCtor } from 'mongodb';
@@ -69,6 +70,25 @@ const defaultAppConfig = (): AppConfigState => ({
   telpatMaxOpenRooms: 10,
 });
 
+export type DistributedLeaseRecord = {
+  ownerId: string;
+  acquiredAt: number;
+  heartbeatAt: number;
+  expiresAt: number;
+  meta?: Record<string, unknown>;
+};
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isFinite(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    return code === 'EPERM';
+  }
+}
+
 /**
  * Single persistence layer for Khime user data and shared app blobs.
  * When MONGO_URI is set, all reads/writes go to MongoDB (no per-user JSON under users/).
@@ -87,6 +107,8 @@ export class MontiboxDataStore {
 
   private client: MongoClient | null = null;
   private db: Db | null = null;
+  private readonly hostId = os.hostname();
+  private inProcessDocQueues = new Map<string, Promise<unknown>>();
 
   constructor(private readonly root: string) {
     this.usersDir = path.join(root, 'users');
@@ -189,6 +211,232 @@ export class MontiboxDataStore {
         this.notifications = [];
       }
     }
+
+    this.cleanupOrphanedTempFiles();
+  }
+
+  private resolveSafeAppDocPath(id: string): string {
+    const clean = String(id || '').trim();
+    if (!clean || clean === '.' || clean === '..' || /[/\\]/.test(clean)) {
+      throw new Error(`Invalid app document id: ${id}`);
+    }
+    const base = path.resolve(this.usersDir);
+    const full = path.resolve(base, `${clean}.json`);
+    if (!full.startsWith(base + path.sep)) {
+      throw new Error(`Path traversal rejected for app document: ${id}`);
+    }
+    return full;
+  }
+
+  /** Removes abandoned atomic-write .tmp files under users/ without touching live JSON documents. */
+  cleanupOrphanedTempFiles(maxAgeMs = 5 * 60 * 1000): number {
+    let removed = 0;
+    try {
+      if (!fs.existsSync(this.usersDir)) return 0;
+      const now = Date.now();
+      for (const ent of fs.readdirSync(this.usersDir, { withFileTypes: true })) {
+        if (!ent.isFile() || !ent.name.endsWith('.tmp')) continue;
+        const full = path.join(this.usersDir, ent.name);
+        try {
+          const st = fs.statSync(full);
+          if (maxAgeMs <= 0 || now - st.mtimeMs >= maxAgeMs) {
+            fs.unlinkSync(full);
+            removed += 1;
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return removed;
+  }
+
+  /**
+   * Crash-safe atomic file write:
+   * - Preserves existing file permissions
+   * - Writes to a same-directory temp file, flushes with fsyncSync, and atomically renames
+   * - Never leaves partial target content or lingering .tmp files if any step fails
+   */
+  private writeFileAtomicSync(targetPath: string, content: string): void {
+    const dir = path.dirname(targetPath);
+    fs.mkdirSync(dir, { recursive: true });
+
+    let targetMode = 0o644;
+    try {
+      if (fs.existsSync(targetPath)) {
+        targetMode = fs.statSync(targetPath).mode & 0o777;
+      }
+    } catch {
+      targetMode = 0o644;
+    }
+
+    const tmpPath = `${targetPath}.pid-${process.pid}.${crypto.randomUUID()}.tmp`;
+    const buf = Buffer.from(content, 'utf8');
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(
+        tmpPath,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL,
+        targetMode,
+      );
+      let written = 0;
+      while (written < buf.length) {
+        written += fs.writeSync(fd, buf, written, buf.length - written, written);
+      }
+      fs.fsyncSync(fd);
+      fs.closeSync(fd);
+      fd = null;
+      try {
+        fs.chmodSync(tmpPath, targetMode);
+      } catch {
+        /* best effort on non-POSIX filesystems */
+      }
+      fs.renameSync(tmpPath, targetPath);
+      try {
+        const dirFd = fs.openSync(dir, fs.constants.O_RDONLY);
+        try {
+          fs.fsyncSync(dirFd);
+        } finally {
+          fs.closeSync(dirFd);
+        }
+      } catch {
+        /* directory fsync may not be supported on all filesystems */
+      }
+    } catch (err) {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
+
+  private async enqueueInProcess<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.inProcessDocQueues.get(key) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    const sentinel = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.inProcessDocQueues.set(key, sentinel);
+    try {
+      return await run;
+    } finally {
+      if (this.inProcessDocQueues.get(key) === sentinel) {
+        this.inProcessDocQueues.delete(key);
+      }
+    }
+  }
+
+  /**
+   * OS-level exclusive lock file (`O_CREAT | O_EXCL`) protecting cross-process read-modify-write
+   * in filesystem persistence mode, with PID liveness & TTL stale-lock reclamation.
+   */
+  async withFileLock<T>(
+    lockName: string,
+    opts: { ttlMs?: number; waitTimeoutMs?: number },
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const safeName = String(lockName || 'lock').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 96);
+    const locksDir = path.join(this.usersDir, '.locks');
+    fs.mkdirSync(locksDir, { recursive: true });
+    const lockPath = path.join(locksDir, `${safeName}.lock`);
+    const ttlMs = Math.max(1000, opts.ttlMs ?? 15_000);
+    const waitTimeoutMs = Math.max(500, opts.waitTimeoutMs ?? 20_000);
+    const ownerId = `${process.pid}:${crypto.randomUUID()}`;
+    const deadline = Date.now() + waitTimeoutMs;
+
+    let acquired = false;
+    while (!acquired) {
+      const now = Date.now();
+      try {
+        const fd = fs.openSync(
+          lockPath,
+          fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+          0o644,
+        );
+        try {
+          const payload = JSON.stringify({
+            ownerId,
+            pid: process.pid,
+            host: this.hostId,
+            acquiredAt: now,
+            expiresAt: now + ttlMs,
+          });
+          fs.writeSync(fd, payload, 0, 'utf8');
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        acquired = true;
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code;
+        if (code !== 'EEXIST') throw err;
+
+        // Check whether existing lock is expired or belongs to a dead local process
+        try {
+          const st = fs.statSync(lockPath);
+          const raw = fs.readFileSync(lockPath, 'utf8').trim();
+          let reclaim = false;
+          if (!raw) {
+            if (now - st.mtimeMs > 1500) reclaim = true;
+          } else {
+            try {
+              const info = JSON.parse(raw) as { pid?: number; host?: string; expiresAt?: number };
+              const expired = typeof info.expiresAt === 'number' && info.expiresAt <= now;
+              const deadLocalPid =
+                info.host === this.hostId &&
+                typeof info.pid === 'number' &&
+                info.pid !== process.pid &&
+                !isProcessAlive(info.pid);
+              if (expired || deadLocalPid) reclaim = true;
+            } catch {
+              if (now - st.mtimeMs > 1500) reclaim = true;
+            }
+          }
+          if (reclaim) {
+            try {
+              fs.unlinkSync(lockPath);
+            } catch {
+              /* another waiter may have unlinked */
+            }
+            continue;
+          }
+        } catch {
+          /* lock disappeared before statSync -> retry immediately */
+          continue;
+        }
+
+        if (Date.now() >= deadline) {
+          throw new Error(`Timed out waiting for file lock "${safeName}"`);
+        }
+        await new Promise((r) => setTimeout(r, 12 + Math.floor(Math.random() * 20)));
+      }
+    }
+
+    try {
+      return await fn();
+    } finally {
+      try {
+        const raw = fs.readFileSync(lockPath, 'utf8').trim();
+        const info = JSON.parse(raw) as { ownerId?: string };
+        if (info.ownerId === ownerId) {
+          fs.unlinkSync(lockPath);
+        }
+      } catch {
+        /* ignore if already reclaimed after expiry */
+      }
+    }
   }
 
   /** Closes the MongoDB connection if open. */
@@ -240,7 +488,7 @@ export class MontiboxDataStore {
     if (!this.db) return;
     await this.db.collection('app_documents').updateOne(
       { _id: _id as any },
-      { $set: { _id, payload, updatedAt: new Date() } },
+      { $set: { _id, payload, updatedAt: new Date() }, $inc: { _rev: 1 } },
       { upsert: true },
     );
   }
@@ -296,7 +544,7 @@ export class MontiboxDataStore {
       const doc = await this.db!.collection('app_documents').findOne({ _id: id as any });
       return (doc?.payload as T) || null;
     }
-    const p = path.join(this.usersDir, `${id}.json`);
+    const p = this.resolveSafeAppDocPath(id);
     if (!fs.existsSync(p)) return null;
     try {
       return JSON.parse(fs.readFileSync(p, 'utf-8')) as T;
@@ -305,19 +553,263 @@ export class MontiboxDataStore {
     }
   }
 
-  /** Writes (upserts) an app-document blob identified by id. */
+  /**
+   * Writes (upserts) an app-document blob identified by id.
+   * - MongoDB: increments monotonic `_rev` atomically so concurrent CAS writers detect changes.
+   * - Filesystem: writes via temp file + fsync + permission-preserving atomic rename (under file lock).
+   */
   async saveAppDocument(id: string, payload: unknown): Promise<void> {
+    const serialized = JSON.stringify(payload, null, 2);
+    if (serialized === undefined) {
+      throw new Error(`Cannot serialize app document "${id}"`);
+    }
     if (this.mongo) {
-      await this.db!.collection('app_documents').replaceOne(
+      await this.db!.collection('app_documents').updateOne(
         { _id: id as any },
-        { _id: id, payload, updatedAt: new Date() },
+        { $set: { _id: id, payload, updatedAt: new Date() }, $inc: { _rev: 1 } },
         { upsert: true },
       );
       return;
     }
-    const p = path.join(this.usersDir, `${id}.json`);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, JSON.stringify(payload, null, 2));
+    const p = this.resolveSafeAppDocPath(id);
+    await this.enqueueInProcess(`doc:${id}`, () =>
+      this.withFileLock(`appdoc_${id}`, { ttlMs: 15_000, waitTimeoutMs: 20_000 }, async () => {
+        this.writeFileAtomicSync(p, serialized);
+      }),
+    );
+  }
+
+  /**
+   * Atomic read-modify-write for an app document:
+   * - MongoDB: optimistic Compare-And-Swap (`_rev` conditional `findOneAndUpdate`) with bounded retries.
+   * - Filesystem: cross-process OS exclusive lock (`O_CREAT | O_EXCL`) + atomic temp/fsync/rename.
+   * Re-runs `mutator` cleanly against fresh state on contention; never silently drops concurrent writes.
+   */
+  async mutateAppDocument<T = unknown, R = void>(
+    id: string,
+    mutator: (current: T | null) => Promise<{ next: T; result: R; write?: boolean }> | { next: T; result: R; write?: boolean },
+    opts?: { maxRetries?: number },
+  ): Promise<R> {
+    return this.enqueueInProcess(`doc:${id}`, async () => {
+      if (this.mongo) {
+        const coll = this.db!.collection('app_documents');
+        const maxRetries = Math.max(4, Math.min(80, opts?.maxRetries ?? 32));
+        for (let attempt = 0; attempt < maxRetries; attempt++) {
+          const raw = await coll.findOne({ _id: id as any });
+          const rawRev = raw && typeof raw === 'object' ? (raw as Record<string, unknown>)._rev : undefined;
+          const expectedRev = typeof rawRev === 'number' && Number.isFinite(rawRev) ? rawRev : 0;
+          const currentPayload = raw ? ((raw.payload as T) ?? null) : null;
+          const out = await mutator(currentPayload);
+          if (out.write === false) return out.result;
+
+          const serializedCheck = JSON.stringify(out.next);
+          if (serializedCheck === undefined) {
+            throw new Error(`Cannot serialize mutated app document "${id}"`);
+          }
+
+          const filter =
+            expectedRev === 0
+              ? { _id: id as any, $or: [{ _rev: 0 }, { _rev: { $exists: false } }] }
+              : { _id: id as any, _rev: expectedRev };
+          try {
+            const res = await coll.findOneAndUpdate(
+              filter,
+              {
+                $set: {
+                  _id: id,
+                  payload: out.next,
+                  _rev: expectedRev + 1,
+                  updatedAt: new Date(),
+                },
+              },
+              {
+                upsert: expectedRev === 0,
+                returnDocument: 'after',
+              },
+            );
+            if (res) {
+              return out.result;
+            }
+          } catch (err: unknown) {
+            const code = (err as { code?: number })?.code;
+            if (code !== 11000) throw err;
+          }
+          const delayMs = 5 + Math.min(90, attempt * 6) + Math.floor(Math.random() * 15);
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+        throw new Error(`APP_DOC_CAS_CONFLICT: Exhausted retries mutating "${id}"`);
+      }
+
+      const p = this.resolveSafeAppDocPath(id);
+      return this.withFileLock(`appdoc_${id}`, { ttlMs: 15_000, waitTimeoutMs: 25_000 }, async () => {
+        let current: T | null = null;
+        if (fs.existsSync(p)) {
+          try {
+            current = JSON.parse(fs.readFileSync(p, 'utf-8')) as T;
+          } catch {
+            current = null;
+          }
+        }
+        const out = await mutator(current);
+        if (out.write === false) return out.result;
+        const serialized = JSON.stringify(out.next, null, 2);
+        if (serialized === undefined) {
+          throw new Error(`Cannot serialize mutated app document "${id}"`);
+        }
+        this.writeFileAtomicSync(p, serialized);
+        return out.result;
+      });
+    });
+  }
+
+  /**
+   * Acquires a cross-process distributed lease with TTL & unique ownerId.
+   * Only succeeds if no unexpired lease is held by another owner.
+   */
+  async acquireDistributedLease(
+    leaseKey: string,
+    ownerId: string,
+    ttlMs: number,
+    meta?: Record<string, unknown>,
+  ): Promise<{ acquired: boolean; holder: DistributedLeaseRecord | null }> {
+    const safeTtl = Math.max(500, Math.round(ttlMs));
+    const docId = `lease_${leaseKey}`;
+    if (this.mongo) {
+      const coll = this.db!.collection('app_documents');
+      const now = Date.now();
+      const lease: DistributedLeaseRecord = {
+        ownerId,
+        acquiredAt: now,
+        heartbeatAt: now,
+        expiresAt: now + safeTtl,
+        ...(meta ? { meta } : {}),
+      };
+      try {
+        const res = await coll.findOneAndUpdate(
+          {
+            _id: docId as any,
+            $or: [
+              { 'payload.expiresAt': { $lte: now } },
+              { 'payload.expiresAt': { $exists: false } },
+              { 'payload.ownerId': ownerId },
+            ],
+          },
+          {
+            $set: { _id: docId, payload: lease, updatedAt: new Date() },
+            $inc: { _rev: 1 },
+          },
+          { upsert: true, returnDocument: 'after' },
+        );
+        if (res && (res.payload as DistributedLeaseRecord | undefined)?.ownerId === ownerId) {
+          return { acquired: true, holder: lease };
+        }
+      } catch (err: unknown) {
+        const code = (err as { code?: number })?.code;
+        if (code !== 11000) throw err;
+      }
+      const existing = await coll.findOne({ _id: docId as any });
+      const holder = (existing?.payload as DistributedLeaseRecord | undefined) || null;
+      return { acquired: false, holder };
+    }
+
+    return this.mutateAppDocument<DistributedLeaseRecord, { acquired: boolean; holder: DistributedLeaseRecord | null }>(
+      docId,
+      (existing) => {
+        const now = Date.now();
+        if (existing && existing.ownerId !== ownerId && existing.expiresAt > now) {
+          return {
+            next: existing,
+            result: { acquired: false, holder: existing },
+            write: false,
+          };
+        }
+        const lease: DistributedLeaseRecord = {
+          ownerId,
+          acquiredAt: existing && existing.ownerId === ownerId ? existing.acquiredAt : now,
+          heartbeatAt: now,
+          expiresAt: now + safeTtl,
+          ...(meta ? { meta } : {}),
+        };
+        return {
+          next: lease,
+          result: { acquired: true, holder: lease },
+          write: true,
+        };
+      },
+    );
+  }
+
+  /** Renews an active lease ONLY if still owned by `ownerId` and unexpired. */
+  async renewDistributedLease(leaseKey: string, ownerId: string, ttlMs: number): Promise<boolean> {
+    const safeTtl = Math.max(500, Math.round(ttlMs));
+    const docId = `lease_${leaseKey}`;
+    if (this.mongo) {
+      const coll = this.db!.collection('app_documents');
+      const now = Date.now();
+      const res = await coll.findOneAndUpdate(
+        {
+          _id: docId as any,
+          'payload.ownerId': ownerId,
+          'payload.expiresAt': { $gt: now },
+        },
+        {
+          $set: {
+            'payload.heartbeatAt': now,
+            'payload.expiresAt': now + safeTtl,
+            updatedAt: new Date(),
+          },
+          $inc: { _rev: 1 },
+        },
+        { returnDocument: 'after' },
+      );
+      return Boolean(res);
+    }
+
+    return this.mutateAppDocument<DistributedLeaseRecord, boolean>(docId, (existing) => {
+      const now = Date.now();
+      if (!existing || existing.ownerId !== ownerId || existing.expiresAt <= now) {
+        return { next: existing as DistributedLeaseRecord, result: false, write: false };
+      }
+      return {
+        next: { ...existing, heartbeatAt: now, expiresAt: now + safeTtl },
+        result: true,
+        write: true,
+      };
+    });
+  }
+
+  /** Releases a lease ONLY if still owned by `ownerId` (never revokes another process's newer lease). */
+  async releaseDistributedLease(leaseKey: string, ownerId: string): Promise<boolean> {
+    const docId = `lease_${leaseKey}`;
+    if (this.mongo) {
+      const coll = this.db!.collection('app_documents');
+      const res = await coll.deleteOne({ _id: docId as any, 'payload.ownerId': ownerId });
+      return res.deletedCount > 0;
+    }
+
+    return this.enqueueInProcess(`doc:${docId}`, async () => {
+      const p = this.resolveSafeAppDocPath(docId);
+      return this.withFileLock(`appdoc_${docId}`, { ttlMs: 15_000, waitTimeoutMs: 10_000 }, async () => {
+        if (!fs.existsSync(p)) return false;
+        try {
+          const existing = JSON.parse(fs.readFileSync(p, 'utf8')) as DistributedLeaseRecord;
+          if (!existing || existing.ownerId !== ownerId) return false;
+          fs.unlinkSync(p);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+    });
+  }
+
+  /** Returns the current active lease or null if missing/expired. */
+  async readDistributedLease(leaseKey: string): Promise<DistributedLeaseRecord | null> {
+    const doc = await this.loadAppDocument<DistributedLeaseRecord>(`lease_${leaseKey}`);
+    if (!doc || typeof doc.expiresAt !== 'number' || doc.expiresAt <= Date.now()) {
+      return null;
+    }
+    return doc;
   }
 
   /** Loads the music index cache document; returns fallback if missing or unreadable. */

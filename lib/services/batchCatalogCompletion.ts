@@ -72,6 +72,7 @@ export type BatchCatalogCompletionDeps = {
   }) => void;
   loadLyricsDoc: () => Promise<{ entries: Record<string, any> }>;
   saveLyricsDoc: (doc: { entries: Record<string, any> }) => Promise<void>;
+  mutateLyricsDoc?: (mutator: (doc: { entries: Record<string, any> }) => { doc: { entries: Record<string, any> }; result: unknown; changed?: boolean }) => Promise<unknown>;
   updateSingleLyricsMeta: (trackPath: string, hasLyrics: boolean, lyricsKind: 'synced' | 'plain' | null) => void;
   suggestTitleEn?: (titleFa: string, artist: string) => Promise<string>;
   fetchLrclibLyrics?: (track: {
@@ -147,6 +148,7 @@ export function registerBatchCatalogCompletionRoutes(app: Express, deps: BatchCa
     saveMusicIndexCache,
     loadLyricsDoc,
     saveLyricsDoc,
+    mutateLyricsDoc,
     updateSingleLyricsMeta,
     suggestTitleEn,
     fetchLrclibLyrics,
@@ -252,8 +254,7 @@ export function registerBatchCatalogCompletionRoutes(app: Express, deps: BatchCa
       let cacheDirty = false;
       const pendingOverrides = new Map<string, TrackMetadataOverride>();
       const lyricsSet = scopes.lyrics ? await buildLyricsSet() : new Set<string>();
-      const lyricsDoc = scopes.lyrics ? await loadLyricsDoc().catch(() => ({ entries: {} })) : null;
-      let lyricsDocDirty = false;
+      const pendingLyricsEntries = new Map<string, any>();
 
       const flushChunk = async () => {
         if (pendingOverrides.size > 0) {
@@ -261,9 +262,24 @@ export function registerBatchCatalogCompletionRoutes(app: Express, deps: BatchCa
           pendingOverrides.clear();
           await setManyTrackOverrides(store, snapshot);
         }
-        if (lyricsDocDirty && lyricsDoc) {
-          lyricsDocDirty = false;
-          await saveLyricsDoc(lyricsDoc);
+        if (pendingLyricsEntries.size > 0) {
+          const staged = Array.from(pendingLyricsEntries.entries());
+          pendingLyricsEntries.clear();
+          const { mutateLyricsDoc: storeMutate } = await import('./lyricsStore');
+          const runMutate = mutateLyricsDoc
+            ? (fn: (d: { entries: Record<string, any> }) => any) => mutateLyricsDoc(fn)
+            : (fn: (d: any) => any) => storeMutate(store, fn);
+          await runMutate((latestDoc) => {
+            let applied = 0;
+            for (const [k, entry] of staged) {
+              const existing = latestDoc.entries[k];
+              if (!existing || !String(existing.text || '').trim()) {
+                latestDoc.entries[k] = entry;
+                applied += 1;
+              }
+            }
+            return { doc: latestDoc, result: applied, changed: applied > 0 };
+          });
         }
         if (cacheDirty) {
           cacheDirty = false;
@@ -390,7 +406,7 @@ export function registerBatchCatalogCompletionRoutes(app: Express, deps: BatchCa
         }
 
         // 4. Optional Missing Lyrics Sync via LRCLIB (rate-polite, never fabricates)
-        if (scopes.lyrics && fetchLrclibLyrics && lyricsDoc) {
+        if (scopes.lyrics && fetchLrclibLyrics) {
           const storageKey = catalogPathFromLyricsClientInput(rel);
           if (!lyricsSet.has(storageKey)) {
             try {
@@ -402,7 +418,7 @@ export function registerBatchCatalogCompletionRoutes(app: Express, deps: BatchCa
                 duration: typeof t.duration === 'number' ? t.duration : undefined,
               });
               if (found && found.text.trim()) {
-                lyricsDoc.entries[storageKey] = {
+                pendingLyricsEntries.set(storageKey, {
                   text: found.text.trim(),
                   kind: found.kind,
                   source: 'lrclib',
@@ -412,9 +428,8 @@ export function registerBatchCatalogCompletionRoutes(app: Express, deps: BatchCa
                   updatedBy: actor,
                   updatedAt: Date.now(),
                   history: [{ username: actor, at: Date.now() }],
-                };
+                });
                 lyricsSet.add(storageKey);
-                lyricsDocDirty = true;
                 updateSingleLyricsMeta(storageKey, true, found.kind);
                 jobState.fixedLyrics += 1;
                 pushLog('lyrics', `متن ${found.kind === 'synced' ? 'زمان‌بندی‌شده' : 'ساده'} «${titleFa}» پیدا شد.`);

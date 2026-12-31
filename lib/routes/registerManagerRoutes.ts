@@ -121,6 +121,7 @@ export type ManagerRouteDeps = {
   }) => void;
   scheduleMusicIndexSoon: () => void;
   loadLyricsDoc?: () => Promise<{ entries: Record<string, unknown> }>;
+  mutateLyricsDoc?: (mutator: (doc: { entries: Record<string, unknown> }) => { doc: { entries: Record<string, unknown> }; result: unknown; verify?: Array<{ key: string; expectedUpdatedAt: number | null }> }) => Promise<unknown>;
   invalidateLyricsDocCache?: () => void;
 };
 
@@ -135,6 +136,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     saveMusicIndexCache,
     scheduleMusicIndexSoon,
     loadLyricsDoc,
+    mutateLyricsDoc,
     invalidateLyricsDocCache,
   } = deps;
   const managerAuthenticate = createManagerAuthenticate(store);
@@ -841,22 +843,29 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     const { lyrics } = req.body || {};
     if (typeof lyrics !== 'string') return sendApiError(res, 400, 'bad_request', 'متن شعر ارسال نشد.');
 
-    // Save to main lyrics doc (the one the player reads)
-    let doc: { entries: Record<string, unknown> } = { entries: {} };
-    if (loadLyricsDoc) {
-      try { doc = await loadLyricsDoc(); } catch { /* use empty */ }
-    } else {
-      const raw = await store.loadAppDocument<{ entries: Record<string, unknown> }>('lyrics');
-      if (raw?.entries) doc = raw;
-    }
-    (doc.entries as Record<string, unknown>)[relPath] = {
-      text: lyrics,
-      kind: 'plain',
-      source: 'manager',
-      updatedBy: artistUsername,
-      updatedAt: Date.now(),
-    };
-    await store.saveAppDocument('lyrics', doc);
+    // Save atomically to main lyrics doc (preserving concurrent publishes to other tracks)
+    const { mutateLyricsDoc: storeMutateLyricsDoc } = await import('../services/lyricsStore');
+    const runMutate = mutateLyricsDoc
+      ? (fn: (doc: { entries: Record<string, unknown> }) => any) => mutateLyricsDoc(fn)
+      : (fn: (doc: any) => any) => storeMutateLyricsDoc(store, fn);
+
+    await runMutate((doc) => {
+      const prev = doc.entries[relPath] as { updatedAt?: number; history?: Array<{ username: string; at: number }> } | undefined;
+      const now = Math.max(Date.now(), (prev?.updatedAt || 0) + 1);
+      doc.entries[relPath] = {
+        text: lyrics,
+        kind: 'plain',
+        source: 'manager',
+        updatedBy: artistUsername,
+        updatedAt: now,
+        history: [...((prev?.history || []).slice(-9)), { username: artistUsername, at: now }],
+      };
+      return {
+        doc,
+        result: true,
+        verify: [{ key: relPath, expectedUpdatedAt: now }],
+      };
+    });
     if (invalidateLyricsDocCache) invalidateLyricsDocCache();
 
     // Sync to Meilisearch (await per spec)

@@ -4,7 +4,7 @@
  */
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { findSyncedLyricLineIndex } from '../lib/lyricsTiming';
+import { findActiveSyncedLyricIndex, type TimedLyricLine } from '../lib/lyricsTiming';
 
 /** Slight anticipation offset so the highlight locks naturally to the vocal onset. */
 const DISPLAY_LAG_SEC = 0.12;
@@ -15,7 +15,7 @@ type Args = {
   audioRef?: React.RefObject<HTMLAudioElement | null> | null;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   programmaticRef: React.MutableRefObject<boolean>;
-  lines: { time: number }[];
+  lines: TimedLyricLine[];
   matchPlaying: boolean;
   autoFollow: boolean;
   anchorRatio?: number;
@@ -39,21 +39,25 @@ export function useLyricsPlaybackHighlight({
   autoFollow,
   anchorRatio = SCROLL_ANCHOR_RATIO,
 }: Args): number {
-  const [activeLine, setActiveLine] = useState(0);
+  const initialIdx = lines.length > 0 && lines[0].time > 0.5 ? -1 : 0;
+  const [activeLine, setActiveLine] = useState(initialIdx);
   const rafId = useRef(0);
   const heldUntilRef = useRef(0);
-  const prevLineRef = useRef(0);
+  const prevLineRef = useRef(initialIdx);
   const clearProgrammaticTimerRef = useRef<number | null>(null);
 
   const lineSig = useMemo(() => {
     if (!lines.length) return '';
-    return `${lines.length}:${lines[0].time}:${lines[lines.length - 1]!.time}`;
+    const last = lines[lines.length - 1]!;
+    return `${lines.length}:${lines[0].time}:${lines[0].endTime ?? ''}:${last.time}:${last.endTime ?? ''}:${last.isInstrumental ? 1 : 0}`;
   }, [lines]);
 
   useEffect(() => {
-    setActiveLine(0);
-    prevLineRef.current = 0;
+    const resetIdx = lines.length > 0 && lines[0].time > 0.5 ? -1 : 0;
+    setActiveLine(resetIdx);
+    prevLineRef.current = resetIdx;
     heldUntilRef.current = 0;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lineSig]);
 
   useEffect(() => {
@@ -63,16 +67,16 @@ export function useLyricsPlaybackHighlight({
 
     const updateFromAudio = (force = false) => {
       const t = Math.max(0, (a.currentTime || 0) - DISPLAY_LAG_SEC);
-      const idx = findSyncedLyricLineIndex(lines, t);
+      const idx = findActiveSyncedLyricIndex(lines, t);
       const now = performance.now();
       const prev = prevLineRef.current;
       if (idx === prev) return;
       if (!force) {
-        const forwardOne = idx === prev + 1;
+        const forwardOne = prev >= 0 && idx === prev + 1;
         if (forwardOne && now < heldUntilRef.current) return;
-        if (Math.abs(idx - prev) > 1) heldUntilRef.current = 0;
+        if (idx < 0 || prev < 0 || Math.abs(idx - prev) > 1) heldUntilRef.current = 0;
       }
-      heldUntilRef.current = now + MIN_LINE_HOLD_MS;
+      heldUntilRef.current = idx >= 0 ? now + MIN_LINE_HOLD_MS : 0;
       prevLineRef.current = idx;
       setActiveLine(idx);
     };
@@ -128,6 +132,7 @@ export function useLyricsPlaybackHighlight({
 
   const scrollToLine = useCallback(
     (index: number, instant = false) => {
+      if (index < 0) return;
       const root = scrollRef.current;
       if (!root) return;
       const el = root.querySelector(`[data-lyric-index="${index}"]`) as HTMLElement | null;
@@ -153,7 +158,7 @@ export function useLyricsPlaybackHighlight({
   );
 
   useLayoutEffect(() => {
-    if (!autoFollow || !matchPlaying || !lines.length) return;
+    if (!autoFollow || !matchPlaying || !lines.length || activeLine < 0) return;
     scrollToLine(activeLine, false);
   }, [activeLine, autoFollow, matchPlaying, lines.length, scrollToLine]);
 

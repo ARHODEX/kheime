@@ -67,6 +67,9 @@ export interface GeminiModelUsageBucket {
   failed: number;
   timeouts: number;
   totalDurationMs: number;
+  totalInputTokens?: number;
+  totalOutputTokens?: number;
+  totalTokens?: number;
 }
 
 export interface GeminiDailyUsageBucket {
@@ -86,6 +89,11 @@ export interface GeminiUsageLogEntry {
   resultTitle?: string;
   status: 'ok' | 'cache' | 'error' | 'timeout';
   durationMs: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  thoughtTokens?: number;
+  cachedTokens?: number;
+  totalTokens?: number;
   isTest?: boolean;
   error?: string;
 }
@@ -98,6 +106,9 @@ export interface GeminiUsageStats {
   cacheHits: number;
   totalDurationMs: number;
   avgDurationMs: number;
+  totalInputTokens?: number;
+  totalOutputTokens?: number;
+  totalTokens?: number;
   lastRequestAt: number | null;
   lastSuccessAt: number | null;
   lastErrorAt: number | null;
@@ -258,6 +269,15 @@ function normalizeUsage(raw?: Partial<GeminiUsageStats>): GeminiUsageStats {
         failed: Math.max(0, Number(v.failed) || 0),
         timeouts: Math.max(0, Number(v.timeouts) || 0),
         totalDurationMs: Math.max(0, Number(v.totalDurationMs) || 0),
+        ...(typeof v.totalInputTokens === 'number' && Number.isFinite(v.totalInputTokens)
+          ? { totalInputTokens: Math.max(0, Math.round(v.totalInputTokens)) }
+          : {}),
+        ...(typeof v.totalOutputTokens === 'number' && Number.isFinite(v.totalOutputTokens)
+          ? { totalOutputTokens: Math.max(0, Math.round(v.totalOutputTokens)) }
+          : {}),
+        ...(typeof v.totalTokens === 'number' && Number.isFinite(v.totalTokens)
+          ? { totalTokens: Math.max(0, Math.round(v.totalTokens)) }
+          : {}),
       };
     }
   }
@@ -289,6 +309,11 @@ function normalizeUsage(raw?: Partial<GeminiUsageStats>): GeminiUsageStats {
           status:
             l.status === 'ok' || l.status === 'cache' || l.status === 'timeout' ? l.status : 'error',
           durationMs: Math.max(0, Math.round(Number(l.durationMs) || 0)),
+          ...(typeof l.inputTokens === 'number' && Number.isFinite(l.inputTokens) ? { inputTokens: l.inputTokens } : {}),
+          ...(typeof l.outputTokens === 'number' && Number.isFinite(l.outputTokens) ? { outputTokens: l.outputTokens } : {}),
+          ...(typeof l.thoughtTokens === 'number' && Number.isFinite(l.thoughtTokens) ? { thoughtTokens: l.thoughtTokens } : {}),
+          ...(typeof l.cachedTokens === 'number' && Number.isFinite(l.cachedTokens) ? { cachedTokens: l.cachedTokens } : {}),
+          ...(typeof l.totalTokens === 'number' && Number.isFinite(l.totalTokens) ? { totalTokens: l.totalTokens } : {}),
           isTest: Boolean(l.isTest),
           error: l.error ? String(l.error).slice(0, 240) : undefined,
         }))
@@ -302,6 +327,15 @@ function normalizeUsage(raw?: Partial<GeminiUsageStats>): GeminiUsageStats {
     cacheHits,
     totalDurationMs,
     avgDurationMs: apiCalls > 0 ? Math.round(totalDurationMs / apiCalls) : 0,
+    ...(typeof raw.totalInputTokens === 'number' && Number.isFinite(raw.totalInputTokens)
+      ? { totalInputTokens: Math.max(0, Math.round(raw.totalInputTokens)) }
+      : {}),
+    ...(typeof raw.totalOutputTokens === 'number' && Number.isFinite(raw.totalOutputTokens)
+      ? { totalOutputTokens: Math.max(0, Math.round(raw.totalOutputTokens)) }
+      : {}),
+    ...(typeof raw.totalTokens === 'number' && Number.isFinite(raw.totalTokens)
+      ? { totalTokens: Math.max(0, Math.round(raw.totalTokens)) }
+      : {}),
     lastRequestAt: raw.lastRequestAt ? Number(raw.lastRequestAt) : null,
     lastSuccessAt: raw.lastSuccessAt ? Number(raw.lastSuccessAt) : null,
     lastErrorAt: raw.lastErrorAt ? Number(raw.lastErrorAt) : null,
@@ -414,6 +448,11 @@ export function recordGeminiTranslationUsage(entry: {
   resultTitle?: string;
   status: 'ok' | 'cache' | 'error' | 'timeout';
   durationMs: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  thoughtTokens?: number;
+  cachedTokens?: number;
+  totalTokens?: number;
   isTest?: boolean;
   error?: string;
 }): void {
@@ -422,9 +461,21 @@ export function recordGeminiTranslationUsage(entry: {
   const safeDuration = Math.max(0, Math.round(entry.durationMs || 0));
   const safeModel = String(entry.model || currentState.config.model).slice(0, 80);
 
+  const validToken = (n: unknown): number | undefined =>
+    typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined;
+  const inTok = validToken(entry.inputTokens);
+  const outTok = validToken(entry.outputTokens);
+  const thTok = validToken(entry.thoughtTokens);
+  const caTok = validToken(entry.cachedTokens);
+  const totTok = validToken(entry.totalTokens);
+
   usage.totalRequests += 1;
   usage.lastRequestAt = now;
   usage.lastModelUsed = safeModel;
+
+  if (inTok !== undefined) usage.totalInputTokens = (usage.totalInputTokens || 0) + inTok;
+  if (outTok !== undefined) usage.totalOutputTokens = (usage.totalOutputTokens || 0) + outTok;
+  if (totTok !== undefined) usage.totalTokens = (usage.totalTokens || 0) + totTok;
 
   if (entry.status === 'cache') {
     usage.cacheHits += 1;
@@ -461,6 +512,9 @@ export function recordGeminiTranslationUsage(entry: {
       if (entry.status === 'timeout') bucket.timeouts += 1;
     }
     bucket.totalDurationMs += safeDuration;
+    if (inTok !== undefined) bucket.totalInputTokens = (bucket.totalInputTokens || 0) + inTok;
+    if (outTok !== undefined) bucket.totalOutputTokens = (bucket.totalOutputTokens || 0) + outTok;
+    if (totTok !== undefined) bucket.totalTokens = (bucket.totalTokens || 0) + totTok;
   }
 
   const dateKey = todayDateKey(now);
@@ -486,6 +540,11 @@ export function recordGeminiTranslationUsage(entry: {
     resultTitle: entry.resultTitle ? String(entry.resultTitle).slice(0, 140) : undefined,
     status: entry.status,
     durationMs: safeDuration,
+    ...(inTok !== undefined ? { inputTokens: inTok } : {}),
+    ...(outTok !== undefined ? { outputTokens: outTok } : {}),
+    ...(thTok !== undefined ? { thoughtTokens: thTok } : {}),
+    ...(caTok !== undefined ? { cachedTokens: caTok } : {}),
+    ...(totTok !== undefined ? { totalTokens: totTok } : {}),
     isTest: Boolean(entry.isTest),
     error: entry.error ? String(entry.error).slice(0, 240) : undefined,
   });

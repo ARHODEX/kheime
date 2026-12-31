@@ -1,0 +1,681 @@
+import assert from 'assert';
+import crypto from 'crypto';
+import { execFile } from 'child_process';
+import fs from 'fs';
+import fsp from 'fs/promises';
+import os from 'os';
+import path from 'path';
+import { promisify } from 'util';
+import type { MontiboxDataStore } from '../lib/persistence/montiboxDataStore';
+import { discoverCatalogLyricsStatus } from '../lib/services/aiLyrics/trackDiscovery';
+import { validateLyricsSegments } from '../lib/services/aiLyrics/validationEngine';
+import { loadTrackRagMemory, loadRagIndexMap } from '../lib/services/aiLyrics/trackRagMemory';
+import {
+  approveTrackLyricsDraft,
+  cancelLyricsStudioJob,
+  classifyGeminiRetryability,
+  getStudioDashboardStats,
+  loadJobsDoc,
+  mergeChunkSegmentsAndLocked,
+  mergeRefinedRangeIntoSegments,
+  pauseLyricsStudioJob,
+  publishApprovedLyrics,
+  realignTrackAcoustically,
+  recoverAiLyricsJobs,
+  resumeLyricsStudioJob,
+  retryLyricsStudioJob,
+  rollbackTrackLyricsVersion,
+  saveTrackDraftEdits,
+  startLyricsStudioJob,
+  subscribeJobEvents,
+  type OrchestratorAdapters,
+  type StudioCatalogTrack,
+} from '../lib/services/aiLyrics/jobOrchestrator';
+import { extractUsageTokensFromInteraction } from '../lib/services/aiLyrics/geminiAudioEngine';
+import {
+  extractAudioChunkFile,
+  prepareAudioWorkspace,
+  probeAudioTechnicalInfo,
+} from '../lib/services/aiLyrics/audioProcessor';
+import { loadLyricsDoc, saveLyricsDoc, invalidateLyricsDocCache } from '../lib/services/lyricsStore';
+import { findActiveSyncedLyricIndex } from '../src/lib/lyricsTiming';
+import { catalogPathFromLyricsClientInput, findLyricsEntry } from '../src/shared/lyricsPath';
+
+const execFileAsync = promisify(execFile);
+
+class InMemoryTestStore {
+  private docs = new Map<string, unknown>();
+
+  async loadAppDocument<T>(docId: string): Promise<T | null> {
+    if (!this.docs.has(docId)) return null;
+    return JSON.parse(JSON.stringify(this.docs.get(docId))) as T;
+  }
+
+  async saveAppDocument(docId: string, data: unknown): Promise<void> {
+    this.docs.set(docId, JSON.parse(JSON.stringify(data)));
+  }
+}
+
+async function sha256File(filePath: string): Promise<string> {
+  const buf = await fsp.readFile(filePath);
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+async function waitForJobState(
+  store: MontiboxDataStore,
+  jobId: string,
+  targetStates: string[],
+  timeoutMs = 15_000,
+) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const doc = await loadJobsDoc(store);
+    const job = doc.jobs.find((j) => j.jobId === jobId);
+    if (job && (targetStates.includes(job.state) || (targetStates.includes('PAUSED') && job.paused))) {
+      return job;
+    }
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  const doc = await loadJobsDoc(store);
+  const last = doc.jobs.find((j) => j.jobId === jobId);
+  throw new Error(`Timed out waiting for job ${jobId} in [${targetStates.join(',')}], got ${last?.state} (paused=${last?.paused}, err=${last?.errorMessage})`);
+}
+
+async function runTests() {
+  console.log('=== Khime AI Lyrics Studio — Acceptance Test Suite ===');
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'khime-studio-test-'));
+  const storageDir = path.join(tmpDir, 'storage');
+  await fsp.mkdir(path.join(storageDir, 'TestArtist'), { recursive: true });
+
+  try {
+    // Generate a real synthetic 12-second MP3 with 2 clear voiced/tone bursts & silence gaps using ffmpeg:
+    // - 0.0s–1.8s: Silence
+    // - 1.8s–4.8s: Vocal burst #1 (260Hz sine wave at clear energy)
+    // - 4.8s–6.8s: Silence / instrumental gap
+    // - 6.8s–10.2s: Vocal burst #2 (330Hz sine wave)
+    // - 10.2s–12.0s: Trailing silence
+    const track1Rel = 'TestArtist/track_missing.mp3';
+    const track2Rel = 'TestArtist/track_plain.mp3';
+    const track1Abs = path.join(storageDir, track1Rel);
+    const track2Abs = path.join(storageDir, track2Rel);
+
+    await execFileAsync('ffmpeg', [
+      '-v',
+      'error',
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      "aevalsrc='if(between(t,1.8,4.8),0.45*sin(2*PI*260*t),if(between(t,6.8,10.2),0.45*sin(2*PI*330*t),0))':s=16000:d=12",
+      '-c:a',
+      'libmp3lame',
+      '-b:a',
+      '64k',
+      track1Abs,
+    ]);
+    await fsp.copyFile(track1Abs, track2Abs);
+
+    const originalTrack1Hash = await sha256File(track1Abs);
+    const originalTrack1Stat = await fsp.stat(track1Abs);
+
+    const store = new InMemoryTestStore() as unknown as MontiboxDataStore;
+    invalidateLyricsDocCache();
+
+    // Seed initial lyrics doc:
+    // - track1: missing lyrics (Category A)
+    // - track2: plain text only (Category B)
+    // - track3: incomplete descending/truncated timestamps (Category C)
+    // - track4: complete synced lyrics (Category D)
+    const musicIndex: StudioCatalogTrack[] = [
+      { path: track1Rel, trackId: 'trk-1', title: 'نوای اول بی‌متن', artist: 'مداح آزمایشی', duration: 12 },
+      { path: track2Rel, trackId: 'trk-2', title: 'نوای دوم متن ساده', artist: 'مداح دوم', duration: 12 },
+      { path: 'TestArtist/track_incomplete.mp3', trackId: 'trk-3', title: 'نوای سوم ناقص', artist: 'مداح سوم', duration: 120 },
+      { path: 'TestArtist/track_complete.mp3', trackId: 'trk-4', title: 'نوای چهارم کامل', artist: 'مداح چهارم', duration: 40 },
+    ];
+
+    await saveLyricsDoc(store, {
+      entries: {
+        [track2Rel]: {
+          text: 'متن ساده قبلی قبل از پردازش\nبیت دوم قبلی',
+          kind: 'plain',
+          source: 'manual',
+          updatedBy: 'seed',
+          updatedAt: 1700000000000,
+          history: [],
+        },
+        'TestArtist/track_incomplete.mp3': {
+          text: 'خط یک\nخط دو\nخط سه\nخط چهار',
+          kind: 'synced',
+          source: 'manual',
+          syncedLines: [
+            { time: 15, text: 'خط یک' },
+            { time: 10, text: 'خط دو' }, // out of order!
+          ],
+          updatedBy: 'seed',
+          updatedAt: 1700000000000,
+          history: [],
+        },
+        'TestArtist/track_complete.mp3': {
+          text: 'سلام بر حسین\nجانم فدای حسین\nکربلا قبله دل‌هاست',
+          kind: 'synced',
+          source: 'lrclib',
+          syncedLines: [
+            { time: 2, text: 'سلام بر حسین' },
+            { time: 12, text: 'جانم فدای حسین' },
+            { time: 28, text: 'کربلا قبله دل‌هاست' },
+          ],
+          updatedBy: 'seed',
+          updatedAt: 1700000000000,
+          history: [],
+        },
+      },
+    });
+
+    // TEST 1: Discovery A/B/C/D classification (Read-Only)
+    const lyricsBefore = await loadLyricsDoc(store);
+    const discovery = await discoverCatalogLyricsStatus(
+      {
+        store,
+        musicIndex: musicIndex as unknown as Array<Record<string, unknown>>,
+        lyricsDoc: lyricsBefore,
+        jobsByTrack: new Map(),
+        ragIndexMap: await loadRagIndexMap(store),
+      },
+      { category: 'all' },
+    );
+    assert.strictEqual(discovery.counts.missing_lyrics, 1, 'Expected 1 missing_lyrics (A)');
+    assert.strictEqual(discovery.counts.missing_timestamps, 1, 'Expected 1 missing_timestamps (B)');
+    assert.strictEqual(discovery.counts.incomplete_timestamps, 1, 'Expected 1 incomplete_timestamps (C)');
+    assert.strictEqual(discovery.counts.complete, 1, 'Expected 1 complete (D)');
+    console.log('✓ Test 1 passed: Discovery accurately classified categories A, B, C, D');
+
+    // Deterministic Gemini adapter simulating deliberate ~1.1s coarse AI timestamp drift so we prove
+    // independent acoustic alignment snaps them onto the actual 1.8s–4.8s & 6.8s–10.2s bursts!
+    let geminiCallsCount = 0;
+    const seenPrompts: Array<{ trackTitle: string; ragInjected: string }> = [];
+
+    const mockAdapters: OrchestratorAdapters = {
+      resolveStudioGeminiRuntime: async () => ({
+        apiKey: 'test-key-in-memory',
+        config: {
+          enabled: true,
+          model: 'gemini-helium',
+          thinkingLevel: 'low',
+          timeoutMs: 30_000,
+          cacheEnabled: true,
+          cacheTtlHours: 24,
+        },
+        model: 'gemini-helium',
+        thinkingLevel: 'low',
+        timeoutMs: 30_000,
+      }),
+      extractLyricsChunkWithGemini: async (opts) => {
+        geminiCallsCount += 1;
+        const { buildTrackRagPromptContext } = await import('../lib/services/aiLyrics/trackRagMemory');
+        const ragTxt = buildTrackRagPromptContext(opts.ragMemory, opts.chunk.startMs, opts.chunk.endMs);
+        seenPrompts.push({ trackTitle: opts.trackTitle, ragInjected: ragTxt });
+
+        // Slight simulated delay to allow SSE + pause tests
+        await new Promise((r) => setTimeout(r, 120));
+        if (opts.signal?.aborted) throw new Error('CANCELLED');
+
+        if (opts.passName === 'pass2_uncertain_refinement') {
+          return {
+            segments: [
+              {
+                id: `seg_p2_${Date.now()}`,
+                text: 'یا حسین مظلوم کربلا',
+                startMs: 7400,
+                endMs: 10100,
+                confidence: 0.91,
+                level: 'line',
+                status: 'recognized',
+                origin: 'raw_ai',
+                alignmentSource: 'estimated_drift_corrected',
+                acousticSupportScore: 0,
+                estimated: true,
+                reviewCategory: 'needs_review',
+              },
+            ],
+            trace: {
+              id: `tr_${geminiCallsCount}`,
+              at: Date.now(),
+              pass: opts.passName,
+              model: 'gemini-helium',
+              chunkIndex: opts.chunk.chunkIndex,
+              status: 'ok',
+              durationMs: 120,
+              audioDurationSec: 12,
+              estimatedCostUsd: 0.0002,
+            },
+          };
+        }
+
+        return {
+          segments: [
+            {
+              id: 'seg_raw_1',
+              text: 'یا حسین غریب مادر',
+              // Deliberately drifted earlier into leading silence (0.7s -> 4.3s)
+              startMs: 700,
+              endMs: 4300,
+              confidence: 0.92,
+              level: 'line',
+              status: 'recognized',
+              origin: 'raw_ai',
+              alignmentSource: 'estimated_drift_corrected',
+              acousticSupportScore: 0,
+              estimated: true,
+              reviewCategory: 'needs_review',
+            },
+            {
+              id: 'seg_raw_2',
+              text: 'نامفهوم در همهمه',
+              // Deliberately drifted slightly off 6.8s–10.2s burst, and marked uncertain
+              startMs: 7400,
+              endMs: 10700,
+              confidence: 0.42,
+              level: 'line',
+              status: 'uncertain',
+              uncertainReason: 'همهمه جمعیت',
+              origin: 'raw_ai',
+              alignmentSource: 'estimated_drift_corrected',
+              acousticSupportScore: 0,
+              estimated: true,
+              reviewCategory: 'uncertain',
+            },
+          ],
+          trace: {
+            id: `tr_${geminiCallsCount}`,
+            at: Date.now(),
+            pass: opts.passName,
+            model: 'gemini-helium',
+            chunkIndex: opts.chunk.chunkIndex,
+            status: 'ok',
+            durationMs: 120,
+            audioDurationSec: 12,
+            estimatedCostUsd: 0.0003,
+          },
+        };
+      },
+    };
+
+    let updatedMetaEvents = 0;
+    const publishDeps = {
+      store,
+      storageDir,
+      getMusicIndex: () => musicIndex,
+      onLyricsMetaChanged: () => {
+        updatedMetaEvents += 1;
+      },
+      adapters: mockAdapters,
+    };
+
+    // TEST 2 & 3: Start job ONLY for track1 + subscribe to SSE events + verify independent waveform snapping
+    const receivedEvents: string[] = [];
+    const { job: job1 } = await startLyricsStudioJob(publishDeps, {
+      trackKey: track1Rel,
+      mode: 'full',
+      createdBy: 'tester',
+    });
+    const unsub1 = subscribeJobEvents(job1.jobId, (ev) => receivedEvents.push(ev.type));
+
+    // Confirm concurrent second track job is blocked while job1 runs
+    await assert.rejects(
+      () => startLyricsStudioJob(publishDeps, { trackKey: track2Rel, mode: 'full', createdBy: 'tester' }),
+      /در حال اجراست/,
+      'Should reject concurrent job while single active job runs',
+    );
+
+    const completedJob1 = await waitForJobState(store, job1.jobId, ['AWAITING_REVIEW']);
+    unsub1();
+
+    assert.ok(receivedEvents.includes('stage_change'), 'Expected SSE stage_change events');
+    assert.ok(receivedEvents.includes('completed'), 'Expected SSE completed event');
+    assert.ok(completedJob1.acousticSummary && completedJob1.acousticSummary.vocalRegionsCount >= 2, 'Acoustic analyzer must detect 2 vocal bursts');
+    assert.strictEqual(completedJob1.segments.length, 2, 'Expected 2 refined segments');
+
+    // Verify independent waveform snapped seg 1 start from 700ms (silence) onto ~1800ms burst!
+    const seg1 = completedJob1.segments[0];
+    assert.ok(
+      Math.abs(seg1.startMs - 1800) <= 200,
+      `Expected independent waveform aligner to snap startMs near 1800ms, got ${seg1.startMs}ms`,
+    );
+    assert.ok(
+      seg1.alignmentSource === 'acoustic_onset_snapped' || seg1.alignmentSource === 'acoustic_region_dp',
+      `Expected acoustic alignmentSource, got ${seg1.alignmentSource}`,
+    );
+    assert.strictEqual(seg1.estimated, false, 'Snapped segment must not be flagged estimated');
+    console.log('✓ Test 2 & 3 passed: Single-track lock, SSE stages, and real PCM waveform alignment grounded timestamps');
+
+    // TEST 4 & 5: Manual edits + Track RAG preservation + Cross-track RAG isolation + Unapproved publish block
+    const edited = completedJob1.segments.map((s, i) =>
+      i === 0 ? { ...s, text: 'یا حسین غریب مادر (اصلاح‌شده دستی)' } : s,
+    );
+    const savedDraft = await saveTrackDraftEdits(store, {
+      trackKey: track1Rel,
+      segments: edited,
+      actor: 'tester',
+      musicIndex,
+      createSnapshot: true,
+    });
+    assert.strictEqual(savedDraft.rag.manualCorrections.length, 1, 'Expected 1 recorded manual correction');
+    assert.strictEqual(savedDraft.rag.draftSegments[0].status, 'manually_corrected');
+    assert.strictEqual(savedDraft.rag.draftSegments[0].alignmentSource, 'manual');
+
+    // Acoustic realign with ZERO Gemini calls must preserve manual correction
+    const callsBeforeRealign = geminiCallsCount;
+    const realigned = await realignTrackAcoustically(publishDeps, track1Rel, 'tester');
+    assert.strictEqual(geminiCallsCount, callsBeforeRealign, 'Acoustic realign must not invoke Gemini');
+    assert.strictEqual(
+      realigned.rag.draftSegments[0].text,
+      'یا حسین غریب مادر (اصلاح‌شده دستی)',
+      'Manual edit must be preserved during acoustic realign',
+    );
+
+    // Unapproved draft MUST NOT be publishable
+    await assert.rejects(
+      () => publishApprovedLyrics(publishDeps, track1Rel, 'tester'),
+      /تأیید/,
+      'Unapproved draft must fail publish gate',
+    );
+
+    // Process track2 now and verify its Gemini prompt does NOT contain track1's RAG manual correction!
+    seenPrompts.length = 0;
+    const { job: job2 } = await startLyricsStudioJob(publishDeps, {
+      trackKey: track2Rel,
+      mode: 'full',
+      createdBy: 'tester',
+    });
+    await waitForJobState(store, job2.jobId, ['AWAITING_REVIEW']);
+    const track2Prompts = seenPrompts.filter((p) => p.trackTitle.includes('دوم'));
+    assert.ok(track2Prompts.length > 0);
+    for (const p of track2Prompts) {
+      assert.ok(
+        !p.ragInjected.includes('اصلاح‌شده دستی'),
+        'RAG ISOLATION VIOLATION: Track 2 prompt received Track 1 manual corrections!',
+      );
+    }
+    console.log('✓ Test 4 & 5 passed: Manual edit preservation, zero-API acoustic realign, approval gate, and strict cross-track RAG isolation');
+
+    // TEST 6: Approve -> Publish track2 (had plain text -> must create backup!) -> Readback -> Rollback
+    await approveTrackLyricsDraft(store, track2Rel, 'tester');
+    const pubResult = await publishApprovedLyrics(publishDeps, track2Rel, 'tester');
+    assert.strictEqual(pubResult.backupCreated, true, 'Must backup previous plain lyrics before publishing');
+    assert.strictEqual(pubResult.publishedEntry.source, 'gemini_ai');
+    assert.strictEqual(pubResult.publishedEntry.kind, 'synced');
+    assert.ok(updatedMetaEvents > 0, 'Catalog metadata updater should be called');
+
+    const liveAfterPub = await loadLyricsDoc(store);
+    const liveTrack2 = findLyricsEntry(liveAfterPub as unknown as { entries: Record<string, Record<string, unknown>> }, track2Rel);
+    assert.strictEqual(liveTrack2.entry?.source, 'gemini_ai');
+    assert.strictEqual(liveTrack2.entry?.kind, 'synced');
+
+    // Rollback to pre_publish_backup
+    const backupSnap = pubResult.rag.versions.find((v) => v.action === 'pre_publish_backup');
+    assert.ok(backupSnap, 'Expected pre_publish_backup snapshot in Track RAG');
+    const rbResult = await rollbackTrackLyricsVersion(publishDeps, track2Rel, backupSnap!.versionId, 'tester');
+    assert.strictEqual(rbResult.restoredEntry.kind, 'plain');
+    assert.ok(rbResult.restoredEntry.text.includes('متن ساده قبلی'));
+    console.log('✓ Test 6 passed: Safe publish, backup creation, live lyrics readback, and rollback verified');
+
+    // TEST 7: Pause / Cancel / Retry / Restart Recovery + Non-destructive audio file check
+    const slowAdapters: OrchestratorAdapters = {
+      ...mockAdapters,
+      extractLyricsChunkWithGemini: async (opts) => {
+        await new Promise((r) => setTimeout(r, 400));
+        return mockAdapters.extractLyricsChunkWithGemini!(opts);
+      },
+    };
+    const slowDeps = { ...publishDeps, adapters: slowAdapters };
+    const { job: job3 } = await startLyricsStudioJob(slowDeps, {
+      trackKey: track1Rel,
+      mode: 'range_reprocess',
+      targetRange: { startMs: 0, endMs: 12_000 },
+      createdBy: 'tester',
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    await pauseLyricsStudioJob(store, job3.jobId);
+    const pausedJob = await waitForJobState(store, job3.jobId, ['PAUSED']);
+    assert.strictEqual(pausedJob.paused, true);
+
+    await cancelLyricsStudioJob(store, job3.jobId, 'tester');
+    const cancelledJob = await waitForJobState(store, job3.jobId, ['CANCELLED']);
+    assert.strictEqual(cancelledJob.state, 'CANCELLED');
+
+    const retried = await retryLyricsStudioJob(publishDeps, job3.jobId, 'tester');
+    const afterRetry = await waitForJobState(store, retried.jobId, ['AWAITING_REVIEW']);
+    assert.strictEqual(afterRetry.state, 'AWAITING_REVIEW');
+
+    // Verify original audio untouched & dashboard stats accessible
+    const afterTrack1Hash = await sha256File(track1Abs);
+    const afterTrack1Stat = await fsp.stat(track1Abs);
+    assert.strictEqual(afterTrack1Hash, originalTrack1Hash, 'Original MP3 bytes must remain identical');
+    assert.strictEqual(afterTrack1Stat.mtimeMs, originalTrack1Stat.mtimeMs, 'Original MP3 mtime must remain untouched');
+
+    // Simulate server restart recovery on active job:
+    // 1) While distributed lease is still live, recovery must NOT kill the running job
+    const { job: job4 } = await startLyricsStudioJob(slowDeps, {
+      trackKey: track1Rel,
+      mode: 'recheck_timestamps',
+      createdBy: 'tester',
+    });
+    const recoveredWhileLive = await recoverAiLyricsJobs(store);
+    assert.strictEqual(recoveredWhileLive, 0, 'Must not kill a job holding a valid unexpired lease');
+
+    // 2) Once the lease expires (simulating crashed worker / TTL elapsed), recovery pauses it safely
+    const leaseKeyDoc = 'lease_ai_lyrics_studio_active';
+    const curLease = await store.loadAppDocument<{ ownerId: string; acquiredAt: number; heartbeatAt: number; expiresAt: number; meta?: Record<string, unknown> }>(leaseKeyDoc);
+    if (curLease) {
+      await store.saveAppDocument(leaseKeyDoc, { ...curLease, expiresAt: Date.now() - 1000 });
+    }
+    const recoveredCount = await recoverAiLyricsJobs(store);
+    assert.ok(recoveredCount >= 1, 'Expected recoverAiLyricsJobs to safely pause active job after lease expiry');
+    await resumeLyricsStudioJob(publishDeps, job4.jobId, 'tester');
+    await waitForJobState(store, job4.jobId, ['AWAITING_REVIEW']);
+
+    const dash = await getStudioDashboardStats({
+      store,
+      musicIndex,
+      lyricsDoc: await loadLyricsDoc(store),
+    });
+    assert.strictEqual(dash.totalTracks, 4);
+    assert.ok(dash.totalGeminiCalls > 0);
+    assert.ok((await loadTrackRagMemory(store, track1Rel)) !== null);
+    // Test empty validation error blocking
+    const badVal = validateLyricsSegments([{
+      id: 'bad', text: 'x', startMs: 5000, endMs: 4000, confidence: 1, level: 'line',
+      status: 'recognized', origin: 'raw_ai', alignmentSource: 'manual',
+      acousticSupportScore: 1, estimated: false, reviewCategory: 'high_confidence'
+    }], { durationMs: 12000 });
+    assert.strictEqual(badVal.summary.canPublish, false);
+
+    console.log('✓ Test 7 passed: Pause, cancel, retry, restart recovery, original audio immutability, and validation safety');
+
+    // TEST 8: Stage 3 Hardening Regression Suite
+    // 8a. Concurrent multi-track publish (zero lost updates) + endTime propagation
+    await approveTrackLyricsDraft(store, track1Rel, 'tester');
+    await approveTrackLyricsDraft(store, track2Rel, 'tester');
+    const [concPub1, concPub2] = await Promise.all([
+      publishApprovedLyrics(publishDeps, track1Rel, 'tester'),
+      publishApprovedLyrics(publishDeps, track2Rel, 'tester'),
+    ]);
+    assert.strictEqual(concPub1.publishedEntry.source, 'gemini_ai');
+    assert.strictEqual(concPub2.publishedEntry.source, 'gemini_ai');
+    const afterConcDoc = await loadLyricsDoc(store, { bypassCache: true });
+    const entry1 = findLyricsEntry(afterConcDoc as unknown as { entries: Record<string, Record<string, unknown>> }, track1Rel);
+    const entry2 = findLyricsEntry(afterConcDoc as unknown as { entries: Record<string, Record<string, unknown>> }, track2Rel);
+    assert.strictEqual(entry1.entry?.source, 'gemini_ai', 'Track 1 must survive concurrent publish');
+    assert.strictEqual(entry2.entry?.source, 'gemini_ai', 'Track 2 must survive concurrent publish');
+    const line1WithEnd = concPub1.publishedEntry.syncedLines?.[0] as { time: number; endTime?: number; text: string } | undefined;
+    assert.ok(line1WithEnd && typeof line1WithEnd.endTime === 'number' && line1WithEnd.endTime > line1WithEnd.time, 'Published syncedLines must preserve endTime');
+
+    // 8b. Gemini retryability classification + bounded transient retry vs immediate permanent failure
+    assert.strictEqual(classifyGeminiRetryability(Object.assign(new Error('Service Unavailable'), { status: 503 })).retryable, true);
+    assert.strictEqual(classifyGeminiRetryability(Object.assign(new Error('Rate limit'), { status: 429 })).retryable, true);
+    assert.strictEqual(classifyGeminiRetryability(new SyntaxError('Unexpected end of JSON input')).retryable, true);
+    assert.strictEqual(classifyGeminiRetryability(Object.assign(new Error('API_KEY_INVALID'), { status: 401 })).retryable, false);
+    assert.strictEqual(classifyGeminiRetryability(Object.assign(new Error('Forbidden'), { status: 403 })).retryable, false);
+    assert.strictEqual(classifyGeminiRetryability(new Error('CANCELLED')).retryable, false);
+
+    let flakyCalls = 0;
+    const flakyAdapters: OrchestratorAdapters = {
+      ...mockAdapters,
+      retryBaseDelayMs: 10,
+      extractLyricsChunkWithGemini: async (opts) => {
+        flakyCalls += 1;
+        if (opts.passName === 'pass1_chunk_transcription' && flakyCalls === 1) {
+          throw Object.assign(new Error('Temporary 503 upstream'), { status: 503 });
+        }
+        const ok = await mockAdapters.extractLyricsChunkWithGemini!(opts);
+        return {
+          ...ok,
+          trace: { ...ok.trace, inputTokens: 120, outputTokens: 45, totalTokens: 165 },
+        };
+      },
+    };
+    const { job: flakyJob } = await startLyricsStudioJob(
+      { ...publishDeps, adapters: flakyAdapters },
+      { trackKey: track1Rel, mode: 'full', forceReprocess: true, createdBy: 'tester' },
+    );
+    const flakyDone = await waitForJobState(store, flakyJob.jobId, ['AWAITING_REVIEW']);
+    assert.ok(flakyCalls >= 2, 'Transient 503 must be retried');
+    assert.ok((flakyDone.retryCount ?? 0) >= 1, 'Job retryCount must record transient retry');
+    assert.ok((flakyDone.totalTokens ?? 0) >= 165, 'Real totalTokens must accumulate from Gemini trace');
+
+    let permCalls = 0;
+    const permAdapters: OrchestratorAdapters = {
+      ...mockAdapters,
+      retryBaseDelayMs: 10,
+      extractLyricsChunkWithGemini: async () => {
+        permCalls += 1;
+        throw Object.assign(new Error('API_KEY_INVALID'), { status: 401 });
+      },
+    };
+    const { job: permJob } = await startLyricsStudioJob(
+      { ...publishDeps, adapters: permAdapters },
+      { trackKey: track1Rel, mode: 'full', forceReprocess: true, createdBy: 'tester' },
+    );
+    await waitForJobState(store, permJob.jobId, ['FAILED']);
+    assert.strictEqual(permCalls, 1, 'Permanent 401 must fail immediately without retry');
+
+    // 8c. mergeChunkSegmentsAndLocked: preserve same-chunk repeated refrains, dedup cross-chunk seams
+    const baseSeg = (id: string, text: string, startMs: number, endMs: number, chunkIndex: number) => ({
+      id,
+      text,
+      startMs,
+      endMs,
+      confidence: 0.9,
+      level: 'line' as const,
+      status: 'recognized' as const,
+      origin: 'raw_ai' as const,
+      alignmentSource: 'acoustic_onset_snapped' as const,
+      acousticSupportScore: 0.85,
+      estimated: false,
+      reviewCategory: 'high_confidence' as const,
+      chunkIndex,
+    });
+    const mergedChunks = mergeChunkSegmentsAndLocked(
+      [
+        { chunkIndex: 0, startMs: 0, endMs: 40000, overlapStartMs: 0, overlapEndMs: 35000 },
+        { chunkIndex: 1, startMs: 30000, endMs: 60000, overlapStartMs: 35000, overlapEndMs: 60000 },
+      ],
+      new Map([
+        [
+          0,
+          [
+            baseSeg('c0_r1', 'یا حسین مظلوم', 5000, 8000, 0),
+            baseSeg('c0_r2', 'یا حسین مظلوم', 8200, 11200, 0), // legitimate repeated refrain in same chunk
+            baseSeg('c0_seam', 'جانم فدای حسین', 34000, 37000, 0),
+          ],
+        ],
+        [
+          1,
+          [
+            baseSeg('c1_seam', 'جانم فدای حسین!', 34200, 37100, 1), // cross-chunk seam duplicate
+            baseSeg('c1_next', 'لبیک یا حسین', 40000, 43000, 1),
+          ],
+        ],
+      ]),
+      [],
+      true,
+    );
+    assert.strictEqual(
+      mergedChunks.filter((s) => s.text.includes('یا حسین مظلوم')).length,
+      2,
+      'Must preserve legitimate repeated refrain within the same chunk',
+    );
+    assert.strictEqual(
+      mergedChunks.filter((s) => s.text.includes('جانم فدای حسین')).length,
+      1,
+      'Must deduplicate overlapping line across chunk seam',
+    );
+
+    // 8d. mergeRefinedRangeIntoSegments: preserve adjacent high_confidence & empty Pass-2 output
+    const existingForRefine = [
+      baseSeg('keep_hi', 'خط با اطمینان بالا', 1000, 3500, 0),
+      { ...baseSeg('fix_unc', 'خط مبهم', 4000, 6500, 0), status: 'uncertain' as const, reviewCategory: 'uncertain' as const, confidence: 0.4 },
+    ];
+    const afterEmptyPass2 = mergeRefinedRangeIntoSegments(existingForRefine, [], 0, 9000, true, ['fix_unc']);
+    assert.strictEqual(afterEmptyPass2.length, 2, 'Empty Pass-2 must not wipe existing lines');
+    const afterTargetedPass2 = mergeRefinedRangeIntoSegments(
+      existingForRefine,
+      [baseSeg('new_fix', 'خط اصلاح‌شده', 4000, 6500, 0)],
+      0,
+      9000,
+      true,
+      ['fix_unc'],
+    );
+    assert.ok(afterTargetedPass2.some((s) => s.id === 'keep_hi'), 'Adjacent high_confidence line must survive targeted Pass-2');
+    assert.ok(afterTargetedPass2.some((s) => s.text === 'خط اصلاح‌شده'), 'Targeted uncertain line must be replaced');
+
+    // 8e. Honest token extraction (zero fabrication)
+    assert.deepStrictEqual(extractUsageTokensFromInteraction({}), {});
+    assert.deepStrictEqual(
+      extractUsageTokensFromInteraction({ usage: { total_input_tokens: 100, total_output_tokens: 50, total_tokens: 150 } }),
+      { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    );
+
+    // 8f. Instrumental gap / intro -1 highlighting
+    const timedLines = [
+      { time: 2.0, endTime: 5.0 },
+      { time: 5.2, endTime: 6.5, isInstrumental: true },
+      { time: 9.0, endTime: 12.0 },
+    ];
+    assert.strictEqual(findActiveSyncedLyricIndex(timedLines, 0.5), -1, 'Leading intro silence must return -1');
+    assert.strictEqual(findActiveSyncedLyricIndex(timedLines, 3.0), 0, 'Active vocal line must match index 0');
+    assert.strictEqual(findActiveSyncedLyricIndex(timedLines, 5.8), -1, 'Instrumental line must return -1');
+    assert.strictEqual(findActiveSyncedLyricIndex(timedLines, 7.5), -1, 'Gap past endTime must return -1');
+    assert.strictEqual(findActiveSyncedLyricIndex(timedLines, 10.0), 2, 'Next vocal line must match index 2');
+    assert.strictEqual(findActiveSyncedLyricIndex(timedLines, 13.0), -1, 'Trailing outro past endTime must return -1');
+
+    // 8g. Exact sample-aligned PCM chunking duration check
+    const ws = await prepareAudioWorkspace(storageDir, track1Rel, 'pcm-chunk-test');
+    try {
+      const chunkSpec = await extractAudioChunkFile(ws, {
+        chunkIndex: 0,
+        startMs: 1800,
+        endMs: 4800,
+        overlapStartMs: 1800,
+        overlapEndMs: 4800,
+      });
+      const chunkProbe = await probeAudioTechnicalInfo(chunkSpec.filePath, chunkSpec.sizeBytes);
+      assert.ok(
+        Math.abs(chunkProbe.durationMs - 3000) <= 200,
+        `PCM-sliced chunk duration should be ~3000ms, got ${chunkProbe.durationMs}ms`,
+      );
+    } finally {
+      await ws.cleanup();
+    }
+
+    console.log('✓ Test 8 passed: Concurrent publishing, endTime, retryability, seam dedup, Pass-2 preservation, tokens, instrumental gaps, and PCM chunking verified');
+    console.log('\nALL AI LYRICS STUDIO ACCEPTANCE TESTS PASSED SUCCESSFULLY.');
+  } finally {
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+runTests().catch((err) => {
+  console.error('TEST FAILED:', err);
+  process.exit(1);
+});

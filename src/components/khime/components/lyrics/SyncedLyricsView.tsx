@@ -10,7 +10,7 @@ export type SyncedLyricsViewProps = {
   audioRef?: React.RefObject<HTMLAudioElement | null> | null;
   kind: LyricsKind;
   text: string;
-  syncedLines: { time: number; text: string }[];
+  syncedLines: { time: number; endTime?: number; text: string; isInstrumental?: boolean }[];
   matchPlaying: boolean;
   variant?: SyncedLyricsVariant;
   autoFollow?: boolean;
@@ -107,7 +107,7 @@ function getVariantStyles(variant: SyncedLyricsVariant) {
 
 type LineProps = {
   index: number;
-  line: { time: number; text: string };
+  line: { time: number; endTime?: number; text: string; isInstrumental?: boolean };
   distance: number;
   highlightEnabled: boolean;
   canSeek: boolean;
@@ -133,7 +133,7 @@ const LyricLineRow = memo(function LyricLineRow({
     if (canSeek) onSeek(line.time);
   }, [canSeek, line.time, onSeek]);
 
-  const textToneClass = !highlightEnabled
+  const textToneClass = !highlightEnabled || distance < 0
     ? styles.idle
     : isActive
       ? styles.active
@@ -262,7 +262,8 @@ export const SyncedLyricsView = memo(function SyncedLyricsView({
     setAutoFollow(true);
     const root = scrollRef.current;
     if (!root) return;
-    const el = root.querySelector(`[data-lyric-index="${activeLine}"]`) as HTMLElement | null;
+    const targetIdx = activeLine >= 0 ? activeLine : 0;
+    const el = root.querySelector(`[data-lyric-index="${targetIdx}"]`) as HTMLElement | null;
     if (!el) return;
     const rootRect = root.getBoundingClientRect();
     const elRect = el.getBoundingClientRect();
@@ -304,7 +305,7 @@ export const SyncedLyricsView = memo(function SyncedLyricsView({
                 key={`${line.time}-${i}`}
                 index={i}
                 line={line}
-                distance={Math.abs(i - activeLine)}
+                distance={activeLine >= 0 ? Math.abs(i - activeLine) : -1}
                 highlightEnabled={highlightEnabled}
                 canSeek={canSeek}
                 styles={styles}

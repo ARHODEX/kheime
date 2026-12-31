@@ -60,6 +60,15 @@ import { createRequestMetricsMiddleware, summarizeRequestMetrics } from './lib/s
 import { appendShellVisitLog, listShellVisitLog } from './lib/services/shellVisitLog';
 import { catalogPathFromLyricsClientInput, findLyricsEntry } from './src/shared/lyricsPath';
 import {
+    loadLyricsDoc as loadSharedLyricsDoc,
+    saveLyricsDoc as saveSharedLyricsDoc,
+    mutateLyricsDoc as mutateSharedLyricsDoc,
+    invalidateLyricsDocCache as invalidateSharedLyricsDocCache,
+    registerLyricsInvalidationListener,
+    type LyricsDoc,
+    type LyricsEntry as StoreLyricsEntry,
+} from './lib/services/lyricsStore';
+import {
     normalizeLrclibResponse,
     parseLrcSyncedBody,
     pickBestLrclibHit,
@@ -151,6 +160,9 @@ import { configureSharpMemoryLimits } from './lib/utils/sharpConfig';
 
 configureSharpMemoryLimits();
 import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoutes';
+import { registerAiLyricsStudioRoutes } from './lib/routes/registerAiLyricsStudioRoutes';
+import { recoverAiLyricsJobs } from './lib/services/aiLyrics/jobOrchestrator';
+import { cleanupOrphanedAudioWorkspaces } from './lib/services/aiLyrics/audioProcessor';
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
 import { reportAppEntity } from './lib/services/musicReports';
 import { extractReportForensics } from './lib/utils/reportForensics';
@@ -1803,14 +1815,20 @@ async function startServer() {
     const ensureLyricsMetaLoaded = async () => {
         if (lyricsMetaLoadedAt && Date.now() - lyricsMetaLoadedAt < 5000) return;
         try {
-            const doc = await store.loadAppDocument<{
-                entries?: Record<string, { text?: string; kind?: string; syncedLines?: unknown[] }>;
-            }>('lyrics');
+            const doc = await loadSharedLyricsDoc(store);
             syncLyricsMetaMap(doc?.entries || {});
         } catch {
             /* ignore */
         }
     };
+
+    registerLyricsInvalidationListener((doc) => {
+        if (doc && doc.entries) {
+            syncLyricsMetaMap(doc.entries);
+        } else {
+            lyricsMetaLoadedAt = 0;
+        }
+    });
 
     const hydratePlaylistTracks = async (rawTracks: any[]): Promise<any[]> => {
         if (!Array.isArray(rawTracks) || rawTracks.length === 0) return [];
@@ -4177,18 +4195,7 @@ async function startServer() {
     // bag keyed by the track path so we don't need a new collection. Each
     // entry tracks who last edited it for a tiny audit trail.
     // ---------------------------------------------------------------------
-    type LyricsEntry = {
-        text: string;
-        /** plain = static text; synced = timed lines in `syncedLines` */
-        kind?: 'plain' | 'synced';
-        source?: 'lrclib' | 'lyrics.ovh' | 'manual' | 'import' | null;
-        syncedLines?: SyncedLyricLine[];
-        rawLrc?: string | null;
-        lrclibId?: number | null;
-        updatedBy: string;
-        updatedAt: number;
-        history: { username: string; at: number }[];
-    };
+    type LyricsEntry = StoreLyricsEntry;
 
     type LyricsSyncUsageDoc = { counts: Record<string, number> };
 
@@ -4273,40 +4280,9 @@ async function startServer() {
         return { vars, rendered: outcome.rendered, result: outcome.result, outcome };
     };
 
-    let lyricsDocCache: { entries: Record<string, LyricsEntry> } | null = null;
-    let lyricsDocCacheAt = 0;
-    let lyricsDocExpireTimer: ReturnType<typeof setTimeout> | null = null;
-    const LYRICS_DOC_CACHE_MS = 2500;
-    const scheduleLyricsDocExpire = () => {
-        if (lyricsDocExpireTimer) clearTimeout(lyricsDocExpireTimer);
-        lyricsDocExpireTimer = setTimeout(() => {
-            lyricsDocCache = null;
-            lyricsDocCacheAt = 0;
-            lyricsDocExpireTimer = null;
-        }, LYRICS_DOC_CACHE_MS + 250);
-        lyricsDocExpireTimer.unref?.();
-    };
-    const loadLyricsDoc = async (): Promise<{ entries: Record<string, LyricsEntry> }> => {
-        const now = Date.now();
-        if (lyricsDocCache && now - lyricsDocCacheAt < LYRICS_DOC_CACHE_MS) {
-            return lyricsDocCache;
-        }
-        const doc = await store.loadAppDocument<{ entries: Record<string, LyricsEntry> }>('lyrics');
-        const normalized = doc && doc.entries ? doc : { entries: {} };
-        lyricsDocCache = normalized;
-        lyricsDocCacheAt = now;
-        syncLyricsMetaMap(normalized.entries);
-        scheduleLyricsDocExpire();
-        return normalized;
-    };
+    const loadLyricsDoc = async (): Promise<LyricsDoc> => loadSharedLyricsDoc(store);
     const invalidateLyricsDocCache = () => {
-        if (lyricsDocExpireTimer) {
-            clearTimeout(lyricsDocExpireTimer);
-            lyricsDocExpireTimer = null;
-        }
-        lyricsDocCache = null;
-        lyricsDocCacheAt = 0;
-        lyricsMetaLoadedAt = 0;
+        invalidateSharedLyricsDocCache();
     };
 
     const findLyricsStorageKey = (doc: { entries: Record<string, LyricsEntry> }, rawPath: string) => {
@@ -4314,17 +4290,29 @@ async function startServer() {
         return { storageKey, entry: entry as LyricsEntry | null };
     };
 
-    type MobileSyncedLyricLine = { time: number; timeMs: number; text: string };
+    type MobileSyncedLyricLine = {
+        time: number;
+        endTime?: number;
+        timeMs: number;
+        text: string;
+        isInstrumental?: boolean;
+    };
 
-    const formatMobileSyncedLines = (lines: Array<{ time: number; text: string }>): MobileSyncedLyricLine[] =>
+    const formatMobileSyncedLines = (
+        lines: Array<{ time: number; endTime?: number; text: string; isInstrumental?: boolean }>,
+    ): MobileSyncedLyricLine[] =>
         lines
             .filter((l) => l && Number.isFinite(Number(l.time)) && typeof l.text === 'string' && l.text.trim().length > 0)
             .map((l) => {
                 const sec = Number(Number(l.time).toFixed(3));
+                const endRaw = Number(l.endTime);
+                const endTime = Number.isFinite(endRaw) && endRaw > sec ? Number(endRaw.toFixed(3)) : undefined;
                 return {
                     time: sec,
+                    ...(endTime !== undefined ? { endTime } : {}),
                     timeMs: Math.round(sec * 1000),
                     text: l.text.trim(),
+                    ...(l.isInstrumental ? { isInstrumental: true } : {}),
                 };
             });
 
@@ -4803,7 +4791,11 @@ async function startServer() {
         const rawText = String(req.body?.text ?? '').trim();
         const rawSource = String(req.body?.source || '').trim();
         const allowedSource: LyricsEntry['source'] =
-            rawSource === 'lrclib' || rawSource === 'lyrics.ovh' || rawSource === 'import' || rawSource === 'manual'
+            rawSource === 'lrclib' ||
+            rawSource === 'lyrics.ovh' ||
+            rawSource === 'import' ||
+            rawSource === 'manual' ||
+            rawSource === 'gemini_ai'
                 ? rawSource
                 : 'manual';
         const lrclibIdRaw = Number(req.body?.lrclibId);
@@ -4825,18 +4817,21 @@ async function startServer() {
         }
 
         try {
-            const doc = await loadLyricsDoc();
-            const { storageKey: legacyKey, entry: prev } = findLyricsStorageKey(doc, rawPath);
-            if (legacyKey && legacyKey !== storageKey) {
-                console.log('[lyrics] PUT migrate key', { legacyKey, storageKey });
-                delete doc.entries[legacyKey];
-            }
-
             // Explicit empty text clears lyrics cleanly
             if (!rawText) {
-                delete doc.entries[storageKey];
-                await store.saveAppDocument('lyrics', doc);
-                invalidateLyricsDocCache();
+                await mutateSharedLyricsDoc(store, (doc) => {
+                    const { storageKey: legacyKey } = findLyricsStorageKey(doc, rawPath);
+                    if (legacyKey && legacyKey !== storageKey) {
+                        console.log('[lyrics] PUT migrate key', { legacyKey, storageKey });
+                        delete doc.entries[legacyKey];
+                    }
+                    delete doc.entries[storageKey];
+                    return {
+                        doc,
+                        result: null,
+                        verify: [{ key: storageKey, expectedUpdatedAt: null }],
+                    };
+                });
                 updateSingleLyricsMeta(storageKey, false, null);
                 invalidateSitemapCache();
                 return res.json({
@@ -4861,21 +4856,34 @@ async function startServer() {
             const isSynced = parsedSynced.length >= 2;
             const plainText = isSynced ? plainTextFromSynced(parsedSynced) : rawText;
 
-            const history = (prev?.history || []).slice(-9);
-            history.push({ username, at: Date.now() });
-            doc.entries[storageKey] = {
-                text: plainText,
-                kind: isSynced ? 'synced' : 'plain',
-                source: allowedSource,
-                syncedLines: isSynced ? parsedSynced : undefined,
-                rawLrc: isSynced ? lrcCandidate : null,
-                lrclibId,
-                updatedBy: username,
-                updatedAt: Date.now(),
-                history,
-            };
-            await store.saveAppDocument('lyrics', doc);
-            invalidateLyricsDocCache();
+            const savedOut = await mutateSharedLyricsDoc(store, (doc) => {
+                const { storageKey: legacyKey, entry: prev } = findLyricsStorageKey(doc, rawPath);
+                if (legacyKey && legacyKey !== storageKey) {
+                    console.log('[lyrics] PUT migrate key', { legacyKey, storageKey });
+                    delete doc.entries[legacyKey];
+                }
+                const now = Math.max(Date.now(), (prev?.updatedAt || 0) + 1);
+                const history = (prev?.history || []).slice(-9);
+                history.push({ username, at: now });
+                const entry: LyricsEntry = {
+                    text: plainText,
+                    kind: isSynced ? 'synced' : 'plain',
+                    source: allowedSource,
+                    syncedLines: isSynced ? parsedSynced : undefined,
+                    rawLrc: isSynced ? lrcCandidate : null,
+                    lrclibId,
+                    updatedBy: username,
+                    updatedAt: now,
+                    history,
+                };
+                doc.entries[storageKey] = entry;
+                return {
+                    doc,
+                    result: { entry, totalKeys: Object.keys(doc.entries).length },
+                    verify: [{ key: storageKey, expectedUpdatedAt: now }],
+                };
+            });
+
             updateSingleLyricsMeta(storageKey, true, isSynced ? 'synced' : 'plain');
             invalidateSitemapCache();
             generateLyricsPage(storageKey).catch(err => console.error('lyrics page gen failed:', err));
@@ -4886,9 +4894,9 @@ async function startServer() {
                 source: allowedSource,
                 textLen: plainText.length,
                 syncedCount: parsedSynced.length,
-                totalKeys: Object.keys(doc.entries).length,
+                totalKeys: savedOut.totalKeys,
             });
-            res.json(doc.entries[storageKey]);
+            res.json(savedOut.entry);
         } catch (e) {
             console.error('[lyrics] PUT failed', { user: username, storageKey, err: String(e) });
             res.status(500).json({ error: 'lyrics_save_failed' });
@@ -4949,32 +4957,37 @@ async function startServer() {
             rawLrc?: string | null;
             lrclibId?: number | null;
         }) => {
-            const doc = await loadLyricsDoc();
-            const { storageKey: legacyKey } = findLyricsStorageKey(doc, rawPath);
-            if (legacyKey && legacyKey !== storageKey) {
-                delete doc.entries[legacyKey];
-            }
-            const prev = doc.entries[storageKey];
-            const history = (prev?.history || []).slice(-9);
-            history.push({ username, at: Date.now() });
-            doc.entries[storageKey] = {
-                text: payload.text,
-                kind: payload.kind,
-                source: payload.source,
-                syncedLines: payload.syncedLines && payload.syncedLines.length ? payload.syncedLines : undefined,
-                rawLrc: payload.rawLrc ?? null,
-                lrclibId: payload.lrclibId ?? undefined,
-                updatedBy: username,
-                updatedAt: Date.now(),
-                history,
-            };
-            await store.saveAppDocument('lyrics', doc);
-            invalidateLyricsDocCache();
+            const savedEntry = await mutateSharedLyricsDoc(store, (doc) => {
+                const { storageKey: legacyKey, entry: prev } = findLyricsStorageKey(doc, rawPath);
+                if (legacyKey && legacyKey !== storageKey) {
+                    delete doc.entries[legacyKey];
+                }
+                const now = Math.max(Date.now(), (prev?.updatedAt || 0) + 1);
+                const history = (prev?.history || []).slice(-9);
+                history.push({ username, at: now });
+                const nextEntry: LyricsEntry = {
+                    text: payload.text,
+                    kind: payload.kind,
+                    source: payload.source,
+                    syncedLines: payload.syncedLines && payload.syncedLines.length ? payload.syncedLines : undefined,
+                    rawLrc: payload.rawLrc ?? null,
+                    lrclibId: payload.lrclibId ?? undefined,
+                    updatedBy: username,
+                    updatedAt: now,
+                    history,
+                };
+                doc.entries[storageKey] = nextEntry;
+                return {
+                    doc,
+                    result: nextEntry,
+                    verify: [{ key: storageKey, expectedUpdatedAt: now }],
+                };
+            });
             updateSingleLyricsMeta(storageKey, true, payload.kind);
             invalidateSitemapCache();
             generateLyricsPage(storageKey).catch(err => console.error('lyrics page gen failed:', err));
             const remaining = await bumpUsageAfterSuccessfulSave();
-            return { entry: doc.entries[storageKey], remaining };
+            return { entry: savedEntry, remaining };
         };
 
         const remainingIfNoSave = () =>
@@ -7238,6 +7251,7 @@ async function startServer() {
         saveMusicIndexCache,
         scheduleMusicIndexSoon,
         loadLyricsDoc,
+        mutateLyricsDoc: ((mutator: any) => mutateSharedLyricsDoc(store, mutator)) as any,
         invalidateLyricsDocCache,
     });
 
@@ -7413,14 +7427,33 @@ async function startServer() {
         getMusicIndex: () => musicIndex,
         loadLyricsDoc: loadLyricsDoc as any,
         saveLyricsDoc: async (doc: any) => {
-            await store.saveAppDocument('lyrics', doc);
-            invalidateLyricsDocCache();
+            await saveSharedLyricsDoc(store, doc);
         },
+        mutateLyricsDoc: ((mutator: any) => mutateSharedLyricsDoc(store, mutator)) as any,
         invalidateLyricsDocCache,
         onLyricsMetaChanged: updateSingleLyricsMeta,
         adminUsername: (req) => req.session.user?.username || 'admin',
         uploadsDir,
     });
+
+    registerAiLyricsStudioRoutes(app, {
+        store,
+        storageDir,
+        adminAuthenticate,
+        getMusicIndex: () => musicIndex,
+        onLyricsMetaChanged: updateSingleLyricsMeta,
+        generateLyricsPage,
+        invalidateSitemapCache,
+        adminUsername: (req) => req.session.user?.username || 'admin',
+        logActivity: (req, action, details) => void logActivity(req, action, details),
+    });
+
+    void recoverAiLyricsJobs(store)
+        .then((n) => {
+            if (n > 0) console.log(`[ai-lyrics-studio] Recovered ${n} interrupted job(s) safely on startup.`);
+        })
+        .catch(() => {});
+    void cleanupOrphanedAudioWorkspaces().catch(() => {});
 
     const io = new SocketIOServer(server, buildSocketServerOptions(ALLOWED_HOSTS));
     io.engine.use((req: any, res: any, next: any) => sessionMiddleware(req, res, next));
@@ -7650,9 +7683,9 @@ async function startServer() {
         saveMusicIndexCache,
         loadLyricsDoc: loadLyricsDoc as any,
         saveLyricsDoc: async (doc: any) => {
-            await store.saveAppDocument('lyrics', doc);
-            invalidateLyricsDocCache();
+            await saveSharedLyricsDoc(store, doc);
         },
+        mutateLyricsDoc: ((mutator: any) => mutateSharedLyricsDoc(store, mutator)) as any,
         updateSingleLyricsMeta,
         suggestTitleEn: (titleFa, artist) => khimeban.suggestTrackTitleEn(titleFa, artist),
         fetchLrclibLyrics: async (track) => {

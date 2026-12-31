@@ -30,11 +30,17 @@ import {
 } from '../utils/lyricsSync';
 import { catalogPathFromLyricsClientInput } from '../../src/shared/lyricsPath';
 
+import { mutateLyricsDoc as storeMutateLyricsDoc, type LyricsDoc } from '../services/lyricsStore';
+
 const gzip = promisify(zlib.gzip);
 
 function meiliId(trackPath: string): string {
   return Buffer.from(trackPath).toString('base64').replace(/[^a-zA-Z0-9]/g, '');
 }
+
+export type AdminLyricsMutator<T = unknown> = (doc: { entries: Record<string, LyricsBulkEntry> }) =>
+  | Promise<{ doc: { entries: Record<string, LyricsBulkEntry> }; result: T; changed?: boolean; verify?: Array<{ key: string; expectedUpdatedAt: number | null }> }>
+  | { doc: { entries: Record<string, LyricsBulkEntry> }; result: T; changed?: boolean; verify?: Array<{ key: string; expectedUpdatedAt: number | null }> };
 
 export type AdminLyricsRouteDeps = {
   store: MontiboxDataStore;
@@ -42,6 +48,7 @@ export type AdminLyricsRouteDeps = {
   getMusicIndex: () => CatalogTrackRow[];
   loadLyricsDoc: () => Promise<{ entries: Record<string, LyricsBulkEntry> }>;
   saveLyricsDoc: (doc: { entries: Record<string, LyricsBulkEntry> }) => Promise<void>;
+  mutateLyricsDoc?: <T = unknown>(mutator: AdminLyricsMutator<T>) => Promise<T>;
   invalidateLyricsDocCache: () => void;
   onLyricsMetaChanged?: (path: string, hasLyrics: boolean, lyricsKind: 'synced' | 'plain' | null) => void;
   adminUsername: (req: Request) => string;
@@ -67,10 +74,16 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
     getMusicIndex,
     loadLyricsDoc,
     saveLyricsDoc,
+    mutateLyricsDoc,
     invalidateLyricsDocCache,
     onLyricsMetaChanged,
     adminUsername,
   } = deps;
+
+  const runAtomicLyricsMutation = async <T>(mutator: AdminLyricsMutator<T>): Promise<T> => {
+    if (mutateLyricsDoc) return mutateLyricsDoc(mutator);
+    return storeMutateLyricsDoc(store, mutator as unknown as Parameters<typeof storeMutateLyricsDoc<T>>[1]);
+  };
 
   app.post(
     '/api/admin/lyrics/import',
@@ -105,22 +118,31 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
           return res.status(503).json({ error: 'catalog_not_ready', message: '?????? ????? ???? ????? ????.' });
         }
 
-        const doc = await loadLyricsDoc();
-        // Snapshot updatedAt per entry so we can detect what changed after import
-        const beforeTs = new Map(
-          Object.entries(doc.entries).map(([p, e]) => [p, e.updatedAt]),
-        );
         const overwrite = String(req.query.overwrite ?? req.body?.overwrite ?? '1') !== '0';
-        const stats = applyLyricsBulkImport({
-          payload,
-          tracks,
-          lyricsDoc: doc,
-          adminUser: adminUsername(req),
-          overwrite,
+        const adminActor = adminUsername(req);
+        const { stats, changedEntries, totalKeys } = await runAtomicLyricsMutation((doc) => {
+          const beforeTs = new Map(
+            Object.entries(doc.entries).map(([p, e]) => [p, e.updatedAt]),
+          );
+          const importStats = applyLyricsBulkImport({
+            payload,
+            tracks,
+            lyricsDoc: doc,
+            adminUser: adminActor,
+            overwrite,
+          });
+          const changed = Object.entries(doc.entries).filter(
+            ([p, e]) => e.text && (!beforeTs.has(p) || beforeTs.get(p) !== e.updatedAt),
+          );
+          return {
+            doc,
+            result: {
+              stats: importStats,
+              changedEntries: changed,
+              totalKeys: Object.keys(doc.entries).length,
+            },
+          };
         });
-
-        await saveLyricsDoc(doc);
-        invalidateLyricsDocCache();
 
         // Fire-and-forget: sync new/updated entries to Meilisearch
         void (async () => {
@@ -129,9 +151,7 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
             const trackIndex = new Map(
               (tracks as Record<string, unknown>[]).map((t) => [String(t.path || ''), t]),
             );
-            const meiliDocs = Object.entries(doc.entries)
-              .filter(([p, e]) => e.text && (!beforeTs.has(p) || beforeTs.get(p) !== e.updatedAt))
-              .map(([p, e]) => {
+            const meiliDocs = changedEntries.map(([p, e]) => {
                 const t = trackIndex.get(p) as Record<string, unknown> | undefined;
                 return {
                   id: meiliId(p),
@@ -200,7 +220,7 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
             createdDateUpdatesCount: stats.createdDateUpdates.length,
             playlistAssignmentsCount,
           },
-          storedTotal: Object.keys(doc.entries).length,
+          storedTotal: totalKeys,
         });
       } catch (err) {
         console.error('[admin/lyrics/import]', err);
@@ -1325,25 +1345,28 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
         return res.status(400).json({ error: 'no_items_selected', message: 'هیچ موردی برای تأیید انتخاب نشده است.' });
       }
 
-      const lyricsDoc = await loadLyricsDoc();
-      if (!lyricsDoc.entries || typeof lyricsDoc.entries !== 'object') {
-        (lyricsDoc as { entries: Record<string, LyricsBulkEntry> }).entries = {};
-      }
       const user = adminUsername(req);
-      const approvedIds = new Set<string>();
-      for (const it of targets) {
-        const savedEntry: StoredLyricsScanEntry = {
-          ...it.entry,
-          updatedBy: user,
-          updatedAt: Date.now(),
-        };
-        (lyricsDoc.entries as Record<string, unknown>)[it.key] = savedEntry;
-        onLyricsMetaChanged?.(it.path, true, savedEntry.kind);
-        approvedIds.add(it.id);
-      }
-
-      await saveLyricsDoc(lyricsDoc);
-      invalidateLyricsDocCache();
+      const approvedIds = await runAtomicLyricsMutation((lyricsDoc) => {
+        if (!lyricsDoc.entries || typeof lyricsDoc.entries !== 'object') {
+          (lyricsDoc as { entries: Record<string, LyricsBulkEntry> }).entries = {};
+        }
+        const idsDone = new Set<string>();
+        const verifySpecs: Array<{ key: string; expectedUpdatedAt: number | null }> = [];
+        for (const it of targets) {
+          const prev = (lyricsDoc.entries as Record<string, { updatedAt?: number }>)[it.key];
+          const now = Math.max(Date.now(), (prev?.updatedAt || 0) + 1);
+          const savedEntry: StoredLyricsScanEntry = {
+            ...it.entry,
+            updatedBy: user,
+            updatedAt: now,
+          };
+          (lyricsDoc.entries as Record<string, unknown>)[it.key] = savedEntry;
+          onLyricsMetaChanged?.(it.path, true, savedEntry.kind);
+          verifySpecs.push({ key: it.key, expectedUpdatedAt: now });
+          idsDone.add(it.id);
+        }
+        return { doc: lyricsDoc, result: idsDone, verify: verifySpecs };
+      });
 
       queueDoc.items = queueDoc.items.filter((it) => !approvedIds.has(it.id));
       await saveReviewQueue(queueDoc);
@@ -1401,12 +1424,16 @@ export function registerAdminLyricsRoutes(app: Express, deps: AdminLyricsRouteDe
       const rawPath = String(req.body?.path || req.query?.path || '').trim();
       if (!rawPath) return res.status(400).json({ error: 'path_required' });
       const key = catalogPathFromLyricsClientInput(rawPath);
-      const doc = await loadLyricsDoc();
-      const entries = (doc.entries ?? {}) as Record<string, unknown>;
-      delete entries[key];
-      delete entries[rawPath];
-      await saveLyricsDoc(doc);
-      invalidateLyricsDocCache();
+      await runAtomicLyricsMutation((doc) => {
+        const entries = (doc.entries ?? {}) as Record<string, unknown>;
+        delete entries[key];
+        delete entries[rawPath];
+        return {
+          doc,
+          result: true,
+          verify: [{ key, expectedUpdatedAt: null }],
+        };
+      });
       onLyricsMetaChanged?.(rawPath, false, null);
       return res.json({ success: true });
     } catch (err) {

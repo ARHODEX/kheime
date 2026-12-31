@@ -5,7 +5,7 @@
 
 import { catalogPathFromLyricsClientInput } from '../shared/lyricsPath';
 
-export type LyricsSource = 'lrclib' | 'lyrics.ovh' | 'manual' | 'import' | null;
+export type LyricsSource = 'lrclib' | 'lyrics.ovh' | 'manual' | 'import' | 'gemini_ai' | null;
 export type LyricsKind = 'plain' | 'synced';
 
 export interface LyricsPayload {
@@ -68,7 +68,9 @@ export function normalizeLyricsJson(data: unknown): LyricsPayload {
   const kind: LyricsKind = o.kind === 'synced' || (syncedLines && syncedLines.length > 0) ? 'synced' : 'plain';
   const src = o.source;
   const source: LyricsSource =
-    src === 'lrclib' || src === 'lyrics.ovh' || src === 'manual' || src === 'import' ? src : null;
+    src === 'lrclib' || src === 'lyrics.ovh' || src === 'manual' || src === 'import' || src === 'gemini_ai'
+      ? src
+      : null;
   return {
     text: String(o.text ?? ''),
     kind,

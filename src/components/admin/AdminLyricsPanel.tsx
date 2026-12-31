@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FileText, Loader2, RefreshCw } from 'lucide-react';
+import { FileText, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { AdminLyricsBulkPanel } from './AdminLyricsBulkPanel';
 import { AdminLyricsAutoScanPanel } from './AdminLyricsAutoScanPanel';
+import { AdminAiLyricsStudio } from './lyricsStudio/AdminAiLyricsStudio';
 import { LyricsBadge } from '../khime/components/tracks/LyricsBadge';
 import { adminFetch } from '../../lib/adminFetch';
 import { AdminButton, AdminPageHeader } from './ui/AdminPrimitives';
 
 export default function AdminLyricsPanel() {
-  const [tab, setTab] = useState<'auto' | 'bulk'>('auto');
+  const [tab, setTab] = useState<'studio' | 'auto' | 'bulk'>('studio');
   const [storedLyricsCount, setStoredLyricsCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -54,7 +55,7 @@ export default function AdminLyricsPanel() {
       <AdminPageHeader
         icon={<FileText size={18} />}
         title="متن نوا و لیریکس"
-        description="مدیریت متن ساده و زمان‌دار (Synced)، جستجوی خودکار از lrclib.net و درون‌ریزی دسته‌ای JSON."
+        description="استودیو هوشمند استخراج و همگام‌سازی صوتی متن با Gemini، مدیریت متن ساده و زمان‌دار (Synced)، جستجو از lrclib.net و درون‌ریزی دسته‌ای JSON."
         meta={storedLyricsCount > 0 ? `${storedLyricsCount.toLocaleString('fa-IR')} متن ذخیره‌شده` : undefined}
         actions={
           <AdminButton variant="secondary" size="sm" onClick={handleSyncMeili} disabled={isSyncing}>
@@ -63,11 +64,12 @@ export default function AdminLyricsPanel() {
           </AdminButton>
         }
         subTabs={[
+          { id: 'studio', label: 'استودیو هوشمند متن (AI)', icon: <Sparkles size={13} /> },
           { id: 'auto', label: 'اسکن خودکار و مدیریت' },
           { id: 'bulk', label: 'ایمپورت و اکسپورت JSON' },
         ]}
         activeSubTab={tab}
-        onSubTabChange={(id) => setTab(id as 'auto' | 'bulk')}
+        onSubTabChange={(id) => setTab(id as 'studio' | 'auto' | 'bulk')}
       />
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-1 text-xs text-[var(--kh-text-muted)]">
@@ -93,7 +95,9 @@ export default function AdminLyricsPanel() {
         </div>
       ) : null}
 
-      {tab === 'auto' ? (
+      {tab === 'studio' ? (
+        <AdminAiLyricsStudio onCatalogChanged={() => void load()} />
+      ) : tab === 'auto' ? (
         <AdminLyricsAutoScanPanel onCatalogChanged={() => void load()} />
       ) : (
         <AdminLyricsBulkPanel storedCount={storedLyricsCount} onDone={() => void load()} />

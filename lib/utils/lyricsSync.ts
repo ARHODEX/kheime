@@ -1,4 +1,4 @@
-﻿/**
+/**
  * LRCLIB + LRC parsing helpers for server-side "Sync lyrics" flow.
  */
 
@@ -113,4 +113,16 @@ export function pickBestLrclibHit(
 
 export function plainTextFromSynced(lines: SyncedLyricLine[]): string {
   return lines.map((l) => l.text).join('\n');
+}
+
+export function synthesizeRawLrc(lines: Array<{ time: number; text: string }>): string | null {
+  if (!lines.length) return null;
+  return lines
+    .map((l) => {
+      const totalSec = Math.max(0, Number(l.time) || 0);
+      const mins = Math.floor(totalSec / 60);
+      const secs = (totalSec - mins * 60).toFixed(2).padStart(5, '0');
+      return `[${String(mins).padStart(2, '0')}:${secs}] ${String(l.text || '').trim()}`;
+    })
+    .join('\n');
 }

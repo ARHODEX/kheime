@@ -56,7 +56,7 @@ import {
   splitBilingualAlbum,
   type RichAudioMetadata,
 } from './smartAudioMetadata';
-import { loadLyricsDoc, saveLyricsDoc } from './lyricsStore';
+import { mutateLyricsDoc } from './lyricsStore';
 
 const execFileAsync = promisify(execFile);
 
@@ -5117,23 +5117,30 @@ export class TelegramBotService {
       }
       await syncArtistsForSingleTrack(this.deps.store, track);
 
-      // If lyricsHint was extracted from audio file tags and track doesn't have lyrics doc entry, save it:
+      // If lyricsHint was extracted from audio file tags and track doesn't have lyrics doc entry, save it atomically:
       if (opts.lyricsHint && opts.lyricsHint.trim()) {
         try {
-          const ldoc = await loadLyricsDoc(this.deps.store);
-          const existing = ldoc.entries?.[relativePath];
-          if (!existing || !existing.text?.trim()) {
+          await mutateLyricsDoc(this.deps.store, (ldoc) => {
+            const existing = ldoc.entries?.[relativePath];
+            if (existing && existing.text?.trim()) {
+              return { doc: ldoc, result: false, changed: false };
+            }
+            const now = Math.max(Date.now(), (existing?.updatedAt || 0) + 1);
             ldoc.entries = ldoc.entries || {};
             ldoc.entries[relativePath] = {
-              text: opts.lyricsHint.trim(),
+              text: opts.lyricsHint!.trim(),
               kind: 'plain',
               source: 'import',
               updatedBy: 'telegram-bot-id3',
-              updatedAt: Date.now(),
-              history: [{ username: 'telegram-bot-id3', at: Date.now() }],
+              updatedAt: now,
+              history: [{ username: 'telegram-bot-id3', at: now }],
             };
-            await saveLyricsDoc(this.deps.store, ldoc);
-          }
+            return {
+              doc: ldoc,
+              result: true,
+              verify: [{ key: relativePath, expectedUpdatedAt: now }],
+            };
+          });
         } catch {
           /* best effort auto-save lyrics */
         }
