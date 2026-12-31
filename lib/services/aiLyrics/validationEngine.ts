@@ -283,7 +283,11 @@ export function validateLyricsSegments(
           severity: effectiveSeverity,
           message: `خط ${idx + 1}: ${oi.message}`,
         });
-        if (oi.code === 'PERSIAN_ORTHOGRAPHY_IN_ARABIC' || oi.code === 'TR_AZ_ORTHOGRAPHY_WARNING') {
+        if (
+          oi.code === 'PERSIAN_ORTHOGRAPHY_IN_ARABIC' ||
+          oi.code === 'ARABIC_TASHKEEL_MISSING' ||
+          oi.code === 'TR_AZ_ORTHOGRAPHY_WARNING'
+        ) {
           mergedWordFlags.push({
             word: text.split(/\s+/)[0] || '',
             index: 0,

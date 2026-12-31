@@ -3,6 +3,7 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  BookOpen,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -13,11 +14,13 @@ import {
   Lock,
   Pause,
   Play,
+  Power,
   RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
   Square,
+  Trash2,
   Unlock,
   Wrench,
 } from 'lucide-react';
@@ -36,6 +39,8 @@ import type { DiscoveryResult } from '../../../../lib/services/aiLyrics/trackDis
 import {
   approveTrackDraft,
   cancelStudioJob,
+  deleteAdaptiveRule,
+  fetchAdaptiveRules,
   fetchDiscoveryTracks,
   fetchStudioDashboard,
   fetchStudioJobs,
@@ -50,8 +55,10 @@ import {
   saveTrackDraft,
   startStudioJob,
   subscribeStudioJobStream,
+  toggleAdaptiveRule,
   updateStudioAudioSettings,
   updateTrackLanguage,
+  type AdaptiveCorrectionRule,
   type DiscoveryTrackItem,
   type TrackStudioContextPayload,
 } from '../../../lib/aiLyricsStudioApi';
@@ -59,6 +66,7 @@ import {
   AdminButton,
   AdminEmptyState,
   AdminLoadingState,
+  AdminModal,
   AdminSection,
   AdminStatStrip,
   adminInputClass,
@@ -144,9 +152,55 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
 
+  // Adaptive Learned Rules Modal state
+  const [rulesModalOpen, setRulesModalOpen] = useState(false);
+  const [rulesLangFilter, setRulesLangFilter] = useState<'all' | 'fa' | 'ar' | 'tr' | 'az'>('all');
+  const [adaptiveRules, setAdaptiveRules] = useState<AdaptiveCorrectionRule[]>([]);
+  const [loadingRules, setLoadingRules] = useState(false);
+  const [busyRuleId, setBusyRuleId] = useState<string | null>(null);
+
   const flashNotice = useCallback((type: 'success' | 'error' | 'info', message: string) => {
     setNotice({ type, message });
   }, []);
+
+  const loadAdaptiveRules = useCallback(
+    async (langFilter: 'all' | 'fa' | 'ar' | 'tr' | 'az' = rulesLangFilter) => {
+      setLoadingRules(true);
+      try {
+        const list = await fetchAdaptiveRules(langFilter);
+        setAdaptiveRules(list);
+      } catch (err) {
+        flashNotice('error', err instanceof Error ? err.message : 'خطا در دریافت حافظه یادگیری.');
+      } finally {
+        setLoadingRules(false);
+      }
+    },
+    [flashNotice, rulesLangFilter],
+  );
+
+  const handleToggleRule = async (rule: AdaptiveCorrectionRule) => {
+    setBusyRuleId(rule.id);
+    try {
+      const updated = await toggleAdaptiveRule(rule.id, !rule.enabled);
+      setAdaptiveRules((prev) => prev.map((r) => (r.id === rule.id ? updated : r)));
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : 'خطا در تغییر وضعیت قانون.');
+    } finally {
+      setBusyRuleId(null);
+    }
+  };
+
+  const handleDeleteRule = async (ruleId: string) => {
+    setBusyRuleId(ruleId);
+    try {
+      await deleteAdaptiveRule(ruleId);
+      setAdaptiveRules((prev) => prev.filter((r) => r.id !== ruleId));
+    } catch (err) {
+      flashNotice('error', err instanceof Error ? err.message : 'خطا در حذف قانون.');
+    } finally {
+      setBusyRuleId(null);
+    }
+  };
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -707,6 +761,18 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
             <option value="medium">تفکر: متوسط (پیشنهادی)</option>
             <option value="high">تفکر: بالا</option>
           </select>
+          <AdminButton
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              setRulesModalOpen(true);
+              void loadAdaptiveRules(rulesLangFilter);
+            }}
+            title="مشاهده و مدیریت اصلاحات واژگانی که استودیو از ویرایش‌های دستی شما یاد گرفته است"
+          >
+            <BookOpen size={13} />
+            حافظه یادگیری
+          </AdminButton>
         </div>
       </div>
 
@@ -1057,6 +1123,9 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
                 busyAction={busyAction}
                 jobRunning={jobIsActive}
                 actionNotice={notice}
+                trackLanguage={selectedLang}
+                languageLocked={langLocked}
+                onNotice={flashNotice}
                 onDismissNotice={() => setNotice(null)}
                 onAutoFollowChange={setAutoFollow}
                 onSelectSegment={handleSelectSegment}
@@ -1294,6 +1363,98 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
           )}
         </div>
       </AdminSection>
+
+      <AdminModal
+        open={rulesModalOpen}
+        onClose={() => setRulesModalOpen(false)}
+        title="حافظه یادگیری واژگانی"
+        subtitle="قوانین کوتاه (۱ تا ۴ کلمه) که استودیو به‌صورت خودکار از ویرایش‌های دستی شما برای همان زبان یاد گرفته است. متن کامل نواها هرگز بین ترک‌ها منتقل نمی‌شود."
+      >
+        <div className="space-y-3" dir="rtl">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <select
+              aria-label="فیلتر زبان حافظه یادگیری"
+              value={rulesLangFilter}
+              onChange={(e) => {
+                const next = e.target.value as 'all' | 'fa' | 'ar' | 'tr' | 'az';
+                setRulesLangFilter(next);
+                void loadAdaptiveRules(next);
+              }}
+              className={`${adminSelectClass} !py-1 !text-xs`}
+            >
+              <option value="all">همه زبان‌ها</option>
+              <option value="fa">فارسی (FA)</option>
+              <option value="ar">عربی (AR)</option>
+              <option value="tr">ترکی استانبولی (TR)</option>
+              <option value="az">ترکی آذری (AZ)</option>
+            </select>
+            <AdminButton
+              size="sm"
+              variant="ghost"
+              disabled={loadingRules}
+              onClick={() => void loadAdaptiveRules(rulesLangFilter)}
+            >
+              <RefreshCw size={12} className={loadingRules ? 'animate-spin' : ''} />
+              بروزرسانی
+            </AdminButton>
+          </div>
+
+          {loadingRules ? (
+            <AdminLoadingState label="در حال بارگذاری قوانین…" />
+          ) : adaptiveRules.length === 0 ? (
+            <AdminEmptyState
+              title="هنوز قانونی ثبت نشده است"
+              description="هر زمان خطای املایی یا نیم‌فاصله یک کلمه را دستی اصلاح و ذخیره کنید، استودیو آن را برای پردازش‌های بعدی همان زبان به خاطر می‌سپارد."
+            />
+          ) : (
+            <div className="max-h-96 overflow-y-auto divide-y divide-[var(--kh-border-subtle)] rounded-[var(--kh-radius-md)] border border-[var(--kh-border-subtle)]">
+              {adaptiveRules.map((rule) => (
+                <div
+                  key={rule.id}
+                  className={`flex items-center justify-between gap-3 px-3 py-2.5 text-xs ${
+                    rule.enabled ? '' : 'opacity-50'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--adm-bg-elevated)] text-[var(--kh-text-muted)]">
+                        {LYRICS_LANGUAGE_SHORT_LABELS[rule.lang] || rule.lang}
+                      </span>
+                      <span className="line-through text-red-300/85 break-words">{rule.wrong}</span>
+                      <span className="text-[var(--kh-text-muted)]">←</span>
+                      <span className="text-emerald-300 font-semibold break-words">{rule.right}</span>
+                    </div>
+                    <div className="text-[11px] text-[var(--kh-text-muted)] tabular-nums">
+                      تکرار: {rule.count.toLocaleString('fa-IR')} · نواها:{' '}
+                      {(rule.trackKeys?.length || 1).toLocaleString('fa-IR')}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <AdminButton
+                      size="sm"
+                      variant="ghost"
+                      disabled={busyRuleId === rule.id}
+                      onClick={() => void handleToggleRule(rule)}
+                      title={rule.enabled ? 'غیرفعال کردن قانون' : 'فعال کردن قانون'}
+                    >
+                      <Power size={13} className={rule.enabled ? 'text-emerald-300' : 'text-[var(--kh-text-muted)]'} />
+                    </AdminButton>
+                    <AdminButton
+                      size="sm"
+                      variant="ghost"
+                      disabled={busyRuleId === rule.id}
+                      onClick={() => void handleDeleteRule(rule.id)}
+                      title="حذف کامل قانون"
+                    >
+                      <Trash2 size={13} className="text-red-300" />
+                    </AdminButton>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </AdminModal>
     </div>
   );
 }

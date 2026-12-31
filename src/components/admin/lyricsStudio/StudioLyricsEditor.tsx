@@ -28,11 +28,16 @@ import {
   type LyricsVersionSnapshot,
   type SegmentLanguageCode,
   type StudioLyricSegment,
+  type TrackLanguageSelection,
   type TrackRagManualCorrection,
   type TrackRagMemory,
   type TranscriptionCandidate,
   type ValidationSummary,
 } from '../../../shared/aiLyricsTypes';
+import {
+  isLikelyNonPersianForPolish,
+  polishPersianOrthography,
+} from '../../../shared/persianOrthography';
 import { AdminButton, AdminModal } from '../ui/AdminPrimitives';
 import { formatMsToTimestamp } from './StudioAudioWaveformPlayer';
 
@@ -53,6 +58,9 @@ export interface StudioLyricsEditorProps {
   busyAction: string | null;
   jobRunning: boolean;
   actionNotice?: { type: 'success' | 'error' | 'info'; message: string } | null;
+  trackLanguage?: TrackLanguageSelection;
+  languageLocked?: boolean;
+  onNotice?: (type: 'success' | 'error' | 'info', message: string) => void;
   onDismissNotice?: () => void;
   onAutoFollowChange: (val: boolean) => void;
   onSelectSegment: (seg: StudioLyricSegment, seekAlso?: boolean) => void;
@@ -135,6 +143,9 @@ export function StudioLyricsEditor({
   busyAction,
   jobRunning,
   actionNotice,
+  trackLanguage,
+  languageLocked,
+  onNotice,
   onDismissNotice,
   onAutoFollowChange,
   onSelectSegment,
@@ -305,6 +316,60 @@ export function StudioLyricsEditor({
     onChangeSegments(segments.filter((s) => s.id !== id));
   };
 
+  const handlePolishPersian = () => {
+    if (
+      languageLocked &&
+      (trackLanguage === 'ar' || trackLanguage === 'tr' || trackLanguage === 'az')
+    ) {
+      onNotice?.(
+        'info',
+        'این نوا روی زبان غیرفارسی قفل است؛ اصلاح نیم‌فاصله برای حفظ املای اصلی اجرا نشد.',
+      );
+      return;
+    }
+
+    let changedCount = 0;
+    const next = segments.map((s) => {
+      if (s.status === 'instrumental') return s;
+      if (
+        s.language === 'ar' ||
+        s.language === 'tr' ||
+        s.language === 'az' ||
+        s.language === 'mixed'
+      ) {
+        return s;
+      }
+      if (isLikelyNonPersianForPolish(s.text)) return s;
+      const polished = polishPersianOrthography(s.text);
+      if (polished && polished !== s.text.trim()) {
+        changedCount += 1;
+        return {
+          ...s,
+          text: polished,
+          status: 'manually_corrected' as const,
+          origin: 'manually_corrected' as const,
+          alignmentSource: 'manual' as const,
+          estimated: false,
+        };
+      }
+      return s;
+    });
+
+    if (changedCount > 0) {
+      onChangeSegments(next);
+      onNotice?.(
+        'success',
+        `نیم‌فاصله و ی/ک در ${changedCount.toLocaleString('fa-IR')} خط فارسی اصلاح شد (برای ثبت نهایی روی «ذخیره» بزنید).`,
+      );
+    } else {
+      onNotice?.('info', 'همه خطوط فارسی از نظر نیم‌فاصله و ی/ک استاندارد هستند.');
+    }
+  };
+
+  const isLockedNonPersian = Boolean(
+    languageLocked && (trackLanguage === 'ar' || trackLanguage === 'tr' || trackLanguage === 'az'),
+  );
+
   const statusInfo = draftStatusLabel(draftStatus);
   const nonInstrumentalCount = segments.filter((s) => s.status !== 'instrumental' && s.text.trim()).length;
   const conflictsCount = validation?.conflictingCount || 0;
@@ -379,6 +444,18 @@ export function StudioLyricsEditor({
             <Activity size={13} />
             هم‌ترازی صوتی
           </AdminButton>
+
+          {!isLockedNonPersian ? (
+            <AdminButton
+              size="sm"
+              variant="secondary"
+              disabled={Boolean(busyAction) || jobRunning || segments.length === 0}
+              onClick={handlePolishPersian}
+              title="اصلاح خودکار نیم‌فاصله (می‌/نمی‌) و ی/ک فقط در خطوط فارسی — خطوط عربی، ترکی و آذری دست‌نخورده می‌مانند"
+            >
+              اصلاح نیم‌فاصله
+            </AdminButton>
+          ) : null}
 
           <AdminButton
             size="sm"

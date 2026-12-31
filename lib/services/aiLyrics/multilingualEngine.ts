@@ -1,3 +1,4 @@
+import { polishPersianOrthography } from '../../../src/shared/persianOrthography';
 import type {
   SegmentLanguageCode,
   SegmentWordFlag,
@@ -21,6 +22,11 @@ const ARABIC_EXCLUSIVE_CHARS_RE = /[ييكةىأإؤئء]/g; // excludes Persian
 const ARABIC_STRICT_LETTERS_RE = /[يكةىأإؤئء]/g;
 const PERSIAN_YEH_KAF_RE = /[یک]/g;
 const ARABIC_DIACRITICS_RE = /[\u064B-\u0652\u0670]/g;
+
+export function countArabicDiacritics(text: string): number {
+  const m = String(text || '').match(ARABIC_DIACRITICS_RE);
+  return m ? m.length : 0;
+}
 const ARABO_PERSIAN_SCRIPT_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/g;
 
 const LATIN_AZ_EXCLUSIVE_RE = /[əƏ]/g;
@@ -482,9 +488,6 @@ export function identifyTrackLanguage(
 
 // ─── Script & Orthography Preservation ───────────────────────────────────────
 
-const PERSIAN_BROKEN_MI_VERB_RE =
-  /(^|[\s،؛:!؟«»("'])(ن?می)\s+(آی(?:م|ی|د|یم|ید|ند)|آور(?:م|ی|د|یم|ید|ند)|شو(?:م|ی|د|یم|ید|ند)|رو(?:م|ی|د|یم|ید|ند)|کن(?:م|ی|د|یم|ید|ند)|گو(?:یم|یی|ید|ییم|یید|یند)|سوز(?:م|ی|د|یم|ید|ند)|بار(?:م|ی|د|یم|ید|ند)|خوان(?:م|ی|د|یم|ید|ند)|دان(?:م|ی|د|یم|ید|ند)|بین(?:م|ی|د|یم|ید|ند)|مان(?:م|ی|د|یم|ید|ند)|زن(?:م|ی|د|یم|ید|ند)|ریز(?:م|ی|د|یم|ید|ند)|کش(?:م|ی|د|یم|ید|ند)|گرد(?:م|ی|د|یم|ید|ند)|ده(?:م|ی|د|یم|ید|ند)|گیر(?:م|ی|د|یم|ید|ند)|بر(?:م|ی|د|یم|ید|ند)|دار(?:م|ی|د|یم|ید|ند)|خواه(?:م|ی|د|یم|ید|ند)|افت(?:م|ی|د|یم|ید|ند)|ایست(?:م|ی|د|یم|ید|ند)|نویس(?:م|ی|د|یم|ید|ند)|گری(?:م|ی|د|یم|ید|ند)|خند(?:م|ی|د|یم|ید|ند)|تاب(?:م|ی|د|یم|ید|ند)|تابد|رسد|رسم|رسی|رسیم|رسید|رسند|میر(?:م|ی|د|یم|ید|ند)|گذر(?:م|ی|د|یم|ید|ند))/g;
-
 /**
  * Normalizes raw Gemini text WITHOUT corrupting Arabic, Turkish, or Azerbaijani orthography!
  * - NEVER converts Arabic ي/ك into Persian ی/ک when language is Arabic, mixed, or uncertain.
@@ -501,11 +504,7 @@ export function preserveOrthographyForLanguage(
 
   // Only normalize Arabic ي/ك -> Persian ی/ک and broken Persian ZWNJ when explicitly verified as pure Persian!
   if (lang === 'fa') {
-    let out = nfc.replace(/ي/g, 'ی').replace(/ك/g, 'ک');
-    out = out.replace(PERSIAN_BROKEN_MI_VERB_RE, '$1$2\u200c$3');
-    out = out.replace(/\u200c{2,}/g, '\u200c');
-    out = out.replace(/خیمه\s+گاه/g, 'خیمه‌گاه');
-    return out;
+    return polishPersianOrthography(nfc);
   }
 
   return nfc;
@@ -514,6 +513,7 @@ export function preserveOrthographyForLanguage(
 export interface OrthographyIssue {
   code:
     | 'PERSIAN_ORTHOGRAPHY_IN_ARABIC'
+    | 'ARABIC_TASHKEEL_MISSING'
     | 'SCRIPT_MISMATCH'
     | 'TRANSLATION_SUSPECTED'
     | 'TR_AZ_ORTHOGRAPHY_WARNING';
@@ -552,6 +552,21 @@ export function checkLanguageOrthography(
         message: 'در متن عربی از نویسه‌های فارسی «ی/ک» به‌جای «ي/ك» استفاده شده است.',
       });
     }
+  }
+
+  // 1b) Non-blocking reminder when a full Arabic prayer/lyric line lacks Arabic tashkeel (harakat)
+  if (
+    effectiveTarget === 'ar' &&
+    arScriptCount >= 18 &&
+    !/[پچژگ]/.test(trimmed) &&
+    !/(^|\s)(ن?می)\u200c/.test(trimmed) &&
+    countArabicDiacritics(trimmed) === 0
+  ) {
+    issues.push({
+      code: 'ARABIC_TASHKEEL_MISSING',
+      severity: 'warning',
+      message: 'این خط عربی بدون اعراب‌گذاری (فتحه، کسره، ضمه، تشدید) ثبت شده است؛ در دعاها و متون عربی می‌توانید اعراب را بررسی یا بازشنوایی کنید.',
+    });
   }
 
   // 2) Locked Turkish / Azerbaijani receiving Persian/Arabic script (translation/transliteration error)
@@ -771,7 +786,11 @@ export function reconcileTranscriptionCandidates(
     at: now,
   };
 
-  if (!baseCandidates.some((c) => computeTextDisagreement(c.text, incoming.text) === 0)) {
+  if (
+    !baseCandidates.some(
+      (c) => computeTextDisagreement(c.text, incoming.text) === 0 && c.text.trim() === incoming.text.trim(),
+    )
+  ) {
     baseCandidates.push(incomingCandidate);
   }
   const cappedCandidates = baseCandidates.slice(-5);
@@ -808,8 +827,16 @@ export function reconcileTranscriptionCandidates(
     };
   }
 
-  // Minor/no disagreement -> keep primary text (or higher-confidence incoming if almost identical orthographically)
-  const useIncoming = incoming.confidence > existing.confidence + 0.08 && !existing.unintelligible;
+  // Minor/no disagreement -> prefer richer Arabic tashkeel when base letters match, else higher-confidence incoming
+  const existingDiacritics = countArabicDiacritics(existing.text);
+  const incomingDiacritics = countArabicDiacritics(incoming.text);
+  const isArabicMatch =
+    (existing.language === 'ar' || incoming.language === 'ar') &&
+    disagreement === 0 &&
+    incomingDiacritics > existingDiacritics &&
+    incoming.confidence >= existing.confidence - 0.12;
+  const useIncoming =
+    isArabicMatch || (incoming.confidence > existing.confidence + 0.08 && !existing.unintelligible);
   return {
     ...existing,
     text: useIncoming ? incoming.text : existing.text,

@@ -22,6 +22,11 @@ import {
   saveStudioAudioSettings,
 } from '../services/aiLyrics/geminiAudioEngine';
 import {
+  deleteAdaptiveCorrectionRule,
+  listAdaptiveCorrectionRules,
+  toggleAdaptiveCorrectionRule,
+} from '../services/aiLyrics/adaptiveCorrections';
+import {
   approveTrackLyricsDraft,
   cancelLyricsStudioJob,
   getStudioDashboardStats,
@@ -685,6 +690,61 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
       res.status(400).json({
         error: 'rollback_failed',
         message: err instanceof Error ? err.message : 'خطا در بازگردانی نسخه.',
+      });
+    }
+  });
+
+  // 15) Adaptive Corrections Memory (list, toggle, delete)
+  app.get('/api/admin/lyrics-studio/adaptive-rules', ...guard, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const lang = typeof req.query.lang === 'string' ? req.query.lang.trim() : undefined;
+      const rules = await listAdaptiveCorrectionRules(store, lang);
+      res.json({ success: true, rules });
+    } catch (err) {
+      console.error('[lyrics-studio/adaptive-rules GET]', err);
+      res.status(500).json({
+        error: 'adaptive_rules_load_failed',
+        message: err instanceof Error ? err.message : 'خطا در دریافت حافظه یادگیری.',
+      });
+    }
+  });
+
+  app.patch('/api/admin/lyrics-studio/adaptive-rules/:id', ...guard, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const ruleId = String(req.params.id || '').trim();
+      const enabled = typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined;
+      const { rule } = await toggleAdaptiveCorrectionRule(store, ruleId, enabled);
+      if (!rule) {
+        return res.status(404).json({ error: 'rule_not_found', message: 'قانون مورد نظر یافت نشد.' });
+      }
+      logActivity?.(req, 'AI Lyrics Adaptive Rule Toggled', `id=${rule.id} enabled=${rule.enabled}`);
+      res.json({ success: true, rule });
+    } catch (err) {
+      console.error('[lyrics-studio/adaptive-rules PATCH]', err);
+      res.status(400).json({
+        error: 'adaptive_rule_toggle_failed',
+        message: err instanceof Error ? err.message : 'خطا در تغییر وضعیت قانون.',
+      });
+    }
+  });
+
+  app.delete('/api/admin/lyrics-studio/adaptive-rules/:id', ...guard, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    try {
+      const ruleId = String(req.params.id || '').trim();
+      const { deleted } = await deleteAdaptiveCorrectionRule(store, ruleId);
+      if (!deleted) {
+        return res.status(404).json({ error: 'rule_not_found', message: 'قانون مورد نظر یافت نشد.' });
+      }
+      logActivity?.(req, 'AI Lyrics Adaptive Rule Deleted', `id=${ruleId}`);
+      res.json({ success: true, deleted: true });
+    } catch (err) {
+      console.error('[lyrics-studio/adaptive-rules DELETE]', err);
+      res.status(400).json({
+        error: 'adaptive_rule_delete_failed',
+        message: err instanceof Error ? err.message : 'خطا در حذف قانون.',
       });
     }
   });

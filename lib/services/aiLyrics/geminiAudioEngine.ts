@@ -25,6 +25,7 @@ import {
   preserveOrthographyForLanguage,
 } from './multilingualEngine';
 import { buildTrackRagPromptContext } from './trackRagMemory';
+import { loadAdaptiveCorrectionsPromptContext } from './adaptiveCorrections';
 
 let cachedAudioGeminiClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
 let cachedTranscribeClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
@@ -198,13 +199,13 @@ export function buildMultilingualSystemInstruction(
 
   const lockDirective = langTarget
     ? langTarget === 'ar'
-      ? `\nOPERATOR LANGUAGE LOCK: ARABIC (ar).\nTranscribe STRICTLY in Arabic script and orthography. Do NOT translate into Persian. Preserve dialectal words spoken in the audio (Iraqi/Gulf/Levantine/etc.) without silently rewriting them into Modern Standard Arabic. Use Arabic letters ي, ك, ة, ى, أ, إ, ؤ, ئ, ء — NEVER convert them to Persian ی or ک. Use natural Arabic punctuation (، ؟ !). Double-check word boundaries and hamza placement against the actual audio.`
+      ? `\nOPERATOR LANGUAGE LOCK: ARABIC (ar).\nTranscribe STRICTLY in Arabic script and orthography. Do NOT translate into Persian. Preserve dialectal words spoken in the audio (Iraqi/Gulf/Levantine/etc.) without silently rewriting them into Modern Standard Arabic. Use Arabic letters ي, ك, ة, ى, أ, إ, ؤ, ئ, ء — NEVER convert them to Persian ی or ک. Use natural Arabic punctuation (، ؟ !). Double-check word boundaries and hamza placement against the actual audio.\nFULL ARABIC TASHKEEL (التشكيل الكامل / إعراب صوتي — MANDATORY FOR ARABIC, ESPECIALLY DUAS & PRAYERS):\nPlace ALL spoken Arabic vowel and consonant diacritics accurately from the actual recitation audio:\n- Fatha (َ), Kasra (ِ), Damma (ُ), Sukun (ْ), Shadda (ّ), Tanwin (ً ٍ ٌ), Dagger Alif (ٰ), and combined Shadda+vowel marks (َّ / ِّ / ُّ / ّٰ).\n- Examples of expected accuracy: «اللَّهُمَّ رَبَّ النُّورِ الْعَظِيمِ», «بِسْمِ اللَّهِ الرَّحْمٰنِ الرَّحِيمِ», «لَبَّيْكَ يَا حُسَيْنُ», «اللّٰهُ».\n- Follow the reciter's exact audible vowelization and case endings (do not guess wrong fathah/kasrah/dammah or drop shaddas; mark pausal endings with sukun ْ where actually paused). For dialectal Arabic lines (Iraqi/Gulf), vocalize them according to how they are actually sung/pronounced rather than forcing MSA.`
       : langTarget === 'tr'
         ? `\nOPERATOR LANGUAGE LOCK: TURKISH — TÜRKİYE (tr).\nTranscribe STRICTLY in standard Turkish Latin orthography (ı, İ, ğ, ş, ç, ö, ü). Do NOT translate into Persian, do NOT transliterate into Arabic/Persian script, and do NOT confuse with Azerbaijani (do not emit ə/Ə unless clearly mixed/Azerbaijani).`
         : langTarget === 'az'
           ? `\nOPERATOR LANGUAGE LOCK: AZERBAIJANI TURKISH (az).\nTranscribe STRICTLY in Azerbaijani Latin orthography (ə, Ə, ğ, ı, İ, ö, ş, ü, x, q). Treat Azerbaijani as an independent language — do NOT normalize or rewrite it into Türkiye Turkish (do not turn mən/sən/deyil/üçün/qədər/kərbəla into ben/sen/değil/için/kadar/kerbela), do NOT translate into Persian, and do NOT transliterate into Arabic/Persian script.`
-          : `\nOPERATOR LANGUAGE LOCK: PERSIAN (fa).\nTranscribe STRICTLY in natural, orthographically accurate Persian (use Persian ی/ک). Preserve EVERY Persian verb prefix/suffix and half-space (ZWNJ U+200C) cleanly — for example: «می‌آیم», «نمی‌روم», «می‌سوزد», «می‌گویم», «می‌خوانم», «دل‌ها», «خیمه‌گاه». NEVER split verbs into broken fragments like «می ایم», «می», or «یم», and NEVER replace a present-tense verb like «می‌آیم» with «آمد». If an embedded Arabic religious phrase or refrain is sung in Arabic, keep that exact Arabic phrase verbatim in Arabic script and mark its segment language as "ar" or "mixed".`
-    : `\nLANGUAGE IDENTIFICATION: AUTO.\nIdentify the EXACT spoken/sung language of the track AND of each segment independently from: "fa" (Persian), "ar" (Arabic), "tr" (Turkish Türkiye), "az" (Azerbaijani Turkish), "mixed" (code-switching within a line), or "unknown" (genuinely ambiguous). Never assume Persian by default.`;
+          : `\nOPERATOR LANGUAGE LOCK: PERSIAN (fa).\nTranscribe STRICTLY in natural, orthographically accurate Persian (use Persian ی/ک). Preserve EVERY Persian verb prefix/suffix and half-space (ZWNJ U+200C) cleanly — for example: «می‌آیم», «نمی‌روم», «می‌سوزد», «می‌گویم», «می‌خوانم», «دل‌ها», «خیمه‌گاه». NEVER split verbs into broken fragments like «می ایم», «می», or «یم», and NEVER replace a present-tense verb like «می‌آیم» with «آمد». Do NOT add Arabic tashkeel/harakat (َ ِ ُ ّ ْ ً ٍ ٌ ٰ) to Persian words. If an embedded Arabic religious phrase, dua, or refrain is sung in Arabic, keep that exact Arabic phrase verbatim in Arabic script WITH full accurate Arabic tashkeel (َ ِ ُ ّ ْ ً ٍ ٌ ٰ, e.g. «اللَّهُمَّ رَبَّ النُّورِ الْعَظِيمِ») and mark its segment language as "ar" or "mixed".`
+    : `\nLANGUAGE IDENTIFICATION: AUTO.\nIdentify the EXACT spoken/sung language of the track AND of each segment independently from: "fa" (Persian), "ar" (Arabic), "tr" (Turkish Türkiye), "az" (Azerbaijani Turkish), "mixed" (code-switching within a line), or "unknown" (genuinely ambiguous). Never assume Persian by default. Apply FULL Arabic tashkeel/harakat (َ ِ ُ ّ ْ ً ٍ ٌ ٰ — including shadda+vowel َّ/ِّ/ُّ and dagger alif ٰ as in «اللَّهُمَّ رَبَّ النُّورِ الْعَظِيمِ») STRICTLY to Arabic lines and Arabic prayers/duas ONLY — NEVER add Arabic tashkeel to Persian words.`;
 
   const lexiconTerms = getLexiconPromptTerms(requestedLanguage);
   const lexiconBlock =
@@ -218,8 +219,8 @@ CRITICAL RULES — TRANSCRIPTION ONLY, NEVER TRANSLATION:
 1. Primary Evidence: Listen directly to the provided audio file. NEVER invent, guess, paraphrase, summarize, or hallucinate lyrics from titles or artist names.
 2. NEVER TRANSLATE: Output MUST stay in the EXACT language spoken/sung in the audio. NEVER translate Arabic, Turkish, or Azerbaijani audio into Persian.
 3. Preserve Original Orthography, Morphology & Punctuation:
-   - Persian (fa): Use standard Persian letters (ی، ک، پ، چ، ژ، گ) and proper half-space ZWNJ (نیم‌فاصله U+200C) for verb prefixes and plural/compound suffixes (e.g., «می‌آیم»، «نمی‌روم»، «می‌سوزد»، «نمی‌دانم»، «دل‌های»، «خیمه‌گاه»). NEVER break Persian verbs into detached morphemes («می» / «یم» / «ایم») or alter verb tense («می‌آیم» ≠ «آمد»). Use clean Persian punctuation («،»، «؟»، «!»). Keep embedded Arabic refrains verbatim in Arabic script.
-   - Arabic (ar): ALWAYS preserve Arabic letters (ي, ك, ة, ى, أ, إ, ؤ, ئ, ء). Never convert ي/ك to Persian ی/ک. Preserve Iraqi/Gulf/dialectal pronunciation faithfully rather than silently forcing MSA. Maintain accurate word boundaries, hamzas, and Arabic punctuation (، ؟ !).
+   - Persian (fa): Use standard Persian letters (ی، ک، پ، چ، ژ، گ) and proper half-space ZWNJ (نیم‌فاصله U+200C) for verb prefixes and plural/compound suffixes (e.g., «می‌آیم»، «نمی‌روم»، «می‌سوزد»، «نمی‌دانم»، «دل‌های»، «خیمه‌گاه»). NEVER break Persian verbs into detached morphemes («می» / «یم» / «ایم») or alter verb tense («می‌آیم» ≠ «آمد»). Do NOT put Arabic tashkeel/harakat (َ ِ ُ ّ ْ) on Persian words. Use clean Persian punctuation («،»، «؟»، «!»). Keep embedded Arabic prayers/refrains verbatim in Arabic script with full Arabic tashkeel.
+   - Arabic (ar): ALWAYS preserve Arabic letters (ي, ك, ة, ى, أ, إ, ؤ, ئ, ء) — never convert ي/ك to Persian ی/ک. ALWAYS include full, accurate Arabic tashkeel/harakat (فَتْحَة َ، كَسْرَة ِ، ضَمَّة ُ، سُكُون ْ، شَدَّة ّ، تَنْوِين ً ٍ ٌ، أَلِف خَنْجَرِيَّة ٰ، and shadda+vowel َّ/ِّ/ُّ/ّٰ) matching the actual recitation — especially in prayers/duas/ziyarat (e.g., «اللَّهُمَّ رَبَّ النُّورِ الْعَظِيمِ», «بِسْمِ اللَّهِ الرَّحْمٰنِ الرَّحِيمِ»). Do NOT omit shaddas or case-ending vowels audible in the recitation. Preserve Iraqi/Gulf/dialectal pronunciation faithfully rather than silently forcing MSA. Maintain accurate word boundaries, hamzas, and Arabic punctuation (، ؟ !).
    - Turkish Türkiye (tr): ALWAYS preserve Turkish Latin diacritics (ı, İ, ğ, ş, ç, ö, ü). Do NOT output Persian/Arabic script for Turkish speech.
    - Azerbaijani (az): ALWAYS preserve Azerbaijani Latin orthography (ə, Ə, ğ, ı, İ, ö, ş, ü, x, q). Keep it strictly distinct from Türkiye Turkish — do not normalize Azerbaijani into Turkish.
 4. Code-Switching: When a track or line switches between languages (e.g. Arabic refrain inside Persian/Azerbaijani elegy, or Turkish & Azerbaijani alternation), transcribe each portion in its actual spoken language and set segment "language" to the matching code ("fa", "ar", "tr", "az", or "mixed").
@@ -250,7 +251,8 @@ const SEGMENT_EXTRACTION_SCHEMA = {
         properties: {
           text: {
             type: 'string',
-            description: 'Exact verbatim transcribed line in the ORIGINAL spoken language (NEVER translated)',
+            description:
+              'Exact verbatim transcribed line in the ORIGINAL spoken language (NEVER translated). For Arabic ("ar", especially duas/prayers), include full accurate Arabic tashkeel/diacritics (َ ِ ُ ّ ْ ً ٍ ٌ ٰ and shadda+vowel َّ/ِّ/ُّ) matching the recitation (e.g. "اللَّهُمَّ رَبَّ النُّورِ الْعَظِيمِ"). Do NOT add Arabic tashkeel to Persian words.',
           },
           language: {
             type: 'string',
@@ -623,14 +625,21 @@ export async function extractLyricsChunkWithGemini(opts: {
       : '';
 
   const langPromptNote =
-    effectiveLang !== 'auto'
-      ? `Operator language lock is "${effectiveLang}". Transcribe verbatim in "${effectiveLang}" ONLY — NEVER translate into Persian.`
-      : 'Detect the exact language spoken in the clip and per line (fa / ar / tr / az / mixed). NEVER translate into Persian.';
+    effectiveLang === 'ar'
+      ? 'Operator language lock is "ar" (Arabic). Transcribe verbatim in Arabic ONLY — NEVER translate into Persian. Include FULL, accurate Arabic tashkeel/diacritics (فَتْحَة َ، كَسْرَة ِ، ضَمَّة ُ، شَدَّة ّ، سُكُون ْ، تَنْوِين ً ٍ ٌ، أَلِف خَنْجَرِيَّة ٰ, including combined shadda+vowel َّ / ِّ / ُّ / ّٰ) derived from the actual recitation audio (e.g., "اللَّهُمَّ رَبَّ النُّورِ الْعَظِيمِ").'
+      : effectiveLang === 'fa'
+        ? 'Operator language lock is "fa" (Persian). Transcribe verbatim in Persian ONLY with proper ی/ک and half-space ZWNJ (no Arabic tashkeel on Persian words). If any Arabic dua/phrase is sung inside the clip, keep it verbatim in Arabic script WITH full accurate Arabic tashkeel (َ ِ ُ ّ ْ ً ٍ ٌ ٰ) and mark its language as "ar" or "mixed".'
+        : effectiveLang !== 'auto'
+          ? `Operator language lock is "${effectiveLang}". Transcribe verbatim in "${effectiveLang}" ONLY — NEVER translate into Persian.`
+          : 'Detect the exact language spoken in the clip and per line (fa / ar / tr / az / mixed). NEVER translate into Persian. Apply full accurate Arabic tashkeel (َ ِ ُ ّ ْ ً ٍ ٌ ٰ) STRICTLY to Arabic lines and prayers/duas ONLY — never to Persian words.';
+
+  const adaptiveContext = await loadAdaptiveCorrectionsPromptContext(opts.store, effectiveLang);
 
   const textPrompt = [
     `Listen carefully to this ${chunkDurationSec.toFixed(1)}-second audio clip from track "${opts.trackTitle}" (Reciter/Artist metadata: "${opts.trackArtist || 'نامشخص'}").`,
     `This clip corresponds to global track window ${(opts.chunk.startMs / 1000).toFixed(1)}s – ${(opts.chunk.endMs / 1000).toFixed(1)}s out of ${(opts.totalDurationMs / 1000).toFixed(1)}s total.`,
     langPromptNote,
+    adaptiveContext,
     ...localAcousticHints,
     ragContext,
     uncertainPrompt,

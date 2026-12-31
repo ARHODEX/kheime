@@ -13,6 +13,7 @@ import type {
 } from '../shared/aiLyricsTypes';
 import type { DiscoveryQuery, DiscoveryResult } from '../../lib/services/aiLyrics/trackDiscovery';
 import type { LyricsEntry } from '../../lib/services/lyricsStore';
+import type { AdaptiveCorrectionRule } from '../../lib/services/aiLyrics/adaptiveCorrections';
 
 async function parseJsonOrThrow<T>(res: Response, fallbackMsg: string): Promise<T> {
   const data = (await res.json().catch(() => ({}))) as T & { message?: string; error?: string };
@@ -336,4 +337,31 @@ export function subscribeStudioJobStream(
   return closeAll;
 }
 
-export type { DiscoveryTrackItem };
+export async function fetchAdaptiveRules(lang?: string): Promise<AdaptiveCorrectionRule[]> {
+  const qs = lang && lang !== 'all' ? `?lang=${encodeURIComponent(lang)}` : '';
+  const res = await adminFetch(`/api/admin/lyrics-studio/adaptive-rules${qs}`);
+  const data = await parseJsonOrThrow<{ rules: AdaptiveCorrectionRule[] }>(res, 'خطا در دریافت حافظه یادگیری');
+  return data.rules || [];
+}
+
+export async function toggleAdaptiveRule(
+  ruleId: string,
+  enabled?: boolean,
+): Promise<AdaptiveCorrectionRule> {
+  const res = await adminFetch(`/api/admin/lyrics-studio/adaptive-rules/${encodeURIComponent(ruleId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(typeof enabled === 'boolean' ? { enabled } : {}),
+  });
+  const data = await parseJsonOrThrow<{ rule: AdaptiveCorrectionRule }>(res, 'خطا در تغییر وضعیت قانون');
+  return data.rule;
+}
+
+export async function deleteAdaptiveRule(ruleId: string): Promise<void> {
+  const res = await adminFetch(`/api/admin/lyrics-studio/adaptive-rules/${encodeURIComponent(ruleId)}`, {
+    method: 'DELETE',
+  });
+  await parseJsonOrThrow(res, 'خطا در حذف قانون');
+}
+
+export type { AdaptiveCorrectionRule, DiscoveryTrackItem };

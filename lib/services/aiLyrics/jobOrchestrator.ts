@@ -68,6 +68,7 @@ import {
   preserveOrthographyForLanguage,
   reconcileTranscriptionCandidates,
 } from './multilingualEngine';
+import { recordAdaptiveCorrectionsFromDiff } from './adaptiveCorrections';
 
 const JOBS_DOC_ID = 'ai_lyrics_jobs';
 const ACTIVE_JOB_LEASE_KEY = 'ai_lyrics_studio_active';
@@ -1829,6 +1830,7 @@ export async function saveTrackDraftEdits(
   const canon = catalogPathFromLyricsClientInput(input.trackKey);
   const track = input.musicIndex ? findTrackInCatalog(input.musicIndex, canon) : null;
 
+  let prevSegmentsForLearning: StudioLyricSegment[] = [];
   const { rag, validation } = await mutateTrackRagMemory(store, canon, (current) => {
     const base =
       current ||
@@ -1842,6 +1844,7 @@ export async function saveTrackDraftEdits(
       });
 
     const prevSegments = base.draftSegments || [];
+    prevSegmentsForLearning = prevSegments;
     const prevMap = new Map(prevSegments.map((s) => [s.id, s]));
 
     const knownDurationMs = Math.max(
@@ -2002,6 +2005,21 @@ export async function saveTrackDraftEdits(
     });
   } catch (err) {
     console.warn(`[ai-lyrics-studio] Non-fatal jobs sync warning on save for "${canon}":`, err);
+  }
+
+  // Learn concise word/short-phrase substitutions (never full lines) for future tracks of the same language
+  if (prevSegmentsForLearning.length > 0) {
+    try {
+      await recordAdaptiveCorrectionsFromDiff(
+        store,
+        canon,
+        prevSegmentsForLearning,
+        rag.draftSegments,
+        input.actor,
+      );
+    } catch (learnErr) {
+      console.warn(`[ai-lyrics-studio] Non-fatal adaptive learning warning for "${canon}":`, learnErr);
+    }
   }
 
   return { rag, validation };

@@ -345,6 +345,7 @@ import {
 } from './src/shared/playlistLibraryRefs';
 import { extractUserPreferredGenres, mergeUserPreferences } from './lib/services/userPreferences';
 import { setupFfmpeg } from './lib/media/ffmpegSetup';
+import { MusicIndexer, type MusicIndexCacheFile } from './lib/media/musicIndexer';
 
 dotenv.config({ quiet: true });
 
@@ -1690,70 +1691,29 @@ async function startServer() {
         }
     });
     
-    const musicExtensions = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.wma'];
-    type MusicIndexCacheEntry = {
-        size: number;
-        modified: number;
-        track: any;
-    };
-
-    type MusicIndexCacheFile = {
-        version: 1;
-        updatedAt: number;
-        tracks: Record<string, MusicIndexCacheEntry>;
-    };
-
-    const loadMusicIndexCache = async (): Promise<MusicIndexCacheFile> => {
-        const fb: MusicIndexCacheFile = { version: 1, updatedAt: 0, tracks: {} };
-        try {
-            const parsed = await store.loadMusicIndexCache<MusicIndexCacheFile | null>(null);
-            if (!parsed || parsed.version !== 1 || typeof parsed.tracks !== 'object') return fb;
-            let purged = 0;
-            const cleanTracks: Record<string, MusicIndexCacheEntry> = {};
-            for (const [key, entry] of Object.entries(parsed.tracks)) {
-                const trackPath = entry?.track?.path ?? key;
-                if (!isIndexableStoragePath(key) || !isIndexableStoragePath(trackPath)) {
-                    purged += 1;
-                    continue;
-                }
-                cleanTracks[key] = entry;
-            }
-            if (purged > 0) {
-                const cleaned: MusicIndexCacheFile = {
-                    version: 1,
-                    updatedAt: Date.now(),
-                    tracks: cleanTracks,
-                };
-                store.saveMusicIndexCache(cleaned);
-                console.log(`[MusicIndex] Purged ${purged} hidden/cache track entries from cache.`);
-                return cleaned;
-            }
-            return parsed;
-        } catch (error) {
-            console.error('[MusicIndex] Failed to read cache, rebuilding index.', error);
-            return fb;
-        }
-    };
-
-    const saveMusicIndexCache = (cache: MusicIndexCacheFile) => {
-        store.saveMusicIndexCache(cache);
-        musicIndexCacheMtime = cache.updatedAt || Date.now();
-    };
-
-    // Always load cached music for API functionality
+    // Always load cached music for API functionality (single canonical MusicIndexer instance below)
     let musicIndex: any[] = [];
     let musicIndexByPath = new Map<string, any>();
     let musicIndexByTrackId = new Map<string, any>();
     let musicIndexByMediaAssetId = new Map<string, any>();
-    let musicIndexCacheMtime = 0;
-    let isIndexing = false;
-    let musicIndexDebounce: ReturnType<typeof setTimeout> | null = null;
 
     type BrowseCacheEntry = { data: unknown; ts: number };
     let browseInitCache: BrowseCacheEntry | null = null;
     const BROWSE_CACHE_TTL = 60_000;
 
-    const rebuildMusicIndexPathMap = () => {
+    let loadingProgress = 0;
+    let loadingStage = 'درحال راه‌اندازی سرور...';
+
+    const emitLoadingProgress = (progress: number, stage: string) => {
+        if (loadingProgress >= 100 && progress < 100) return;
+        loadingProgress = Math.max(loadingProgress, Math.min(100, Math.max(0, progress)));
+        loadingStage = stage;
+        if (/^Indexing music/.test(stage)) return;
+        console.log(`  \x1b[2m·\x1b[0m ${stage}`);
+    };
+
+    const syncServerTrackMaps = (tracks: any[]) => {
+        musicIndex = tracks;
         musicIndexByPath = new Map();
         musicIndexByTrackId = new Map();
         musicIndexByMediaAssetId = new Map();
@@ -1911,21 +1871,71 @@ async function startServer() {
         return out;
     };
 
+    const musicIndexer = new MusicIndexer(store, storageDir, {
+        probeDurationSec: async (fullPath) => {
+            const { probeVideoDurationSec } = await import('./lib/services/namayehVideo');
+            return probeVideoDurationSec(fullPath);
+        },
+        onTransformLoadedTracks: async (tracks) => {
+            await ensureLyricsMetaLoaded();
+            return tracks.map((t) => {
+                const lm = lyricsMetaByPath.get(catalogPathFromLyricsClientInput(String(t.path || '')));
+                return {
+                    ...t,
+                    hasLyrics: Boolean(lm?.hasLyrics),
+                    lyricsKind: lm?.lyricsKind ?? null,
+                };
+            });
+        },
+        onHydrateTracks: async (tracks, actor) => {
+            const assignIdentity = process.env.TRACK_IDENTITY_AUTOSAVE === '1';
+            const identityBefore = trackIdentityBook.toJSON();
+            const hydrated = hydrateCatalogIdentities(tracks, trackIdentityBook, {
+                actor,
+                assign: assignIdentity,
+            });
+            if (assignIdentity) await persistTrackIdentityIfSafe(identityBefore, hydrated.changed);
+            return hydrated;
+        },
+        onAfterRebuildMaps: syncServerTrackMaps,
+        onAfterIndex: async (tracks) => {
+            try {
+                await syncArtistsFromCatalogTracks(store, tracks);
+            } catch (syncErr) {
+                console.warn('[MusicIndex] Artist auto-sync warning:', syncErr);
+            }
+        },
+        onProgress: emitLoadingProgress,
+        onFinally: () => {
+            browseInitCache = null;
+        },
+        autoSyncMeili: false,
+    });
+
+    const loadMusicIndexCache = (): Promise<MusicIndexCacheFile> => musicIndexer.loadMusicIndexCache();
+    const saveMusicIndexCache = (cache: MusicIndexCacheFile) => musicIndexer.saveMusicIndexCache(cache);
+    const rebuildMusicIndexPathMap = () => {
+        musicIndexer.musicIndex = musicIndex;
+        musicIndexer.rebuildMusicIndexPathMap();
+    };
+    const lookupMusicIndexByRelativePath = (relativePath: string): any | null =>
+        musicIndexer.lookupMusicIndexByRelativePath(relativePath);
+    const applyMusicIndexFromCache = (cache: MusicIndexCacheFile) => musicIndexer.applyMusicIndexFromCache(cache);
+    const reloadMusicIndexFromCacheIfStale = () => musicIndexer.reloadMusicIndexFromCacheIfStale();
+    const indexSingleTrackFromFile = (fullPath: string, relativePath: string) =>
+        musicIndexer.indexSingleTrackFromFile(fullPath, relativePath);
+    const indexMusic = (opts?: { quiet?: boolean }) => musicIndexer.indexMusic(opts);
+    const scheduleMusicIndexSoon = () => musicIndexer.scheduleMusicIndexSoon(API_SCOPE);
+
     const musicIndexPurgeDeps = {
         getMusicIndex: () => musicIndex as Record<string, unknown>[],
         setMusicIndex: (tracks: Record<string, unknown>[]) => {
             musicIndex = tracks;
+            musicIndexer.musicIndex = tracks;
         },
         rebuildMusicIndexPathMap,
         loadMusicIndexCache,
         saveMusicIndexCache,
-    };
-
-    const lookupMusicIndexByRelativePath = (relativePath: string): any | null => {
-        const raw = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-        if (!raw) return null;
-        const key = catalogPathFromLyricsClientInput(raw);
-        return musicIndexByPath.get(raw) || musicIndexByPath.get(key) || null;
     };
 
     const enrichTrackDuration = (track: Record<string, unknown>) => {
@@ -1949,171 +1959,6 @@ async function startServer() {
         };
     };
 
-    const applyMusicIndexFromCache = async (cache: MusicIndexCacheFile) => {
-        await ensureLyricsMetaLoaded();
-        let tracks = Object.values(cache.tracks)
-            .map((entry) => entry?.track)
-            .filter((t) => t && isIndexableStoragePath(t.path)) as Record<string, unknown>[];
-        tracks = await applyAllOverridesToMusicIndex(store, tracks);
-        tracks = tracks.map((t) => {
-            const lm = lyricsMetaByPath.get(catalogPathFromLyricsClientInput(String(t.path || '')));
-            return {
-                ...t,
-                hasLyrics: Boolean(lm?.hasLyrics),
-                lyricsKind: lm?.lyricsKind ?? null,
-            };
-        });
-        const assignIdentity = process.env.TRACK_IDENTITY_AUTOSAVE === '1';
-        const identityBefore = trackIdentityBook.toJSON();
-        const hydrated = hydrateCatalogIdentities(tracks, trackIdentityBook, {
-            actor: 'catalog',
-            assign: assignIdentity,
-        });
-        musicIndex = hydrated.tracks;
-        musicIndexCacheMtime = cache.updatedAt || 0;
-        rebuildMusicIndexPathMap();
-        if (assignIdentity) await persistTrackIdentityIfSafe(identityBefore, hydrated.changed);
-    };
-
-    const reloadMusicIndexFromCacheIfStale = async () => {
-        try {
-            const cache = await loadMusicIndexCache();
-            const updated = cache.updatedAt || 0;
-            if (updated > musicIndexCacheMtime || musicIndex.length === 0) {
-                await applyMusicIndexFromCache(cache);
-            }
-        } catch (err) {
-            console.error('[MusicIndex] Cache reload failed:', err);
-        }
-    };
-
-    const buildTrackFromFile = async (
-        fullPath: string,
-        relativePath: string,
-        stats: fs.Stats,
-        existingDates?: { created_date?: string | null; createdDate?: number | null; createdAt?: number | null },
-    ) => {
-        const pathParts = relativePath.split('/');
-        const fileName = path.basename(fullPath);
-        try {
-            const meta = await extractRichAudioMetadata(fullPath, fileName, {
-                stats,
-                existingCreated_date: existingDates?.created_date,
-                existingCreatedDate: existingDates?.createdDate,
-                existingCreatedAt: existingDates?.createdAt,
-            });
-            const titles = extractBilingualTitles({
-                originalName: fileName,
-                id3Title: meta.id3Title,
-                rawArtist: meta.id3Artist,
-                synopsis: meta.synopsis,
-                hashtags: meta.hashtags,
-            });
-            const resolvedArtist = meta.id3Artist || titles.detectedPersianArtist || 'Unknown Artist';
-            const resolvedArtists = meta.id3Artists.length
-                ? meta.id3Artists
-                : resolvedArtist !== 'Unknown Artist'
-                    ? [resolvedArtist]
-                    : ['Unknown Artist'];
-            return {
-                name: fileName,
-                path: relativePath,
-                size: stats.size,
-                modified: stats.mtimeMs,
-                created_date: meta.created_date,
-                createdDate: meta.createdDate,
-                createdAt: meta.createdAt,
-                artist: resolvedArtist,
-                artists: resolvedArtists,
-                ...(titles.detectedPersianArtist ? { detectedPersianArtist: titles.detectedPersianArtist } : {}),
-                album: meta.album || 'Unknown Album',
-                title: titles.titleFa || meta.id3Title || fileName,
-                ...(titles.titleEn ? { titleEn: titles.titleEn } : {}),
-                duration: meta.durationSec,
-                hasCover: meta.hasCover,
-                trackNo: meta.trackNo,
-                trackTotal: meta.trackTotal,
-                trackLabel: meta.trackLabel,
-                discNo: meta.discNo,
-                year: meta.year,
-                genres: meta.genres,
-                format: meta.format,
-                codec: meta.codec,
-                bitrate: meta.bitrateKbps,
-                sampleRate: meta.sampleRate,
-                channels: meta.channels,
-                category: pathParts.length > 1 ? pathParts[0] : 'Uncategorized',
-            };
-        } catch {
-            const fallbackDates = resolveUnifiedTrackDates({
-                existingCreated_date: existingDates?.created_date,
-                existingCreatedDate: existingDates?.createdDate,
-                existingCreatedAt: existingDates?.createdAt,
-                birthtimeMs: stats.birthtimeMs,
-                mtimeMs: stats.mtimeMs,
-            });
-            return {
-                name: fileName,
-                path: relativePath,
-                size: stats.size,
-                modified: stats.mtimeMs,
-                created_date: fallbackDates.created_date,
-                createdDate: fallbackDates.createdDate,
-                createdAt: fallbackDates.createdAt,
-                artist: 'Unknown Artist',
-                artists: ['Unknown Artist'],
-                album: 'Unknown Album',
-                title: fileName,
-                duration: null,
-                hasCover: false,
-                trackNo: null,
-                trackTotal: null,
-                trackLabel: null,
-                discNo: null,
-                year: fallbackDates.year,
-                genres: [],
-                format: path.extname(fileName).replace('.', '').toUpperCase() || 'AUDIO',
-                codec: null,
-                bitrate: null,
-                sampleRate: null,
-                channels: null,
-                category: pathParts.length > 1 ? pathParts[0] : 'Uncategorized',
-            };
-        }
-    };
-
-    const indexSingleTrackFromFile = async (fullPath: string, relativePath: string) => {
-        const rel = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
-        const stats = fs.statSync(fullPath);
-        let track = await buildTrackFromFile(fullPath, rel, stats);
-        const overrides = await loadMetadataOverrides(store);
-        track = applyOverrideToTrack(track, overrides.byPath[rel]) as typeof track;
-        return track;
-    };
-    let loadingProgress = 0;
-    let loadingStage = 'درحال راه‌اندازی سرور...';
-    let musicIndexStatus = {
-        enabled: false,
-        running: false,
-        totalFiles: 0,
-        processedFiles: 0,
-        reused: 0,
-        parsed: 0,
-        failed: 0,
-        updatedAt: 0,
-    };
-
-    const emitLoadingProgress = (progress: number, stage: string) => {
-        if (loadingProgress >= 100 && progress < 100) return;
-        loadingProgress = Math.max(loadingProgress, Math.min(100, Math.max(0, progress)));
-        loadingStage = stage;
-        // Progress state is still tracked for the loading screen. Keep the console clean:
-        // skip the noisy per-file "Indexing music N/total" ticks (the final summary line is
-        // logged separately) and print other milestones as one tidy dimmed line.
-        if (/^Indexing music/.test(stage)) return;
-        console.log(`  \x1b[2m·\x1b[0m ${stage}`);
-    };
-
     // Load cached music during startup
     emitLoadingProgress(10, 'درحال بارگذاری حافظه موقت موسیقی...');
     const initialMusicIndexCache = await loadMusicIndexCache();
@@ -2124,197 +1969,11 @@ async function startServer() {
         emitLoadingProgress(25, `بارگذاری ${musicIndex.length} نوا از حافظه موقت`);
     }
 
-    const indexMusic = async (opts?: { quiet?: boolean }) => {
-        if (isIndexing) return;
-        const report = opts?.quiet ? ((_progress: number, _stage: string) => {}) : emitLoadingProgress;
-        isIndexing = true;
-        musicIndexStatus = {
-            enabled: true,
-            running: true,
-            totalFiles: 0,
-            processedFiles: 0,
-            reused: 0,
-            parsed: 0,
-            failed: 0,
-            updatedAt: Date.now(),
-        };
-        report(30, 'Scanning music folders...');
-
-        try {
-            const cachedIndex = await loadMusicIndexCache();
-            const nextCache: MusicIndexCacheFile = { version: 1, updatedAt: Date.now(), tracks: {} };
-            const files: Array<{ fullPath: string; relativePath: string; stats: fs.Stats }> = [];
-            const scan = async (dir: string) => {
-                if (!fs.existsSync(dir)) return;
-                const items = await fs.promises.readdir(dir, { withFileTypes: true });
-                for (const item of items) {
-                    const fullPath = path.join(dir, item.name);
-                    if (item.isDirectory()) {
-                        if (isSkippedStorageDirName(item.name)) continue;
-                        await scan(fullPath);
-                        continue;
-                    }
-
-                    if (item.name.startsWith('.')) continue;
-                    if (!musicExtensions.includes(path.extname(item.name).toLowerCase())) continue;
-                    const relativePath = path.relative(storageDir, fullPath).replace(/\\/g, '/');
-                    if (!isIndexableStoragePath(relativePath)) continue;
-                    const stats = await fs.promises.stat(fullPath);
-                    files.push({
-                        fullPath,
-                        relativePath,
-                        stats,
-                    });
-                }
-            };
-
-            await scan(storageDir);
-            musicIndexStatus.totalFiles = files.length;
-
-            const newIndex: any[] = [];
-            for (let index = 0; index < files.length; index += 1) {
-                const file = files[index];
-                const modified = file.stats.mtime.getTime();
-                const cached = cachedIndex.tracks[file.relativePath];
-
-                // NOTE: do NOT treat `title === name` as broken. A track whose title
-                // legitimately equals its filename (no embedded title — common for نوحه
-                // files) would otherwise be re-parsed on EVERY reindex, producing the
-                // `reused=0 parsed=350` full re-scan that spikes CPU and starves the
-                // Mongo connection (the app appears to "go down" mid-use). Genuine
-                // failures are still caught, and admins can force a full rebuild.
-                const cachedLooksBroken =
-                    cached?.track &&
-                    (cached.track.artist === 'Unknown Artist' ||
-                        !String(cached.track.title || '').trim() ||
-                        cached.track.format === undefined ||
-                        !cached.track.created_date);
-
-                if (
-                    cached &&
-                    cached.size === file.stats.size &&
-                    cached.modified === modified &&
-                    cached.track &&
-                    !cachedLooksBroken
-                ) {
-                    newIndex.push(cached.track);
-                    nextCache.tracks[file.relativePath] = cached;
-                    musicIndexStatus.reused += 1;
-                } else {
-                    try {
-                        const built = await buildTrackFromFile(file.fullPath, file.relativePath, file.stats, {
-                            created_date: cached?.track?.created_date ?? null,
-                            createdDate: cached?.track?.createdDate ?? null,
-                            createdAt: cached?.track?.createdAt ?? null,
-                        });
-                        const track: Record<string, unknown> = {
-                            ...built,
-                            ...(cached?.track?.trackId ? { trackId: cached.track.trackId } : {}),
-                            ...(cached?.track?.mediaAssetId ? { mediaAssetId: cached.track.mediaAssetId } : {}),
-                            ...(cached?.track?.songId ? { songId: cached.track.songId } : {}),
-                        };
-
-                        // Some files (e.g. VBR MP3 without a Xing header) don't expose a
-                        // duration via music-metadata, leaving "—" in the UI. Fall back to
-                        // ffprobe only for those — wrapped so it can never break indexing.
-                        if (!(Number(track.duration) > 0)) {
-                            try {
-                                const { probeVideoDurationSec } = await import('./lib/services/namayehVideo');
-                                const probed = await probeVideoDurationSec(file.fullPath);
-                                if (probed && probed > 0) track.duration = probed;
-                            } catch { /* keep missing duration */ }
-                        }
-
-                        newIndex.push(track);
-                        nextCache.tracks[file.relativePath] = { size: file.stats.size, modified, track };
-                        musicIndexStatus.parsed += 1;
-                    } catch {
-                        const fallbackTrack = cached?.track
-                            ? {
-                                ...cached.track,
-                                size: file.stats.size,
-                                modified,
-                                format: cached.track.format || (path.extname(file.fullPath).replace('.', '').toUpperCase() || 'AUDIO'),
-                                created_date: cached.track.created_date || new Date(modified).toISOString().slice(0, 10),
-                                createdDate: cached.track.createdDate || modified,
-                                createdAt: cached.track.createdAt || cached.track.createdDate || modified,
-                            }
-                            : await buildTrackFromFile(file.fullPath, file.relativePath, file.stats);
-
-                        newIndex.push(fallbackTrack);
-                        nextCache.tracks[file.relativePath] = { size: file.stats.size, modified, track: fallbackTrack };
-                        musicIndexStatus.failed += 1;
-                    }
-                }
-
-                musicIndexStatus.processedFiles = index + 1;
-                if (index % 25 === 0 || index === files.length - 1) {
-                    const scanProgress = files.length > 0 ? Math.round(((index + 1) / files.length) * 55) : 55;
-                    report(35 + scanProgress, `Indexing music ${index + 1}/${files.length}`);
-                }
-            }
-
-            const overridden = await applyAllOverridesToMusicIndex(store, newIndex);
-            const assignIdentity = process.env.TRACK_IDENTITY_AUTOSAVE === '1';
-            const identityBefore = trackIdentityBook.toJSON();
-            const hydrated = hydrateCatalogIdentities(overridden, trackIdentityBook, {
-                actor: 'index',
-                assign: assignIdentity,
-            });
-            musicIndex = hydrated.tracks;
-            for (const track of musicIndex) {
-                const rel = String(track?.path || '');
-                const entry = nextCache.tracks[rel];
-                if (!entry?.track) continue;
-                entry.track = {
-                    ...entry.track,
-                    trackId: track.trackId,
-                    mediaAssetId: track.mediaAssetId,
-                    songId: track.songId,
-                };
-            }
-            try {
-                await syncArtistsFromCatalogTracks(store, musicIndex);
-            } catch (syncErr) {
-                console.warn('[MusicIndex] Artist auto-sync warning:', syncErr);
-            }
-            rebuildMusicIndexPathMap();
-            if (assignIdentity) await persistTrackIdentityIfSafe(identityBefore, hydrated.changed);
-            saveMusicIndexCache(nextCache);
-            musicIndexStatus.running = false;
-            musicIndexStatus.updatedAt = Date.now();
-            console.log(`[MusicIndex] Indexed ${musicIndex.length} tracks. reused=${musicIndexStatus.reused} parsed=${musicIndexStatus.parsed} failed=${musicIndexStatus.failed}`);
-            report(92, `Music ready: ${musicIndex.length} tracks`);
-        } catch (err) {
-            musicIndexStatus.running = false;
-            musicIndexStatus.failed += 1;
-            console.error('[MusicIndex] Indexing failed:', err);
-            report(92, 'Music index failed; serving cached data');
-        } finally {
-            isIndexing = false;
-            browseInitCache = null;
-        }
-    };
-
-    const scheduleMusicIndexSoon = () => {
-        if (API_SCOPE !== 'all' && API_SCOPE !== 'montify' && API_SCOPE !== 'fileify') return;
-        if (process.env.MONTIBOX_SKIP_MUSIC_INDEX === '1') return;
-        if (API_SCOPE === 'fileify') {
-            void reloadMusicIndexFromCacheIfStale();
-            return;
-        }
-        if (musicIndexDebounce) clearTimeout(musicIndexDebounce);
-        musicIndexDebounce = setTimeout(() => {
-            musicIndexDebounce = null;
-            indexMusic({ quiet: true }).catch((e) => console.error('[MusicIndex] Debounced index crashed:', e));
-        }, 2500);
-    };
-
     app.get('/api/system/loading', (_req, res) => {
         res.json({
             progress: loadingProgress,
             stage: loadingStage,
-            musicIndex: musicIndexStatus,
+            musicIndex: musicIndexer.musicIndexStatus,
             tracksLoaded: musicIndex.length,
             scope: API_SCOPE,
             serveWeb: SERVE_WEB,
@@ -2337,13 +1996,13 @@ async function startServer() {
             );
         }
     } else if (API_SCOPE === 'fileify') {
-        musicIndexStatus.enabled = false;
+        musicIndexer.musicIndexStatus.enabled = false;
         console.log('[Khime] Fileify scope: serving music from shared index cache (re-index runs on Khime process).');
         setInterval(() => {
             void reloadMusicIndexFromCacheIfStale();
         }, 15_000);
     } else {
-        musicIndexStatus.enabled = false;
+        musicIndexer.musicIndexStatus.enabled = false;
         console.log(`[Khime] Skipping music indexing for ${API_SCOPE} scope`);
     }
 
@@ -7052,7 +6711,7 @@ async function startServer() {
         if (process.env.MONTIBOX_SKIP_MUSIC_INDEX === '1') {
             return res.status(400).json({ error: 'Music indexing disabled (MONTIBOX_SKIP_MUSIC_INDEX=1)' });
         }
-        if (isIndexing) {
+        if (musicIndexer.isIndexing) {
             return res.status(409).json({ error: 'Index already running' });
         }
         void indexMusic({ quiet: false }).catch((e) => console.error('[MusicIndex] Admin reindex crashed:', e));
@@ -7496,9 +7155,9 @@ async function startServer() {
         mongoBackupDir: getMongoBackupDir(),
         getMusicIndex: () => musicIndex,
         getMusicIndexStatus: () => ({
-            running: isIndexing,
-            totalFiles: musicIndexStatus.totalFiles,
-            processedFiles: musicIndexStatus.processedFiles,
+            running: musicIndexer.isIndexing,
+            totalFiles: musicIndexer.musicIndexStatus.totalFiles,
+            processedFiles: musicIndexer.musicIndexStatus.processedFiles,
         }),
         getSocketStats: () => ({
             connections: io.engine?.clientsCount || 0,

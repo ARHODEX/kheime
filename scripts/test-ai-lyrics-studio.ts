@@ -44,10 +44,25 @@ import {
   checkLanguageOrthography,
   computeCer,
   computeWer,
+  countArabicDiacritics,
   findLexiconSuggestions,
   identifySegmentLanguage,
   preserveOrthographyForLanguage,
+  reconcileTranscriptionCandidates,
 } from '../lib/services/aiLyrics/multilingualEngine';
+import {
+  deleteAdaptiveCorrectionRule,
+  extractShortWordDiffs,
+  listAdaptiveCorrectionRules,
+  loadAdaptiveCorrectionsPromptContext,
+  recordAdaptiveCorrectionsFromDiff,
+  toggleAdaptiveCorrectionRule,
+} from '../lib/services/aiLyrics/adaptiveCorrections';
+import {
+  isLikelyNonPersianForPolish,
+  polishPersianOrthography,
+} from '../src/shared/persianOrthography';
+import { MusicIndexer } from '../lib/media/musicIndexer';
 import {
   extractAudioChunkFile,
   prepareAudioWorkspace,
@@ -61,6 +76,7 @@ const execFileAsync = promisify(execFile);
 
 class InMemoryTestStore {
   private docs = new Map<string, unknown>();
+  private musicCache: unknown = null;
 
   async loadAppDocument<T>(docId: string): Promise<T | null> {
     if (!this.docs.has(docId)) return null;
@@ -69,6 +85,14 @@ class InMemoryTestStore {
 
   async saveAppDocument(docId: string, data: unknown): Promise<void> {
     this.docs.set(docId, JSON.parse(JSON.stringify(data)));
+  }
+
+  async loadMusicIndexCache<T>(fallback: T): Promise<T> {
+    return this.musicCache ? (JSON.parse(JSON.stringify(this.musicCache)) as T) : fallback;
+  }
+
+  saveMusicIndexCache(cache: unknown): void {
+    this.musicCache = JSON.parse(JSON.stringify(cache));
   }
 }
 
@@ -1165,6 +1189,254 @@ async function runTests() {
     );
     assert.strictEqual(messyPublished.publishedEntry.syncedLines?.length, 2);
     console.log('✓ Test 11 passed: Iraqi Arabic گ/چ, stray blank AI lines, VBR overshoot, inverted/unsorted timestamps, and operator override save/approve/publish verified');
+
+    // ─── Test 12: Adaptive Corrections Memory + Shared Persian ZWNJ + Canonical MusicIndexer ───
+    // 12a. Short word/phrase diffs learned cleanly
+    const miDiff = extractShortWordDiffs('شب محرم با ناله آمد به درگاه', 'شب محرم با ناله می‌آیم به درگاه');
+    assert.deepStrictEqual(miDiff, [{ wrong: 'آمد', right: 'می‌آیم' }]);
+
+    const zwnjDiff = extractShortWordDiffs('با اشک می آیم حسین', 'با اشک می‌آیم حسین');
+    assert.deepStrictEqual(zwnjDiff, [{ wrong: 'می آیم', right: 'می‌آیم' }]);
+
+    // 12b. Full-line lyric rewrite MUST be rejected (cross-track RAG isolation preserved!)
+    const fullLineRewrite = extractShortWordDiffs(
+      'ای علمدار لشکر حسین در دشت کربلا',
+      'آن شب تاریک غم و اندوه بی پایان رسید',
+    );
+    assert.strictEqual(fullLineRewrite.length, 0, 'Full-line rewrites must NEVER enter global adaptive memory');
+
+    const punctOnly = extractShortWordDiffs('شب غم و ناله', 'شب غم و ناله،');
+    assert.strictEqual(punctOnly.length, 0, 'Pure punctuation tweaks must be ignored');
+
+    // 12c. Language-scoped storage, repeat counting, prompt isolation, toggle & delete
+    const learnPrev = [
+      {
+        id: 'ln_1',
+        text: 'من در این شب آمد پیش تو',
+        startMs: 1000,
+        endMs: 3000,
+        confidence: 0.7,
+        level: 'line' as const,
+        status: 'recognized' as const,
+        origin: 'raw_ai' as const,
+        alignmentSource: 'acoustic_onset_snapped' as const,
+        acousticSupportScore: 0.8,
+        estimated: false,
+        reviewCategory: 'uncertain' as const,
+        language: 'fa' as const,
+      },
+      {
+        id: 'ln_2',
+        text: 'يا خوية گلبي حزين جداً',
+        startMs: 3500,
+        endMs: 6000,
+        confidence: 0.7,
+        level: 'line' as const,
+        status: 'recognized' as const,
+        origin: 'raw_ai' as const,
+        alignmentSource: 'acoustic_onset_snapped' as const,
+        acousticSupportScore: 0.8,
+        estimated: false,
+        reviewCategory: 'uncertain' as const,
+        language: 'ar' as const,
+      },
+    ];
+    const learnNext = [
+      { ...learnPrev[0], text: 'من در این شب می‌آیم پیش تو' },
+      { ...learnPrev[1], text: 'يا خويه گلبي حزين جداً' },
+    ];
+    const r1 = await recordAdaptiveCorrectionsFromDiff(store, 'track-a.mp3', learnPrev, learnNext, 'admin_qa');
+    assert.strictEqual(r1.added, 2, 'Should learn 1 FA rule and 1 AR rule');
+    const r2 = await recordAdaptiveCorrectionsFromDiff(store, 'track-b.mp3', learnPrev, learnNext, 'admin_qa');
+    assert.strictEqual(r2.incremented, 2, 'Repeat fixes across tracks must increment counts');
+
+    const faPrompt = await loadAdaptiveCorrectionsPromptContext(store, 'fa');
+    const arPrompt = await loadAdaptiveCorrectionsPromptContext(store, 'ar');
+    const trPrompt = await loadAdaptiveCorrectionsPromptContext(store, 'tr');
+    const autoPrompt = await loadAdaptiveCorrectionsPromptContext(store, 'auto');
+
+    assert.ok(faPrompt.includes('آمد') && faPrompt.includes('می‌آیم'), 'FA prompt must include learned FA rule');
+    assert.ok(!faPrompt.includes('خوية'), 'FA prompt must NOT leak AR rule');
+    assert.ok(arPrompt.includes('خوية') && arPrompt.includes('خويه'), 'AR prompt must include learned AR rule');
+    assert.ok(!arPrompt.includes('می‌آیم'), 'AR prompt must NOT leak FA rule');
+    assert.strictEqual(trPrompt, '', 'TR prompt must stay empty when no TR rules exist');
+    assert.strictEqual(autoPrompt, '', 'AUTO prompt must stay empty to prevent cross-language contamination');
+
+    const faRules = await listAdaptiveCorrectionRules(store, 'fa');
+    assert.strictEqual(faRules.length, 1);
+    assert.strictEqual(faRules[0].count, 2);
+    assert.strictEqual(faRules[0].trackKeys.length, 2);
+
+    const toggled = await toggleAdaptiveCorrectionRule(store, faRules[0].id, false);
+    assert.strictEqual(toggled.rule?.enabled, false);
+    const faPromptDisabled = await loadAdaptiveCorrectionsPromptContext(store, 'fa');
+    assert.strictEqual(faPromptDisabled, '', 'Disabled rules must not be injected into prompts');
+
+    const deletedRes = await deleteAdaptiveCorrectionRule(store, faRules[0].id);
+    assert.strictEqual(deletedRes.deleted, true);
+
+    // 12d. Shared Persian ZWNJ helper preserves safety on non-Persian lines
+    assert.strictEqual(
+      polishPersianOrthography('من با دل شکسته مي آيم از خيمه گاه'),
+      'من با دل شکسته می‌آیم از خیمه‌گاه',
+    );
+    assert.strictEqual(isLikelyNonPersianForPolish('Allahümme salli ala Muhammed'), true);
+    assert.strictEqual(isLikelyNonPersianForPolish('من می‌آیم'), false);
+
+    // 12e. Canonical MusicIndexer skips hidden/cache dirs & fires lifecycle hooks cleanly
+    const idxStorage = path.join(tmpDir, 'indexer-storage');
+    await fsp.mkdir(path.join(idxStorage, '.khime-datasaver-cache'), { recursive: true });
+    await fsp.mkdir(path.join(idxStorage, 'Singles'), { recursive: true });
+    await fsp.writeFile(path.join(idxStorage, '.khime-datasaver-cache', 'leaked.mp3'), Buffer.from('not-audio'));
+    await fsp.writeFile(path.join(idxStorage, 'Singles', '.hidden.mp3'), Buffer.from('not-audio'));
+    await fsp.writeFile(path.join(idxStorage, 'Singles', 'valid-track.mp3'), Buffer.from('not-audio'));
+
+    let probedCalls = 0;
+    let hydrateCalls = 0;
+    let afterIndexCount = -1;
+    let finallyCalled = false;
+    let rebuiltPaths: string[] = [];
+
+    const indexer = new MusicIndexer(store, idxStorage, {
+      probeDurationSec: async () => {
+        probedCalls += 1;
+        return 123;
+      },
+      onHydrateTracks: async (tracks) => {
+        hydrateCalls += 1;
+        return {
+          tracks: tracks.map((t) => ({ ...t, trackId: 'tr_canonical_1' })),
+          changed: true,
+        };
+      },
+      onAfterRebuildMaps: (tracks) => {
+        rebuiltPaths = tracks.map((t) => String(t.path));
+      },
+      onAfterIndex: async (tracks) => {
+        afterIndexCount = tracks.length;
+      },
+      onFinally: () => {
+        finallyCalled = true;
+      },
+      autoSyncMeili: false,
+    });
+    await indexer.indexMusic({ quiet: true });
+
+    assert.deepStrictEqual(rebuiltPaths, ['Singles/valid-track.mp3'], 'Canonical MusicIndexer must exclude dot-dirs and dot-files');
+    assert.strictEqual(probedCalls, 1, 'Canonical MusicIndexer must invoke probeDurationSec fallback when duration missing');
+    assert.strictEqual(hydrateCalls, 1, 'Canonical MusicIndexer must invoke onHydrateTracks');
+    assert.strictEqual(afterIndexCount, 1, 'Canonical MusicIndexer must invoke onAfterIndex');
+    assert.strictEqual(finallyCalled, true, 'Canonical MusicIndexer must invoke onFinally');
+    assert.strictEqual(indexer.musicIndexStatus.failed, 0, 'Canonical MusicIndexer must complete with zero failures');
+    assert.strictEqual(indexer.musicIndex[0]?.duration, 123, 'Probed duration must be preserved on indexed track');
+    assert.strictEqual(indexer.musicIndex[0]?.trackId, 'tr_canonical_1', 'Hydrated trackId must be preserved');
+    const savedCache = await indexer.loadMusicIndexCache();
+    assert.strictEqual(savedCache.tracks['Singles/valid-track.mp3']?.track?.trackId, 'tr_canonical_1', 'Hydrated trackId must persist in saved cache');
+    console.log('✓ Test 12 passed: adaptive learning memory, cross-track isolation, language scoping, shared Persian ZWNJ helper, and canonical MusicIndexer hooks verified');
+
+    // ─── Test 13: Full Arabic Tashkeel (حركات/تشكيل) Strictly for Arabic Only ───
+    // 13a. Prompt directives require full tashkeel for Arabic and forbid it on Persian words
+    const arTashkeelSys = buildMultilingualSystemInstruction('ar');
+    assert.ok(
+      arTashkeelSys.includes('FULL ARABIC TASHKEEL') && arTashkeelSys.includes('اللَّهُمَّ رَبَّ النُّورِ الْعَظِيمِ'),
+      'AR prompt must mandate full Arabic tashkeel with concrete dua example',
+    );
+    const faNoTashkeelSys = buildMultilingualSystemInstruction('fa');
+    assert.ok(
+      faNoTashkeelSys.includes('Do NOT add Arabic tashkeel') && faNoTashkeelSys.includes('اللَّهُمَّ رَبَّ النُّورِ الْعَظِيمِ'),
+      'FA prompt must forbid tashkeel on Persian while requiring it on embedded Arabic prayers',
+    );
+    const autoTashkeelSys = buildMultilingualSystemInstruction('auto');
+    assert.ok(
+      autoTashkeelSys.includes('STRICTLY to Arabic lines and Arabic prayers/duas ONLY'),
+      'AUTO prompt must scope tashkeel strictly to Arabic lines',
+    );
+
+    // 13b. checkLanguageOrthography warns (non-blocking) on bare long Arabic, stays silent on vocalized Arabic and Persian
+    const vocalizedDua = 'اللَّهُمَّ رَبَّ النُّورِ الْعَظِيمِ';
+    const bareDua = 'اللهم رب النور العظيم';
+    assert.ok(countArabicDiacritics(vocalizedDua) >= 10, 'Vocalized dua must contain rich Arabic tashkeel');
+    assert.strictEqual(countArabicDiacritics(bareDua), 0);
+
+    const bareDuaIssues = checkLanguageOrthography(
+      bareDua,
+      identifySegmentLanguage(bareDua, 'ar'),
+      'ar',
+      true,
+    );
+    assert.strictEqual(
+      bareDuaIssues.some((i) => i.code === 'ARABIC_TASHKEEL_MISSING' && i.severity === 'warning'),
+      true,
+      'Bare long Arabic prayer line must emit non-blocking ARABIC_TASHKEEL_MISSING warning',
+    );
+
+    const vocalizedDuaIssues = checkLanguageOrthography(
+      vocalizedDua,
+      identifySegmentLanguage(vocalizedDua, 'ar'),
+      'ar',
+      true,
+    );
+    assert.strictEqual(
+      vocalizedDuaIssues.some((i) => i.code === 'ARABIC_TASHKEEL_MISSING'),
+      false,
+      'Fully vocalized Arabic dua must NOT trigger ARABIC_TASHKEEL_MISSING',
+    );
+
+    const faNormalIssues = checkLanguageOrthography(
+      'من در شب عاشورا با دل شکسته می‌آیم',
+      identifySegmentLanguage('من در شب عاشورا با دل شکسته می‌آیم', 'fa'),
+      'fa',
+      true,
+    );
+    assert.strictEqual(
+      faNormalIssues.some((i) => i.code === 'ARABIC_TASHKEEL_MISSING'),
+      false,
+      'Persian lines must NEVER trigger ARABIC_TASHKEEL_MISSING',
+    );
+
+    // 13c. Pass-2 reconciliation upgrades unvocalized Arabic to vocalized Arabic when base letters match
+    const pass1Bare = {
+      id: 'dua_1',
+      text: bareDua,
+      startMs: 1000,
+      endMs: 5000,
+      confidence: 0.9,
+      level: 'line' as const,
+      status: 'recognized' as const,
+      origin: 'raw_ai' as const,
+      alignmentSource: 'acoustic_onset_snapped' as const,
+      acousticSupportScore: 0.88,
+      estimated: false,
+      reviewCategory: 'high_confidence' as const,
+      language: 'ar' as const,
+    };
+    const pass2Vocalized = {
+      ...pass1Bare,
+      text: vocalizedDua,
+      confidence: 0.86, // slightly lower confidence, richer tashkeel!
+    };
+    const reconciledDua = reconcileTranscriptionCandidates(pass1Bare, pass2Vocalized, 'pass2', 'gemini-helium');
+    assert.strictEqual(
+      reconciledDua.text,
+      vocalizedDua,
+      'Pass-2 reconciliation must upgrade bare Arabic text to richer vocalized tashkeel when base letters match',
+    );
+    assert.ok(
+      (reconciledDua.candidates || []).some((c) => c.text === vocalizedDua),
+      'Vocalized candidate must be preserved in candidates list',
+    );
+
+    // 13d. Adaptive learning retains Arabic tashkeel word corrections cleanly
+    const tashkeelDiff = extractShortWordDiffs(
+      'اللهم رب النور العظيم',
+      'اللهم رَبَّ النُّورِ العظيم',
+    );
+    assert.deepStrictEqual(
+      tashkeelDiff,
+      [{ wrong: 'رب النور', right: 'رَبَّ النُّورِ' }],
+      'Adaptive corrections must preserve Arabic tashkeel word fixes',
+    );
+    console.log('✓ Test 13 passed: full Arabic tashkeel prompts, Persian exclusion, non-blocking warning, Pass-2 vocalization upgrade, and adaptive tashkeel learning verified');
 
     console.log('\nALL AI LYRICS STUDIO ACCEPTANCE TESTS PASSED SUCCESSFULLY.');
   } finally {
