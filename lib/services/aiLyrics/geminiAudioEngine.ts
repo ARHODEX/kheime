@@ -2,6 +2,7 @@ import fsp from 'fs/promises';
 import { GoogleGenAI } from '@google/genai';
 import type { MontiboxDataStore } from '../../persistence/montiboxDataStore';
 import {
+  GEMINI_MODEL_CATALOG,
   getEffectiveGeminiConfig,
   normalizeThinkingLevelForModel,
   recordGeminiTranslationUsage,
@@ -106,32 +107,51 @@ function coerceSegmentLanguage(raw: unknown): SegmentLanguageCode | undefined {
 export const STUDIO_AUDIO_SETTINGS_DOC_ID = 'ai_lyrics_studio_settings';
 
 export interface StudioAudioModelSpec {
-  id: 'gemini-helium' | 'gemini-4-hydrogen';
+  id: string;
   label: string;
   description: string;
   defaultThinkingLevel: 'low' | 'medium' | 'high';
-  provider?: 'gemini';
+  provider?: 'gemini' | 'openai';
+  badge?: string;
 }
 
-export const STUDIO_AUDIO_MODEL_CATALOG: StudioAudioModelSpec[] = [
+const DEDICATED_STUDIO_AUDIO_MODELS: StudioAudioModelSpec[] = [
   {
-    id: 'gemini-helium',
-    label: 'Gemini Helium',
-    description: 'مدل استاندارد و دقیق برای استخراج صوتی فارسی، عربی، ترکی و آذربایجانی.',
+    id: 'gemini-3.5-transcribe',
+    label: 'Gemini 3.5 Transcribe (تخصصی استخراج صوتی)',
+    description: 'مدل تخصصی تبدیل صوت و مداحی به متن (Audio Transcription) روی v1beta؛ همراه با همگام‌سازی خودکار روی موج صوتی.',
     defaultThinkingLevel: 'medium',
     provider: 'gemini',
-  },
-  {
-    id: 'gemini-4-hydrogen',
-    label: 'Gemini 4 Hydrogen',
-    description: 'دقت زبانی و شعری بالاتر برای مداحی‌های پیچیده فارسی و عربی و تفکیک نیم‌فاصله.',
-    defaultThinkingLevel: 'medium',
-    provider: 'gemini',
+    badge: 'استخراج صوتی',
   },
 ];
 
+function clampStudioThinkingLevel(level: GeminiThinkingLevel): 'low' | 'medium' | 'high' {
+  if (level === 'low' || level === 'high') return level;
+  return 'medium';
+}
+
+export const STUDIO_AUDIO_MODEL_CATALOG: StudioAudioModelSpec[] = [
+  ...DEDICATED_STUDIO_AUDIO_MODELS,
+  ...GEMINI_MODEL_CATALOG.map((m) => ({
+    id: m.id,
+    label: m.label,
+    description: m.description,
+    defaultThinkingLevel: clampStudioThinkingLevel(m.defaultThinkingLevel),
+    provider: m.provider || ('gemini' as const),
+    badge: m.badge,
+  })),
+];
+
+export function isAllowedStudioAudioModel(model: string): boolean {
+  const m = String(model || '').trim();
+  if (!m) return false;
+  if (m === 'auto') return true;
+  return STUDIO_AUDIO_MODEL_CATALOG.some((item) => item.id === m);
+}
+
 export interface StudioAudioSettings {
-  preferredModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
+  preferredModel: string;
   thinkingLevel: 'low' | 'medium' | 'high';
   updatedAt?: number;
   updatedBy?: string;
@@ -158,7 +178,7 @@ export async function loadStudioAudioSettings(
     if (!raw || typeof raw !== 'object') return fallback;
     const rawModel = String(raw.preferredModel || 'auto').trim();
     const preferredModel: StudioAudioSettings['preferredModel'] =
-      rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' ? rawModel : 'auto';
+      isAllowedStudioAudioModel(rawModel) ? rawModel : 'auto';
     const rawThinking = String(raw.thinkingLevel || 'medium').trim();
     const thinkingLevel: StudioAudioSettings['thinkingLevel'] =
       rawThinking === 'low' || rawThinking === 'high' ? rawThinking : 'medium';
@@ -181,7 +201,7 @@ export async function saveStudioAudioSettings(
   const current = await loadStudioAudioSettings(store);
   const rawModel = String(input.preferredModel ?? current.preferredModel).trim();
   const preferredModel: StudioAudioSettings['preferredModel'] =
-    rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen' ? rawModel : 'auto';
+    isAllowedStudioAudioModel(rawModel) ? rawModel : 'auto';
   const rawThinking = String(input.thinkingLevel ?? current.thinkingLevel).trim();
   const thinkingLevel: StudioAudioSettings['thinkingLevel'] =
     rawThinking === 'low' || rawThinking === 'high' ? rawThinking : 'medium';
@@ -451,6 +471,58 @@ function parseGeminiSegmentsPayload(
   };
 }
 
+function parsePlainTranscribeOutputToSegments(
+  rawText: string,
+  chunkDurationSec: number,
+  requestedLanguage?: TrackLanguageSelection,
+): {
+  hasVocals: boolean;
+  language?: SegmentLanguageCode;
+  segments: GeminiRawSegmentOut[];
+} {
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\[[^\]]+\]\s*/, '').trim())
+    .filter((line) => line.length > 0 && !/^\[?(موسیقی|بی‌کلام|instrumental|silence)\]?$/i.test(line));
+
+  if (lines.length === 0) {
+    return {
+      hasVocals: false,
+      language: requestedLanguage && requestedLanguage !== 'auto' ? requestedLanguage : undefined,
+      segments: [],
+    };
+  }
+
+  const effectiveHint =
+    requestedLanguage && requestedLanguage !== 'auto' ? requestedLanguage : undefined;
+  const count = lines.length;
+  const sliceSec = Math.max(0.8, chunkDurationSec / count);
+
+  const segments: GeminiRawSegmentOut[] = lines.map((rawLine, idx) => {
+    const det = identifySegmentLanguage(rawLine, effectiveHint);
+    const resolvedLang = det.language;
+    const text = preserveOrthographyForLanguage(rawLine, resolvedLang);
+    const approxStartSec = Number((idx * sliceSec).toFixed(2));
+    const approxEndSec = Number(Math.min(chunkDurationSec, (idx + 1) * sliceSec).toFixed(2));
+    return {
+      text,
+      ...(resolvedLang ? { language: resolvedLang } : {}),
+      ...(det.confidence !== undefined ? { languageConfidence: det.confidence } : {}),
+      approxStartSec,
+      approxEndSec: Math.max(approxStartSec + 0.4, approxEndSec),
+      confidence: 0.84,
+      status: 'recognized',
+    };
+  });
+
+  const firstLang = segments.find((s) => s.language && s.language !== 'unknown')?.language;
+  return {
+    hasVocals: segments.length > 0,
+    language: effectiveHint || firstLang,
+    segments,
+  };
+}
+
 /**
  * Resolves effective Gemini runtime config for AI Lyrics Studio.
  * IMPORTANT: Never silently uses weak `*-lite` models (such as `gemini-3.5-flash-lite`)
@@ -479,11 +551,11 @@ export async function resolveStudioGeminiRuntime(opts?: {
   let autoUpgradedFrom: string | undefined;
 
   const explicit = String(opts?.overrideModel || '').trim();
-  if (explicit && !isWeakLiteAudioModel(explicit) && !isOpenAiModel(explicit)) {
+  if (explicit && isAllowedStudioAudioModel(explicit) && explicit !== 'auto') {
     chosenModel = explicit;
   } else if (
     studioSettings.preferredModel !== 'auto' &&
-    !isWeakLiteAudioModel(studioSettings.preferredModel)
+    isAllowedStudioAudioModel(studioSettings.preferredModel)
   ) {
     chosenModel = studioSettings.preferredModel;
   } else if (isWeakLiteAudioModel(configuredGlobalModel) || isOpenAiModel(configuredGlobalModel)) {
@@ -683,42 +755,138 @@ export async function extractLyricsChunkWithGemini(opts: {
     let durationMs = 0;
     let tokenUsage: { inputTokens?: number; outputTokens?: number; totalTokens?: number } = {};
 
+    let parsed: {
+      hasVocals: boolean;
+      language?: SegmentLanguageCode;
+      segments: GeminiRawSegmentOut[];
+    };
+
     if (isOpenAiModel(runtime.model)) {
-      const completion = await callOpenAiChatCompletion({
-        model: runtime.model,
-        messages: [
-          {
-            role: 'system',
-            content:
-              systemInstruction +
-              '\n\nYou MUST respond with valid JSON containing {"hasVocals": boolean, "language": string, "segments": [{"text": string, "approxStartSec": number, "approxEndSec": number, "confidence": number, "status": "recognized" | "uncertain" | "instrumental", "language"?: string, "languageConfidence"?: number, "uncertainReason"?: string, "alternativeTexts"?: string[]}]}',
-          },
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: textPrompt,
-              },
-              {
-                type: 'input_audio',
-                input_audio: {
-                  data: audioBase64,
-                  format: opts.chunk.mimeType.includes('wav') ? 'wav' : 'mp3',
+      let completion;
+      try {
+        completion = await callOpenAiChatCompletion({
+          model: runtime.model,
+          messages: [
+            {
+              role: 'system',
+              content:
+                systemInstruction +
+                '\n\nYou MUST respond with valid JSON containing {"hasVocals": boolean, "language": string, "segments": [{"text": string, "approxStartSec": number, "approxEndSec": number, "confidence": number, "status": "recognized" | "uncertain" | "instrumental", "language"?: string, "languageConfidence"?: number, "uncertainReason"?: string, "alternativeTexts"?: string[]}]}',
+            },
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: textPrompt,
                 },
-              },
-            ],
-          },
-        ],
-        response_format: { type: 'json_object' },
-        timeoutMs: runtime.timeoutMs,
-        signal: callAbort.signal,
-        customBaseUrl: runtime.config.openaiBaseUrl,
-      });
+                {
+                  type: 'input_audio',
+                  input_audio: {
+                    data: audioBase64,
+                    format: opts.chunk.mimeType.includes('wav') ? 'wav' : 'mp3',
+                  },
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'json_object' },
+          timeoutMs: runtime.timeoutMs,
+          signal: callAbort.signal,
+          customBaseUrl: runtime.config.openaiBaseUrl,
+        });
+      } catch (openAiErr) {
+        const msg = openAiErr instanceof Error ? openAiErr.message : String(openAiErr);
+        if (/does not support audio|audio input/i.test(msg)) {
+          throw new Error(
+            `مدل «${runtime.model}» از ورودی صوتی مستقیم پشتیبانی نمی‌کند؛ لطفاً برای استخراج صوتی از مدل‌های Gemini (مانند gemini-3.5-transcribe، gemini-helium یا gemini-4-hydrogen) استفاده کنید.`,
+          );
+        }
+        throw openAiErr;
+      }
 
       durationMs = completion.durationMs;
       rawOut = completion.content;
       tokenUsage = completion.usage;
+      parsed = parseGeminiSegmentsPayload(rawOut, effectiveLang);
+    } else if (runtime.model === 'gemini-3.5-transcribe') {
+      const audioAi = getDedicatedTranscribeClient(runtime.apiKey, runtime.timeoutMs);
+      const transcribePrompt = [
+        systemInstruction,
+        textPrompt,
+        'Output each sung/spoken line on its own line in the exact original language, OR valid JSON matching {"hasVocals": boolean, "language": string, "segments": [...]}.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const requestPromise = audioAi.interactions.create(
+        {
+          model: 'gemini-3.5-transcribe',
+          input: [
+            {
+              type: 'audio',
+              mime_type: opts.chunk.mimeType,
+              data: audioBase64,
+            },
+            {
+              type: 'text',
+              text: transcribePrompt,
+            },
+          ],
+          store: false,
+        },
+        {
+          timeout: runtime.timeoutMs,
+          signal: callAbort.signal,
+          fetchOptions: { signal: callAbort.signal },
+        },
+      );
+
+      const timeoutOrAbortPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const timeoutErr = new Error(
+            `مهلت انتظار پاسخ Gemini (${Math.round(runtime.timeoutMs / 1000)}s) تمام شد.`,
+          );
+          callAbort.abort('TIMEOUT');
+          reject(timeoutErr);
+        }, runtime.timeoutMs + 2500);
+        timer.unref?.();
+
+        if (callAbort.signal.aborted) {
+          const reason = String(callAbort.signal.reason || 'CANCELLED');
+          reject(new Error(reason === 'PAUSED' ? 'PAUSED' : reason === 'TIMEOUT' ? 'مهلت انتظار پاسخ Gemini تمام شد.' : 'CANCELLED'));
+          return;
+        }
+        callAbort.signal.addEventListener(
+          'abort',
+          () => {
+            const reason = String(callAbort.signal.reason || 'CANCELLED');
+            if (reason === 'TIMEOUT') {
+              reject(new Error(`مهلت انتظار پاسخ Gemini (${Math.round(runtime.timeoutMs / 1000)}s) تمام شد.`));
+            } else {
+              reject(new Error(reason === 'PAUSED' ? 'PAUSED' : 'CANCELLED'));
+            }
+          },
+          { once: true },
+        );
+      });
+
+      const interaction = await Promise.race([requestPromise, timeoutOrAbortPromise]);
+      durationMs = Date.now() - started;
+      rawOut = String((interaction as { output_text?: string | null })?.output_text || '').trim();
+      tokenUsage = extractUsageTokensFromInteraction(interaction);
+      if (!rawOut) {
+        throw new Error('پاسخ خالی از مدل Gemini 3.5 Transcribe دریافت شد.');
+      }
+      if (/^\s*(\{|```json)/i.test(rawOut)) {
+        try {
+          parsed = parseGeminiSegmentsPayload(rawOut, effectiveLang);
+        } catch {
+          parsed = parsePlainTranscribeOutputToSegments(rawOut, chunkDurationSec, effectiveLang);
+        }
+      } else {
+        parsed = parsePlainTranscribeOutputToSegments(rawOut, chunkDurationSec, effectiveLang);
+      }
     } else {
       const ai = getSharedGeminiClient(runtime.apiKey, runtime.timeoutMs);
 
@@ -787,9 +955,8 @@ export async function extractLyricsChunkWithGemini(opts: {
       durationMs = Date.now() - started;
       rawOut = String((interaction as { output_text?: string | null })?.output_text || '');
       tokenUsage = extractUsageTokensFromInteraction(interaction);
+      parsed = parseGeminiSegmentsPayload(rawOut, effectiveLang);
     }
-
-    const parsed = parseGeminiSegmentsPayload(rawOut, effectiveLang);
     const passSource: TranscriptionCandidate['source'] = opts.passName.startsWith('pass2')
       ? 'pass2'
       : 'pass1';

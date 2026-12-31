@@ -17,7 +17,7 @@ import { loadRagIndexMap, loadTrackRagMemory } from '../services/aiLyrics/trackR
 import { validateLyricsSegments } from '../services/aiLyrics/validationEngine';
 import {
   STUDIO_AUDIO_MODEL_CATALOG,
-  isWeakLiteAudioModel,
+  isAllowedStudioAudioModel,
   loadStudioAudioSettings,
   saveStudioAudioSettings,
 } from '../services/aiLyrics/geminiAudioEngine';
@@ -151,14 +151,11 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
     try {
       const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
       const preferredModel = String(body.preferredModel || 'auto').trim();
-      if (
-        preferredModel !== 'auto' &&
-        preferredModel !== 'gemini-helium' &&
-        preferredModel !== 'gemini-4-hydrogen'
-      ) {
+      if (!isAllowedStudioAudioModel(preferredModel)) {
+        const allowedList = STUDIO_AUDIO_MODEL_CATALOG.map((m) => m.id).join('، ');
         return res.status(400).json({
           error: 'invalid_studio_model',
-          message: 'برای استخراج صوتی فقط مدل‌های gemini-helium و gemini-4-hydrogen (یا حالت خودکار امن) مجاز هستند.',
+          message: `مدل انتخاب‌شده معتبر نیست. مدل‌های مجاز: ${allowedList} (یا auto).`,
         });
       }
       const rawThinking = String(body.thinkingLevel || 'medium').trim();
@@ -432,7 +429,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
 
       const rawModel = String(body.requestedModel || '').trim();
       const requestedModel =
-        rawModel && !isWeakLiteAudioModel(rawModel) && (rawModel === 'gemini-helium' || rawModel === 'gemini-4-hydrogen')
+        rawModel && rawModel !== 'auto' && isAllowedStudioAudioModel(rawModel)
           ? rawModel
           : undefined;
 

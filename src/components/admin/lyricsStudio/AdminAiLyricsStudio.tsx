@@ -126,8 +126,8 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
   const [selectedLang, setSelectedLang] = useState<TrackLanguageSelection>('auto');
   const [langLocked, setLangLocked] = useState(false);
 
-  // Studio Audio Model override (independent of global title-translation model)
-  const [studioModelPref, setStudioModelPref] = useState<'auto' | 'gemini-helium' | 'gemini-4-hydrogen'>('auto');
+  // Studio Audio Model override (includes dedicated audio transcription + all AI panel models)
+  const [studioModelPref, setStudioModelPref] = useState<string>('auto');
   const [studioThinkingPref, setStudioThinkingPref] = useState<'low' | 'medium' | 'high'>('medium');
 
   const [monitoredJobId, setMonitoredJobId] = useState<string | null>(null);
@@ -226,8 +226,8 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
       ]);
       setDashboard(dash);
       setDiscovery(disc);
-      if (dash.studioPreferredModel === 'gemini-helium' || dash.studioPreferredModel === 'gemini-4-hydrogen' || dash.studioPreferredModel === 'auto') {
-        setStudioModelPref(dash.studioPreferredModel);
+      if (typeof dash.studioPreferredModel === 'string' && dash.studioPreferredModel.trim()) {
+        setStudioModelPref(dash.studioPreferredModel.trim());
       }
       if (dash.studioThinkingLevel === 'low' || dash.studioThinkingLevel === 'medium' || dash.studioThinkingLevel === 'high') {
         setStudioThinkingPref(dash.studioThinkingLevel);
@@ -391,8 +391,59 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     }
   };
 
+  const fallbackAudioModels = useMemo(
+    () => [
+      {
+        id: 'gemini-3.5-transcribe',
+        label: 'Gemini 3.5 Transcribe (تخصصی استخراج صوتی)',
+        description: 'مدل تخصصی تبدیل صوت و مداحی به متن روی نسخه v1beta',
+        defaultThinkingLevel: 'medium' as const,
+        provider: 'gemini' as const,
+        badge: 'استخراج صوتی',
+      },
+      {
+        id: 'gemini-helium',
+        label: 'Gemini Helium',
+        description: 'متعادل و دقیق',
+        defaultThinkingLevel: 'low' as const,
+        provider: 'gemini' as const,
+        badge: 'پیشنهادی',
+      },
+      {
+        id: 'gemini-3.5-flash-lite',
+        label: 'Gemini 3.5 Flash Lite',
+        description: 'سریع و سبک',
+        defaultThinkingLevel: 'low' as const,
+        provider: 'gemini' as const,
+        badge: 'سریع',
+      },
+      {
+        id: 'gemini-4-hydrogen',
+        label: 'Gemini 4 Hydrogen',
+        description: 'دقت زبانی بالا',
+        defaultThinkingLevel: 'low' as const,
+        provider: 'gemini' as const,
+        badge: 'دقت بالا',
+      },
+      {
+        id: 'gpt-6.3-astra',
+        label: 'GPT-6.3 Astra (OpenAI)',
+        description: 'مدل فعال OpenAI روی پروکسی OmniAI',
+        defaultThinkingLevel: 'low' as const,
+        provider: 'openai' as const,
+        badge: 'OpenAI',
+      },
+    ],
+    [],
+  );
+
+  const audioModelOptions =
+    dashboard?.availableAudioModels && dashboard.availableAudioModels.length > 0
+      ? dashboard.availableAudioModels
+      : fallbackAudioModels;
+
   const handleStudioModelChange = async (
-    nextModel: 'auto' | 'gemini-helium' | 'gemini-4-hydrogen',
+    nextModel: string,
     nextThinking: 'low' | 'medium' | 'high',
   ) => {
     setStudioModelPref(nextModel);
@@ -404,13 +455,13 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
         thinkingLevel: nextThinking,
       });
       await loadDashboardAndDiscovery();
-      const modelLabel =
-        nextModel === 'gemini-4-hydrogen' ? 'Gemini 4 Hydrogen' : 'Gemini Helium';
+      const matched = audioModelOptions.find((m) => m.id === nextModel);
+      const modelLabel = matched?.label || nextModel;
       flashNotice(
         'success',
         nextModel === 'auto'
-          ? 'مدل صوتی روی حالت خودکار امن تنظیم شد (ارتقاء خودکار از flash-lite به Gemini Helium).'
-          : `مدل صوتی استودیو روی «${modelLabel}» (${nextThinking}) ذخیره شد.`,
+          ? 'مدل استخراج روی حالت خودکار امن تنظیم شد (ارتقاء خودکار از مدل‌های Lite یا غیرصوتی به Gemini Helium).'
+          : `مدل استودیو روی «${modelLabel}» (${nextThinking}) ذخیره شد.`,
       );
     } catch (err) {
       flashNotice('error', err instanceof Error ? err.message : 'خطا در ذخیره تنظیمات مدل صوتی.');
@@ -430,10 +481,7 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
     setBusyAction(`start:${trackKey}`);
     try {
       const isSameTrack = selectedTrackKey === trackKey;
-      const requestedModel =
-        studioModelPref === 'gemini-helium' || studioModelPref === 'gemini-4-hydrogen'
-          ? studioModelPref
-          : undefined;
+      const requestedModel = studioModelPref && studioModelPref !== 'auto' ? studioModelPref : undefined;
       const job = await startStudioJob({
         trackKey,
         mode: opts?.mode || 'full',
@@ -726,11 +774,15 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
           <span className="font-semibold text-[var(--kh-text-primary)]">مدل استخراج صوتی:</span>
           {dashboard?.audioModelAutoUpgraded ? (
             <span className="text-amber-300">
-              تنظیم عمومی روی <span className="kh-ltr font-mono">{dashboard.configuredGlobalModel}</span> بود و برای دقت فارسی/عربی به‌صورت خودکار به <span className="kh-ltr font-mono">gemini-helium</span> ارتقاء یافت.
+              تنظیم عمومی روی <span className="kh-ltr font-mono">{dashboard.configuredGlobalModel}</span> بود و در حالت خودکار به <span className="kh-ltr font-mono">gemini-helium</span> ارتقاء یافت.
+            </span>
+          ) : studioModelPref === 'gpt-6.3-astra' ? (
+            <span className="text-sky-300">
+              مدل OpenAI انتخاب شده است (در نظر داشته باشید سرور فعلی OmniAI ورودی صوتی مستقیم را برای <span className="kh-ltr font-mono">gpt-6.3-astra</span> نمی‌پذیرد).
             </span>
           ) : (
             <span className="text-[var(--kh-text-muted)]">
-              مجزا از مدل ترجمه عنوان (برای فارسی و عربی مدل‌های Lite استفاده نمی‌شود).
+              شامل مدل تخصصی استخراج صوتی (<span className="kh-ltr font-mono">gemini-3.5-transcribe</span>) و تمام مدل‌های فعال پنل هوش مصنوعی.
             </span>
           )}
         </div>
@@ -740,14 +792,18 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
             value={studioModelPref}
             disabled={busyAction === 'model' || jobIsActive}
             onChange={(e) => {
-              const next = e.target.value as 'auto' | 'gemini-helium' | 'gemini-4-hydrogen';
+              const next = e.target.value;
               void handleStudioModelChange(next, studioThinkingPref);
             }}
             className={`${adminSelectClass} !py-1 !text-xs`}
           >
             <option value="auto">خودکار امن (Gemini Helium)</option>
-            <option value="gemini-helium">Gemini Helium (متعادل)</option>
-            <option value="gemini-4-hydrogen">Gemini 4 Hydrogen (دقت زبانی بالا)</option>
+            {audioModelOptions.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+                {m.badge ? ` (${m.badge})` : ''}
+              </option>
+            ))}
           </select>
           <select
             aria-label="انتخاب سطح تفکر صوتی"

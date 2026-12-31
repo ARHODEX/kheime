@@ -53,6 +53,7 @@ import {
   loadStudioAudioSettings,
   resolveStudioGeminiRuntime,
 } from './geminiAudioEngine';
+import { isOpenAiModel } from '../openAiClient';
 import {
   appendRagVersionSnapshot,
   createEmptyTrackRagMemory,
@@ -646,8 +647,13 @@ export async function startLyricsStudioJob(
   });
 
   if (mode !== 'recheck_timestamps' && !runtime.apiKey) {
-    const err = new Error('کلید GEMINI_API_KEY در سرور تنظیم نشده است.') as Error & { code?: string };
-    err.code = 'gemini_not_configured';
+    const isOpenAi = isOpenAiModel(runtime.model);
+    const err = new Error(
+      isOpenAi
+        ? 'کلید OPENAI_API_KEY در متغیرهای محیطی سرور تنظیم نشده است.'
+        : 'کلید GEMINI_API_KEY در سرور تنظیم نشده است.',
+    ) as Error & { code?: string };
+    err.code = isOpenAi ? 'openai_not_configured' : 'gemini_not_configured';
     throw err;
   }
   if (mode !== 'recheck_timestamps' && !runtime.config.enabled) {

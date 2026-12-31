@@ -1459,16 +1459,21 @@ async function runTests() {
     assert.strictEqual(getOpenAiBaseUrl(), 'https://sub.omniai.cc/v1');
     assert.strictEqual(getOpenAiBaseUrl('https://custom.api/v1/'), 'https://custom.api/v1');
 
-    // 14b. Catalog verification: ONLY gpt-6.3-astra should remain for OpenAI
+    // 14b. Catalog verification: ONLY gpt-6.3-astra for OpenAI in panel, AND Studio audio catalog includes gemini-3.5-transcribe + all panel models
     const openAiCatalogModels = GEMINI_MODEL_CATALOG.filter((m) => m.provider === 'openai');
     assert.strictEqual(openAiCatalogModels.length, 1, 'Only gpt-6.3-astra must remain as OpenAI catalog model');
     assert.strictEqual(openAiCatalogModels[0].id, 'gpt-6.3-astra');
 
-    assert.strictEqual(
-      STUDIO_AUDIO_MODEL_CATALOG.some((m) => isOpenAiModel(m.id)),
-      false,
-      'Text-only / non-working OpenAI models must not appear in STUDIO_AUDIO_MODEL_CATALOG',
+    assert.ok(
+      STUDIO_AUDIO_MODEL_CATALOG.some((m) => m.id === 'gemini-3.5-transcribe'),
+      'Dedicated audio transcription model gemini-3.5-transcribe must be present in STUDIO_AUDIO_MODEL_CATALOG',
     );
+    for (const panelModel of GEMINI_MODEL_CATALOG) {
+      assert.ok(
+        STUDIO_AUDIO_MODEL_CATALOG.some((m) => m.id === panelModel.id),
+        `Panel model ${panelModel.id} must also be selectable in STUDIO_AUDIO_MODEL_CATALOG`,
+      );
+    }
 
     // 14c. Public settings payload reflects OpenAI key and proxy URL
     const publicPayload = await getGeminiPublicPayload(store);

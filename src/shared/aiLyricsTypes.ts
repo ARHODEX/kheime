@@ -436,5 +436,7 @@ export interface StudioDashboardStats {
     label: string;
     description: string;
     defaultThinkingLevel: 'low' | 'medium' | 'high';
+    provider?: 'gemini' | 'openai';
+    badge?: string;
   }>;
 }
