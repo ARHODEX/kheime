@@ -19,7 +19,7 @@ export const GuestInstantListenHero: React.FC<Props> = ({
 
   const first = featuredTracks[0];
   const coverUrl = first?.path
-    ? `/api/thumbnail?file=${encodeURIComponent(first.path)}&size=320`
+    ? `/api/thumbnail?file=${encodeURIComponent(first.path)}&size=480`
     : null;
   const firstTitle = (first?.title || first?.name || 'برترین نواهای خیمه').trim();
   const firstArtist = (first?.artist || 'گلچین منتخب خیمه').trim();

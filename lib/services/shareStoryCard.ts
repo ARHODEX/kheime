@@ -1,3 +1,4 @@
+import '../utils/initFontConfig';
 import fs from 'fs';
 import path from 'path';
 import sharp, { type OverlayOptions } from 'sharp';
@@ -204,58 +205,22 @@ const storyCache = new BoundedBufferCache({
 });
 
 /**
- * librsvg collapses multiple @font-face rules with the same family into just Regular/Bold.
- * Registering each used static Vazirmatn TTF under its own family alias guarantees genuine
- * 400 / 500 / 600 / 700 / 900 weight hierarchy on server-rendered PNG cards while minimizing memory.
+ * Uses fontconfig-registered static Vazirmatn TTF families (configured in `initFontConfig.ts`
+ * before sharp/libvips initializes). librsvg ignores inline base64 `@font-face` data URIs,
+ * whereas fontconfig family names render authentic Persian Vazirmatn with full HarfBuzz RTL
+ * shaping and exact 400 / 500 / 600 / 700 / 800 / 900 weight hierarchy.
  */
-const FONT_WEIGHT_FILES: Array<[number, string, string]> = [
-  [400, 'KhimeVazir400', 'Vazirmatn-Regular.ttf'],
-  [500, 'KhimeVazir500', 'Vazirmatn-Medium.ttf'],
-  [600, 'KhimeVazir600', 'Vazirmatn-SemiBold.ttf'],
-  [700, 'KhimeVazir700', 'Vazirmatn-Bold.ttf'],
-  [900, 'KhimeVazir900', 'Vazirmatn-Black.ttf'],
-];
-
-let cachedEmbeddedFontCss: string | null = null;
-let loadedWeightAliases: Set<number> = new Set();
-
-function getEmbeddedVazirmatnCss(): string {
-  if (cachedEmbeddedFontCss !== null) return cachedEmbeddedFontCss;
-  const rules: string[] = [];
-  const loaded = new Set<number>();
-
-  for (const [weight, family, fileName] of FONT_WEIGHT_FILES) {
-    const candidates = [
-      path.resolve(process.cwd(), 'public', 'fonts', fileName),
-      path.resolve(process.cwd(), 'dist', 'fonts', fileName),
-      path.resolve(process.cwd(), 'assets', fileName),
-    ];
-    for (const fp of candidates) {
-      try {
-        if (fs.existsSync(fp)) {
-          const b64 = fs.readFileSync(fp).toString('base64');
-          rules.push(
-            `@font-face { font-family: '${family}'; src: url('data:font/ttf;base64,${b64}') format('truetype'); font-weight: ${weight}; font-style: normal; }`,
-          );
-          loaded.add(weight);
-          break;
-        }
-      } catch {
-        /* try next candidate */
-      }
-    }
-  }
-
-  loadedWeightAliases = loaded;
-  cachedEmbeddedFontCss = rules.length > 0 ? `<style>${rules.join('\n')}</style>` : '';
-  return cachedEmbeddedFontCss;
-}
+const VAZIR_FONTCONFIG_FAMILY: Record<400 | 500 | 600 | 700 | 800 | 900, string> = {
+  400: 'Vazirmatn, sans-serif',
+  500: 'Vazirmatn Medium, Vazirmatn, sans-serif',
+  600: 'Vazirmatn SemiBold, Vazirmatn, sans-serif',
+  700: 'Vazirmatn, sans-serif',
+  800: 'Vazirmatn ExtraBold, Vazirmatn, sans-serif',
+  900: 'Vazirmatn Black, Vazirmatn, sans-serif',
+};
 
 function vazirFontAttrs(weight: 400 | 500 | 600 | 700 | 800 | 900): string {
-  if (loadedWeightAliases.has(weight)) {
-    return `font-family="KhimeVazir${weight}" font-weight="${weight}"`;
-  }
-  return `font-family="Vazirmatn, sans-serif" font-weight="${weight}"`;
+  return `font-family="${VAZIR_FONTCONFIG_FAMILY[weight]}" font-weight="${weight}"`;
 }
 
 function cleanDisplayText(raw: unknown): string {
@@ -423,11 +388,10 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
     ? opts.lyricLines.map((l) => cleanDisplayText(l)).filter(Boolean).slice(0, requestedStyle === 'quote' ? 4 : 2)
     : [];
   const cardStyle: ShareStoryCardStyle = requestedStyle === 'quote' && normalizedLyrics.length > 0 ? 'quote' : 'cover';
-  const fullKey = `v4:${opts.cacheKey}:${cardStyle}:${format}:${theme}:qr=${includeQr ? 1 : 0}:lyric=${normalizedLyrics.join('|')}`;
+  const fullKey = `v5-fc:${opts.cacheKey}:${cardStyle}:${format}:${theme}:qr=${includeQr ? 1 : 0}:lyric=${normalizedLyrics.join('|')}`;
   const hit = storyCache.get(fullKey);
   if (hit) return hit;
 
-  const embeddedFontStyle = getEmbeddedVazirmatnCss();
   const palette = THEME_PALETTES[theme];
   const W = format === 'landscape' ? 1920 : 1080;
   const H = format === 'story' ? 1920 : 1080;
@@ -520,7 +484,6 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
 
     const bgAndTextSvg = Buffer.from(
       `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
-        ${embeddedFontStyle}
         <defs>
           <radialGradient id="gA" cx="80%" cy="18%" r="68%">
             <stop offset="0%" stop-color="${palette.ambientWash}"/>
@@ -624,7 +587,6 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
 
     const bgAndTextSvg = Buffer.from(
       `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
-        ${embeddedFontStyle}
         <defs>
           <radialGradient id="gA" cx="80%" cy="18%" r="68%">
             <stop offset="0%" stop-color="${palette.ambientWash}"/>
@@ -731,7 +693,6 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
 
     const bgAndTextSvg = Buffer.from(
       `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
-        ${embeddedFontStyle}
         <defs>
           <radialGradient id="gA" cx="80%" cy="18%" r="68%">
             <stop offset="0%" stop-color="${palette.ambientWash}"/>
@@ -830,7 +791,6 @@ export async function renderShareStoryCardPng(opts: ShareStoryCardOptions): Prom
 
     const bgAndTextSvg = Buffer.from(
       `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
-        ${embeddedFontStyle}
         <defs>
           <radialGradient id="gA" cx="80%" cy="18%" r="68%">
             <stop offset="0%" stop-color="${palette.ambientWash}"/>

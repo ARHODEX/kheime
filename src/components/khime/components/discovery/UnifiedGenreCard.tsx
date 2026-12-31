@@ -47,7 +47,7 @@ export const UnifiedGenreCard: React.FC<UnifiedGenreCardProps> = ({
   const coverUrl = coverPath
     ? coverPath.startsWith('/api/') || coverPath.startsWith('http')
       ? coverPath
-      : `/api/thumbnail?file=${encodeURIComponent(coverPath)}&size=240`
+      : `/api/thumbnail?file=${encodeURIComponent(coverPath)}&size=480`
     : null;
 
   const surfaceClass = useMemo(

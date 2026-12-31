@@ -754,7 +754,7 @@ export const YourLibrarySidebar: React.FC<YourLibrarySidebarProps> = ({
                       <div className="w-9 h-9 rounded-md overflow-hidden bg-[#242828] shrink-0 flex items-center justify-center">
                         {tr.hasCover ? (
                           <img
-                            src={`/api/thumbnail?file=${encodeURIComponent(tr.path)}&size=120`}
+                            src={`/api/thumbnail?file=${encodeURIComponent(tr.path)}&size=240`}
                             alt=""
                             className="w-full h-full object-cover"
                           />

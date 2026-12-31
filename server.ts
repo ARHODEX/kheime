@@ -1,3 +1,4 @@
+import './lib/utils/initFontConfig';
 import express from 'express';
 import compression from 'compression';
 import helmet from 'helmet';
@@ -16,8 +17,13 @@ import { fileURLToPath } from 'url';
 import multer from 'multer';
 import { parseFile } from 'music-metadata';
 import dotenv from 'dotenv';
-import sharp from 'sharp';
 import { processProfilePhotoFromTemp, PROFILE_PHOTO_FULL_NAME, PROFILE_PHOTO_THUMB_NAME, profilePhotoApiPath } from './lib/services/profilePhotoProcess';
+import {
+    ensureOptimizedTrackSidecarFromAudio,
+    optimizeBannerImage,
+    optimizeCollectionCover,
+    writeOptimizedTrackSidecar,
+} from './lib/utils/imageOptimizer';
 import ffmpeg from 'fluent-ffmpeg';
 import pdfThumbnail from 'pdf-thumbnail';
 import MongoStore from 'connect-mongo';
@@ -1494,21 +1500,30 @@ async function startServer() {
         const history = rawHistory.map((entry: any) => {
             const songId = entry?.songId;
             if (!songId) return entry;
+            const normalizeStoredCover = (raw: unknown): string => {
+                const s = String(raw || '').trim();
+                if (!s) return '';
+                if (s.startsWith('/api/thumbnail?')) {
+                    return s.replace('/api/thumbnail?', '/api/cover?').replace(/&size=\d+/g, '');
+                }
+                return s;
+            };
             const indexed = lookupCatalogTrack(String(songId));
             if (!indexed) {
                 const fallbackPath = String(entry?.path || songId || '').replace(/\\/g, '/').replace(/^\/+/, '');
-                const hasPathCover = Boolean(entry?.coverUrl) || fallbackPath.includes('/');
+                const cleanStored = normalizeStoredCover(entry?.coverUrl);
+                const hasPathCover = Boolean(cleanStored) || fallbackPath.includes('/');
                 return {
                     ...entry,
                     path: entry?.path || fallbackPath,
-                    coverUrl: entry?.coverUrl || (hasPathCover ? `/api/cover?file=${encodeURIComponent(fallbackPath)}` : ''),
+                    coverUrl: cleanStored || (hasPathCover ? `/api/cover?file=${encodeURIComponent(fallbackPath)}` : ''),
                 };
             }
             const title = indexed?.title?.trim();
             const relPath = String(indexed.path || '').replace(/\\/g, '/').replace(/^\/+/, '');
             const computedCover = indexed.hasCover
                 ? `/api/cover?file=${encodeURIComponent(relPath)}${indexed.coverBust ? `&v=${indexed.coverBust}` : ''}`
-                : (entry?.coverUrl || '');
+                : normalizeStoredCover(entry?.coverUrl);
             return {
                 ...entry,
                 path: relPath,
@@ -4569,7 +4584,7 @@ async function startServer() {
                         isSynced: lyricsKind === 'synced',
                         lyricsUrl: `${origin}/api/lyrics/track/${encodedRef}`,
                         coupletsUrl: `${origin}/api/share/couplets/${encodedRef}`,
-                        quoteCardUrl: `${origin}/api/share/story/${encodedRef}.png?style=quote&lyric=1&v=2`,
+                        quoteCardUrl: `${origin}/api/share/story/${encodedRef}.png?style=quote&lyric=1&v=4`,
                     };
                 }),
             );
@@ -6053,19 +6068,20 @@ async function startServer() {
             const destPath = path.join(usersMusicsDir, finalName);
             safeRenameSync(file.path, destPath);
 
-            // Pull metadata from the file
+            // Pull metadata from the file & extract compressed .cover.webp sidecar if embedded art exists
+            const extractedSidecar = await ensureOptimizedTrackSidecarFromAudio(destPath).catch(() => false);
             let title = baseName;
             let artist = 'Unknown Artist';
             let album = 'Users Musics';
             let duration = 0;
-            let hasCover = false;
+            let hasCover = extractedSidecar;
             try {
                 const m = await parseFile(destPath);
                 title = m.common.title || baseName;
                 artist = m.common.artist || 'Unknown Artist';
                 album = m.common.album || 'Users Musics';
                 duration = m.format.duration || 0;
-                hasCover = !!m.common.picture?.[0];
+                hasCover = extractedSidecar || !!m.common.picture?.[0];
             } catch (e) {
                 // Metadata read may fail for some formats; carry on with defaults.
             }
@@ -6199,15 +6215,21 @@ async function startServer() {
             }
 
             try {
-                if (!canEmbedMetadataInFile(audioPath)) {
-                    try { if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path); } catch {}
-                    return res.status(400).json({ error: 'embed_not_supported_for_format' });
+                const opt = await writeOptimizedTrackSidecar(audioPath, file.path);
+                try { if (fs.existsSync(file.path)) fs.unlinkSync(file.path); } catch { /* ignore */ }
+                if (canEmbedMetadataInFile(audioPath)) {
+                    try {
+                        await embedTrackCoverInFile(audioPath, opt.result.embedJpegBuffer, '.jpg');
+                    } catch (embedErr) {
+                        console.warn('[admin/uploads/cover] non-fatal embed cover failed, sidecar active:', embedErr);
+                    }
                 }
-                const coverBuf = fs.readFileSync(file.path);
-                fs.unlinkSync(file.path);
-                await embedTrackCoverInFile(audioPath, coverBuf, ext);
                 const relativePath = `Playlists/${USERS_MUSICS_DIR_NAME}/${fileName}`;
+                const coverBust = Date.now();
+                await setTrackOverride(store, relativePath, { hasCover: true, coverBust });
                 const track = await indexSingleTrackFromFile(audioPath, relativePath);
+                (track as Record<string, unknown>).hasCover = true;
+                (track as Record<string, unknown>).coverBust = coverBust;
                 const cache = await loadMusicIndexCache();
                 const st = fs.statSync(audioPath);
                 cache.tracks[relativePath] = { size: st.size, modified: st.mtimeMs, track };
@@ -6218,7 +6240,7 @@ async function startServer() {
                 else musicIndex.push(track);
                 rebuildMusicIndexPathMap();
                 void logActivity(req, 'admin_upload_set_cover', { fileName });
-                res.json({ success: true, track, hasCover: true });
+                res.json({ success: true, track, hasCover: true, coverBust });
             } catch (err: any) {
                 console.error('[admin/uploads/cover]', err);
                 try { if (file?.path && fs.existsSync(file.path)) fs.unlinkSync(file.path); } catch {}
@@ -6548,9 +6570,11 @@ async function startServer() {
                     }
                 }
             } catch { /* dir may not exist yet */ }
-            const rel = `CuratedCovers/${safe}-${Date.now()}${ext}`;
+            const rel = `CuratedCovers/${safe}-${Date.now()}.webp`;
             const dest = path.join(storageDir, rel);
-            safeRenameSync(req.file.path, dest);
+            const opt = await optimizeCollectionCover(req.file.path);
+            await fs.promises.writeFile(dest, opt.buffer);
+            try { if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch { /* ignore */ }
             const raw = (await store.loadAppDocument<SuggestionsConfigDoc>('suggestions_config')) || {};
             const custom = Array.isArray(raw.customDailyPlaylists) ? raw.customDailyPlaylists : [];
             const idx = custom.findIndex((p) => String((p as CustomDailyPlaylistConfig).id) === curatorId);
@@ -6570,6 +6594,7 @@ async function startServer() {
             console.log('[playlist-cover POST] done, coverPath:', rel);
             res.json({ ok: true, coverPath: rel });
         } catch (e) {
+            try { if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch { /* ignore */ }
             console.error('[admin/suggestions-cover POST]', e);
             res.status(500).json({ error: 'upload_failed' });
         }
@@ -9837,7 +9862,8 @@ async function startServer() {
         }
         try {
             const dest = path.join(userBannerDir, `${path.basename(username)}.webp`);
-            await sharp(file.path).resize(1200, 400, { fit: 'cover' }).webp({ quality: 82 }).toFile(dest);
+            const bannerOpt = await optimizeBannerImage(file.path, 'profile_banner');
+            await fs.promises.writeFile(dest, bannerOpt.buffer);
             try { fs.unlinkSync(file.path); } catch { /* ignore */ }
             const row = await store.getUserRow(username);
             if (!row || !row.id) return res.status(404).json({ error: 'not_found' });
@@ -10412,7 +10438,7 @@ async function startServer() {
     });
 
     // Admin Playlist Cover Upload (strictly authenticated + path confined)
-    app.post('/api/playlists/playlists/cover', adminAuthenticate, upload.single('cover'), (req, res) => {
+    app.post('/api/playlists/playlists/cover', adminAuthenticate, upload.single('cover'), async (req, res) => {
         const rawPlaylist = String(req.body?.playlist || '').trim();
         if (!req.file || !rawPlaylist) {
             if (req.file?.path && fs.existsSync(req.file.path)) fs.rmSync(req.file.path, { force: true });
@@ -10433,16 +10459,21 @@ async function startServer() {
             if (fs.existsSync(req.file.path)) fs.rmSync(req.file.path, { force: true });
             return res.status(400).json({ error: 'Unsupported image format' });
         }
-        const dest = path.join(playlistPath, 'cover' + ext);
-
-        // Remove old covers
-        ['.jpg', '.jpeg', '.png', '.webp'].forEach(e => {
-            const old = path.join(playlistPath, 'cover' + e);
-            if (fs.existsSync(old)) fs.unlinkSync(old);
-        });
-
-        safeRenameSync(req.file.path, dest);
-        res.json({ success: true });
+        const dest = path.join(playlistPath, 'cover.webp');
+        try {
+            const opt = await optimizeCollectionCover(req.file.path);
+            ['.jpg', '.jpeg', '.png', '.webp'].forEach(e => {
+                const old = path.join(playlistPath, 'cover' + e);
+                if (fs.existsSync(old)) fs.unlinkSync(old);
+            });
+            await fs.promises.writeFile(dest, opt.buffer);
+            if (fs.existsSync(req.file.path)) fs.rmSync(req.file.path, { force: true });
+            res.json({ success: true });
+        } catch (err) {
+            if (req.file?.path && fs.existsSync(req.file.path)) fs.rmSync(req.file.path, { force: true });
+            console.error('[playlists/cover]', err);
+            res.status(500).json({ error: 'cover_process_failed' });
+        }
     });
 
     app.get('/api/playlists/playlists', async (req, res) => {
@@ -10460,7 +10491,7 @@ async function startServer() {
                 const configItem = cfg.customDailyPlaylists.find(c => c.id === id);
                 let cover = null;
                 const playlistPath = path.join(playlistsDir, name);
-                const exts = ['.jpg', '.jpeg', '.png', '.webp'];
+                const exts = ['.webp', '.jpg', '.jpeg', '.png'];
                 for (const ext of exts) {
                     if (fs.existsSync(path.join(playlistPath, 'cover' + ext))) {
                         cover = `/api/stream?file=Playlists/${name}/cover${ext}`;

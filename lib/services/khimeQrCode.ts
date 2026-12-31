@@ -1,3 +1,4 @@
+import '../utils/initFontConfig';
 import fs from 'fs';
 import path from 'path';
 import sharp from 'sharp';
@@ -127,10 +128,14 @@ export interface RenderKhimeQrOptions {
   subcaption?: string | null;
 }
 
-export async function renderKhimeQrSvg(opts: RenderKhimeQrOptions): Promise<string> {
+export async function renderKhimeQrSvg(
+  opts: RenderKhimeQrOptions,
+  internal?: { forRasterPng?: boolean },
+): Promise<string> {
   const logoUri = await loadKhimeLogoDataUri();
   const hasCaption = Boolean(opts.withFrame !== false && (opts.caption || opts.subcaption));
-  const embeddedFontCss = hasCaption ? getEmbeddedQrVazirmatnCss() : null;
+  const useEmbeddedCss = hasCaption && !internal?.forRasterPng;
+  const embeddedFontCss = useEmbeddedCss ? getEmbeddedQrVazirmatnCss() : null;
   const captionFontFamily = embeddedFontCss ? 'KhimeQrVazir' : 'Vazirmatn, sans-serif';
 
   return buildKhimeBrandedQrSvg({
@@ -154,12 +159,15 @@ export async function renderKhimeQrPng(opts: RenderKhimeQrOptions): Promise<Buff
   const surface = opts.surface || 'light';
   const caption = withFrame && opts.caption ? String(opts.caption).trim() : '';
   const subcaption = withFrame && opts.subcaption ? String(opts.subcaption).trim() : '';
-  const cacheKey = `${theme}:${surface}:${size}:${withFrame ? 1 : 0}:${caption}:${subcaption}:${opts.url}`;
+  const cacheKey = `fc-v2:${theme}:${surface}:${size}:${withFrame ? 1 : 0}:${caption}:${subcaption}:${opts.url}`;
 
   const hit = qrPngCache.get(cacheKey);
   if (hit) return hit;
 
-  const svg = await renderKhimeQrSvg({ url: opts.url, size, theme, withFrame, surface, caption, subcaption });
+  const svg = await renderKhimeQrSvg(
+    { url: opts.url, size, theme, withFrame, surface, caption, subcaption },
+    { forRasterPng: true },
+  );
   const png = await sharp(Buffer.from(svg)).png({ compressionLevel: 8 }).toBuffer();
 
   qrPngCache.set(cacheKey, png);

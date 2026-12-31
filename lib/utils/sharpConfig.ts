@@ -1,3 +1,4 @@
+import './initFontConfig';
 import sharp from 'sharp';
 
 let sharpConfigured = false;

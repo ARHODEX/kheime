@@ -27,6 +27,10 @@ import { getIntegrationsConfig } from './platformIntegrations';
 import { loadSuggestionsConfig } from './suggestionsHelper';
 import { canEmbedMetadataInFile, embedTrackCoverInFile } from '../media/embedTrackMetadata';
 import {
+  ensureOptimizedTrackSidecarFromAudio,
+  writeOptimizedTrackSidecar,
+} from '../utils/imageOptimizer';
+import {
   findCanonicalArtistSuggestions,
   findStrictDuplicateTracks,
 } from './telegramTrackDedup';
@@ -5033,21 +5037,14 @@ export class TelegramBotService {
         /* ignore */
       }
 
-      // Persist custom cover: BOTH sidecar `<base>.cover.<ext>` (always works!) AND embedded tag when supported
+      // Persist optimized custom cover: BOTH visually-lossless .cover.webp sidecar AND MozJPEG embed tag
       let savedCustomCover = false;
       if (opts.customCoverTempPath && fs.existsSync(opts.customCoverTempPath)) {
-        const rawCoverExt = String(opts.customCoverExt || path.extname(opts.customCoverTempPath) || '.jpg').toLowerCase();
-        const coverExt = IMAGE_COVER_EXTS.includes(rawCoverExt)
-          ? (rawCoverExt === '.jpeg' ? '.jpg' : rawCoverExt)
-          : '.jpg';
-        const baseNoExt = finalFileName.slice(0, finalFileName.length - opts.ext.length);
-        const sidecarPath = path.join(destDir, `${baseNoExt}.cover${coverExt}`);
         try {
-          const coverBuf = fs.readFileSync(opts.customCoverTempPath);
-          fs.writeFileSync(sidecarPath, coverBuf);
+          const opt = await writeOptimizedTrackSidecar(destPath, opts.customCoverTempPath);
           savedCustomCover = true;
           if (canEmbedMetadataInFile(destPath)) {
-            await embedTrackCoverInFile(destPath, coverBuf, coverExt).catch(() => {});
+            await embedTrackCoverInFile(destPath, opt.result.embedJpegBuffer, '.jpg').catch(() => {});
           }
         } catch {
           /* sidecar/embed best effort */
@@ -5058,6 +5055,8 @@ export class TelegramBotService {
             /* ignore */
           }
         }
+      } else {
+        await ensureOptimizedTrackSidecarFromAudio(destPath).catch(() => false);
       }
 
       const relativePath = `${relDir}/${finalFileName}`.replace(/\\/g, '/');

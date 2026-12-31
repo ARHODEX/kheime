@@ -1,11 +1,14 @@
 import fs from 'fs';
 import path from 'path';
-import sharp from 'sharp';
 import multer from 'multer';
 import type { Express, Request, Response } from 'express';
 import { parseFile } from 'music-metadata';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { containInsideStorage } from '../utils/storagePath';
+import {
+  ensureOptimizedTrackSidecarFromAudio,
+  writeOptimizedTrackSidecar,
+} from '../utils/imageOptimizer';
 import {
   applyOverrideToTrack,
   bumpCatalogVersion,
@@ -924,6 +927,7 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
         const finalName = `${Date.now().toString(36)}_${base}${ext}`;
         const destPath = path.join(destFull, finalName);
         fs.renameSync(file.path, destPath);
+        await ensureOptimizedTrackSidecarFromAudio(destPath).catch(() => false);
 
         const relativePath = `${relDir}/${finalName}`.replace(/\\/g, '/');
         let track = await indexSingleTrackFromFile(destPath, relativePath);
@@ -1008,17 +1012,14 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
           return res.status(404).json({ error: 'audio_file_not_found', message: 'فایل صوتی یافت نشد' });
         }
 
-        // Convert to normalized WebP sidecar AND clean JPEG buffer for optional ID3/MP4 embed
-        const sharpInput = sharp(file.path).rotate();
-        const [coverBuf, jpgBuf] = await Promise.all([
-          sharpInput.clone().resize(600, 600, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 88 }).toBuffer(),
-          sharpInput.clone().resize(600, 600, { fit: 'inside', withoutEnlargement: true }).flatten({ background: { r: 16, g: 16, b: 16 } }).jpeg({ quality: 90 }).toBuffer(),
-        ]);
-        cleanupTemp();
-
-        const audioBase = path.basename(fileName, path.extname(fileName));
-        const sidecarPath = path.join(dirFull, `${audioBase}.cover.webp`);
-        fs.writeFileSync(sidecarPath, coverBuf);
+        // Optimize cover to visually-lossless .cover.webp sidecar + baseline MozJPEG buffer for ID3/MP4 embed
+        let jpgBuf: Buffer;
+        try {
+          const opt = await writeOptimizedTrackSidecar(audioFull, file.path);
+          jpgBuf = opt.result.embedJpegBuffer;
+        } finally {
+          cleanupTemp();
+        }
 
         // Best-effort embedded cover write (never blocks sidecar success)
         if (canEmbedMetadataInFile(audioFull)) {

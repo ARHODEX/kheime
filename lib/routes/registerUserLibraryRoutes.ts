@@ -182,7 +182,7 @@ export function registerUserLibraryRoutes(app: Express, deps: Deps) {
             username: null,
             name: key,
             displayName,
-            profilePic: matchTrack?.path ? `/api/thumbnail?file=${encodeURIComponent(matchTrack.path)}&size=240` : null,
+            profilePic: matchTrack?.path ? `/api/cover?file=${encodeURIComponent(matchTrack.path)}` : null,
             verified: false,
           };
         }),

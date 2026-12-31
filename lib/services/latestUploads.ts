@@ -21,6 +21,7 @@ export type MusicIndexTrack = {
   albumEn?: string;
   duration?: number | null;
   hasCover?: boolean;
+  coverBust?: number;
   genres?: string[];
   category?: string;
   created_date?: string | null;
@@ -79,7 +80,8 @@ export function serializeLatestUploadTrack(track: MusicIndexTrack) {
     uploadDate: track.uploadDate != null ? track.uploadDate : undefined,
     releaseDate: track.releaseDate != null ? track.releaseDate : undefined,
     hasCover: Boolean(track.hasCover),
-    cover: path && track.hasCover ? `/api/cover?file=${encodeURIComponent(path)}` : null,
+    ...(track.coverBust ? { coverBust: track.coverBust } : {}),
+    cover: path && track.hasCover ? `/api/cover?file=${encodeURIComponent(path)}${track.coverBust ? `&v=${track.coverBust}` : ''}` : null,
     genres: Array.isArray(track.genres) ? track.genres : [],
     category: track.category != null ? String(track.category) : undefined,
     created_date: createdDateIso,

@@ -5,9 +5,15 @@ import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
 import { trustedRateLimitKeyGenerator } from '../security/clientIp';
-import sharp from 'sharp';
 import type { Express, Request, Response } from 'express';
 import { parseFile } from 'music-metadata';
+import {
+  ensureOptimizedTrackSidecarFromAudio,
+  optimizeBannerImage,
+  optimizeCollectionCover,
+  optimizeProfilePhoto,
+  writeOptimizedTrackSidecar,
+} from '../utils/imageOptimizer';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import {
   createManagerAuthenticate,
@@ -45,6 +51,7 @@ import {
 } from '../services/musicMetadataOverrides';
 import {
   canEmbedMetadataInFile,
+  embedTrackCoverInFile,
   embedTrackMetadataInFile,
 } from '../media/embedTrackMetadata';
 import { syncManyTracksInAllUserLibraries } from '../services/syncTrackFieldsInUserLibraries';
@@ -465,11 +472,7 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     const artistUsername = getManagedArtist(req);
     const artistSlug = artistUsername.replace(/\s+/g, '_');
     try {
-      // Full-res profile image: the app renders this as the large profile header, so keep it
-      // crisp on high-DPI phones. The old 400px (and worse, the 80px thumb below was what
-      // actually got served) looked badly blurred once shown full-width.
-      const webpBuf = await sharp(file.path).resize(720, 720, { fit: 'cover' }).webp({ quality: 90 }).toBuffer();
-      const thumbBuf = await sharp(file.path).resize(160, 160, { fit: 'cover' }).webp({ quality: 82 }).toBuffer();
+      const { full: webpBuf, thumb: thumbBuf } = await optimizeProfilePhoto(file.path);
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
 
       const artistPhotoDir = path.join(storageDir, 'ArtistBanners', artistSlug);
@@ -520,7 +523,8 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       const bannerDir = path.join(storageDir, 'ArtistBanners');
       fs.mkdirSync(bannerDir, { recursive: true });
       const bannerPath = path.join(bannerDir, `${artistUsername}.webp`);
-      await sharp(file.path).resize(1800, 600, { fit: 'cover' }).webp({ quality: 88 }).toFile(bannerPath);
+      const bannerOpt = await optimizeBannerImage(file.path, 'profile_banner');
+      await fs.promises.writeFile(bannerPath, bannerOpt.buffer);
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
 
       const ap = getArtistProfile(row.profile as Record<string, unknown>);
@@ -625,11 +629,12 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       let duration = 0;
       let hasCover = false;
       try {
+        const extractedSidecar = await ensureOptimizedTrackSidecarFromAudio(finalPath).catch(() => false);
         const m = await parseFile(finalPath);
         parsedTitle = m.common.title || baseName;
         parsedAlbum = m.common.album || album || '';
         duration = m.format.duration || 0;
-        hasCover = !!m.common.picture?.[0];
+        hasCover = extractedSidecar || !!m.common.picture?.[0];
       } catch { /* keep defaults */ }
 
       const relPath = path.relative(storageDir, finalPath).replace(/\\/g, '/');
@@ -769,20 +774,53 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
     const artistUsername = ctx.canonicalUsername;
     const relPath = decodeURIComponent(req.params.encodedPath).replace(/\\/g, '/').replace(/^\/+/, '');
     const { owned } = ownsTrackInArtist(relPath, ctx);
-    if (!owned) {
+    const audioFull = owned ? safePath(storageDir, relPath) : null;
+    if (!owned || !audioFull || !fs.existsSync(audioFull)) {
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
-      return sendApiError(res, 403, 'forbidden', 'دسترسی به این فایل مجاز نیست.');
+      return sendApiError(res, owned ? 404 : 403, owned ? 'not_found' : 'forbidden', owned ? 'فایل صوتی یافت نشد.' : 'دسترسی به این فایل مجاز نیست.');
     }
 
     try {
-      const coversDir = path.join(storageDir, '.covers');
-      fs.mkdirSync(coversDir, { recursive: true });
-      const coverKey = relPath.replace(/\//g, '_').replace(/\.[^.]+$/, '') + '.webp';
-      const coverPath = path.join(coversDir, coverKey);
-      await sharp(file.path).resize(500, 500, { fit: 'cover' }).webp({ quality: 90 }).toFile(coverPath);
+      const opt = await writeOptimizedTrackSidecar(audioFull, file.path);
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
+
+      if (canEmbedMetadataInFile(audioFull)) {
+        try {
+          await embedTrackCoverInFile(audioFull, opt.result.embedJpegBuffer, '.jpg');
+        } catch (embedErr) {
+          console.warn('[manager/music/cover] non-fatal embed cover failed:', embedErr);
+        }
+      }
+
+      const coverBust = Date.now();
+      await setTrackOverride(store, relPath, { hasCover: true, coverBust });
+
+      const idx = getMusicIndex();
+      const idxPos = idx.findIndex((t) => String(t.path || '').replace(/\\/g, '/').replace(/^\/+/, '') === relPath);
+      if (idxPos >= 0) {
+        idx[idxPos] = { ...idx[idxPos], hasCover: true, coverBust };
+        setMusicIndex?.(idx);
+      }
+      if (loadMusicIndexCache && saveMusicIndexCache) {
+        try {
+          const cache = await loadMusicIndexCache();
+          const entry = cache.tracks?.[relPath];
+          if (entry?.track) {
+            entry.track = { ...entry.track, hasCover: true, coverBust };
+            const st = fs.statSync(audioFull);
+            entry.size = st.size;
+            entry.modified = st.mtimeMs;
+            cache.updatedAt = Date.now();
+            saveMusicIndexCache(cache);
+          }
+        } catch { /* non-critical */ }
+      }
+      rebuildMusicIndexPathMap?.();
+      scheduleMusicIndexSoon();
+      void bumpCatalogVersion(store);
+      invalidateManagerAnalyticsCache(artistUsername);
       logAction(getManagedManagerUsername(req), artistUsername, 'upload_cover', { relPath });
-      res.json({ success: true });
+      res.json({ success: true, hasCover: true, coverBust });
     } catch (err) {
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
       console.error('[manager/music/cover]', err);
@@ -968,10 +1006,11 @@ export function registerManagerRoutes(app: Express, deps: ManagerRouteDeps): voi
       fs.mkdirSync(coversDir, { recursive: true });
       const coverFile = `${albumName}.webp`;
       const coverPath = path.join(coversDir, coverFile);
-      await sharp(file.path).resize(400, 400, { fit: 'cover' }).webp({ quality: 90 }).toFile(coverPath);
+      const albumOpt = await optimizeCollectionCover(file.path, { maxSize: 1200, fit: 'inside' });
+      await fs.promises.writeFile(coverPath, albumOpt.buffer);
       fs.existsSync(file.path) && fs.unlinkSync(file.path);
 
-      const coverUrl = `/api/manager/album-cover/${encodeURIComponent(artistUsername)}/${encodeURIComponent(albumName)}`;
+      const coverUrl = `/api/manager/album-cover/${encodeURIComponent(artistUsername)}/${encodeURIComponent(albumName)}?v=${Date.now()}`;
       const metaDocId = `manager_album_meta_${artistUsername}`;
       const metaDoc = await store.loadAppDocument<Record<string, { coverUrl?: string; createdAt?: number }>>(metaDocId);
       const meta = metaDoc ?? {};

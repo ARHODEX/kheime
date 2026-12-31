@@ -4,7 +4,7 @@ import os from 'os';
 import ffmpeg from 'fluent-ffmpeg';
 import ffmpegStatic from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
-import sharp from 'sharp';
+import { optimizeTrackCover } from '../utils/imageOptimizer';
 
 if (ffmpegStatic) {
   ffmpeg.setFfmpegPath(ffmpegStatic);
@@ -71,18 +71,17 @@ export async function embedTrackMetadataInFile(
   const tmpOut = path.join(dir, `.khime-meta-${Date.now()}-${rand}${ext}`);
   const artist = artistDisplay(input);
 
-  // Convert non-JPG covers (e.g., WebP/HEIC/PNG with transparency) to clean baseline JPEG
-  // so ffmpeg/ID3v2/MP4 muxers embed them reliably without failing.
+  // Convert & optimize any cover (WebP/PNG/JPEG) to clean MozJPEG baseline so ffmpeg/ID3v2/MP4
+  // embed it reliably at minimal size without quality loss.
   let effectiveCoverPath = input.coverPath && fs.existsSync(input.coverPath) ? input.coverPath : undefined;
   let tempJpgCover: string | null = null;
   if (effectiveCoverPath) {
     const coverExt = path.extname(effectiveCoverPath).toLowerCase();
-    if (!['.jpg', '.jpeg', '.png'].includes(coverExt)) {
+    const coverBytes = fs.statSync(effectiveCoverPath).size;
+    if (coverExt !== '.jpg' || coverBytes > 400_000) {
       tempJpgCover = path.join(os.tmpdir(), `.khime-cov-${Date.now()}-${rand}.jpg`);
-      await sharp(effectiveCoverPath)
-        .flatten({ background: { r: 16, g: 16, b: 16 } })
-        .jpeg({ quality: 90 })
-        .toFile(tempJpgCover);
+      const opt = await optimizeTrackCover(effectiveCoverPath);
+      fs.writeFileSync(tempJpgCover, opt.embedJpegBuffer);
       effectiveCoverPath = tempJpgCover;
     }
   }

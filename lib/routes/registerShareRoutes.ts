@@ -1662,7 +1662,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
             ? { lyric: '1', lyricText: customLyricLines.join('\n') }
             : { lyric: '1', couplet: String(resolvedVisual.selectedCoupletIndex) }
           : {}),
-        v: '3',
+        v: '4',
       };
       const queryParams = new URLSearchParams({ format, ...commonFlags }).toString();
       const squareParams = new URLSearchParams({ format: 'square', ...commonFlags }).toString();
@@ -1676,13 +1676,13 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         ...(customLyricLines.length > 0
           ? { lyricText: customLyricLines.join('\n') }
           : { couplet: String(resolvedVisual.selectedCoupletIndex) }),
-        v: '3',
+        v: '4',
       }).toString();
       const customizedStoryCardUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${queryParams}`;
       const customizedStorySquareUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${squareParams}`;
       const customizedStoryLandscapeUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${landscapeParams}`;
       const quoteCardUrl = `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?${quoteParams}`;
-      const customizedQrCodeUrl = `${origin}/api/share/qr/${encodeURIComponent(record.code)}.png?theme=${encodeURIComponent(theme)}&v=2`;
+      const customizedQrCodeUrl = `${origin}/api/share/qr/${encodeURIComponent(record.code)}.png?theme=${encodeURIComponent(theme)}&v=4`;
 
       if (wantsImage) {
         const png = await renderShareStoryCardPng({
@@ -1730,9 +1730,9 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           coupletCount: resolvedVisual.couplets.length,
           selectedCoupletIndex: resolvedVisual.selectedCoupletIndex,
           couplets: resolvedVisual.coupletItems,
-          storyCardUrlTemplate: `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=3`,
-          quoteCardUrlTemplate: `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=3`,
-          qrCodeUrlTemplate: `${origin}/api/share/qr/${encodeURIComponent(record.code)}.png?theme={theme}&size=512&v=2`,
+          storyCardUrlTemplate: `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=4`,
+          quoteCardUrlTemplate: `${origin}/api/share/story/${encodeURIComponent(record.code)}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=4`,
+          qrCodeUrlTemplate: `${origin}/api/share/qr/${encodeURIComponent(record.code)}.png?theme={theme}&size=512&v=4`,
         },
         preview: {
           title: record.title || '',
@@ -1800,8 +1800,8 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         styles: STORY_STYLE_PRESETS,
         formats: STORY_FORMAT_PRESETS,
         themes: STORY_THEME_PRESETS,
-        storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=3`,
-        quoteCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=3`,
+        storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=4`,
+        quoteCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=4`,
       });
     } catch (err) {
       console.error('[GET /api/share/couplets/:ref]', err);
@@ -1834,9 +1834,9 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
             isSynced: resolved.isSynced,
             coupletCount: resolved.couplets.length,
             couplets: resolved.coupletItems,
-            storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=3`,
-            quoteCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=3`,
-            qrCodeUrlTemplate: `${origin}/api/share/qr/${refEnc}.png?theme={theme}&size=512&v=2`,
+            storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=4`,
+            quoteCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=4`,
+            qrCodeUrlTemplate: `${origin}/api/share/qr/${refEnc}.png?theme={theme}&size=512&v=4`,
           };
         }
       }
@@ -1929,7 +1929,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
               ? { lyric: '1', lyricText: customLyricLines.join('\n') }
               : { lyric: '1', couplet: String(resolved.selectedCoupletIndex) }
             : {}),
-          v: '3',
+          v: '4',
         };
         const queryParams = new URLSearchParams({ format, ...commonFlags }).toString();
         const squareParams = new URLSearchParams({ format: 'square', ...commonFlags }).toString();
@@ -1937,9 +1937,9 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         const storyCardUrl = `${origin}/api/share/story/${refEnc}.png?${queryParams}`;
         const storyCardSquareUrl = `${origin}/api/share/story/${refEnc}.png?${squareParams}`;
         const storyCardLandscapeUrl = `${origin}/api/share/story/${refEnc}.png?${landscapeParams}`;
-        const quoteCardUrl = `${origin}/api/share/story/${refEnc}.png?format=${encodeURIComponent(format)}&style=quote&theme=${encodeURIComponent(theme)}&lyric=1&couplet=${resolved.selectedCoupletIndex}&v=3`;
-        const qrCodeUrl = `${origin}/api/share/qr/${refEnc}.png?theme=${encodeURIComponent(theme)}&v=2`;
-        const ogImageUrl = `${origin}/api/share/og/${refEnc}.png?v=2`;
+        const quoteCardUrl = `${origin}/api/share/story/${refEnc}.png?format=${encodeURIComponent(format)}&style=quote&theme=${encodeURIComponent(theme)}&lyric=1&couplet=${resolved.selectedCoupletIndex}&v=4`;
+        const qrCodeUrl = `${origin}/api/share/qr/${refEnc}.png?theme=${encodeURIComponent(theme)}&v=4`;
+        const ogImageUrl = `${origin}/api/share/og/${refEnc}.png?v=4`;
         res.setHeader('Cache-Control', 'no-store');
         return sendApiOk(res, {
           success: true,
@@ -1965,9 +1965,9 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
             coupletCount: resolved.couplets.length,
             selectedCoupletIndex: resolved.selectedCoupletIndex,
             couplets: resolved.coupletItems,
-            storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=3`,
-            quoteCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=3`,
-            qrCodeUrlTemplate: `${origin}/api/share/qr/${refEnc}.png?theme={theme}&size=512&v=2`,
+            storyCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style={style}&theme={theme}&qr={qr}&lyric={lyric}&couplet={couplet}&v=4`,
+            quoteCardUrlTemplate: `${origin}/api/share/story/${refEnc}.png?format={format}&style=quote&theme={theme}&qr={qr}&lyric=1&couplet={couplet}&v=4`,
+            qrCodeUrlTemplate: `${origin}/api/share/qr/${refEnc}.png?theme={theme}&size=512&v=4`,
           },
           preview: {
             title: resolved.title,

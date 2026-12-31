@@ -27,6 +27,12 @@ import {
 } from '../utils/audioStreamGuard';
 import { trackActiveMediaStream, type ActiveMediaStreamKind } from '../services/serverTelemetryService';
 import { isFfmpegAvailable } from '../media/ffmpegSetup';
+import {
+    encodePlaylistMosaicJpeg,
+    ensureOptimizedTrackSidecarFromAudio,
+    optimizeDataUrlCover,
+    writeOptimizedThumbnail,
+} from '../utils/imageOptimizer';
 
 export interface FileManagerDeps {
     store: MontiboxDataStore;
@@ -220,6 +226,10 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         try {
             const destPath = path.join(targetDir, safeName);
             safeRenameSync(file.path, destPath);
+            const ext = path.extname(safeName).toLowerCase();
+            if (['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.wma'].includes(ext)) {
+                void ensureOptimizedTrackSidecarFromAudio(destPath).catch(() => false);
+            }
             void logActivity(req, 'upload', { dir, fileName: file.originalname });
             scheduleMusicIndexSoon();
             res.json({ success: true, message: `File uploaded` });
@@ -604,6 +614,53 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         serveStorageFileStream(req, res, fullPath);
     });
 
+    type ResolvedMusicCover =
+        | { kind: 'file'; filePath: string; mtimeMs: number }
+        | { kind: 'buffer'; buffer: Buffer; mime: string; mtimeMs: number };
+
+    const resolveMusicCoverSource = async (fullPath: string): Promise<ResolvedMusicCover | null> => {
+        const sidecarDir = path.dirname(fullPath);
+        const sidecarBase = path.basename(fullPath, path.extname(fullPath));
+        const sidecarPaths = [
+            path.join(sidecarDir, `${sidecarBase}.cover.webp`),
+            path.join(sidecarDir, `${sidecarBase}.cover.jpg`),
+            path.join(sidecarDir, `${sidecarBase}.cover.jpeg`),
+            path.join(sidecarDir, `${sidecarBase}.cover.png`),
+        ];
+        for (const sp of sidecarPaths) {
+            if (fs.existsSync(sp)) {
+                return { kind: 'file', filePath: sp, mtimeMs: Math.round(fs.statSync(sp).mtimeMs) };
+            }
+        }
+
+        try {
+            const metadata = await parseFile(fullPath);
+            const picture = metadata.common.picture?.[0];
+            if (picture) {
+                const mime = picture.format
+                    ? (picture.format.includes('/') ? picture.format : `image/${picture.format}`)
+                    : 'image/jpeg';
+                return {
+                    kind: 'buffer',
+                    buffer: Buffer.from(picture.data),
+                    mime,
+                    mtimeMs: Math.round(fs.statSync(fullPath).mtimeMs),
+                };
+            }
+        } catch {
+            // ignore metadata parse failure and fall back to folder cover
+        }
+
+        const coverFiles = ['cover.webp', 'cover.jpg', 'cover.jpeg', 'cover.png', 'folder.jpg', 'folder.png', 'album.jpg', 'album.png'];
+        for (const cf of coverFiles) {
+            const cp = path.join(sidecarDir, cf);
+            if (fs.existsSync(cp)) {
+                return { kind: 'file', filePath: cp, mtimeMs: Math.round(fs.statSync(cp).mtimeMs) };
+            }
+        }
+        return null;
+    };
+
     app.get('/api/cover', async (req, res) => {
         const file = req.query.file as string;
         if (!file) return res.status(400).send('Missing file');
@@ -624,46 +681,19 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
             return res.sendFile(fullPath);
         }
 
-        // Sidecar check BEFORE parseFile so newly uploaded covers take priority
-        const sidecarDir = path.dirname(fullPath);
-        const sidecarBase = path.basename(fullPath, path.extname(fullPath));
-        const sidecarPaths = [
-            path.join(sidecarDir, `${sidecarBase}.cover.webp`),
-            path.join(sidecarDir, `${sidecarBase}.cover.jpg`),
-            path.join(sidecarDir, `${sidecarBase}.cover.png`),
-        ];
-        for (const sp of sidecarPaths) {
-            if (fs.existsSync(sp)) {
-                applyImageCdnCacheHeaders(req, res, 'mutable');
-                return res.sendFile(sp);
-            }
-        }
-
         try {
-            const metadata = await parseFile(fullPath);
-            const picture = metadata.common.picture?.[0];
-            if (picture) {
-                if (picture.format) {
-                    res.set('Content-Type', picture.format.includes('/') ? picture.format : `image/${picture.format}`);
-                } else {
-                    res.set('Content-Type', 'image/jpeg');
-                }
+            const resolved = await resolveMusicCoverSource(fullPath);
+            if (resolved?.kind === 'file') {
                 applyImageCdnCacheHeaders(req, res, 'mutable');
-                return res.send(Buffer.from(picture.data));
-            } else {
-                // Look for folder-level cover images
-                const dir = path.dirname(fullPath);
-                const coverFiles = ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png', 'album.jpg', 'album.png'];
-                for (const cf of coverFiles) {
-                    const cp = path.join(dir, cf);
-                    if (fs.existsSync(cp)) {
-                        applyImageCdnCacheHeaders(req, res, 'mutable');
-                        return res.sendFile(cp);
-                    }
-                }
-                res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600');
-                res.status(404).send('No cover found');
+                return res.sendFile(resolved.filePath);
             }
+            if (resolved?.kind === 'buffer') {
+                res.set('Content-Type', resolved.mime);
+                applyImageCdnCacheHeaders(req, res, 'mutable');
+                return res.send(resolved.buffer);
+            }
+            res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=3600');
+            res.status(404).send('No cover found');
         } catch (e) {
             console.error(`Error parsing metadata for cover: ${fullPath}`, e);
             res.status(500).send('Error parsing metadata');
@@ -706,11 +736,19 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         const { username, playlistId } = req.params;
         let playlist: any = null;
         let tracks: any[] = [];
+        let publicFolderCoverPath: string | null = null;
 
         if (username === 'public' || username === 'montify' || username === 'public-album') {
             const baseDir = username === 'public-album' ? albumsDir : playlistsDir;
             const playlistPath = path.join(baseDir, path.basename(playlistId));
             if (fs.existsSync(playlistPath)) {
+                for (const cExt of ['.webp', '.jpg', '.jpeg', '.png']) {
+                    const cp = path.join(playlistPath, `cover${cExt}`);
+                    if (fs.existsSync(cp)) {
+                        publicFolderCoverPath = cp;
+                        break;
+                    }
+                }
                 const files = fs.readdirSync(playlistPath);
                 const musicExtensions = ['.mp3', '.wav', '.flac', '.m4a', '.ogg', '.aac', '.wma'];
                 tracks = files
@@ -737,6 +775,11 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         }
 
         try {
+            if (publicFolderCoverPath && fs.existsSync(publicFolderCoverPath)) {
+                applyImageCdnCacheHeaders(req, res, 'mutable');
+                return res.sendFile(publicFolderCoverPath);
+            }
+
             // On-disk albums: single cover = first track (by disc/track order), not a 4-tile mosaic.
             if (username === 'public-album') {
                 const sorted = await sortedMusicFilesInAlbumFolder(path.join(albumsDir, path.basename(playlistId)));
@@ -745,8 +788,14 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                 return res.redirect(302, `/api/cover?file=${encodeURIComponent(rel)}`);
             }
 
-            // If custom cover exists, return it
+            // If custom cover exists, return it optimized without bloating transfer
             if (playlist.cover && playlist.cover.startsWith('data:')) {
+                const optimizedBuf = await optimizeDataUrlCover(playlist.cover).catch(() => null);
+                if (optimizedBuf) {
+                    res.set('Content-Type', 'image/webp');
+                    applyImageCdnCacheHeaders(req, res, 'mutable');
+                    return res.send(optimizedBuf);
+                }
                 const base64Data = playlist.cover.split(',')[1];
                 const buffer = Buffer.from(base64Data, 'base64');
                 res.set('Content-Type', 'image/jpeg');
@@ -762,32 +811,40 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                 return res.redirect(`/api/cover?file=${encodeURIComponent(tracks[0].path)}`);
             }
 
-            // Generate 4-grid cover
-            const buffers = await Promise.all(tracks.slice(0, 4).map(async (t: any) => {
+            // Generate high-res 4-grid cover (800x800 default -> 400x400 per tile)
+            const candidateTracks = tracks.slice(0, 12);
+            const resolvedBuffers: Buffer[] = [];
+            for (const t of candidateTracks) {
+                if (resolvedBuffers.length >= 4) break;
                 const trackPath = containInsideStorage(storageDir, t.path);
-                if (!trackPath) return null;
+                if (!trackPath || !fs.existsSync(trackPath)) continue;
                 try {
-                    const metadata = await parseFile(trackPath);
-                    const picture = metadata.common.picture?.[0];
-                    if (picture) return picture.data;
-                } catch (e) {}
-                return null;
-            }));
+                    const cov = await resolveMusicCoverSource(trackPath);
+                    if (cov?.kind === 'file') {
+                        resolvedBuffers.push(fs.readFileSync(cov.filePath));
+                    } else if (cov?.kind === 'buffer') {
+                        resolvedBuffers.push(cov.buffer);
+                    }
+                } catch {
+                    /* ignore */
+                }
+            }
 
-            const validBuffers = buffers.filter(b => b !== null) as Buffer[];
-
-            if (validBuffers.length === 0) {
+            if (resolvedBuffers.length === 0) {
                 return res.status(404).send('No cover');
             }
 
-            const size = 300;
+            const size = 800;
             const halfSize = size / 2;
 
             const composite = [];
             for (let i = 0; i < 4; i++) {
-                const buffer = buffers[i] || buffers[0] || validBuffers[0];
+                const buffer = resolvedBuffers[i] || resolvedBuffers[i % resolvedBuffers.length] || resolvedBuffers[0];
                 if (buffer) {
-                    const resized = await sharp(buffer).resize(halfSize, halfSize).toBuffer();
+                    const resized = await sharp(buffer)
+                        .rotate()
+                        .resize(halfSize, halfSize, { fit: 'cover', position: 'centre' })
+                        .toBuffer();
                     composite.push({
                         input: resized,
                         top: i < 2 ? 0 : halfSize,
@@ -796,14 +853,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                 }
             }
 
-            const finalBuffer = await sharp({
-                create: {
-                    width: size,
-                    height: size,
-                    channels: 4,
-                    background: { r: 0, g: 0, b: 0, alpha: 1 }
-                }
-            }).composite(composite).jpeg().toBuffer();
+            const finalBuffer = await encodePlaylistMosaicJpeg(composite, size);
 
             res.set('Content-Type', 'image/jpeg');
             applyImageCdnCacheHeaders(req, res, 'mutable');
@@ -852,7 +902,29 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
             return;
         }
 
-        const thumbName = crypto.createHash('sha256').update(file).digest('hex') + '.webp';
+        const rawSize = Number(req.query.size);
+        const targetSize = Number.isFinite(rawSize) && rawSize > 0
+            ? Math.max(120, Math.min(1200, Math.round(rawSize)))
+            : 480;
+
+        let sourceMtimeMs = 0;
+        let resolvedMusicCover: ResolvedMusicCover | null = null;
+        try {
+            if (isMusic) {
+                resolvedMusicCover = await resolveMusicCoverSource(fullPath);
+                sourceMtimeMs = resolvedMusicCover?.mtimeMs ?? Math.round(fs.statSync(fullPath).mtimeMs);
+            } else {
+                sourceMtimeMs = Math.round(fs.statSync(fullPath).mtimeMs);
+            }
+        } catch {
+            sourceMtimeMs = 0;
+        }
+
+        const thumbName =
+            crypto
+                .createHash('sha256')
+                .update(`v3:${targetSize}:${sourceMtimeMs}:${file}`)
+                .digest('hex') + '.webp';
         const thumbPath = path.join(thumbnailsDir, thumbName);
 
         if (fs.existsSync(thumbPath)) {
@@ -862,26 +934,25 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
         try {
             if (isImage) {
-                await sharp(fullPath)
-                    .resize(200, 200, { fit: 'cover' })
-                    .webp()
-                    .toFile(thumbPath);
+                await writeOptimizedThumbnail(fullPath, thumbPath, targetSize);
                 applyImageCdnCacheHeaders(req, res, 'derived_thumbnail');
                 return res.sendFile(thumbPath);
             } else if (isMusic) {
-                const metadata = await parseFile(fullPath);
-                const picture = metadata.common.picture?.[0];
-                if (picture) {
-                    await sharp(picture.data)
-                        .resize(200, 200, { fit: 'cover' })
-                        .webp()
-                        .toFile(thumbPath);
+                const input =
+                    resolvedMusicCover?.kind === 'file'
+                        ? resolvedMusicCover.filePath
+                        : resolvedMusicCover?.kind === 'buffer'
+                          ? resolvedMusicCover.buffer
+                          : null;
+                if (input) {
+                    await writeOptimizedThumbnail(input, thumbPath, targetSize);
                     applyImageCdnCacheHeaders(req, res, 'derived_thumbnail');
                     return res.sendFile(thumbPath);
                 }
                 sendThumbnailFallback(res, 'audio', 'Audio');
                 return;
             } else if (isVideo) {
+                 const videoThumbDim = Math.min(targetSize, 720);
                  await new Promise((resolve, reject) => {
                      ffmpeg(fullPath)
                          .screenshots({
@@ -889,7 +960,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
                              timestamps: ['00:00:01'],
                              folder: thumbnailsDir,
                              filename: thumbName,
-                             size: '200x200'
+                             size: `${videoThumbDim}x${videoThumbDim}`
                          })
                          .on('end', resolve)
                          .on('error', reject);
@@ -899,7 +970,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
             } else if (isPdf) {
                 try {
                    const thumb = await pdfThumbnail(fullPath);
-                   await sharp(thumb).resize(200, 200, { fit: 'cover' }).webp().toFile(thumbPath);
+                   await writeOptimizedThumbnail(thumb, thumbPath, targetSize);
                    applyImageCdnCacheHeaders(req, res, 'derived_thumbnail');
                    return res.sendFile(thumbPath);
                 } catch (e) {

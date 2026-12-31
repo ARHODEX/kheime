@@ -16,6 +16,7 @@ import {
   type HomePromoSlide,
   type HomePromoSlidesDoc,
 } from '../services/homePromoSlides';
+import { optimizeBannerImage } from '../utils/imageOptimizer';
 
 type Deps = {
   store: MontiboxDataStore;
@@ -105,13 +106,16 @@ export function registerHomePromoRoutes(app: Express, deps: Deps) {
     if (!slideId || !req.file) return res.status(400).json({ error: 'slide_id_and_banner_required' });
     const ext = path.extname(req.file.originalname).toLowerCase() || '.jpg';
     if (!['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) {
+      try { if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch { /* ignore */ }
       return res.status(400).json({ error: 'invalid_image_type' });
     }
     try {
       removePromoSlideFiles(storageDir, slideId);
-      const rel = promoSlideRelPath(slideId, ext);
+      const rel = promoSlideRelPath(slideId, '.webp');
       const dest = path.join(storageDir, rel);
-      safeRenameSync(req.file.path, dest);
+      const opt = await optimizeBannerImage(req.file.path, 'promo_slide');
+      await fs.promises.writeFile(dest, opt.buffer);
+      try { if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path); } catch { /* ignore */ }
       const doc = await loadHomePromoSlidesDoc(store);
       const idx = doc.slides.findIndex((s) => s.id === slideId);
       if (idx === -1) {

@@ -43,7 +43,7 @@ export const HomeQuickResumeSection: React.FC<HomeQuickResumeSectionProps> = ({
 }) => {
   const coverSrc =
     resumeTrack?.hasCover && resumeTrack?.path
-      ? `/api/thumbnail?file=${encodeURIComponent(resumeTrack.path)}&size=160`
+      ? `/api/thumbnail?file=${encodeURIComponent(resumeTrack.path)}&size=320`
       : null;
 
   const hasSavedPos =

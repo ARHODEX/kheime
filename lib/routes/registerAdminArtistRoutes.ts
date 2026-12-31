@@ -1,10 +1,14 @@
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
-import sharp from 'sharp';
 import type { Express, Request, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
-import { profilePhotoApiPath, PROFILE_PHOTO_FULL_NAME, PROFILE_PHOTO_THUMB_NAME } from '../services/profilePhotoProcess';
+import { profilePhotoApiPath, PROFILE_PHOTO_FULL_NAME } from '../services/profilePhotoProcess';
+import {
+  ensureOptimizedTrackSidecarFromAudio,
+  optimizeProfilePhoto,
+  writeOptimizedTrackSidecar,
+} from '../utils/imageOptimizer';
 import { parseListQuery, paginateArray } from '../utils/apiPagination';
 import {
   artistCandidateKeys,
@@ -643,6 +647,7 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
         }
 
         const relativePath = path.relative(storageDir, destPath).replace(/\\/g, '/');
+        await ensureOptimizedTrackSidecarFromAudio(destPath).catch(() => false);
 
         if (canEmbedMetadataInFile(destPath)) {
           try {
@@ -1358,16 +1363,13 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
       }
 
       try {
-        const dirFull = path.dirname(audioFull);
-        const audioBase = path.basename(audioFull, path.extname(audioFull));
-        const sidecarPath = path.join(dirFull, `${audioBase}.cover.webp`);
-        const sharpInput = sharp(file.path).rotate();
-        const [coverBuf, jpgBuf] = await Promise.all([
-          sharpInput.clone().resize(600, 600, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 88 }).toBuffer(),
-          sharpInput.clone().resize(600, 600, { fit: 'inside', withoutEnlargement: true }).flatten({ background: { r: 16, g: 16, b: 16 } }).jpeg({ quality: 90 }).toBuffer(),
-        ]);
-        cleanup();
-        fs.writeFileSync(sidecarPath, coverBuf);
+        let jpgBuf: Buffer;
+        try {
+          const opt = await writeOptimizedTrackSidecar(audioFull, file.path);
+          jpgBuf = opt.result.embedJpegBuffer;
+        } finally {
+          cleanup();
+        }
 
         if (canEmbedMetadataInFile(audioFull)) {
           try {
@@ -1809,11 +1811,7 @@ export function registerAdminArtistRoutes(app: Express, deps: AdminArtistRouteDe
     if (!row) return res.status(404).json({ error: 'not_found' });
     const username = row.username;
     try {
-      const input = sharp(file.buffer).rotate();
-      const [full, thumb] = await Promise.all([
-        input.clone().resize(720, 720, { fit: 'cover', position: 'centre' }).webp({ quality: 88 }).toBuffer(),
-        input.clone().resize(144, 144, { fit: 'cover', position: 'centre' }).webp({ quality: 80 }).toBuffer(),
-      ]);
+      const { full, thumb } = await optimizeProfilePhoto(file.buffer);
       await store.writeProfilePhotoVariants(username, full, thumb);
       const v = Date.now();
       const photoKey = row.id || username;

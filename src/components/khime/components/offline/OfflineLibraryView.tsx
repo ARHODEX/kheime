@@ -267,7 +267,7 @@ export const OfflineLibraryView: React.FC<OfflineLibraryViewProps> = ({
                   <div className="w-11 h-11 rounded-xl bg-[#1b2323] overflow-hidden shrink-0 flex items-center justify-center">
                     {item.hasCover ? (
                       <img
-                        src={`/api/thumbnail?file=${encodeURIComponent(item.trackId)}&size=160`}
+                        src={`/api/thumbnail?file=${encodeURIComponent(item.trackId)}&size=320`}
                         alt={item.title || ''}
                         className="w-full h-full object-cover"
                         loading="lazy"

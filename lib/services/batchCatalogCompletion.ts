@@ -4,6 +4,10 @@ import type { Express, RequestHandler } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { containInsideStorage } from '../utils/storagePath';
 import {
+  ensureOptimizedTrackSidecarFromAudio,
+  writeOptimizedTrackSidecar,
+} from '../utils/imageOptimizer';
+import {
   applyOverrideToTrack,
   bumpCatalogVersion,
   setManyTrackOverrides,
@@ -308,34 +312,38 @@ export function registerBatchCatalogCompletionRoutes(app: Express, deps: BatchCa
         const trackPatch: TrackMetadataOverride = {};
         let touched = false;
 
-        // 1. Safe Cover Completion (album sibling -> artist sibling -> local folder cover)
-        if (scopes.covers && !t.hasCover) {
-          const artistKey = artist.toLowerCase();
-          const albumKey = album.toLowerCase();
-          const donorFile =
-            (artistKey && albumKey ? albumDonorCover.get(`${artistKey}::${albumKey}`) : undefined) ||
-            (artistKey ? artistDonorCover.get(artistKey) : undefined) ||
-            findSidecarCoverFile(storageDir, rel);
+        // 1. Safe Cover Completion (extract embedded cover -> album sibling -> artist sibling -> local folder cover)
+        if (scopes.covers) {
+          const targetAbs = containInsideStorage(storageDir, rel);
+          if (targetAbs && fs.existsSync(targetAbs)) {
+            if (!t.hasCover) {
+              const artistKey = artist.toLowerCase();
+              const albumKey = album.toLowerCase();
+              const donorFile =
+                (artistKey && albumKey ? albumDonorCover.get(`${artistKey}::${albumKey}`) : undefined) ||
+                (artistKey ? artistDonorCover.get(artistKey) : undefined) ||
+                findSidecarCoverFile(storageDir, rel);
 
-          if (donorFile) {
-            try {
-              const targetAbs = containInsideStorage(storageDir, rel);
-              if (targetAbs) {
-                const targetDir = path.dirname(targetAbs);
-                const targetBase = path.basename(targetAbs, path.extname(targetAbs));
-                const ext = path.extname(donorFile).toLowerCase() || '.webp';
-                const sidecarTarget = path.join(targetDir, `${targetBase}.cover${ext === '.jpeg' ? '.jpg' : ext}`);
-                if (!fs.existsSync(sidecarTarget)) {
-                  fs.copyFileSync(donorFile, sidecarTarget);
+              if (donorFile) {
+                try {
+                  const targetDir = path.dirname(targetAbs);
+                  const targetBase = path.basename(targetAbs, path.extname(targetAbs));
+                  const sidecarWebp = path.join(targetDir, `${targetBase}.cover.webp`);
+                  if (!fs.existsSync(sidecarWebp)) {
+                    await writeOptimizedTrackSidecar(targetAbs, donorFile);
+                  }
+                  trackPatch.hasCover = true;
+                  trackPatch.coverBust = Date.now();
+                  jobState.fixedCovers += 1;
+                  touched = true;
+                  pushLog('cover', `کاور «${titleFa || rel}» تکمیل و بهینه‌سازی شد.`);
+                } catch {
+                  // ignore individual copy error
                 }
-                trackPatch.hasCover = true;
-                trackPatch.coverBust = Date.now();
-                jobState.fixedCovers += 1;
-                touched = true;
-                pushLog('cover', `کاور «${titleFa || rel}» تکمیل شد.`);
               }
-            } catch {
-              // ignore individual copy error
+            } else {
+              // Ensure existing track cover has a compact .cover.webp sidecar
+              await ensureOptimizedTrackSidecarFromAudio(targetAbs).catch(() => false);
             }
           }
         }

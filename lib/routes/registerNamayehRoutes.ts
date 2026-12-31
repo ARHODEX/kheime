@@ -53,7 +53,7 @@ import {
 } from '../services/namayehEngagement';
 import { extractNamayehThumbnail, namayehFileSizeBytes, probeVideoDurationSec, trimNamayehVideo } from '../services/namayehVideo';
 import { enqueue, registerWorker } from '../queue/queue';
-import sharp from 'sharp';
+import { optimizeBannerImage } from '../utils/imageOptimizer';
 import { followArtist, followState, listFollowingArtists, unfollowArtist } from '../services/artistFollows';
 import { getRequestUser, optionalUserSession } from '../utils/auth';
 import { extractReportForensics } from '../utils/reportForensics';
@@ -1341,7 +1341,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       if (!file) return res.status(400).json({ error: 'no_file' });
       try {
         const dest = path.join(artistBannerDir, `${path.basename(username)}.webp`);
-        await sharp(file.path).resize(1800, 600, { fit: 'cover' }).webp({ quality: 88 }).toFile(dest);
+        const bannerOpt = await optimizeBannerImage(file.path, 'profile_banner');
+        await fs.promises.writeFile(dest, bannerOpt.buffer);
         fs.unlinkSync(file.path);
         const bannerUrl = `/api/artist/banner/${encodeURIComponent(username)}?v=${Date.now()}`;
         const profile = row.profile as Record<string, unknown>;

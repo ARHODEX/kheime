@@ -1,5 +1,5 @@
 import fs from 'fs';
-import sharp from 'sharp';
+import { optimizeProfilePhoto } from '../utils/imageOptimizer';
 
 export const PROFILE_PHOTO_FULL_NAME = 'profile.webp';
 export const PROFILE_PHOTO_THUMB_NAME = 'profile_thumb.webp';
@@ -10,26 +10,16 @@ export function profilePhotoApiPath(username: string, fileName: string, version?
 }
 
 /** Full profile photo (~720px, used as the large in-app header) and a retina avatar thumb
- *  (~144px), both WebP. The full image is kept high-res/quality so it stays crisp full-width
- *  on high-DPI phones instead of looking blurred. */
+ *  (~160px), both visually-lossless WebP via unified imageOptimizer. */
 export async function processProfilePhotoFromTemp(tempPath: string): Promise<{ full: Buffer; thumb: Buffer }> {
-  const input = sharp(tempPath).rotate();
-  const [full, thumb] = await Promise.all([
-    input
-      .clone()
-      .resize(720, 720, { fit: 'cover', withoutEnlargement: true })
-      .webp({ quality: 88 })
-      .toBuffer(),
-    input
-      .clone()
-      .resize(144, 144, { fit: 'cover', withoutEnlargement: true })
-      .webp({ quality: 80 })
-      .toBuffer(),
-  ]);
   try {
-    fs.unlinkSync(tempPath);
-  } catch {
-    /* ignore */
+    const res = await optimizeProfilePhoto(tempPath);
+    return { full: res.full, thumb: res.thumb };
+  } finally {
+    try {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    } catch {
+      /* ignore */
+    }
   }
-  return { full, thumb };
 }

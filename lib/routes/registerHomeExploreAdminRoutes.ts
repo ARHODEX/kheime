@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
-import sharp from 'sharp';
 import type { Express, Request, Response } from 'express';
+import { optimizeCollectionCover } from '../utils/imageOptimizer';
 import { invalidateCatalogArtistsCache } from '../services/catalogArtistsCache';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import {
@@ -822,7 +822,8 @@ export function registerHomeExploreAdminRoutes(app: Express, deps: Deps) {
       const bannersDir = path.join(storageDir, 'ArtistBanners');
       fs.mkdirSync(bannersDir, { recursive: true });
       const coverPath = path.join(bannersDir, `catalog_${slug}.webp`);
-      await sharp(file.buffer).resize(400, 400, { fit: 'cover' }).webp({ quality: 85 }).toFile(coverPath);
+      const opt = await optimizeCollectionCover(file.buffer, { maxSize: 900, fit: 'cover' });
+      await fs.promises.writeFile(coverPath, opt.buffer);
       const coverUrl = `/api/artist-banner/catalog_${slug}`;
       const overrides = await store.loadAppDocument<Record<string, string>>('catalog_artist_covers') ?? {};
       overrides[normalizeCatalogArtistKey(artistName)] = coverUrl;

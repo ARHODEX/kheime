@@ -1133,7 +1133,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           songId: track.path,
           songName: track.title || track.name,
           artist: track.artist || 'مداح ناشناس',
-          coverUrl: `/api/thumbnail?file=${encodeURIComponent(track.path)}`
+          coverUrl: `/api/cover?file=${encodeURIComponent(track.path)}`
         })
       });
     } catch (err) {
@@ -8518,7 +8518,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                         >
                           {listTop.map((track, idx, list) => {
                             const coverUrl = track.hasCover && track.path
-                              ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=320`
+                              ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=600${track.coverBust ? `&v=${track.coverBust}` : ''}`
                               : null;
                             const title = (track.title || track.name || 'بدون عنوان').trim();
                             const artist = (track.artist || 'نامشخص').trim();
@@ -8722,7 +8722,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                               key={`${sec.id}-${track.path || idx}`}
                               title={(track.title || track.name || 'بدون عنوان').trim()}
                               artist={(track.artist || 'نامشخص').trim()}
-                              coverUrl={track.hasCover && track.path ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=320` : null}
+                              coverUrl={track.hasCover && track.path ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=600${track.coverBust ? `&v=${track.coverBust}` : ''}` : null}
                               track={track as Track}
                               isCurrent={Boolean(currentTrack?.path && track.path === currentTrack.path)}
                               isPlaying={isPlaying}
@@ -8751,7 +8751,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
                               key={`${sec.id}-${track.path || idx}`}
                               title={(track.title || track.name || 'بدون عنوان').trim()}
                               artist={(track.artist || 'نامشخص').trim()}
-                              coverUrl={track.hasCover && track.path ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=320` : null}
+                              coverUrl={track.hasCover && track.path ? `/api/thumbnail?file=${encodeURIComponent(track.path)}&size=600${track.coverBust ? `&v=${track.coverBust}` : ''}` : null}
                               track={track as Track}
                               isCurrent={Boolean(currentTrack?.path && track.path === currentTrack.path)}
                               isPlaying={isPlaying}
