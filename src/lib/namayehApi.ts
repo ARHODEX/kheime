@@ -154,10 +154,13 @@ export async function reportNamayehItem(
   reason: string,
   meta?: { sourceView?: string; appVersion?: string },
 ) {
+  const base = authCred();
+  const headers = new Headers(base.headers);
+  headers.set('Content-Type', 'application/json');
   const res = await fetch(`/api/namayeh/items/${encodeURIComponent(id)}/report`, {
+    ...base,
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    ...authCred(),
+    headers,
     body: JSON.stringify({
       reason,
       ...(meta?.sourceView ? { sourceView: meta.sourceView } : {}),
@@ -333,10 +336,13 @@ export async function patchArtistProfile(body: {
   bio?: string;
   bannerUrl?: string | null;
 }) {
+  const base = authCred();
+  const headers = new Headers(base.headers);
+  headers.set('Content-Type', 'application/json');
   const res = await fetch('/api/artist/profile', {
+    ...base,
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    ...authCred(),
+    headers,
     body: JSON.stringify(body),
   });
   const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string; username?: string };

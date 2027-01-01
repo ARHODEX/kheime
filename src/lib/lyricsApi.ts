@@ -4,6 +4,7 @@
  */
 
 import { catalogPathFromLyricsClientInput } from '../shared/lyricsPath';
+import { adminFetch } from './adminFetch';
 
 export type LyricsSource = 'lrclib' | 'lyrics.ovh' | 'manual' | 'import' | 'gemini_ai' | null;
 export type LyricsKind = 'plain' | 'synced';
@@ -113,9 +114,8 @@ export async function saveLyricsForPath(opts: {
   lrclibId?: number | null;
   signal?: AbortSignal;
 }): Promise<LyricsPayload> {
-  const res = await fetch('/api/lyrics', {
+  const res = await adminFetch('/api/lyrics', {
     method: 'PUT',
-    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       path: catalogPathFromLyricsClientInput(opts.path),
@@ -140,9 +140,8 @@ export async function searchLrclibCandidates(opts: {
   albumEn?: string;
   duration?: number | null;
 }): Promise<LrclibCandidate[]> {
-  const res = await fetch('/api/admin/lyrics/search-lrclib', {
+  const res = await adminFetch('/api/admin/lyrics/search-lrclib', {
     method: 'POST',
-    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(opts),
   });
@@ -177,9 +176,8 @@ export async function forceRefreshLyricsForPath(opts: {
   message?: string;
   error?: string;
 }> {
-  const res = await fetch('/api/lyrics/sync', {
+  const res = await adminFetch('/api/lyrics/sync', {
     method: 'POST',
-    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       path: catalogPathFromLyricsClientInput(opts.path),

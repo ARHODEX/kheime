@@ -1025,8 +1025,9 @@ async function startServer() {
           })
         : new FileSessionStore(path.join(store.usersDir, 'sessions'));
 
+    const devFallbackSessionSecret = crypto.randomBytes(32).toString('hex');
     const rawSessionMiddleware = session({
-        secret: process.env.SESSION_SECRET || 'dev-only-session-secret',
+        secret: process.env.SESSION_SECRET || devFallbackSessionSecret,
         store: sessionStore,
         resave: false,
         saveUninitialized: false,
@@ -1105,10 +1106,55 @@ async function startServer() {
         const envPass = String(process.env.ADMIN_PASSWORD || '');
         return { envUser, envPass, enabled: Boolean(envUser && envPass) };
     };
+    const attachAdminTokenAuth: express.RequestHandler = async (req, _res, next) => {
+        try {
+            const pathOnly = (req.originalUrl || '').split('?')[0];
+            if (pathOnly.startsWith('/api/manager') || pathOnly === '/api/admin/login') return next();
+            if (req.session?.user?.username && req.session.adminRole) return next();
+            const rawAdminToken = extractAdminToken(req);
+            if (!rawAdminToken) return next();
+            const resolvedAdmin = await resolveAdminAccessToken(store, rawAdminToken);
+            if (!resolvedAdmin) return next();
+            const envOwner = isEnvOwnerEnabled();
+            const normUser = normalizeAdminUsername(resolvedAdmin.username);
+            let valid = false;
+            if (resolvedAdmin.authSource === 'env') {
+                valid = Boolean(envOwner.enabled && normUser === envOwner.envUser && resolvedAdmin.role === 'owner');
+            } else {
+                const admins = await getAdminUsers();
+                const admin = admins.find((a) => normalizeAdminUsername(a.username) === normUser);
+                const invalidatedAfter = Number(admin?.sessionInvalidatedAfter || 0);
+                if (
+                    admin &&
+                    admin.role === resolvedAdmin.role &&
+                    !(invalidatedAfter > 0 && resolvedAdmin.issuedAt < invalidatedAfter)
+                ) {
+                    valid = true;
+                } else if (!admin && envOwner.enabled && normUser === envOwner.envUser && resolvedAdmin.role === 'owner') {
+                    valid = true;
+                }
+            }
+            if (valid) {
+                req.adminAuth = {
+                    username: resolvedAdmin.username,
+                    displayName: resolvedAdmin.displayName,
+                    role: resolvedAdmin.role,
+                    authSource: resolvedAdmin.authSource,
+                    issuedAt: resolvedAdmin.issuedAt,
+                };
+            } else {
+                await revokeAdminAccessToken(store, rawAdminToken).catch(() => undefined);
+            }
+            return next();
+        } catch (err) {
+            return next(err);
+        }
+    };
+    app.use(attachAdminTokenAuth);
     // Allow safe method-override tunneling (POST + X-HTTP-Method-Override: PUT|PATCH|DELETE)
-    // on admin/manager APIs so CDNs/proxies that block or strip bodies on PUT/PATCH/DELETE still work.
+    // on admin/manager/lyrics APIs so CDNs/proxies that block or strip bodies on PUT/PATCH/DELETE still work.
     // Mounted before adminCsrfMiddleware and auth gates so all security checks run identically.
-    app.use(['/api/admin', '/api/manager'], (req, _res, next) => {
+    app.use(['/api/admin', '/api/manager', '/api/lyrics'], (req, _res, next) => {
         if (req.method === 'POST') {
             const override = String(req.headers['x-http-method-override'] || '').trim().toUpperCase();
             if (override === 'PUT' || override === 'PATCH' || override === 'DELETE') {
@@ -1121,22 +1167,6 @@ async function startServer() {
         const pathOnly = (req.originalUrl || '').split('?')[0];
         if (pathOnly === '/api/admin/login') return next();
         const rawAdminToken = extractAdminToken(req);
-        if (!(req.session?.user?.username && req.session.adminRole) && rawAdminToken) {
-            try {
-                const resolvedAdmin = await resolveAdminAccessToken(store, rawAdminToken);
-                if (resolvedAdmin) {
-                    req.adminAuth = {
-                        username: resolvedAdmin.username,
-                        displayName: resolvedAdmin.displayName,
-                        role: resolvedAdmin.role,
-                        authSource: resolvedAdmin.authSource,
-                        issuedAt: resolvedAdmin.issuedAt,
-                    };
-                }
-            } catch (tokenErr) {
-                return next(tokenErr);
-            }
-        }
         requireAdminSession(req, res, () => {
             void (async () => {
                 try {
@@ -1525,13 +1555,7 @@ async function startServer() {
         if (payload && Array.isArray(payload.admins) && payload.admins.length > 0) {
             return payload.admins;
         }
-        // Fallback to default
-        return [{
-            username: 'admin',
-            passwordHash: await bcrypt.hash('kheime2026', 10),
-            role: 'owner',
-            createdAt: Date.now()
-        }];
+        return [];
     };
     
     const saveAdminUsers = async (admins: AdminUser[]) => {
@@ -1602,7 +1626,8 @@ async function startServer() {
 
     // User: Get personal stats
     app.get('/api/user/stats', authenticate, async (req, res) => {
-        const username = req.session.user!.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const row = await store.getUserRow(username);
         if (!row) return res.json({ history: [], stats: { daily: {} } });
         const pruned = pruneUserRowMissingTracks(row, storageDir);
@@ -1661,7 +1686,8 @@ async function startServer() {
     app.post('/api/music/play', authenticate, async (req, res) => {
         const { songId: incomingSongId, songName, artist, coverUrl, device: bodyDevice } = req.body || {};
         const songId = canonicalSongId(incomingSongId);
-        const username = req.session.user.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const device = detectClientDevice(req, bodyDevice);
         const existing = await store.getUserRow(username);
         if (!existing) return res.status(404).json({ error: 'User not found' });
@@ -1711,7 +1737,8 @@ async function startServer() {
     // one request. Aggregates by songId (cap 1000), updates listening history, and records each
     // unique track's play with the same anti-abuse path as /api/music/play.
     app.post('/api/music/play/batch', authenticate, async (req, res) => {
-        const username = req.session.user.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const device = detectClientDevice(req, req.body?.device);
         const rawPlays: any[] = Array.isArray(req.body?.plays) ? req.body.plays : [];
         if (!rawPlays.length) return res.status(400).json({ error: 'plays array required' });
@@ -1774,7 +1801,8 @@ async function startServer() {
     app.post('/api/music/duration', authenticate, async (req, res) => {
         const { songId: incomingSongId, duration } = req.body;
         const songId = canonicalSongId(incomingSongId);
-        const username = req.session.user.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         if (!songId || duration === undefined) return res.status(400).json({ error: 'Missing data' });
         
         try {
@@ -3645,7 +3673,8 @@ async function startServer() {
     app.get('/api/suggestions/my-taste', authenticate, async (req, res) => {
         await reloadMusicIndexFromCacheIfStale();
 
-        const username = req.session.user.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const dayKey = todayKey();
         const cacheKey = `${dayKey}:${username}`;
         // Exactly one daily playlist per user — no manual refresh, no replays.
@@ -3750,7 +3779,8 @@ async function startServer() {
     app.get('/api/suggestions/by-preferences', authenticate, async (req, res) => {
         await reloadMusicIndexFromCacheIfStale();
 
-        const username = req.session.user.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const dayKey = todayKey();
 
         const row = await store.getUserRow(username);
@@ -3849,7 +3879,8 @@ async function startServer() {
 
     // ---------- /api/user/preferences -------------------------------------
     app.get('/api/user/preferences', authenticate, async (req, res) => {
-        const username = req.session.user.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'User not found' });
         const merged = mergeUserPreferences(row);
@@ -3861,7 +3892,8 @@ async function startServer() {
     });
 
     app.put('/api/user/preferences', authenticate, async (req, res) => {
-        const username = req.session.user.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'User not found' });
 
@@ -4562,9 +4594,9 @@ async function startServer() {
         }
     });
 
-    app.put('/api/lyrics', requireAdminSession, async (req, res) => {
+    app.put('/api/lyrics', adminCsrfMiddleware, requireAdminSession, async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-        const username = req.session.user!.username;
+        const username = getRequestAdmin(req)?.username || getRequestUser(req)?.username || 'admin';
         const rawPath = String(req.body?.path || '');
         const rawText = String(req.body?.text ?? '').trim();
         const rawSource = String(req.body?.source || '').trim();
@@ -4681,9 +4713,9 @@ async function startServer() {
         }
     });
 
-    app.post('/api/lyrics/sync', express.json(), requireAdminSession, async (req, res) => {
+    app.post('/api/lyrics/sync', express.json(), adminCsrfMiddleware, requireAdminSession, async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store');
-        const username = req.session.user!.username;
+        const username = getRequestAdmin(req)?.username || getRequestUser(req)?.username || 'admin';
         const rawPath = String(req.body?.path || '');
         const storageKey = catalogPathFromLyricsClientInput(rawPath);
         if (!storageKey) {
@@ -5126,8 +5158,10 @@ async function startServer() {
     };
 
     app.post('/api/feedback', authenticate, async (req, res) => {
-        const username = req.session.user.username;
-        const displayName = req.session.user.displayName || username;
+        const reqUser = getRequestUser(req);
+        const username = reqUser?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
+        const displayName = reqUser?.displayName || username;
         const message = String(req.body?.message || '').trim();
         if (!message) return res.status(400).json({ error: 'Message is required' });
         if (message.length > 4000) return res.status(400).json({ error: 'Message is too long (max 4000 chars)' });
@@ -5897,7 +5931,8 @@ async function startServer() {
 
     app.get('/api/uploads/quota', authenticate, async (req, res) => {
         try {
-            const username = req.session.user!.username;
+            const username = getRequestUser(req)?.username || '';
+            if (!username) return res.status(401).json({ error: 'unauthorized' });
             const log = await loadUploadLog();
             const today = todayKey();
             const used = log.byDate?.[today]?.[username] || 0;
@@ -5915,14 +5950,15 @@ async function startServer() {
     });
 
     app.post('/api/uploads/track', authenticate, trackUpload.single('file'), async (req, res) => {
-        const username = req.session.user!.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const file = req.file as Express.Multer.File | undefined;
 
         if (!file) return res.status(400).json({ error: 'no_file' });
 
         const uploadRow = await store.getUserRow(username);
         const uploadProfile = (uploadRow?.profile || {}) as Record<string, unknown>;
-        if (!isArtistUser(uploadProfile) && !req.session.adminRole) {
+        if (!isArtistUser(uploadProfile) && !getRequestAdmin(req)) {
             fs.existsSync(file.path) && fs.unlinkSync(file.path);
             return res.status(403).json({ error: 'artist_required' });
         }
@@ -6842,7 +6878,8 @@ async function startServer() {
             .slice(0, 120);
 
     app.post('/api/user/listen-duration', authenticate, async (req, res) => {
-        const username = req.session.user!.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const body = (req.body || {}) as {
             songId?: string;
             duration?: number;
@@ -6891,7 +6928,8 @@ async function startServer() {
     app.get('/api/user/playback-progress', authenticate, async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store');
         try {
-            const username = req.session.user!.username;
+            const username = getRequestUser(req)?.username || '';
+            if (!username) return res.status(401).json({ error: 'unauthorized' });
             const doc = await loadLongTrackProgressDoc(store, username);
             res.json({ entries: doc.entries, updatedAt: doc.updatedAt });
         } catch (err) {
@@ -6902,7 +6940,8 @@ async function startServer() {
 
     app.put('/api/user/playback-progress', authenticate, async (req, res) => {
         try {
-            const username = req.session.user!.username;
+            const username = getRequestUser(req)?.username || '';
+            if (!username) return res.status(401).json({ error: 'unauthorized' });
             const result = await upsertLongTrackProgress(store, username, req.body);
             if (result.entry) {
                 void recordDeepListenEvent(store, {
@@ -6922,7 +6961,8 @@ async function startServer() {
 
     app.delete('/api/user/playback-progress/:key', authenticate, async (req, res) => {
         try {
-            const username = req.session.user!.username;
+            const username = getRequestUser(req)?.username || '';
+            if (!username) return res.status(401).json({ error: 'unauthorized' });
             const key = String(req.params.key || '').trim();
             if (!key) return res.status(400).json({ error: 'key_required' });
             const deleted = await deleteLongTrackProgress(store, username, key);
@@ -7019,7 +7059,7 @@ async function startServer() {
     registerAdminArtistRoutes(app, {
         store,
         adminAuthenticate,
-        adminUsername: (req) => req.session.user?.username || 'admin',
+        adminUsername: (req) => getRequestAdmin(req)?.username || req.session.user?.username || 'admin',
         platformAdminUsernames: async () => (await getAdminUsers()).map((a) => a.username),
         storageDir,
         usersMusicsDirName: 'Users-Musics',
@@ -7230,7 +7270,7 @@ async function startServer() {
         mutateLyricsDoc: ((mutator: any) => mutateSharedLyricsDoc(store, mutator)) as any,
         invalidateLyricsDocCache,
         onLyricsMetaChanged: updateSingleLyricsMeta,
-        adminUsername: (req) => req.session.user?.username || 'admin',
+        adminUsername: (req) => getRequestAdmin(req)?.username || req.session.user?.username || 'admin',
         uploadsDir,
     });
 
@@ -7242,7 +7282,13 @@ async function startServer() {
         onLyricsMetaChanged: updateSingleLyricsMeta,
         generateLyricsPage,
         invalidateSitemapCache,
-        adminUsername: (req) => req.session.user?.username || 'admin',
+        adminUsername: (req) => getRequestAdmin(req)?.username || req.session.user?.username || 'admin',
+        getAdminPermissions: async (username) => {
+            const admins = await getAdminUsers();
+            const found = admins.find((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(username));
+            if (!found) return null;
+            return found.role === 'owner' ? createFullPermissions() : normalizeAdminPermissions(found.permissions);
+        },
         logActivity: (req, action, details) => void logActivity(req, action, details),
     });
 
@@ -7250,7 +7296,7 @@ async function startServer() {
         store,
         adminAuthenticate,
         getMusicIndex: () => musicIndex,
-        adminUsername: (req) => req.session.user?.username || 'admin',
+        adminUsername: (req) => getRequestAdmin(req)?.username || req.session.user?.username || 'admin',
     });
 
     void recoverAiLyricsJobs(store)
@@ -9704,7 +9750,7 @@ async function startServer() {
             let row = await resolveUserRowByIdentifier(store, sessionUser.username);
             if (!row) return sendApiError(res, 401, 'unauthorized', 'نشست نامعتبر');
             row = await ensureNonPhoneUsername(store, row, { storageDir });
-            if (!req.session.adminRole && (row.profile as Record<string, unknown>)?.isSuspended === true) {
+            if (!getRequestAdmin(req) && (row.profile as Record<string, unknown>)?.isSuspended === true) {
                 if (req.session?.user) delete req.session.user;
                 return sendApiError(res, 403, 'account_suspended', 'این حساب کاربری توسط مدیریت مسدود شده است.');
             }
@@ -9721,7 +9767,7 @@ async function startServer() {
                 ? await ensureOwnEitaaKhimeCode(store, row).catch(() => ({ eligible: false, claimed: false, code: null as string | null }))
                 : { eligible: false, claimed: false, code: null as string | null };
             const profile = sanitizePublicProfile(rawProfile);
-            let isAdmin = !!(req.session.adminRole || row.username === 'admin');
+            let isAdmin = Boolean(getRequestAdmin(req) || row.username === 'admin');
             if (!isAdmin) {
                 const admins = await getAdminUsers();
                 isAdmin = admins.some((a) => a.username === row.username);
@@ -9965,7 +10011,8 @@ async function startServer() {
     // User Playlists
     app.get('/api/user/playlists', authenticate, async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store');
-        const username = req.session.user!.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const row = await store.getUserRow(username);
         if (!row) return res.json({ playlists: [] });
         const profile = row.profile as Record<string, unknown>;
@@ -10010,20 +10057,23 @@ async function startServer() {
     });
 
     app.post('/api/user/playlists', authenticate, async (req, res) => {
-        const { name, isPublic } = req.body;
-        const username = req.session.user!.username;
+        const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+        if (!rawName) return res.status(400).json({ error: 'invalid_name', message: 'نام پلی‌لیست الزامی است.' });
+        if (rawName.length > 120) return res.status(400).json({ error: 'name_too_long', message: 'نام پلی‌لیست نباید بیش از ۱۲۰ کاراکتر باشد.' });
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'User not found' });
-        const playlists = row.playlists as any[];
+        const playlists = Array.isArray(row.playlists) ? row.playlists as any[] : [];
 
         const now = Date.now();
         const newPlaylist = {
-            id: String(now),
-            name,
+            id: `${now}-${crypto.randomBytes(4).toString('hex')}`,
+            name: rawName,
             cover: null,
             tracks: [],
             owner: username,
-            isPublic: Boolean(isPublic),
+            isPublic: Boolean(req.body?.isPublic),
             createdAt: now,
             updatedAt: now,
         };
@@ -10037,15 +10087,21 @@ async function startServer() {
     });
 
     app.post('/api/user/playlists/:id/add', authenticate, async (req, res) => {
-        const { track } = req.body;
+        const track = req.body?.track;
+        if (!track || typeof track !== 'object' || typeof track.path !== 'string' || !track.path.trim() || track.path.length > 1024 || track.path.includes('\0') || track.path.includes('..')) {
+            return res.status(400).json({ error: 'invalid_track', message: 'اطلاعات ترک نامعتبر است.' });
+        }
         const { id } = req.params;
-        const row = await store.getUserRow(req.session.user!.username);
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
+        const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'User not found' });
-        const playlists = row.playlists as any[];
+        const playlists = Array.isArray(row.playlists) ? row.playlists as any[] : [];
 
         const playlist = playlists.find((p: any) => p.id === id);
         if (playlist) {
-            if (!playlist.tracks.some((t: any) => t.path === track.path)) {
+            if (!Array.isArray(playlist.tracks)) playlist.tracks = [];
+            if (!playlist.tracks.some((t: any) => t && t.path === track.path)) {
                 playlist.tracks.push(track);
                 playlist.updatedAt = Date.now();
                 await store.saveUserRow(row);
@@ -10058,15 +10114,18 @@ async function startServer() {
     });
 
     app.post('/api/user/playlists/:id/remove', authenticate, async (req, res) => {
-        const { trackPath } = req.body;
+        const trackPath = typeof req.body?.trackPath === 'string' ? req.body.trackPath : '';
+        if (!trackPath) return res.status(400).json({ error: 'invalid_track_path', message: 'مسیر ترک الزامی است.' });
         const { id } = req.params;
-        const row = await store.getUserRow(req.session.user!.username);
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
+        const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'User not found' });
-        const playlists = row.playlists as any[];
+        const playlists = Array.isArray(row.playlists) ? row.playlists as any[] : [];
 
         const playlist = playlists.find((p: any) => p.id === id);
         if (playlist) {
-            playlist.tracks = playlist.tracks.filter((t: any) => t.path !== trackPath);
+            playlist.tracks = (Array.isArray(playlist.tracks) ? playlist.tracks : []).filter((t: any) => t?.path !== trackPath);
             playlist.updatedAt = Date.now();
             await store.saveUserRow(row);
             invalidateCommunityPlaylistsCache();
@@ -10077,11 +10136,13 @@ async function startServer() {
     });
 
     app.post('/api/user/playlists/:id/visibility', authenticate, async (req, res) => {
-        const { isPublic } = req.body;
+        const { isPublic } = req.body || {};
         const { id } = req.params;
-        const row = await store.getUserRow(req.session.user!.username);
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
+        const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'User not found' });
-        const playlists = row.playlists as any[];
+        const playlists = Array.isArray(row.playlists) ? row.playlists as any[] : [];
 
         const playlist = playlists.find((p: any) => p.id === id);
         if (playlist) {
@@ -10098,7 +10159,8 @@ async function startServer() {
     // Favorites
     app.get('/api/user/favorites', authenticate, async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store');
-        const username = req.session.user!.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const row = await store.getUserRow(username);
         if (!row) return res.json({ favorites: [], favoritePlaylists: [] });
         const before = Array.isArray(row.favoritePlaylists) ? row.favoritePlaylists : [];
@@ -10119,7 +10181,8 @@ async function startServer() {
         res.setHeader('Cache-Control', 'private, no-store');
         const catalogRef = String(req.query.catalogRef || '').trim();
         if (!catalogRef) return res.status(400).json({ error: 'catalogRef required' });
-        const username = req.session.user!.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const resolved = await resolveLibraryPlaylistWithTracks(catalogRef, username);
         if (!resolved) return res.status(404).json({ error: 'Playlist not found' });
         res.json({ playlist: resolved });
@@ -10128,7 +10191,8 @@ async function startServer() {
     app.post('/api/user/favorites/playlists/toggle', authenticate, async (req, res) => {
         const { playlist: raw } = req.body || {};
         if (!raw || typeof raw !== 'object') return res.status(400).json({ error: 'playlist required' });
-        const username = req.session.user!.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'User not found' });
 
@@ -10182,7 +10246,9 @@ async function startServer() {
     // ─── Album favorites ────────────────────────────────────────────────────
     app.get('/api/user/favorites/albums', authenticate, async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store');
-        const row = await store.getUserRow(req.session.user!.username);
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
+        const row = await store.getUserRow(username);
         const savedAlbums = Array.isArray((row as any)?.savedAlbums) ? (row as any).savedAlbums : [];
         res.json({ savedAlbums });
     });
@@ -10191,7 +10257,8 @@ async function startServer() {
         res.setHeader('Cache-Control', 'private, no-store');
         const { albumName, artistName } = req.body || {};
         if (!albumName || typeof albumName !== 'string') return res.status(400).json({ error: 'albumName required' });
-        const username = req.session.user!.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'not_found' });
         let savedAlbums: Array<{ name: string; artistName: string; savedAt: number }> =
@@ -10211,12 +10278,17 @@ async function startServer() {
     // ────────────────────────────────────────────────────────────────────────
 
     app.post('/api/user/favorites/toggle', authenticate, async (req, res) => {
-        const { track } = req.body;
-        const row = await store.getUserRow(req.session.user!.username);
+        const track = req.body?.track;
+        if (!track || typeof track !== 'object' || typeof track.path !== 'string' || !track.path.trim() || track.path.length > 1024 || track.path.includes('\0') || track.path.includes('..')) {
+            return res.status(400).json({ error: 'invalid_track', message: 'اطلاعات ترک نامعتبر است.' });
+        }
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
+        const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'User not found' });
         let favorites = Array.isArray(row.favorites) ? [...row.favorites] : [];
 
-        const index = favorites.findIndex((t: any) => t.path === track.path);
+        const index = favorites.findIndex((t: any) => t && t.path === track.path);
         if (index > -1) {
             favorites.splice(index, 1);
         } else {
@@ -10225,9 +10297,9 @@ async function startServer() {
             void bumpPlatformMetric(store, 'likesAdded', 1).catch(() => undefined);
             void bumpCampaignMetric(store, 'likesAdded', 1, {
                 device,
-                username: req.session.user!.username,
+                username,
             }).catch(() => undefined);
-            void touchCampaignUser(store, req.session.user!.username, { device, kind: 'like' }).catch(() => undefined);
+            void touchCampaignUser(store, username, { device, kind: 'like' }).catch(() => undefined);
         }
         row.favorites = favorites;
         await store.saveUserRow(row);
@@ -10236,7 +10308,8 @@ async function startServer() {
 
     // Recently Played
     app.get('/api/user/recently-played', authenticate, async (req, res) => {
-        const username = req.session.user!.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const row = await store.getUserRow(username);
         if (!row) return res.json({ recentlyPlayed: [] });
         const pruned = pruneUserRowMissingTracks(row, storageDir);
@@ -10256,7 +10329,9 @@ async function startServer() {
         if (trackFileExists(storageDir, trackPath)) {
             return res.json({ ok: true, path: trackPath, exists: true });
         }
-        const result = await purgeTrackReferencesForUser(store, req.session.user!.username, trackPath);
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
+        const result = await purgeTrackReferencesForUser(store, username, trackPath);
         res.json({
             ok: true,
             path: trackPath,
@@ -10266,9 +10341,10 @@ async function startServer() {
     });
 
     app.post('/api/user/recently-played', authenticate, async (req, res) => {
-        const { item } = req.body;
+        const { item } = req.body || {};
         if (!item || !item.id || !item.type) return res.status(400).json({ error: 'Invalid item' });
-        const username = req.session.user!.username;
+        const username = getRequestUser(req)?.username || '';
+        if (!username) return res.status(401).json({ error: 'unauthorized' });
         const row = await store.getUserRow(username);
         if (!row) return res.status(404).json({ error: 'User not found' });
         
@@ -10296,8 +10372,8 @@ async function startServer() {
                     const username = safePublicUsername(profile, row.username);
                     const displayName = String(profile.displayName || username);
                     const publicEnabled = isProfilePublic(profile, row.username);
-                    const viewer = req.session.user?.username || null;
-                    const viewerIsAdmin = Boolean(req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole));
+                    const viewer = getRequestUser(req)?.username || null;
+                    const viewerIsAdmin = Boolean(getRequestAdmin(req) || viewer === 'admin');
                     if (!publicEnabled && !viewerIsAdmin && viewer !== row.username) {
                         return null;
                     }
@@ -10343,8 +10419,8 @@ async function startServer() {
         const username = row.username;
         const profile = row.profile as any;
         const publicHandle = safePublicUsername(profile, username);
-        const viewer = req.session.user?.username || null;
-        const viewerIsAdmin = Boolean(req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole));
+        const viewer = getRequestUser(req)?.username || null;
+        const viewerIsAdmin = Boolean(getRequestAdmin(req) || viewer === 'admin');
         const publicEnabled = isProfilePublic(profile, username);
         if (!publicEnabled && !viewerIsAdmin && viewer !== username) {
             // Hide existence
@@ -10370,8 +10446,8 @@ async function startServer() {
         const username = row.username;
         const profile = row.profile as any;
         const publicHandle = safePublicUsername(profile, username);
-        const viewer = req.session.user?.username || null;
-        const viewerIsAdmin = Boolean(req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole));
+        const viewer = getRequestUser(req)?.username || null;
+        const viewerIsAdmin = Boolean(getRequestAdmin(req) || viewer === 'admin');
         const publicEnabled = isProfilePublic(profile, username);
         if (!publicEnabled && !viewerIsAdmin && viewer !== username) {
             return res.status(404).json({ error: 'User not found' });
@@ -10402,10 +10478,8 @@ async function startServer() {
         const username = row.username;
         const profile = row.profile as Record<string, unknown>;
         const publicHandle = safePublicUsername(profile, username);
-        const viewer = req.session.user?.username || null;
-        const viewerIsAdmin = Boolean(
-            req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole),
-        );
+        const viewer = getRequestUser(req)?.username || null;
+        const viewerIsAdmin = Boolean(getRequestAdmin(req) || viewer === 'admin');
         const isOwner = viewer === username;
         const playlists = Array.isArray(row.playlists) ? (row.playlists as Record<string, unknown>[]) : [];
         const playlist = playlists.find(
@@ -10488,7 +10562,7 @@ async function startServer() {
     });
 
     // Admin Playlist Cover Upload (strictly authenticated + path confined)
-    app.post('/api/playlists/playlists/cover', adminAuthenticate, upload.single('cover'), async (req, res) => {
+    app.post('/api/playlists/playlists/cover', adminCsrfMiddleware, adminAuthenticate, upload.single('cover'), async (req, res) => {
         const rawPlaylist = String(req.body?.playlist || '').trim();
         if (!req.file || !rawPlaylist) {
             if (req.file?.path && fs.existsSync(req.file.path)) fs.rmSync(req.file.path, { force: true });

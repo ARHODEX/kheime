@@ -152,6 +152,7 @@ import { PlaylistCoverThumb } from './components/PlaylistCoverThumb';
 import { catalogPathFromLyricsClientInput } from '../../shared/lyricsPath';
 import { sanitizeHighlightHtml } from '../../shared/highlightHtml';
 import { fetchLyricsForPath, normalizeLyricsJson, lyricsDisplayText, type LyricsPayload } from '../../lib/lyricsApi';
+import { adminFetch } from '../../lib/adminFetch';
 import { PlayerSeekBar } from './components/player/PlayerSeekBar';
 import { MiniPlayerProgress } from './components/player/MiniPlayerProgress';
 import { DesktopPlayerBar } from './components/player/DesktopPlayerBar';
@@ -1126,7 +1127,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   async function logTrackPlay(track: Track) {
     try {
-      await fetch('/api/music/play', {
+      await fetch('/api/music/play', authFetchInit({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1135,7 +1136,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           artist: track.artist || 'مداح ناشناس',
           coverUrl: `/api/cover?file=${encodeURIComponent(track.path)}`
         })
-      });
+      }));
     } catch (err) {
       console.error('Failed to log play event:', err);
     }
@@ -1156,12 +1157,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       playlistName: String(pl.name || playlistId),
     });
     try {
-      const res = await fetch('/api/playlists/play-count', {
+      const res = await fetch('/api/playlists/play-count', authFetchInit({
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ owner: pl.owner, playlistId }),
-      });
+      }));
       if (res.ok) {
         const data = await res.json();
         if (typeof data.playCount === 'number') setPlaylistPlayCount(data.playCount);
@@ -2012,12 +2012,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     const owner = sessionUserRef.current;
     if (!owner) return;
     try {
-      const res = await fetch('/api/user/preferences', {
+      const res = await fetch('/api/user/preferences', authFetchInit({
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify(updates),
-      });
+      }));
       if (sessionUserRef.current !== owner) return;
       if (res.ok) {
         const data = await res.json();
@@ -2814,7 +2813,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     const owner = sessionUserRef.current;
     if (!owner) return;
     try {
-      const res = await fetch('/api/admin/users', authFetchInit());
+      const res = await adminFetch('/api/admin/users');
       if (sessionUserRef.current !== owner) return;
       const data = await res.json();
       if (sessionUserRef.current !== owner) return;
@@ -3551,13 +3550,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     const owner = sessionUserRef.current;
     if (!owner || genres.length === 0) return false;
     try {
-      const res = await fetch('/api/user/preferences', {
+      const res = await fetch('/api/user/preferences', authFetchInit({
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        cache: 'no-store',
         body: JSON.stringify({ genres }),
-      });
+      }));
       if (sessionUserRef.current !== owner) return false;
       if (!res.ok) return false;
       const data = await res.json();
@@ -4108,12 +4105,14 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     setFeedbackSending(true);
     try {
       const init = authFetchInit();
+      const headers = new Headers(init.headers);
+      headers.set('Content-Type', 'application/json');
       const lang = typeof navigator !== 'undefined' ? navigator.language || 'fa' : 'fa';
       const appVersion = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_APP_VERSION || '';
       const res = await fetch('/api/feedback', {
         ...init,
         method: 'POST',
-        headers: { ...(init.headers as Record<string, string>), 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           message,
           reasonCode: feedbackReasonCode,
@@ -4207,13 +4206,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }
 
     try {
-      const res = await fetch('/api/user/favorites/toggle', {
+      const res = await fetch('/api/user/favorites/toggle', authFetchInit({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        cache: 'no-store',
         body: JSON.stringify({ track })
-      });
+      }));
       if (!res.ok) {
         // Rollback on error
         loadFavorites();
@@ -4228,13 +4225,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (!requireAuth('برای ذخیره پلی‌لیست در کتابخانه وارد حساب کاربری خود شوید.')) return;
     try {
       const payload = preparePlaylistForLibrarySave(playlist as unknown as Record<string, unknown>);
-      const res = await fetch('/api/user/favorites/playlists/toggle', {
+      const res = await fetch('/api/user/favorites/playlists/toggle', authFetchInit({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        cache: 'no-store',
         body: JSON.stringify({ playlist: payload }),
-      });
+      }));
       if (res.ok) {
         const data = (await res.json()) as { isFavorite?: boolean };
         await loadFavorites();
@@ -4418,9 +4413,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     setLyricsSyncing(true);
     setLyricsSyncPhase('در حال بررسی LRCLIB…');
     try {
-      const res = await fetch('/api/lyrics/sync?stream=1', {
+      const res = await adminFetch('/api/lyrics/sync?stream=1', {
         method: 'POST',
-        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/x-ndjson',
@@ -4523,9 +4517,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     const t = window.setTimeout(() => ac.abort(), 20000);
     setLyricsSaving(true);
     try {
-      const res = await fetch('/api/lyrics', {
+      const res = await adminFetch('/api/lyrics', {
         method: 'PUT',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           path: catalogPathFromLyricsClientInput(lyricsTarget.path),
@@ -4626,6 +4619,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/uploads/track');
         xhr.withCredentials = true;
+        xhr.setRequestHeader('X-Khime-Client', 'web');
+        xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+        const accessToken = getStoredAccessToken();
+        if (accessToken) xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
         xhr.upload.onprogress = (e) => {
           if (e.lengthComputable) {
             setUploadInFlight({ name: file.name, progress: Math.round((e.loaded / e.total) * 100) });
@@ -4748,7 +4745,7 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     
     setIsUploadingCover(true);
     try {
-      const res = await fetch('/api/playlists/playlists/cover', {
+      const res = await adminFetch('/api/playlists/playlists/cover', {
         method: 'POST',
         body: formData
       });
@@ -5077,11 +5074,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (!username || !newPassword) return;
     setAdminPasswordBusy(true);
     try {
-      const res = await fetch(`/api/admin/users/${encodeURIComponent(username)}/password`, {
+      const res = await adminFetch(`/api/admin/users/${encodeURIComponent(username)}/password`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' },
-        credentials: 'include',
-        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ newPassword }),
       });
       if (res.ok) {
@@ -5101,11 +5096,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   const handleAdminUserUpdate = async (username: string, updates: any) => {
     try {
-      const res = await fetch(`/api/admin/users/${username}/update`, {
+      const res = await adminFetch(`/api/admin/users/${encodeURIComponent(username)}/update`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' },
-        credentials: 'include',
-        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates)
       });
       if (res.ok) {
@@ -5826,11 +5819,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (!reportModalTrack) return;
     try {
       const init = authFetchInit();
+      const headers = new Headers(init.headers);
+      headers.set('Content-Type', 'application/json');
       const lang = structured?.language || (typeof navigator !== 'undefined' ? navigator.language || 'fa' : 'fa');
       const res = await fetch('/api/music/report', {
         ...init,
         method: 'POST',
-        headers: { ...(init.headers as Record<string, string>), 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           path: reportModalTrack.path,
           title: reportModalTrack.title || reportModalTrack.name,
@@ -5856,11 +5851,13 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (!reportModalPlaylist) return;
     try {
       const init = authFetchInit();
+      const headers = new Headers(init.headers);
+      headers.set('Content-Type', 'application/json');
       const lang = structured?.language || (typeof navigator !== 'undefined' ? navigator.language || 'fa' : 'fa');
       const res = await fetch('/api/playlists/report', {
         ...init,
         method: 'POST',
-        headers: { ...(init.headers as Record<string, string>), 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           playlistId: reportModalPlaylist.id || reportModalPlaylist.path || reportModalPlaylist.name,
           name: reportModalPlaylist.name,

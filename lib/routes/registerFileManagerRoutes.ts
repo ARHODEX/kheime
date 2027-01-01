@@ -19,6 +19,7 @@ import { collectAudioPathsUnder } from '../services/trackReferences';
 import { purgeDeletedTracksFromSystem } from '../services/trackCatalogCleanup';
 import { UPLOADED_MUSICS_PLAYLIST_ID, isUploadedMusicsPlaylist } from '../../src/shared/uploadedPlaylist';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { getRequestAdmin } from '../utils/auth';
 import { applyImageCdnCacheHeaders, applyStreamCacheHeaders } from '../utils/cdnImageCache';
 import {
     applyProtectedAudioHeaders,
@@ -257,7 +258,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
     app.post('/api/delete', async (req, res) => {
         const { dir, name, password } = req.body;
-        const isAdmin = req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole);
+        const isAdmin = Boolean(getRequestAdmin(req) || req.session?.user?.username === 'admin');
 
         if (!isAdmin && !isFileManagerUnlocked(req) && !(await checkFmPasswordAndMigrate(password))) {
             return res.status(403).json({ success: false, message: 'Invalid password' });
@@ -320,7 +321,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
     app.post('/api/copy', async (req, res) => {
         const { dir, names, target, password } = req.body;
-        const isAdmin = req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole);
+        const isAdmin = Boolean(getRequestAdmin(req) || req.session?.user?.username === 'admin');
 
         if (!isAdmin && !isFileManagerUnlocked(req) && !(await checkFmPasswordAndMigrate(password))) {
             return res.status(403).json({ success: false, message: 'Invalid password' });
@@ -365,7 +366,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
     app.post('/api/move', async (req, res) => {
         const { dir, names, target, password } = req.body;
-        const isAdmin = req.session.user && (req.session.user.username === 'admin' || !!req.session.adminRole);
+        const isAdmin = Boolean(getRequestAdmin(req) || req.session?.user?.username === 'admin');
 
         if (!isAdmin && !isFileManagerUnlocked(req) && !(await checkFmPasswordAndMigrate(password))) {
             return res.status(403).json({ success: false, message: 'Invalid password' });

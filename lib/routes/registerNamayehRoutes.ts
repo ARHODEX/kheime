@@ -61,7 +61,7 @@ import { extractNamayehThumbnail, namayehFileSizeBytes, probeVideoDurationSec, t
 import { enqueue, registerWorker } from '../queue/queue';
 import { optimizeBannerImage } from '../utils/imageOptimizer';
 import { followArtist, followState, listFollowingArtists, unfollowArtist } from '../services/artistFollows';
-import { getRequestUser, optionalUserSession } from '../utils/auth';
+import { getRequestAdmin, getRequestUser, optionalUserSession } from '../utils/auth';
 import { extractReportForensics } from '../utils/reportForensics';
 
 function moveFileSafe(src: string, dest: string): void {
@@ -161,7 +161,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       req.session.user.username = row.username;
     }
     const profile = row.profile as Record<string, unknown>;
-    const isAdmin = !!(req.session.adminRole || row.username === 'admin');
+    const isAdmin = Boolean(getRequestAdmin(req) || row.username === 'admin');
     if (!canUseArtistStudio(profile, isAdmin)) {
       return res.status(403).json({ error: 'artist_required' });
     }
@@ -504,7 +504,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     videoUpload.single('video'),
     async (req, res) => {
       const file = req.file;
-      const username = req.session.user!.username;
+      const username = getRequestUser(req)?.username || '';
+      if (!username) return res.status(401).json({ error: 'login_required' });
       if (!file) return res.status(400).json({ error: 'no_file' });
 
       try {
@@ -704,10 +705,11 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
   app.get('/api/studio/track-options', authenticate, requireArtist, async (req, res) => {
     const query = parseListQuery(req, { defaultLimit: 100, maxLimit: 500 });
-    const username = req.session.user!.username;
+    const username = getRequestUser(req)?.username || '';
+    if (!username) return res.status(401).json({ error: 'login_required' });
     const row = await store.getUserRow(username);
     const profile = (row?.profile || {}) as Record<string, unknown>;
-    const isAdmin = !!(req.session.adminRole || username === 'admin');
+    const isAdmin = Boolean(getRequestAdmin(req) || username === 'admin');
 
     let pool: Record<string, unknown>[];
     if (isArtistUser(profile) && row) {

@@ -9,7 +9,15 @@ const TUNNELABLE_METHODS = new Set(['PUT', 'PATCH', 'DELETE']);
 
 function isAdminOrManagerApi(input: string): boolean {
   const path = input.split('?')[0];
-  return path.startsWith('/api/admin/') || path === '/api/admin' || path.startsWith('/api/manager/') || path === '/api/manager';
+  return (
+    path.startsWith('/api/admin/') ||
+    path === '/api/admin' ||
+    path.startsWith('/api/manager/') ||
+    path === '/api/manager' ||
+    path === '/api/lyrics' ||
+    path.startsWith('/api/lyrics/') ||
+    path === '/api/playlists/playlists/cover'
+  );
 }
 
 function shouldRetryWithMethodOverride(res: Response): boolean {

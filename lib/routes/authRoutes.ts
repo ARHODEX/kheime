@@ -44,12 +44,7 @@ export const getAdminUsers = async (store: MontiboxDataStore): Promise<AdminUser
   if (payload && Array.isArray(payload.admins) && payload.admins.length > 0) {
     return payload.admins;
   }
-  return [{
-    username: 'admin',
-    passwordHash: await bcrypt.hash('kheime2026', 10),
-    role: 'owner',
-    createdAt: Date.now()
-  }];
+  return [];
 };
 
 export const logActivity = async (req: express.Request, action: string, details: any, store: MontiboxDataStore) => {

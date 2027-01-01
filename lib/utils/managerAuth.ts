@@ -171,9 +171,10 @@ export function createManagerSessionMiddleware(store: MontiboxDataStore): Reques
       })
     : new FileSessionStore(path.join(store.usersDir, 'manager-sessions'));
 
+  const devFallbackSecret = randomBytes(32).toString('hex');
   const middleware = session({
     name: 'khime_manager_sid',
-    secret: process.env.MANAGER_SESSION_SECRET || process.env.SESSION_SECRET || 'dev-only-session-secret',
+    secret: process.env.MANAGER_SESSION_SECRET || process.env.SESSION_SECRET || devFallbackSecret,
     store: sessStore,
     resave: false,
     saveUninitialized: false,
@@ -192,15 +193,26 @@ export function createManagerSessionMiddleware(store: MontiboxDataStore): Reques
       if (err) return next(err);
       const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
       const isHttps = req.secure || proto.includes('https');
-      if (req.session?.cookie) {
-        if (isHttps) {
-          req.session.cookie.secure = true;
-          req.session.cookie.sameSite = 'none';
-          (req.session.cookie as unknown as { partitioned?: boolean }).partitioned = true;
-        } else {
-          req.session.cookie.secure = false;
-          req.session.cookie.sameSite = 'lax';
+      const syncCookiePolicy = () => {
+        if (req.session?.cookie) {
+          if (isHttps) {
+            req.session.cookie.secure = true;
+            req.session.cookie.sameSite = 'none';
+            (req.session.cookie as unknown as { partitioned?: boolean }).partitioned = true;
+          } else {
+            req.session.cookie.secure = false;
+            req.session.cookie.sameSite = 'lax';
+          }
         }
+      };
+      syncCookiePolicy();
+      if (req.session && typeof req.session.regenerate === 'function') {
+        const origRegenerate = req.session.regenerate.bind(req.session);
+        req.session.regenerate = ((cb: (regenErr?: unknown) => void) =>
+          origRegenerate((regenErr?: unknown) => {
+            if (!regenErr) syncCookiePolicy();
+            cb(regenErr);
+          })) as typeof req.session.regenerate;
       }
       next();
     });

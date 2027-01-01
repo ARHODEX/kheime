@@ -41,6 +41,8 @@ export function validateBannerFile(file: File): string | null {
 
 function authHeaders(xhr: XMLHttpRequest): void {
   xhr.withCredentials = true;
+  xhr.setRequestHeader('X-Khime-Client', 'web');
+  xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
   const token = getStoredAccessToken();
   if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
 }

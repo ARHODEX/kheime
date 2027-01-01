@@ -57,28 +57,67 @@ export type AiLyricsStudioRouteDeps = {
   generateLyricsPage?: (trackKey: string) => Promise<unknown>;
   invalidateSitemapCache?: () => void;
   adminUsername: (req: Request) => string;
+  getAdminPermissions?: (username: string) => Promise<{ panel?: { lyrics?: boolean; ai?: boolean } } | null>;
   logActivity?: (req: Request, action: string, details?: string) => void;
 };
 
-function requireStudioPermission(req: Request, res: Response, next: NextFunction): void {
-  const sess = req.session as unknown as {
-    adminRole?: 'owner' | 'limited';
-    adminPermissions?: { panel?: { lyrics?: boolean; ai?: boolean } };
-  } | undefined;
-  const role = req.adminAuth?.role || sess?.adminRole;
+function requireStudioPermission(
+  getAdminPermissions?: (username: string) => Promise<{ panel?: { lyrics?: boolean; ai?: boolean } } | null>,
+) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const sess = req.session as unknown as {
+      adminRole?: 'owner' | 'limited';
+      adminPermissions?: { panel?: { lyrics?: boolean; ai?: boolean } };
+    } | undefined;
+    const role = req.adminAuth?.role || sess?.adminRole;
 
-  if (role === 'limited') {
-    const canLyrics = Boolean(sess?.adminPermissions?.panel?.lyrics);
-    const canAi = Boolean(sess?.adminPermissions?.panel?.ai);
-    if (!canLyrics && !canAi) {
+    if (role !== 'limited') {
+      next();
+      return;
+    }
+
+    const checkPerms = (perms?: { panel?: { lyrics?: boolean; ai?: boolean } } | null): boolean =>
+      Boolean(perms?.panel?.lyrics || perms?.panel?.ai);
+
+    if (sess?.adminPermissions) {
+      if (!checkPerms(sess.adminPermissions)) {
+        res.status(403).json({
+          error: 'forbidden_studio_permission',
+          message: 'شما مجوز دسترسی به استودیو هوشمند لیریکس را ندارید.',
+        });
+        return;
+      }
+      next();
+      return;
+    }
+
+    const uname = req.adminAuth?.username;
+    if (!uname || !getAdminPermissions) {
       res.status(403).json({
         error: 'forbidden_studio_permission',
         message: 'شما مجوز دسترسی به استودیو هوشمند لیریکس را ندارید.',
       });
       return;
     }
-  }
-  next();
+
+    void getAdminPermissions(uname)
+      .then((perms) => {
+        if (!checkPerms(perms)) {
+          res.status(403).json({
+            error: 'forbidden_studio_permission',
+            message: 'شما مجوز دسترسی به استودیو هوشمند لیریکس را ندارید.',
+          });
+          return;
+        }
+        next();
+      })
+      .catch(() => {
+        res.status(403).json({
+          error: 'forbidden_studio_permission',
+          message: 'شما مجوز دسترسی به استودیو هوشمند لیریکس را ندارید.',
+        });
+      });
+  };
 }
 
 const VALID_MODES = new Set<JobProcessingMode>([
@@ -132,7 +171,7 @@ function syncPublishedLyricsToMeiliNonBlocking(
 }
 
 export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioRouteDeps): void {
-  const { store, storageDir, adminAuthenticate, getMusicIndex, adminUsername, logActivity } = deps;
+  const { store, storageDir, adminAuthenticate, getMusicIndex, adminUsername, getAdminPermissions, logActivity } = deps;
 
   const publishDeps: StudioPublishDeps = {
     store,
@@ -154,7 +193,7 @@ export function registerAiLyricsStudioRoutes(app: Express, deps: AiLyricsStudioR
     },
   });
 
-  const guard = [adminAuthenticate, requireStudioPermission];
+  const guard = [adminAuthenticate, requireStudioPermission(getAdminPermissions)];
 
   // 1) Dashboard Overview KPIs
   app.get('/api/admin/lyrics-studio/dashboard', ...guard, async (_req, res) => {

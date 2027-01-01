@@ -136,11 +136,7 @@ export async function fetchTelpatRoomPreview(jamId: string) {
 }
 
 export async function fetchSpotifyJamRooms() {
-  const response = await fetch('/api/admin/spotify-jams/rooms', {
-    credentials: 'include',
-    cache: 'no-store',
-    headers: { 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' },
-  });
+  const response = await adminFetch('/api/admin/spotify-jams/rooms');
   return parseJson<{
     rooms: TelpatAdminRoomSummary[];
     capacity: TelpatCapacitySnapshot;
@@ -151,27 +147,18 @@ export async function fetchSpotifyJamRooms() {
 }
 
 export async function fetchSpotifyJamAudit(limit = 100) {
-  const response = await fetch(`/api/admin/spotify-jams/audit?limit=${encodeURIComponent(String(limit))}`, {
-    credentials: 'include',
-    cache: 'no-store',
-    headers: { 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' },
-  });
+  const response = await adminFetch(`/api/admin/spotify-jams/audit?limit=${encodeURIComponent(String(limit))}`);
   return parseJson<{ auditLogs: Array<Record<string, unknown>>; storageMode?: 'redis' | 'memory' }>(response);
 }
 
 export async function fetchTelpatSettings() {
-  const response = await fetch('/api/admin/telpat/settings', {
-    credentials: 'include',
-    cache: 'no-store',
-    headers: { 'X-Khime-Client': 'web', 'X-Requested-With': 'XMLHttpRequest' },
-  });
+  const response = await adminFetch('/api/admin/telpat/settings');
   return parseJson<TelpatSettingsSnapshot>(response);
 }
 
 export async function updateTelpatCapacity(maxRooms: number) {
-  const response = await fetch('/api/admin/telpat-capacity', {
+  const response = await adminFetch('/api/admin/telpat-capacity', {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify({ maxRooms }),
   });
@@ -179,9 +166,8 @@ export async function updateTelpatCapacity(maxRooms: number) {
 }
 
 export async function updateTelpatDiscovery(enabled: boolean) {
-  const response = await fetch('/api/admin/telpat-discovery', {
+  const response = await adminFetch('/api/admin/telpat-discovery', {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify({ enabled }),
   });
@@ -189,9 +175,8 @@ export async function updateTelpatDiscovery(enabled: boolean) {
 }
 
 export async function closeSpotifyJamRoom(roomId: string, reason: string) {
-  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/close`, {
+  const response = await adminFetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/close`, {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify({ reason }),
   });
@@ -199,9 +184,8 @@ export async function closeSpotifyJamRoom(roomId: string, reason: string) {
 }
 
 export async function notifySpotifyJamRoom(roomId: string, message: string) {
-  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/notify`, {
+  const response = await adminFetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/notify`, {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify({ message }),
   });
@@ -213,9 +197,8 @@ export async function setSpotifyJamClosing(
   payload: string | { reason?: string; closingInSeconds?: number },
 ) {
   const body = typeof payload === 'string' ? { reason: payload } : payload;
-  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/set-closing`, {
+  const response = await adminFetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/set-closing`, {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify(body),
   });
@@ -299,27 +282,22 @@ export type TelpatUserSearchRow = {
 };
 
 export async function fetchTelpatMetrics() {
-  const response = await fetch('/api/admin/telpat/metrics', {
-    credentials: 'include',
-    cache: 'no-store',
+  const response = await adminFetch('/api/admin/telpat/metrics', {
     headers: JSON_HEADERS,
   });
   return parseJson<TelpatRealMetrics>(response);
 }
 
 export async function fetchTelpatRoomDetail(roomId: string) {
-  const response = await fetch(`/api/admin/telpat/rooms/${encodeURIComponent(roomId)}`, {
-    credentials: 'include',
-    cache: 'no-store',
+  const response = await adminFetch(`/api/admin/telpat/rooms/${encodeURIComponent(roomId)}`, {
     headers: JSON_HEADERS,
   });
   return parseJson<{ room: TelpatRoomDetail }>(response);
 }
 
 export async function setTelpatRoomLocked(roomId: string, locked: boolean) {
-  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/lock`, {
+  const response = await adminFetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/lock`, {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify({ locked }),
   });
@@ -327,9 +305,8 @@ export async function setTelpatRoomLocked(roomId: string, locked: boolean) {
 }
 
 export async function kickTelpatMember(roomId: string, username: string, reason?: string) {
-  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/kick`, {
+  const response = await adminFetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/kick`, {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify({ username, reason }),
   });
@@ -337,9 +314,8 @@ export async function kickTelpatMember(roomId: string, username: string, reason?
 }
 
 export async function transferTelpatHost(roomId: string, nextHostUsername: string) {
-  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/transfer-host`, {
+  const response = await adminFetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/transfer-host`, {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify({ nextHostUsername }),
   });
@@ -347,18 +323,15 @@ export async function transferTelpatHost(roomId: string, nextHostUsername: strin
 }
 
 export async function clearTelpatQueue(roomId: string) {
-  const response = await fetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/clear-queue`, {
+  const response = await adminFetch(`/api/admin/spotify-jams/rooms/${encodeURIComponent(roomId)}/clear-queue`, {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
   });
   return parseJson<{ success: boolean; clearedCount: number }>(response);
 }
 
 export async function fetchTelpatPolicy() {
-  const response = await fetch('/api/admin/telpat/policy', {
-    credentials: 'include',
-    cache: 'no-store',
+  const response = await adminFetch('/api/admin/telpat/policy', {
     headers: JSON_HEADERS,
   });
   return parseJson<{
@@ -378,9 +351,7 @@ export async function updateTelpatPolicy(patch: Partial<TelpatPolicyConfig>) {
 }
 
 export async function fetchTelpatAccessState() {
-  const response = await fetch('/api/admin/telpat/access', {
-    credentials: 'include',
-    cache: 'no-store',
+  const response = await adminFetch('/api/admin/telpat/access', {
     headers: JSON_HEADERS,
   });
   return parseJson<{
@@ -398,9 +369,8 @@ export async function updateTelpatUserAccess(payload: {
   reason?: string;
   expiresAt?: number;
 }) {
-  const response = await fetch('/api/admin/telpat/access/user', {
+  const response = await adminFetch('/api/admin/telpat/access/user', {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify(payload),
   });
@@ -415,18 +385,14 @@ export async function updateTelpatUserAccess(payload: {
 }
 
 export async function searchTelpatUsers(q: string) {
-  const response = await fetch(`/api/admin/telpat/users/search?q=${encodeURIComponent(q)}`, {
-    credentials: 'include',
-    cache: 'no-store',
+  const response = await adminFetch(`/api/admin/telpat/users/search?q=${encodeURIComponent(q)}`, {
     headers: JSON_HEADERS,
   });
   return parseJson<{ users: TelpatUserSearchRow[] }>(response);
 }
 
 export async function fetchTelpatCeremonies() {
-  const response = await fetch('/api/admin/telpat/ceremonies', {
-    credentials: 'include',
-    cache: 'no-store',
+  const response = await adminFetch('/api/admin/telpat/ceremonies', {
     headers: JSON_HEADERS,
   });
   return parseJson<{ ceremonies: TelpatScheduledCeremonyDto[] }>(response);
@@ -440,9 +406,8 @@ export async function createTelpatCeremony(payload: {
   occasion: string;
   description?: string;
 }) {
-  const response = await fetch('/api/admin/telpat/ceremonies', {
+  const response = await adminFetch('/api/admin/telpat/ceremonies', {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
     body: JSON.stringify(payload),
   });
@@ -450,9 +415,8 @@ export async function createTelpatCeremony(payload: {
 }
 
 export async function launchTelpatCeremony(id: string) {
-  const response = await fetch(`/api/admin/telpat/ceremonies/${encodeURIComponent(id)}/launch`, {
+  const response = await adminFetch(`/api/admin/telpat/ceremonies/${encodeURIComponent(id)}/launch`, {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
   });
   return parseJson<{ success: boolean; ceremony: TelpatScheduledCeremonyDto; roomId: string }>(response);

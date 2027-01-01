@@ -15,6 +15,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { createTelpatSocket } from '../lib/telpatClient';
+import { adminFetch } from '../lib/adminFetch';
 import type {
   ActiveMediaStreamItem,
   DiskCategoryItem,
@@ -280,7 +281,7 @@ export default function Monitoring() {
           );
         });
       } else {
-        const res = await fetch('/api/admin/monitoring/disk-rescan', { method: 'POST' });
+        const res = await adminFetch('/api/admin/monitoring/disk-rescan', { method: 'POST' });
         if (res.ok) {
           const next = (await res.json()) as ServerTelemetrySnapshot;
           setSnapshot(next);

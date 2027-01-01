@@ -33,6 +33,7 @@ import {
   type NamayehFeedItem,
 } from '../../../../lib/namayehApi';
 import { NamayehFeed, type NamayehLinkedTrack } from '../namayeh/NamayehFeed';
+import { authFetchInit } from '../../../../lib/accessToken';
 import { VerifiedBadge } from '../../../VerifiedBadge';
 import { UserAvatar } from '../../../../features/khime/components/UserAvatar';
 import { applyCoverImageFallback } from '../../../../lib/coverFallback';
@@ -1023,7 +1024,7 @@ function AlbumView({
       })
       .catch(() => {})
       .finally(() => setLoading(false));
-    fetch(`/api/user/favorites/albums`, { credentials: 'include' })
+    fetch(`/api/user/favorites/albums`, authFetchInit())
       .then((r) => r.json())
       .then((d) => {
         const list = Array.isArray(d.savedAlbums) ? (d.savedAlbums as Array<{ name: string; artistName: string }>) : [];
@@ -1038,12 +1039,11 @@ function AlbumView({
     const next = !saved;
     setSaved(next);
     try {
-      const r = await fetch('/api/user/favorites/albums/toggle', {
+      const r = await fetch('/api/user/favorites/albums/toggle', authFetchInit({
         method: 'POST',
-        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ albumName, artistName }),
-      });
+      }));
       const d = (await r.json()) as { saved?: boolean };
       setSaved(Boolean(d.saved));
       toast.success(d.saved ? 'آلبوم به کتابخانه اضافه شد' : 'از کتابخانه حذف شد');

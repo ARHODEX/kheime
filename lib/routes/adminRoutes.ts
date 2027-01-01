@@ -1162,9 +1162,9 @@ export function registerAdminRoutes(app: express.Express, deps: AdminRoutesDeps)
   app.post('/api/admin/login', async (req, res) => {
     const { username, password } = req.body;
 
-    const envAdminUser = process.env.ADMIN_USERNAME || "admin";
-    const envAdminPass = process.env.ADMIN_PASSWORD || "kheime2026";
-    if (username === envAdminUser && password === envAdminPass) {
+    const envAdminUser = String(process.env.ADMIN_USERNAME || "").trim();
+    const envAdminPass = String(process.env.ADMIN_PASSWORD || "");
+    if (envAdminUser && envAdminPass && username === envAdminUser && password === envAdminPass) {
       let row = await store.getUserRow(username);
       if (!row) {
         row = {
