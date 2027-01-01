@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import type { Express, Request, Response } from 'express';
@@ -6,6 +7,7 @@ import { buildLyricsSeoSlug, buildTrackSeoSlug, safeSeoHandle, type SeoTrackLike
 import { escapeHtml, loadSeoSettings, resolveSiteOrigin } from '../services/seoService';
 import { isArtistUser, isProfilePublic } from '../services/namayehStore';
 import { safePublicUsername } from '../services/usernameService';
+import { loadFocusLyricSeoDoc } from '../services/focusLyricSeo';
 
 export interface SitemapRoutesDeps {
   store: MontiboxDataStore;
@@ -15,24 +17,40 @@ export interface SitemapRoutesDeps {
 
 interface CachedXml {
   xml: string;
+  etag: string;
   expiresAt: number;
 }
 
 const sitemapCache = new Map<string, CachedXml>();
 const CACHE_DURATION_MS = 30 * 60 * 1000;
+const PHRASE_SHARD_SIZE = 10_000;
 
 export function invalidateSitemapCache(): void {
   sitemapCache.clear();
 }
 
-function getCached(key: string): string | null {
+function getCached(key: string): CachedXml | null {
   const hit = sitemapCache.get(key);
-  if (hit && Date.now() < hit.expiresAt) return hit.xml;
+  if (hit && Date.now() < hit.expiresAt) return hit;
   return null;
 }
 
-function setCached(key: string, xml: string): void {
-  sitemapCache.set(key, { xml, expiresAt: Date.now() + CACHE_DURATION_MS });
+function setCached(key: string, xml: string): CachedXml {
+  const etag = `"${crypto.createHash('sha1').update(xml).digest('hex').slice(0, 16)}"`;
+  const entry: CachedXml = { xml, etag, expiresAt: Date.now() + CACHE_DURATION_MS };
+  sitemapCache.set(key, entry);
+  return entry;
+}
+
+function sendCachedXml(req: Request, res: Response, entry: CachedXml): void {
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('ETag', entry.etag);
+  res.setHeader('Cache-Control', 'public, max-age=1800, stale-while-revalidate=86400');
+  if (String(req.headers['if-none-match'] || '').trim() === entry.etag) {
+    res.status(304).end();
+    return;
+  }
+  res.send(entry.xml);
 }
 
 function formatW3cDate(ms?: number | null): string {
@@ -76,8 +94,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
       const cacheKey = `index:${origin}`;
       const cached = getCached(cacheKey);
       if (cached) {
-        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-        return res.send(cached);
+        sendCachedXml(req, res, cached);
+        return;
       }
 
       const today = formatW3cDate(Date.now());
@@ -87,6 +105,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
       if (settings.indexLyricsInSitemap !== false) {
         parts.push(
           `  <sitemap>\n    <loc>${escapeHtml(origin)}/sitemap-lyrics.xml</loc>\n    <lastmod>${today}</lastmod>\n  </sitemap>`,
+          `  <sitemap>\n    <loc>${escapeHtml(origin)}/sitemap-lyric-phrases.xml</loc>\n    <lastmod>${today}</lastmod>\n  </sitemap>`,
         );
       }
       if (settings.indexTracksInSitemap !== false) {
@@ -101,9 +120,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
       }
 
       const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${parts.join('\n')}\n</sitemapindex>`;
-      setCached(cacheKey, xml);
-      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.send(xml);
+      sendCachedXml(req, res, setCached(cacheKey, xml));
     } catch (error) {
       console.error('[sitemap.xml] error:', error);
       res.status(500).end();
@@ -145,8 +162,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
       const cacheKey = `lyrics:${origin}`;
       const cached = getCached(cacheKey);
       if (cached) {
-        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-        return res.send(cached);
+        sendCachedXml(req, res, cached);
+        return;
       }
 
       const tracks = getMusicIndex() || [];
@@ -212,13 +229,66 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
         .join('\n');
 
       const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urlsXml}\n</urlset>`;
-      setCached(cacheKey, xml);
-      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.send(xml);
+      sendCachedXml(req, res, setCached(cacheKey, xml));
     } catch (error) {
       console.error('[sitemap-lyrics.xml] error:', error);
       res.status(500).end();
     }
+  });
+
+  const renderPhraseSitemap = async (req: Request, res: Response, pageIndex: number) => {
+    try {
+      const settings = await loadSeoSettings(store);
+      const origin = resolveSiteOrigin(req, settings);
+      const cacheKey = `lyric-phrases:${origin}:${pageIndex}`;
+      const cached = getCached(cacheKey);
+      if (cached) {
+        sendCachedXml(req, res, cached);
+        return;
+      }
+      const focusDoc = await loadFocusLyricSeoDoc(store);
+      const allIndexable: Array<{ trackSlug: string; lyricSlug: string; title: string; ogRef: string; lastmod: string }> = [];
+      for (const group of Object.values(focusDoc.groups || {})) {
+        const ogRef = encodeURIComponent(group.trackId || group.trackSlug);
+        for (const entry of group.entries || []) {
+          if (entry.status !== 'index_self') continue;
+          allIndexable.push({
+            trackSlug: group.trackSlug,
+            lyricSlug: entry.lyricSlug,
+            title: entry.phrase,
+            ogRef,
+            lastmod: formatW3cDate(entry.updatedAt || group.updatedAt),
+          });
+        }
+      }
+      const start = Math.max(0, pageIndex) * PHRASE_SHARD_SIZE;
+      const slice = allIndexable.slice(start, start + PHRASE_SHARD_SIZE);
+      const urlsXml = slice
+        .map(
+          (item) => `  <url>
+    <loc>${escapeHtml(origin)}/track/${escapeHtml(encodeURIComponent(item.trackSlug))}/${escapeHtml(encodeURIComponent(item.lyricSlug))}</loc>
+    <lastmod>${item.lastmod}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.82</priority>
+    <image:image>
+      <image:loc>${escapeHtml(origin)}/api/share/og/${escapeHtml(item.ogRef)}.png</image:loc>
+      <image:title>${escapeHtml(item.title)}</image:title>
+    </image:image>
+  </url>`,
+        )
+        .join('\n');
+      const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urlsXml}\n</urlset>`;
+      sendCachedXml(req, res, setCached(cacheKey, xml));
+    } catch (error) {
+      console.error('[sitemap-lyric-phrases] error:', error);
+      res.status(500).end();
+    }
+  };
+
+  app.get('/sitemap-lyric-phrases.xml', (req, res) => renderPhraseSitemap(req, res, 0));
+  app.get('/sitemap-lyric-phrases-:page.xml', (req, res) => {
+    const p = Math.max(1, Number(req.params.page) || 1) - 1;
+    return renderPhraseSitemap(req, res, p);
   });
 
   app.get('/sitemap-tracks.xml', async (req: Request, res: Response) => {
@@ -228,8 +298,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
       const cacheKey = `tracks:${origin}`;
       const cached = getCached(cacheKey);
       if (cached) {
-        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-        return res.send(cached);
+        sendCachedXml(req, res, cached);
+        return;
       }
 
       const tracks = (getMusicIndex() || []).slice(0, 25000);
@@ -257,9 +327,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
       }
 
       const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${items.join('\n')}\n</urlset>`;
-      setCached(cacheKey, xml);
-      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.send(xml);
+      sendCachedXml(req, res, setCached(cacheKey, xml));
     } catch (error) {
       console.error('[sitemap-tracks.xml] error:', error);
       res.status(500).end();
@@ -273,8 +341,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
       const cacheKey = `artists:${origin}`;
       const cached = getCached(cacheKey);
       if (cached) {
-        res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-        return res.send(cached);
+        sendCachedXml(req, res, cached);
+        return;
       }
 
       const usernames = await store.listUsernames().catch(() => []);
@@ -318,9 +386,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
       }
 
       const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${items.join('\n')}\n</urlset>`;
-      setCached(cacheKey, xml);
-      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-      res.send(xml);
+      sendCachedXml(req, res, setCached(cacheKey, xml));
     } catch (error) {
       console.error('[sitemap-artists.xml] error:', error);
       res.status(500).end();

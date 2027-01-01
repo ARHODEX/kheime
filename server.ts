@@ -162,6 +162,7 @@ import { configureSharpMemoryLimits } from './lib/utils/sharpConfig';
 configureSharpMemoryLimits();
 import { registerAdminLyricsRoutes } from './lib/routes/registerAdminLyricsRoutes';
 import { registerAiLyricsStudioRoutes } from './lib/routes/registerAiLyricsStudioRoutes';
+import { registerSubtitleSearchRoutes } from './lib/routes/registerSubtitleSearchRoutes';
 import { recoverAiLyricsJobs } from './lib/services/aiLyrics/jobOrchestrator';
 import { cleanupOrphanedAudioWorkspaces } from './lib/services/aiLyrics/audioProcessor';
 import { registerUserReportRoutes } from './lib/routes/registerUserReportRoutes';
@@ -7151,6 +7152,13 @@ async function startServer() {
         invalidateSitemapCache,
         adminUsername: (req) => req.session.user?.username || 'admin',
         logActivity: (req, action, details) => void logActivity(req, action, details),
+    });
+
+    registerSubtitleSearchRoutes(app, {
+        store,
+        adminAuthenticate,
+        getMusicIndex: () => musicIndex,
+        adminUsername: (req) => req.session.user?.username || 'admin',
     });
 
     void recoverAiLyricsJobs(store)

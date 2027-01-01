@@ -25,6 +25,11 @@ import {
   loadUniversalShareMap,
   type UniversalShareRecord,
 } from './universalShare';
+import {
+  ensureCompleteVersionLabel,
+  loadFocusLyricSeoDoc,
+  lookupFocusLyricSync,
+} from './focusLyricSeo';
 
 export interface SeoSettingsDoc {
   version: 1;
@@ -85,8 +90,39 @@ export const DEFAULT_SEO_SETTINGS: SeoSettingsDoc = {
 let seoSettingsCache: { doc: SeoSettingsDoc; expiresAt: number } | null = null;
 const SEO_CACHE_MS = 30_000;
 
+// Bounded LRU cache for SSR SEO meta objects (slashes repeat crawler load to <1ms)
+const ssrMetaCache = new Map<string, { meta: SsrSeoMeta; expiresAt: number }>();
+const SSR_META_CACHE_MAX = 1500;
+const SSR_META_CACHE_TTL_MS = 5 * 60 * 1000;
+
 export function invalidateSeoSettingsCache(): void {
   seoSettingsCache = null;
+  ssrMetaCache.clear();
+}
+
+export function invalidateSsrMetaCache(): void {
+  ssrMetaCache.clear();
+}
+
+function getCachedSsrMeta(key: string): SsrSeoMeta | null {
+  const hit = ssrMetaCache.get(key);
+  if (!hit) return null;
+  if (Date.now() >= hit.expiresAt) {
+    ssrMetaCache.delete(key);
+    return null;
+  }
+  // Refresh LRU recency
+  ssrMetaCache.delete(key);
+  ssrMetaCache.set(key, hit);
+  return hit.meta;
+}
+
+function setCachedSsrMeta(key: string, meta: SsrSeoMeta): void {
+  if (ssrMetaCache.size >= SSR_META_CACHE_MAX) {
+    const oldest = ssrMetaCache.keys().next().value;
+    if (oldest) ssrMetaCache.delete(oldest);
+  }
+  ssrMetaCache.set(key, { meta, expiresAt: Date.now() + SSR_META_CACHE_TTL_MS });
 }
 
 export async function loadSeoSettings(store: MontiboxDataStore): Promise<SeoSettingsDoc> {
@@ -271,6 +307,10 @@ export async function resolveSsrSeoMeta(
   const siteName = settings.siteName || 'خیمه';
   const defaultOg = makeAbsoluteUrl(origin, settings.defaultOgImage || '/khime.png');
 
+  const metaCacheKey = `${origin}|${pathname}|${settings.updatedAt}`;
+  const cachedMeta = getCachedSsrMeta(metaCacheKey);
+  if (cachedMeta) return cachedMeta;
+
   const isNoIndex = NOINDEX_PREFIXES.some(
     (p) => pathname === p || pathname.startsWith(`${p}/`),
   );
@@ -357,23 +397,33 @@ export async function resolveSsrSeoMeta(
     }
   }
 
-  // 1. Track / Share Track / Music route (including /s/<trackRef>)
+  // 1. Track / Lyrics / Share Track / Music route (including /s/<trackRef>[/<lyricSlug>] and /track/<slug>[/<lyricSlug>])
   if (
     sharedMatchedTrack ||
     pathname.startsWith('/track/') ||
     pathname.startsWith('/music/') ||
+    pathname.startsWith('/lyrics/') ||
     pathname.startsWith('/share/track/')
   ) {
+    const isLyricsRoute = pathname.startsWith('/lyrics/');
     const rawSeg = pathname.startsWith('/track/')
       ? pathname.slice('/track/'.length)
       : pathname.startsWith('/music/')
         ? pathname.slice('/music/'.length)
-        : pathname.startsWith('/share/track/')
-          ? pathname.slice('/share/track/'.length)
-          : pathname.slice('/s/'.length);
-    const ref = rawSeg.split('/').filter(Boolean)[0] || '';
+        : pathname.startsWith('/lyrics/')
+          ? pathname.slice('/lyrics/'.length)
+          : pathname.startsWith('/share/track/')
+            ? pathname.slice('/share/track/'.length)
+            : pathname.slice('/s/'.length);
+    const segParts = rawSeg.split('/').filter(Boolean);
+    const ref = segParts[0] || '';
+    const lyricSubSlug = segParts[1] ? decodeURIComponent(segParts[1]) : '';
     const tracks = deps.getMusicIndex() || [];
-    const matched = sharedMatchedTrack || matchTrackBySlugOrRef(tracks, ref);
+    const normalizedRefForMatch = isLyricsRoute ? ref.replace(/-lyrics$/i, '') : ref;
+    const matched =
+      sharedMatchedTrack ||
+      matchTrackBySlugOrRef(tracks, ref) ||
+      (isLyricsRoute ? matchTrackBySlugOrRef(tracks, normalizedRefForMatch) : null);
 
     if (matched) {
       const slug = buildTrackSeoSlug(matched);
@@ -415,20 +465,50 @@ export async function resolveSsrSeoMeta(
         resolvedCredits.push({ name: aName, ...(aUrl ? { url: aUrl } : {}) });
       }
 
+      // Ensure O(1) Focus Lyric SEO lookup index is warmed
+      await loadFocusLyricSeoDoc(deps.store).catch(() => null);
+      const focusHit = lyricSubSlug
+        ? lookupFocusLyricSync(slug, lyricSubSlug) || (safeRef ? lookupFocusLyricSync(safeRef, lyricSubSlug) : null)
+        : null;
+
       const customDesc = typeof matched.seoDescription === 'string' ? matched.seoDescription.trim() : '';
-      const title = applySeoTemplate(settings.trackTitleTemplate, {
-        trackName,
-        artistName,
-        siteName,
-      });
-      const description =
+      let title = ensureCompleteVersionLabel(
+        applySeoTemplate(isLyricsRoute ? settings.lyricsTitleTemplate : settings.trackTitleTemplate, {
+          trackName,
+          artistName,
+          siteName,
+        }),
+      );
+      let description =
         customDesc ||
-        applySeoTemplate(settings.trackDescriptionTemplate, {
+        applySeoTemplate(isLyricsRoute ? settings.lyricsDescriptionTemplate : settings.trackDescriptionTemplate, {
           trackName,
           artistName,
           siteName,
           snippet: snippet ? `بخشی از متن: ${snippet}` : '',
         });
+      let effectiveCanonical = isLyricsRoute ? `${origin}/lyrics/${encodeURIComponent(ref)}` : canonicalUrl;
+      let effectiveRobots = 'index, follow, max-image-preview:large';
+
+      // Smart anti-duplicate-content canonical logic for deep lyric URLs (/track/:slug/:lyricSlug, /s/:code/:lyricSlug)
+      if (lyricSubSlug) {
+        if (focusHit && focusHit.entry.status === 'index_self') {
+          title = ensureCompleteVersionLabel(focusHit.entry.seoTitle);
+          description = focusHit.entry.seoDescription;
+          effectiveCanonical = `${origin}/track/${encodeURIComponent(slug)}/${encodeURIComponent(focusHit.entry.lyricSlug)}`;
+          effectiveRobots = 'index, follow, max-image-preview:large';
+        } else if (focusHit && focusHit.entry.status === 'noindex') {
+          title = ensureCompleteVersionLabel(focusHit.entry.seoTitle);
+          description = focusHit.entry.seoDescription;
+          effectiveCanonical = canonicalUrl;
+          effectiveRobots = 'noindex, follow';
+        } else {
+          // Non-curated or canonical_parent lyric phrase: serve 200 OK with parent canonical to prevent duplicate penalty!
+          effectiveCanonical = canonicalUrl;
+          effectiveRobots = 'index, follow, max-image-preview:large';
+        }
+      }
+      // description already computed above with Focus Lyric & template handling
 
       const primaryCredit = resolvedCredits[0];
       const artistUrl = primaryCredit?.url;
@@ -483,12 +563,12 @@ export async function resolveSsrSeoMeta(
         ],
       };
 
-      return {
+      const trackResult: SsrSeoMeta = {
         title,
         description,
-        keywords: `${trackName}, ${uniqueArtistNames.join(', ') || artistName}, متن ${trackName}, ${settings.defaultKeywords}`,
-        canonicalUrl,
-        robots: 'index, follow, max-image-preview:large',
+        keywords: `${focusHit?.entry.phrase ? `${focusHit.entry.phrase}, ` : ''}${trackName}, ${uniqueArtistNames.join(', ') || artistName}, متن ${trackName}, ${settings.defaultKeywords}`,
+        canonicalUrl: effectiveCanonical,
+        robots: effectiveRobots,
         ogType: 'music.song',
         ogImage: coverUrl,
         ogImageAlt: `${trackName} — ${artistName} | ${siteName}`,
@@ -506,8 +586,28 @@ export async function resolveSsrSeoMeta(
           androidAppName: siteName,
           webUrl: `${origin}${pathname}`,
         },
-        jsonLd: [musicSchema, breadcrumbSchema],
+        jsonLd: [
+          musicSchema,
+          {
+            ...breadcrumbSchema,
+            itemListElement: [
+              ...(breadcrumbSchema.itemListElement as Array<Record<string, unknown>>),
+              ...(focusHit
+                ? [
+                    {
+                      '@type': 'ListItem',
+                      position: (breadcrumbSchema.itemListElement as unknown[]).length + 1,
+                      name: focusHit.entry.phrase.slice(0, 48),
+                      item: effectiveCanonical,
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ],
       };
+      setCachedSsrMeta(metaCacheKey, trackResult);
+      return trackResult;
     }
   }
 

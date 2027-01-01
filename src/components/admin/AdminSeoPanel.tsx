@@ -15,6 +15,7 @@ import {
   Copy,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { AdminFocusLyricsSeoTab } from './AdminFocusLyricsSeoTab';
 
 interface SeoSettings {
   siteName: string;
@@ -66,6 +67,7 @@ interface SeoStats {
 type AdminFetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
 export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
+  const [activeTab, setActiveTab] = useState<'general' | 'focus_lyrics'>('general');
   const [settings, setSettings] = useState<SeoSettings | null>(null);
   const [disallowText, setDisallowText] = useState('');
   const [effectiveOrigin, setEffectiveOrigin] = useState('');
@@ -259,6 +261,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
           {[
             { path: '/sitemap.xml', label: 'sitemap.xml' },
             { path: '/sitemap-lyrics.xml', label: 'sitemap-lyrics.xml' },
+            { path: '/sitemap-lyric-phrases.xml', label: 'sitemap-lyric-phrases.xml' },
             { path: '/robots.txt', label: 'robots.txt' },
           ].map((doc) => (
             <div key={doc.path} className="inline-flex items-center rounded-xl bg-white/5 border border-white/10 overflow-hidden">
@@ -294,6 +297,38 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
           </button>
         </div>
       </div>
+
+      {/* Sub-navigation between General SEO & Focus Lyric Phrases */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveTab('general')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+            activeTab === 'general'
+              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+              : 'text-zinc-400 hover:text-white border border-transparent'
+          }`}
+        >
+          تنظیمات کلی و صفحات نوا
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('focus_lyrics')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
+            activeTab === 'focus_lyrics'
+              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+              : 'text-zinc-400 hover:text-white border border-transparent'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          عبارات کانونی لیریکس (ضد تکرار گوگل)
+        </button>
+      </div>
+
+      {activeTab === 'focus_lyrics' ? (
+        <AdminFocusLyricsSeoTab adminFetch={adminFetch} />
+      ) : (
+        <>
 
       {stats && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -615,6 +650,9 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
           </button>
         </div>
       </div>
+
+        </>
+      )}
 
       {editingRow && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">

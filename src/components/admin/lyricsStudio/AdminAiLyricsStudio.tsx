@@ -74,6 +74,7 @@ import {
 } from '../ui/AdminPrimitives';
 import { StudioAudioWaveformPlayer } from './StudioAudioWaveformPlayer';
 import { StudioLyricsEditor } from './StudioLyricsEditor';
+import { InlineSubtitleSearchPanel } from './InlineSubtitleSearchPanel';
 
 type CategoryFilter =
   | 'all'
@@ -1356,6 +1357,39 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
                 onSeekMs={handleSeekMs}
                 onJumpNextReview={handleJumpNextReview}
                 reviewCount={reviewCount}
+              />
+
+              <InlineSubtitleSearchPanel
+                trackKey={trackContext.track.trackKey}
+                trackTitle={trackContext.track.title}
+                trackArtist={trackContext.track.artist}
+                durationSec={trackContext.track.durationSec}
+                langHint={selectedLang}
+                onDraftImported={({ draftSegments, validation: nextVal, message }) => {
+                  setEditedSegments(draftSegments);
+                  if (nextVal) setValidation(nextVal);
+                  setHasUnsavedChanges(false);
+                  setTrackContext((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          validation: nextVal || prev.validation,
+                          rag: prev.rag
+                            ? {
+                                ...prev.rag,
+                                draftSegments,
+                                draftStatus: 'awaiting_review',
+                              }
+                            : buildFallbackRag(prev, {
+                                draftSegments,
+                                draftStatus: 'awaiting_review',
+                              }),
+                        }
+                      : prev,
+                  );
+                  flashNotice('success', message);
+                  void loadDashboardAndDiscovery();
+                }}
               />
 
               <StudioLyricsEditor

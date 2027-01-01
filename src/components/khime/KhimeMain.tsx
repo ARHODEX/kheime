@@ -2248,23 +2248,39 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }
 
     // -------------------------------------------------------------------------
-    // Track & Share deep-links (/track/<slug>, /music/<slug>, /share/track/<ref>)
+    // Track, Lyrics & Share deep-links (/track/<slug>[/<lyricSlug>], /lyrics/<slug>[/<lyricSlug>], /music/<slug>, /share/track/<ref>)
     // -------------------------------------------------------------------------
-    if (path.startsWith('/track/') || path.startsWith('/music/') || path.startsWith('/share/track/')) {
+    if (
+      path.startsWith('/track/') ||
+      path.startsWith('/lyrics/') ||
+      path.startsWith('/music/') ||
+      path.startsWith('/share/track/')
+    ) {
+      const restSegs = (
+        path.startsWith('/share/track/')
+          ? path.slice('/share/track/'.length)
+          : path.startsWith('/track/')
+            ? path.slice('/track/'.length)
+            : path.startsWith('/lyrics/')
+              ? path.slice('/lyrics/'.length)
+              : path.slice('/music/'.length)
+      )
+        .split('/')
+        .filter(Boolean);
+      const rawRefPart = restSegs[0] || '';
+      const lyricSubPart = restSegs[1] ? decodeURIComponent(restSegs[1]) : '';
       const rawRef = path.startsWith('/share/track/')
-        ? path.slice('/share/track/'.length).split('/')[0] || ''
-        : decodeURIComponent(
-            path.startsWith('/track/')
-              ? path.slice('/track/'.length).split('/')[0] || ''
-              : path.slice('/music/'.length).split('/')[0] || '',
-          );
+        ? rawRefPart
+        : decodeURIComponent(rawRefPart).replace(path.startsWith('/lyrics/') ? /-lyrics$/i : /^$/i, '');
       if (rawRef) {
         fetch(`/api/share/resolve?kind=track&ref=${encodeURIComponent(rawRef)}`)
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
             if (data?.track) {
               const canonicalSlug = String(data.slug || buildTrackSeoSlug(data.track) || rawRef);
-              const canonicalPath = `/track/${encodeURIComponent(canonicalSlug)}`;
+              const canonicalPath = lyricSubPart
+                ? `/track/${encodeURIComponent(canonicalSlug)}/${encodeURIComponent(lyricSubPart)}`
+                : `/track/${encodeURIComponent(canonicalSlug)}`;
               setSharedTrack({
                 track: data.track,
                 slug: canonicalSlug,

@@ -68,6 +68,13 @@ import {
   recordManualCorrectionsDiff,
 } from './trackRagMemory';
 import { validateLyricsSegments } from './validationEngine';
+import { invalidateSsrMetaCache } from '../seoService';
+import {
+  generateFocusLyricsWithFallback,
+  loadFocusLyricSeoDoc,
+  mergePreservingLockedEntries,
+  saveFocusLyricSeoDoc,
+} from '../focusLyricSeo';
 import {
   identifySegmentLanguage,
   identifyTrackLanguage,
@@ -2466,10 +2473,40 @@ export async function publishApprovedLyrics(
       });
 
       deps.onLyricsMetaChanged?.(canon, true, 'synced');
+      invalidateSsrMetaCache();
       deps.invalidateSitemapCache?.();
       if (deps.generateLyricsPage) {
         void deps.generateLyricsPage(canon).catch(() => {});
       }
+      // Non-blocking background refresh of Focus Lyric SEO entries (auto-falls back to deterministic if Gemini unavailable)
+      void (async () => {
+        try {
+          const out = await generateFocusLyricsWithFallback({
+            store: deps.store,
+            track: {
+              ...(track as unknown as Record<string, unknown>),
+              path: String(track.path || canon),
+            },
+            lyricsText: plainText,
+            syncedLines,
+            mode: 'auto',
+          });
+          const curDoc = await loadFocusLyricSeoDoc(deps.store);
+          const key = out.group.trackKey || canon;
+          await saveFocusLyricSeoDoc(deps.store, {
+            version: 1,
+            updatedAt: Date.now(),
+            groups: {
+              ...curDoc.groups,
+              [key]: mergePreservingLockedEntries(curDoc.groups[key], out.group),
+            },
+          });
+          invalidateSsrMetaCache();
+          deps.invalidateSitemapCache?.();
+        } catch {
+          // Non-fatal: deterministic fallback protects production SEO
+        }
+      })();
 
       const pubSnap: LyricsVersionSnapshot = {
         versionId: `pub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,

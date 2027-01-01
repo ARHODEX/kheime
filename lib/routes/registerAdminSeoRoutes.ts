@@ -10,6 +10,7 @@ import {
   type SeoTrackLike,
 } from '../../src/shared/seoSlug';
 import {
+  invalidateSsrMetaCache,
   loadSeoSettings,
   resolveSiteOrigin,
   saveSeoSettings,
@@ -23,6 +24,15 @@ import {
   generateLyricsPageWithStore,
   regenerateAllLyricsPages,
 } from '../services/generateLyricsPage';
+import {
+  ensureCompleteVersionLabel,
+  generateFocusLyricsWithFallback,
+  loadFocusLyricSeoDoc,
+  mergePreservingLockedEntries,
+  saveFocusLyricSeoDoc,
+  type FocusLyricIndexStatus,
+  type FocusLyricSeoDoc,
+} from '../services/focusLyricSeo';
 import { invalidateSitemapCache } from './registerSitemapRoutes';
 
 export interface AdminSeoRoutesDeps {
@@ -105,6 +115,7 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
       }
 
       const saved = await saveSeoSettings(store, patch);
+      invalidateSsrMetaCache();
       invalidateSitemapCache();
       res.json({ settings: saved, effectiveOrigin: resolveSiteOrigin(req, saved) });
     } catch (err) {
@@ -295,6 +306,7 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
         siteName: settings.siteName,
       }).catch(() => undefined);
 
+      invalidateSsrMetaCache();
       invalidateSitemapCache();
 
       const effectiveSlug = buildTrackSeoSlug(updatedTrack);
@@ -309,6 +321,281 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
     } catch (err) {
       console.error('[admin/seo/track PATCH]', err);
       res.status(500).json({ error: 'seo_track_update_failed' });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Focus Lyric SEO Endpoints (anti-duplicate-content + Gemini Flash Lite)
+  // ---------------------------------------------------------------------------
+  app.get('/api/admin/seo/focus-lyrics', adminAuthenticate, async (req: Request, res: Response) => {
+    try {
+      const settings = await loadSeoSettings(store);
+      const origin = resolveSiteOrigin(req, settings);
+      const doc = await loadFocusLyricSeoDoc(store);
+      const allGroups = Object.values(doc.groups || {});
+
+      const q = String(req.query.q || '').trim().toLowerCase();
+      const statusFilter = String(req.query.status || 'all').trim();
+      const sourceFilter = String(req.query.source || 'all').trim();
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const limit = Math.min(80, Math.max(10, Number(req.query.limit) || 25));
+
+      let totalEntries = 0;
+      let indexSelfCount = 0;
+      let canonicalParentCount = 0;
+      let noindexCount = 0;
+      let flashLiteCount = 0;
+      let deterministicCount = 0;
+      let lockedCount = 0;
+
+      for (const g of allGroups) {
+        for (const e of g.entries || []) {
+          totalEntries += 1;
+          if (e.status === 'index_self') indexSelfCount += 1;
+          else if (e.status === 'canonical_parent') canonicalParentCount += 1;
+          else noindexCount += 1;
+          if (e.source === 'flash_lite') flashLiteCount += 1;
+          else if (e.source === 'deterministic') deterministicCount += 1;
+          if (e.manualLocked) lockedCount += 1;
+        }
+      }
+
+      const filteredGroups = allGroups
+        .map((g) => {
+          const filteredEntries = (g.entries || []).filter((e) => {
+            if (statusFilter !== 'all' && e.status !== statusFilter) return false;
+            if (sourceFilter === 'locked' && !e.manualLocked) return false;
+            if (sourceFilter !== 'all' && sourceFilter !== 'locked' && e.source !== sourceFilter) return false;
+            if (!q) return true;
+            return (
+              g.trackTitle.toLowerCase().includes(q) ||
+              g.artistName.toLowerCase().includes(q) ||
+              g.trackSlug.toLowerCase().includes(q) ||
+              e.phrase.toLowerCase().includes(q) ||
+              e.lyricSlug.toLowerCase().includes(q) ||
+              e.seoTitle.toLowerCase().includes(q)
+            );
+          });
+          return { ...g, entries: filteredEntries };
+        })
+        .filter((g) => g.entries.length > 0)
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+      const total = filteredGroups.length;
+      const start = (page - 1) * limit;
+      const items = filteredGroups.slice(start, start + limit).map((g) => ({
+        ...g,
+        trackUrl: `${origin}/track/${encodeURIComponent(g.trackSlug)}`,
+        entries: g.entries.map((e) => ({
+          ...e,
+          url: `${origin}/track/${encodeURIComponent(g.trackSlug)}/${encodeURIComponent(e.lyricSlug)}`,
+        })),
+      }));
+
+      res.json({
+        stats: {
+          totalGroups: allGroups.length,
+          totalEntries,
+          indexSelfCount,
+          canonicalParentCount,
+          noindexCount,
+          flashLiteCount,
+          deterministicCount,
+          lockedCount,
+          origin,
+        },
+        items,
+        total,
+        page,
+        limit,
+        hasMore: start + limit < total,
+      });
+    } catch (err) {
+      console.error('[admin/seo/focus-lyrics GET]', err);
+      res.status(500).json({ error: 'focus_lyrics_load_failed' });
+    }
+  });
+
+  app.post('/api/admin/seo/focus-lyrics/generate', adminAuthenticate, async (req: Request, res: Response) => {
+    try {
+      const settings = await loadSeoSettings(store);
+      const tracks = getMusicIndex() || [];
+      const lyricsDoc = await loadLyricsDoc().catch(() => ({
+        entries: {} as Record<string, { text?: string; syncedLines?: Array<{ time?: number; text?: string }>; updatedAt?: number }>,
+      }));
+      const entries = (lyricsDoc.entries || {}) as Record<
+        string,
+        { text?: string; syncedLines?: Array<{ time?: number; text?: string }>; updatedAt?: number }
+      >;
+
+      const rawTrackPath = String(req.body?.trackPath || '').trim();
+      const rawMode = String(req.body?.mode || 'auto').trim();
+      const mode: 'auto' | 'ai' | 'deterministic' =
+        rawMode === 'ai' || rawMode === 'deterministic' ? rawMode : 'auto';
+      const batchLimit = Math.min(25, Math.max(1, Number(req.body?.limit) || 10));
+
+      const currentDoc = await loadFocusLyricSeoDoc(store);
+      const nextGroups: FocusLyricSeoDoc['groups'] = { ...(currentDoc.groups || {}) };
+
+      const candidates = rawTrackPath
+        ? tracks.filter(
+            (t) => String(t.path || '') === rawTrackPath || String(t.trackId || '') === rawTrackPath,
+          )
+        : tracks
+            .filter((t) => {
+              const p = String(t.path || '');
+              const e = entries[p] || (t.id ? entries[String(t.id)] : undefined);
+              return Boolean(e?.text && String(e.text).trim().length >= 30);
+            })
+            .slice(0, batchLimit);
+
+      if (candidates.length === 0) {
+        return res.status(404).json({
+          error: 'no_tracks_with_lyrics',
+          message: 'نوای دارای متن معتبر برای تولید عبارات کانونی سئو یافت نشد.',
+        });
+      }
+
+      let generatedGroups = 0;
+      let fallbackUsedCount = 0;
+      const notes: string[] = [];
+
+      for (const track of candidates) {
+        const p = String(track.path || '');
+        const e = entries[p] || (track.id ? entries[String(track.id)] : undefined);
+        const lyricsText = String(e?.text || '').trim();
+        if (!lyricsText) continue;
+
+        const out = await generateFocusLyricsWithFallback({
+          store,
+          track,
+          lyricsText,
+          syncedLines: Array.isArray(e?.syncedLines) ? e.syncedLines : undefined,
+          siteName: settings.siteName,
+          mode,
+        });
+
+        const key = out.group.trackKey || p;
+        nextGroups[key] = mergePreservingLockedEntries(nextGroups[key], out.group);
+        generatedGroups += 1;
+        if (out.usedFallback) fallbackUsedCount += 1;
+        if (out.errorNote && notes.length < 3 && !notes.includes(out.errorNote)) {
+          notes.push(out.errorNote);
+        }
+      }
+
+      await saveFocusLyricSeoDoc(store, {
+        version: 1,
+        updatedAt: Date.now(),
+        groups: nextGroups,
+      });
+      invalidateSsrMetaCache();
+      invalidateSitemapCache();
+
+      res.json({
+        ok: true,
+        generatedGroups,
+        fallbackUsedCount,
+        mode,
+        notes,
+      });
+    } catch (err) {
+      console.error('[admin/seo/focus-lyrics/generate POST]', err);
+      res.status(500).json({ error: 'focus_lyrics_generate_failed' });
+    }
+  });
+
+  app.patch('/api/admin/seo/focus-lyrics', adminAuthenticate, async (req: Request, res: Response) => {
+    try {
+      const trackKey = String(req.body?.trackKey || '').trim();
+      const entryId = String(req.body?.entryId || '').trim();
+      if (!trackKey || !entryId) {
+        return res.status(400).json({ error: 'track_key_and_entry_id_required' });
+      }
+
+      const currentDoc = await loadFocusLyricSeoDoc(store);
+      const group = currentDoc.groups[trackKey];
+      if (!group) {
+        return res.status(404).json({ error: 'focus_group_not_found' });
+      }
+      const idx = group.entries.findIndex((e) => e.id === entryId);
+      if (idx < 0) {
+        return res.status(404).json({ error: 'focus_entry_not_found' });
+      }
+
+      const prev = group.entries[idx];
+      let nextSlug = prev.lyricSlug;
+      if (req.body?.lyricSlug !== undefined) {
+        const candidateSlug = slugifySeoSegment(String(req.body.lyricSlug || '').trim(), 60);
+        if (!isValidCustomSlug(candidateSlug)) {
+          return res.status(400).json({
+            error: 'invalid_lyric_slug',
+            message: 'اسلاگ عبارت باید حداقل ۳ کاراکتر معتبر باشد.',
+          });
+        }
+        const dup = group.entries.some((e, i) => i !== idx && e.lyricSlug.toLowerCase() === candidateSlug.toLowerCase());
+        if (dup) {
+          return res.status(409).json({
+            error: 'duplicate_lyric_slug',
+            message: 'این اسلاگ قبلاً برای عبارت دیگری از همین نوا استفاده شده است.',
+          });
+        }
+        nextSlug = candidateSlug;
+      }
+
+      const allowedStatuses: FocusLyricIndexStatus[] = ['index_self', 'canonical_parent', 'noindex'];
+      const nextStatus: FocusLyricIndexStatus =
+        typeof req.body?.status === 'string' && allowedStatuses.includes(req.body.status as FocusLyricIndexStatus)
+          ? (req.body.status as FocusLyricIndexStatus)
+          : prev.status;
+
+      const nextTitle =
+        req.body?.seoTitle !== undefined
+          ? ensureCompleteVersionLabel(String(req.body.seoTitle || '').trim().slice(0, 140))
+          : ensureCompleteVersionLabel(prev.seoTitle);
+
+      const nextDescription =
+        req.body?.seoDescription !== undefined
+          ? String(req.body.seoDescription || '').trim().slice(0, 260)
+          : prev.seoDescription;
+
+      const nextLocked =
+        req.body?.manualLocked !== undefined ? Boolean(req.body.manualLocked) : prev.manualLocked;
+
+      const updatedEntry = {
+        ...prev,
+        lyricSlug: nextSlug,
+        seoTitle: nextTitle,
+        seoDescription: nextDescription,
+        status: nextStatus,
+        manualLocked: nextLocked,
+        source: 'manual' as const,
+        updatedAt: Date.now(),
+      };
+
+      const nextEntries = [...group.entries];
+      nextEntries[idx] = updatedEntry;
+      const nextDoc: FocusLyricSeoDoc = {
+        version: 1,
+        updatedAt: Date.now(),
+        groups: {
+          ...currentDoc.groups,
+          [trackKey]: {
+            ...group,
+            entries: nextEntries,
+            updatedAt: Date.now(),
+          },
+        },
+      };
+
+      await saveFocusLyricSeoDoc(store, nextDoc);
+      invalidateSsrMetaCache();
+      invalidateSitemapCache();
+
+      res.json({ ok: true, entry: updatedEntry });
+    } catch (err) {
+      console.error('[admin/seo/focus-lyrics PATCH]', err);
+      res.status(500).json({ error: 'focus_lyrics_update_failed' });
     }
   });
 }
