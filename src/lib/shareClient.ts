@@ -59,9 +59,7 @@ function fallbackShareUrl(input: ShareRequestInput): UniversalShareResult {
         trackId: input.trackId,
       }) ||
       trackPublicRef({ path: input.path || '', trackId: input.trackId });
-    const url = input.trackId
-      ? `${origin}/s/${encodeURIComponent(input.trackId)}`
-      : `${origin}/track/${encodeURIComponent(ref)}`;
+    const url = `${origin}/s/${encodeURIComponent(input.trackId || ref)}`;
     const headline = input.title && input.artist ? `${input.title} · ${input.artist}` : input.title || BRAND_NAME;
     return {
       shareUrl: url,

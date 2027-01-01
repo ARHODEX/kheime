@@ -8,6 +8,7 @@ import {
   type OrchestrationContext,
 } from './notificationPlatform';
 import { buildTrackSeoSlug } from '../../src/shared/seoSlug';
+import { ensureTrackShareCode, getTrackShareCodeSync, warmUniversalShareCache } from './universalShare';
 import { getEitaaAppUsername } from '../utils/eitaaAuth';
 
 export type ReleaseNotifyOptions = {
@@ -102,7 +103,22 @@ export async function notifyCatalogReleaseAllChannels(params: {
       })
     : '';
 
-  const deepLink = slug ? `/track/${encodeURIComponent(slug)}` : '/';
+  await warmUniversalShareCache(store).catch(() => null);
+  const shareCode = primaryPath
+    ? getTrackShareCodeSync({
+        path: primaryPath,
+        trackId: typeof primary.trackId === 'string' ? primary.trackId : undefined,
+      }) ||
+      (await ensureTrackShareCode(store, {
+        path: primaryPath,
+        trackId: typeof primary.trackId === 'string' ? primary.trackId : undefined,
+        title: primaryTitle,
+        artist: primaryArtist || undefined,
+        slug: slug || undefined,
+      }).catch(() => ''))
+    : '';
+
+  const deepLink = shareCode ? `/s/${encodeURIComponent(shareCode)}` : '/';
   const imageUrl = primary.hasCover && primaryPath
     ? `/api/cover?file=${encodeURIComponent(primaryPath)}`
     : undefined;
@@ -122,8 +138,8 @@ export async function notifyCatalogReleaseAllChannels(params: {
   const siteOrigin = normalizeSiteOrigin();
   const webUrl = `${siteOrigin}${deepLink}`;
   const appUsername = (eitaaBot?.getEffectiveAppUsername() || getEitaaAppUsername()).replace(/^@+/, '').trim();
-  const eitaaMiniUrl = appUsername && slug
-    ? `https://eitaa.com/${appUsername}?startapp=${encodeURIComponent(`track_${slug}`)}`
+  const eitaaMiniUrl = appUsername && shareCode
+    ? `https://eitaa.com/${appUsername}?startapp=${encodeURIComponent(`track_${shareCode}`)}`
     : appUsername
       ? `https://eitaa.com/${appUsername}`
       : '';

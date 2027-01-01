@@ -53,6 +53,9 @@ function toContentUrl(kind: ReportKind, targetId: string): string | null {
     return `/playlist/${encodeURIComponent(targetId)}`;
   }
   if (kind === 'namayeh') return `/namayeh/${encodeURIComponent(targetId)}`;
+  if (/^trk_/i.test(targetId) || /^[A-HJ-NP-Z2-9]{6,12}$/i.test(targetId)) {
+    return `/s/${encodeURIComponent(targetId)}`;
+  }
   const b64 = btoa(unescape(encodeURIComponent(targetId)))
     .replace(/\+/g, '-')
     .replace(/\//g, '_')

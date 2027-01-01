@@ -444,8 +444,8 @@ async function testTelegramBot(tmpDir: string) {
     const publishedMsg = sentMessages.find((m) => m.text.includes('منتشر شد'));
     assert.ok(publishedMsg, 'Uploader must confirm publication');
     assert.ok(
-      publishedMsg!.text.includes('https://khime.example.test/track/') && !publishedMsg!.text.includes('/track?path='),
-      `Published share link must use canonical /track/:slug format; got: ${publishedMsg!.text}`,
+      /https:\/\/khime\.example\.test\/s\/[A-Z2-9]{6,12}/i.test(publishedMsg!.text) && !publishedMsg!.text.includes('/track/') && !publishedMsg!.text.includes('/track?path='),
+      `Published share link must use unified /s/<shareCode> format; got: ${publishedMsg!.text}`,
     );
 
     // Non-existent playlist typed by user must be rejected without creating a directory
@@ -580,7 +580,7 @@ function testSeoDeduplication() {
     title: 'تست سئو | خیمه',
     description: 'توضیحات تست یکتا',
     keywords: 'خیمه, نوحه',
-    canonicalUrl: 'https://khime.ir/track/test-slug',
+    canonicalUrl: 'https://khime.ir/s/TESTCODE',
     robots: 'index, follow',
     ogType: 'music.song',
     ogImage: 'https://khime.ir/og.jpg',

@@ -3,11 +3,11 @@ import fs from 'fs/promises';
 import path from 'path';
 import type { Express, Request, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
-import { buildLyricsSeoSlug, buildTrackSeoSlug, safeSeoHandle, type SeoTrackLike } from '../../src/shared/seoSlug';
+import { buildTrackSeoSlug, safeSeoHandle, type SeoTrackLike } from '../../src/shared/seoSlug';
 import { escapeHtml, loadSeoSettings, resolveSiteOrigin } from '../services/seoService';
 import { isArtistUser, isProfilePublic } from '../services/namayehStore';
 import { safePublicUsername } from '../services/usernameService';
-import { loadFocusLyricSeoDoc } from '../services/focusLyricSeo';
+import { extractPlainLyricsFromEntry, loadFocusLyricSeoDoc } from '../services/focusLyricSeo';
 import {
   deterministicShareCodeForTrack,
   getTrackShareCodeSync,
@@ -171,57 +171,36 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
         return;
       }
 
+      await warmUniversalShareCache(store);
       const tracks = getMusicIndex() || [];
       const trackByPath = new Map<string, SeoTrackLike & Record<string, unknown>>();
       for (const t of tracks) {
         if (t?.path) trackByPath.set(String(t.path), t);
       }
 
-      const lyricsDoc = await loadLyricsDoc().catch(() => ({ entries: {} as Record<string, { text?: string; updatedAt?: number }> }));
-      const urlItems: Array<{ slug: string; lastmod: string; ogRef: string; title: string }> = [];
+      const lyricsDoc = await loadLyricsDoc().catch(() => ({ entries: {} as Record<string, { text?: string; rawLrc?: string; syncedLines?: Array<{ text?: string }>; updatedAt?: number }> }));
+      const urlItems: Array<{ shareCode: string; lastmod: string; ogRef: string; title: string }> = [];
       const seen = new Set<string>();
 
       for (const [trackPath, entry] of Object.entries(lyricsDoc.entries || {})) {
-        if (!entry?.text || !String(entry.text).trim()) continue;
+        if (!extractPlainLyricsFromEntry(entry).lyricsText.trim()) continue;
         const matched = trackByPath.get(trackPath) || { path: trackPath, name: trackPath.split('/').pop() };
-        const slug = buildLyricsSeoSlug(matched);
-        if (!slug || seen.has(slug)) continue;
-        seen.add(slug);
-        const ogRef = encodeURIComponent(
-          typeof (matched as Record<string, unknown>)?.trackId === 'string' && (matched as Record<string, unknown>).trackId
-            ? String((matched as Record<string, unknown>).trackId)
-            : buildTrackSeoSlug(matched) || slug,
-        );
-        const imgTitle = String(matched?.title || matched?.name || slug).replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
-        urlItems.push({ slug, lastmod: formatW3cDate(entry.updatedAt), ogRef, title: imgTitle });
-      }
-
-      // Also include any static html files present on disk that weren't matched in entries
-      const publicLyricsDir = path.join(process.cwd(), 'public', 'lyrics');
-      try {
-        const files = await fs.readdir(publicLyricsDir);
-        for (const f of files) {
-          if (!f.endsWith('.html')) continue;
-          const slug = f.replace(/\.html$/i, '');
-          if (slug && !seen.has(slug)) {
-            seen.add(slug);
-            const fallbackTrackSlug = slug.replace(/-lyrics$/i, '');
-            urlItems.push({
-              slug,
-              lastmod: formatW3cDate(Date.now()),
-              ogRef: encodeURIComponent(fallbackTrackSlug || slug),
-              title: fallbackTrackSlug || slug,
-            });
-          }
-        }
-      } catch {
-        // dir optional
+        const shareCode =
+          getTrackShareCodeSync(matched) ||
+          deterministicShareCodeForTrack(
+            String((matched as Record<string, unknown>)?.trackId || matched.path || buildTrackSeoSlug(matched)),
+          );
+        if (!shareCode || seen.has(shareCode)) continue;
+        seen.add(shareCode);
+        const ogRef = encodeURIComponent(shareCode);
+        const imgTitle = String(matched?.title || matched?.name || shareCode).replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
+        urlItems.push({ shareCode, lastmod: formatW3cDate(entry.updatedAt), ogRef, title: imgTitle });
       }
 
       const urlsXml = urlItems
         .map(
           (item) => `  <url>
-    <loc>${escapeHtml(origin)}/lyrics/${escapeHtml(encodeURIComponent(item.slug))}</loc>
+    <loc>${escapeHtml(origin)}/s/${escapeHtml(encodeURIComponent(item.shareCode))}</loc>
     <lastmod>${item.lastmod}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.85</priority>

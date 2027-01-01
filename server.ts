@@ -10680,37 +10680,23 @@ async function startServer() {
             if (!rawSlug || /[\\/]/.test(rawSlug)) {
                 return res.status(404).type('text/html').send('<!doctype html><html lang="fa" dir="rtl"><body style="background:#0f0f0f;color:#fff;font-family:sans-serif;text-align:center;padding:64px"><h1>صفحه متن نوای مورد نظر یافت نشد</h1><p><a href="/" style="color:#00d4aa">بازگشت به خیمه</a></p></body></html>');
             }
+            const cleanRef = rawSlug.replace(/-lyrics$/i, '').trim();
+            const matched = matchTrackBySlugOrRef(musicIndex, cleanRef) || matchTrackBySlugOrRef(musicIndex, rawSlug);
+            if (matched) {
+                await warmUniversalShareCache(store).catch(() => null);
+                const code =
+                    getTrackShareCodeSync(matched) ||
+                    (await ensureTrackShareCode(store, matched).catch(() => String(matched.trackId || cleanRef)));
+                if (code) {
+                    const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+                    return res.redirect(301, `/s/${encodeURIComponent(code)}${qs}`);
+                }
+            }
             const safeBase = path.basename(rawSlug);
             const staticCandidate = path.join(publicLyricsDir, `${safeBase}.html`);
             if (fs.existsSync(staticCandidate)) {
                 res.setHeader('Cache-Control', 'public, max-age=1800');
                 return res.sendFile(staticCandidate);
-            }
-
-            // Dynamic SSR fallback: match track by slug/hash/legacy ref and render lyrics on demand
-            const matched = matchTrackBySlugOrRef(musicIndex, rawSlug);
-            if (matched) {
-                const lyricsDoc = await loadLyricsDoc().catch(() => ({ entries: {} as Record<string, any> }));
-                const entry =
-                    lyricsDoc.entries?.[String(matched.path)] ||
-                    (matched.id ? lyricsDoc.entries?.[String(matched.id)] : undefined);
-                const text = String(entry?.text || '').trim();
-                if (text) {
-                    const settings = await loadSeoSettings(store).catch(() => null);
-                    const origin = resolveSiteOrigin(req, settings);
-                    const rendered = await renderLyricsHtmlForTrack(store, matched, text, {
-                        siteOrigin: origin,
-                        siteName: settings?.siteName || 'خیمه',
-                    });
-                    // Cache to disk asynchronously without blocking response
-                    fs.promises
-                        .mkdir(publicLyricsDir, { recursive: true })
-                        .then(() => fs.promises.writeFile(rendered.filePath, rendered.html, 'utf-8'))
-                        .catch(() => undefined);
-                    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-                    res.setHeader('Cache-Control', 'public, max-age=1800');
-                    return res.status(200).send(rendered.html);
-                }
             }
 
             return res

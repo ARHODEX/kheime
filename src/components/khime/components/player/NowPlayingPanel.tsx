@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { Track } from '../../../../features/khime/types';
 import { fetchLyricsForPath, lyricsDisplayText, type LyricsPayload } from '../../../../lib/lyricsApi';
+import { createUniversalShareLink } from '../../../../lib/shareClient';
 import { SyncedLyricsView } from '../lyrics/SyncedLyricsView';
 import { LyricsBadge } from '../tracks/LyricsBadge';
 import { LyricsShimmerSkeleton } from '../../../ui/Skeleton';
@@ -104,15 +105,19 @@ export const NowPlayingPanel: React.FC<NowPlayingPanelProps> = ({
       window.setTimeout(() => setCopiedShare(false), 1800);
       return;
     }
-    try {
-      const shareUrl = `${window.location.origin}/?track=${encodeURIComponent(track.path)}`;
-      void navigator.clipboard?.writeText(shareUrl).then(() => {
+    void createUniversalShareLink({
+      kind: 'track',
+      trackId: track.trackId,
+      path: track.path,
+      title: track.title || track.name,
+      artist: track.artist,
+    })
+      .then((res) => navigator.clipboard?.writeText(res.shareUrl))
+      .then(() => {
         setCopiedShare(true);
         window.setTimeout(() => setCopiedShare(false), 1800);
-      });
-    } catch {
-      /* ignore */
-    }
+      })
+      .catch(() => undefined);
   };
 
   return (

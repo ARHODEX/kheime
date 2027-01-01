@@ -591,12 +591,10 @@ export async function resolveSsrSeoMeta(
         googleSiteVerification: settings.googleSiteVerification || undefined,
         bingSiteVerification: settings.bingSiteVerification || undefined,
         appLinks: {
-          androidUrl: sharedCodeRecord
-            ? `khime://share/${encodeURIComponent(sharedCodeRecord.code)}`
-            : `khime://track/${encodeURIComponent(safeRef)}`,
+          androidUrl: `khime://share/${encodeURIComponent(resolvedShareCode)}`,
           androidPackage: getAndroidPackageName(),
           androidAppName: siteName,
-          webUrl: `${origin}${pathname}`,
+          webUrl: effectiveCanonical,
         },
         jsonLd: [
           musicSchema,

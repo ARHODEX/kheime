@@ -6,6 +6,7 @@ import {
   type OrchestrationContext,
 } from './notificationPlatform.ts';
 import type { TrackMeta } from './listeningIntelligence.ts';
+import { ensureTrackShareCode, getTrackShareCodeSync, warmUniversalShareCache } from './universalShare.ts';
 
 function normalizeArtistKey(raw: unknown): string {
   return String(raw || '')
@@ -22,6 +23,7 @@ export type NotifyArtistReleaseInput = {
   uploaderUsername: string;
   track: {
     path: string;
+    trackId?: string;
     title?: string;
     name?: string;
     artist?: string;
@@ -104,8 +106,13 @@ export async function notifyFollowersOfNewRelease(
     return { notified: false, followerCount: followers.size, notificationId: existing.id };
   }
 
-  const deepLink = track.slug
-    ? `/track/${encodeURIComponent(track.slug)}`
+  await warmUniversalShareCache(store).catch(() => null);
+  const shareCode =
+    getTrackShareCodeSync(track) ||
+    (await ensureTrackShareCode(store, track).catch(() => ''));
+
+  const deepLink = shareCode
+    ? `/s/${encodeURIComponent(shareCode)}`
     : `/artist/${encodeURIComponent(primaryArtistKey)}`;
   const imageUrl = track.hasCover
     ? `/api/cover?file=${encodeURIComponent(cleanTrackPath)}`

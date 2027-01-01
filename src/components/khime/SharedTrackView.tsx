@@ -428,11 +428,14 @@ export function SharedTrackView({
                   {hasRealLyrics ? (
                     <button
                       type="button"
-                      onClick={() => navigate(`${isEitaaMode ? '/eitaa' : ''}/lyrics/${encodeURIComponent(lyricsSlug)}`)}
+                      onClick={() => {
+                        setLyricsExpanded(true);
+                        document.getElementById('shared-track-lyrics-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
                       className="inline-flex items-center gap-2 rounded-xl bg-white/6 hover:bg-white/12 border border-white/10 text-gray-200 font-bold text-xs sm:text-sm px-4 py-2.5 transition-colors min-h-[44px] cursor-pointer"
                     >
                       <FileText size={16} />
-                      <span>صفحه اختصاصی متن نوا</span>
+                      <span>متن کامل نوا</span>
                     </button>
                   ) : null}
                 </div>
@@ -443,20 +446,25 @@ export function SharedTrackView({
 
         {/* Strict Conditional Lyrics Viewer — Synced live with playback when timestamped */}
         {hasRealLyrics ? (
-          <section className="rounded-3xl border border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)]/90 p-5 sm:p-7 space-y-4">
+          <section
+            id="shared-track-lyrics-section"
+            className="rounded-3xl border border-[var(--kh-border-subtle)] bg-[var(--kh-bg-elevated)]/90 p-5 sm:p-7 space-y-4"
+          >
             <div className="flex items-center justify-between gap-3 border-b border-white/8 pb-3">
               <h2 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
                 <FileText size={18} className="text-teal-400" />
                 <span>متن نوا</span>
                 <LyricsBadge kind={isSyncedLyrics ? 'synced' : 'plain'} />
               </h2>
-              <button
-                type="button"
-                onClick={() => navigate(`${isEitaaMode ? '/eitaa' : ''}/lyrics/${encodeURIComponent(lyricsSlug)}`)}
-                className="text-xs font-bold text-teal-300 hover:text-teal-200 hover:underline underline-offset-4 cursor-pointer"
-              >
-                مشاهده متن کامل
-              </button>
+              {isLongLyrics ? (
+                <button
+                  type="button"
+                  onClick={() => setLyricsExpanded((v) => !v)}
+                  className="text-xs font-bold text-teal-300 hover:text-teal-200 hover:underline underline-offset-4 cursor-pointer"
+                >
+                  {lyricsExpanded ? 'نمایش خلاصه' : 'مشاهده متن کامل'}
+                </button>
+              ) : null}
             </div>
             {isSyncedLyrics ? (
               <SyncedLyricsView

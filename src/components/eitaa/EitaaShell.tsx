@@ -298,7 +298,7 @@ export function EitaaShell({ children }: EitaaShellProps) {
     } else if (startParam.kind === 'playlist' && startParam.id) {
       navigate(`/eitaa/playlist/${encodeURIComponent(startParam.id)}`, { replace: true });
     } else if (startParam.kind === 'lyrics' && startParam.id) {
-      navigate(`/eitaa/lyrics/${encodeURIComponent(startParam.id)}`, { replace: true });
+      navigate(`/eitaa/share/${encodeURIComponent(startParam.id)}`, { replace: true });
     } else if (startParam.kind === 'artist' && startParam.slug) {
       navigate(`/eitaa/artist/${encodeURIComponent(startParam.slug)}`, { replace: true });
     } else if (startParam.kind === 'link' && startParam.code) {

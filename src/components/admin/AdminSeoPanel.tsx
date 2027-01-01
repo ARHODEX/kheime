@@ -602,7 +602,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
                     <td className="py-2.5 px-3 text-center">
                       {row.hasLyrics && row.lyricsUrl ? (
                         <a
-                          href={`/lyrics/${encodeURIComponent(row.lyricsSlug)}`}
+                          href={row.lyricsUrl || row.trackUrl || `/s/${encodeURIComponent(row.shareCode || row.effectiveSlug)}`}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--kh-accent-soft)] text-[var(--kh-accent-hover)] hover:bg-[var(--kh-accent)]/25"

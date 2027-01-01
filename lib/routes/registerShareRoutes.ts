@@ -29,6 +29,7 @@ import { parseLrcSyncedBody } from '../utils/lyricsSync';
 import {
   buildCanonicalTargetKey,
   buildUniversalShareLinks,
+  deterministicShareCodeForTrack,
   findShareByTargetKey,
   formatUniversalShareText,
   generateUniversalShareCode,
@@ -388,8 +389,8 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         record = findShareByTargetKey(map, buildCanonicalTargetKey({ kind: 'track', trackPath: hydratedTrack.path }));
       }
       if (!record) {
-        let code = generateUniversalShareCode();
-        while (map[code]) code = generateUniversalShareCode();
+        let code = deterministicShareCodeForTrack(trackId || hydratedTrack.path);
+        while (map[code] && map[code].targetKey !== targetKey) code = generateUniversalShareCode();
         record = {
           code,
           targetKey,
@@ -509,8 +510,8 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           }
           if (dirty) await saveUniversalShareMap(store, map);
         } else {
-          let code = generateUniversalShareCode();
-          while (map[code]) code = generateUniversalShareCode();
+          let code = deterministicShareCodeForTrack(trackId || hydrated.path);
+          while (map[code] && map[code].targetKey !== targetKey) code = generateUniversalShareCode();
           record = {
             code,
             targetKey,
@@ -1280,13 +1281,12 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       kind = 'track';
       title = String(t.title || t.name || 'نوا').replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '').trim() || 'نوا';
       subtitle = String(t.artist || 'مداح اهل‌بیت').trim() || siteName;
+      const fallbackCode = tid || deterministicShareCodeForTrack(String(t.trackId || t.path || slug));
       shareUrl =
         bundle?.links?.shareUrl ||
         (resolvedTrack.shareRecord?.code
           ? `${origin}/s/${encodeURIComponent(resolvedTrack.shareRecord.code)}`
-          : tid
-            ? `${origin}/s/${encodeURIComponent(tid)}`
-            : `${origin}/track/${encodeURIComponent(slug)}`);
+          : `${origin}/s/${encodeURIComponent(fallbackCode)}`);
       if (t.path) {
         const [cov, extracted] = await Promise.all([
           extractCoverFromTrackPathSafe(String(t.path)),

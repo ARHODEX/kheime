@@ -15,6 +15,9 @@ import {
 } from './musicMetadataOverrides';
 import { syncArtistsForSingleTrack } from './artistAutoSync';
 import { buildTrackSeoSlug } from '../../src/shared/seoSlug';
+import { ensureTrackShareCode } from './universalShare';
+import { invalidateSsrMetaCache, loadSeoSettings, resolveSiteOrigin } from './seoService';
+import { invalidateSitemapCache } from '../routes/registerSitemapRoutes';
 import {
   decryptTelegramBotToken,
   encryptTelegramBotToken,
@@ -4994,6 +4997,7 @@ export class TelegramBotService {
     duplicateMatches?: Array<{ title: string; artist: string; path: string }>;
     relativePath?: string;
     track?: Record<string, unknown>;
+    shareCode?: string;
     resolvedPlaylists?: string[];
     hasCover?: boolean;
     error?: string;
@@ -5153,6 +5157,15 @@ export class TelegramBotService {
       // Attach relativePath to ALL selected playlists in suggestions_config, keeping artist+album sorted by Track!
       await this.attachTrackToSuggestionsPlaylists(relativePath, matchedEntries, track);
       await bumpCatalogVersion(this.deps.store);
+      const shareCode = await ensureTrackShareCode(this.deps.store, {
+        ...track,
+        path: relativePath,
+        title: opts.title,
+        artist: opts.artist,
+        slug: buildTrackSeoSlug({ path: relativePath, title: opts.title, artist: opts.artist }),
+      }).catch(() => '');
+      invalidateSsrMetaCache();
+      invalidateSitemapCache();
 
       const playlistLog = resolvedPlaylists.length
         ? resolvedPlaylists.join('، ')
@@ -5169,6 +5182,7 @@ export class TelegramBotService {
         ok: true,
         relativePath,
         track,
+        ...(shareCode ? { shareCode } : {}),
         resolvedPlaylists,
         hasCover,
       };
@@ -5246,7 +5260,10 @@ export class TelegramBotService {
       return;
     }
 
-    const appBase = String(process.env.APP_URL || process.env.PUBLIC_URL || '').replace(/\/+$/, '');
+    const seoSettings = await loadSeoSettings(this.deps.store).catch(() => null);
+    const appBase = String(
+      process.env.APP_URL || process.env.PUBLIC_URL || resolveSiteOrigin(null, seoSettings) || '',
+    ).replace(/\/+$/, '');
     const relativePath = res.relativePath || '';
     const track = res.track || {};
     const canonicalSlug =
@@ -5256,9 +5273,19 @@ export class TelegramBotService {
         title: session.extracted.title,
         artist: session.extracted.artist,
       });
-    const shareUrl = appBase
-      ? `\n🔗 ${this.tr(lang, 'لینک', 'Link')}: ${appBase}/track/${encodeURIComponent(canonicalSlug)}`
-      : '';
+    const shareCode =
+      res.shareCode ||
+      (await ensureTrackShareCode(this.deps.store, {
+        ...track,
+        path: relativePath,
+        title: session.extracted.title,
+        artist: session.extracted.artist,
+        slug: canonicalSlug,
+      }).catch(() => String(track.trackId || '')));
+    const shareUrl =
+      appBase && shareCode
+        ? `\n🔗 ${this.tr(lang, 'لینک', 'Link')}: ${appBase}/s/${encodeURIComponent(shareCode)}`
+        : '';
 
     const playlistLog = res.resolvedPlaylists && res.resolvedPlaylists.length
       ? res.resolvedPlaylists.join(lang === 'en' ? ', ' : '، ')
@@ -6399,7 +6426,9 @@ export class TelegramBotService {
       if (res.ok) {
         published += 1;
         const trackBadge = item.trackLabel ? `[${this.mdEscape(item.trackLabel)}] ` : '';
-        publishedTitles.push(`• ${trackBadge}${this.mdEscape(item.title)} — ${this.mdEscape(item.artist || 'Unknown Artist')}`);
+        const batchBase = String(process.env.APP_URL || process.env.PUBLIC_URL || '').replace(/\/+$/, '');
+        const linkSuffix = res.shareCode && batchBase ? ` — ${batchBase}/s/${encodeURIComponent(res.shareCode)}` : '';
+        publishedTitles.push(`• ${trackBadge}${this.mdEscape(item.title)} — ${this.mdEscape(item.artist || 'Unknown Artist')}${linkSuffix}`);
       } else if (res.blockedDuplicate) {
         skippedDuplicates += 1;
         this.cleanupBatchItemTempFiles(item);
