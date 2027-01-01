@@ -6,6 +6,7 @@ import {
   buildLyricsSeoSlug,
   buildTrackSeoSlug,
   isValidCustomSlug,
+  slugifyLyricPhraseUnicode,
   slugifySeoSegment,
   type SeoTrackLike,
 } from '../../src/shared/seoSlug';
@@ -28,6 +29,7 @@ import {
   ensureCompleteVersionLabel,
   extractPlainLyricsFromEntry,
   generateFocusLyricsWithFallback,
+  isLegacyLatinLyricEntry,
   loadFocusLyricSeoDoc,
   mergePreservingLockedEntries,
   saveFocusLyricSeoDoc,
@@ -610,11 +612,11 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
       const prev = group.entries[idx];
       let nextSlug = prev.lyricSlug;
       if (req.body?.lyricSlug !== undefined) {
-        const candidateSlug = slugifySeoSegment(String(req.body.lyricSlug || '').trim(), 60);
-        if (!isValidCustomSlug(candidateSlug)) {
+        const candidateSlug = slugifyLyricPhraseUnicode(String(req.body.lyricSlug || '').trim(), 84);
+        if (!candidateSlug || candidateSlug.length < 3) {
           return res.status(400).json({
             error: 'invalid_lyric_slug',
-            message: 'اسلاگ عبارت باید حداقل ۳ کاراکتر معتبر باشد.',
+            message: 'اسلاگ عبارت باید حداقل ۳ کاراکتر معتبر (فارسی، عربی، ترکی یا انگلیسی) باشد.',
           });
         }
         const dup = group.entries.some((e, i) => i !== idx && e.lyricSlug.toLowerCase() === candidateSlug.toLowerCase());
@@ -680,6 +682,134 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
     } catch (err) {
       console.error('[admin/seo/focus-lyrics PATCH]', err);
       res.status(500).json({ error: 'focus_lyrics_update_failed' });
+    }
+  });
+
+  app.delete('/api/admin/seo/focus-lyrics', adminAuthenticate, async (req: Request, res: Response) => {
+    try {
+      const scope = String(req.body?.scope || req.query?.scope || 'entry').trim().toLowerCase();
+      const trackKey = String(req.body?.trackKey || req.query?.trackKey || '').trim();
+      const entryId = String(req.body?.entryId || req.query?.entryId || '').trim();
+      const keepLocked =
+        req.body?.keepLocked !== undefined
+          ? Boolean(req.body.keepLocked)
+          : String(req.query?.keepLocked || '').toLowerCase() === 'true';
+
+      const currentDoc = await loadFocusLyricSeoDoc(store);
+      const nextGroups: FocusLyricSeoDoc['groups'] = { ...(currentDoc.groups || {}) };
+
+      let deletedGroups = 0;
+      let deletedEntries = 0;
+
+      if (scope === 'entry') {
+        if (!trackKey || !entryId) {
+          return res.status(400).json({
+            error: 'track_key_and_entry_id_required',
+            message: 'شناسه نوا و عبارت برای حذف الزامی است.',
+          });
+        }
+        const group = nextGroups[trackKey];
+        if (!group) {
+          return res.status(404).json({ error: 'focus_group_not_found', message: 'گروه مورد نظر یافت نشد.' });
+        }
+        const before = group.entries.length;
+        const remaining = group.entries.filter((e) => e.id !== entryId);
+        if (remaining.length === before) {
+          return res.status(404).json({ error: 'focus_entry_not_found', message: 'عبارت مورد نظر یافت نشد.' });
+        }
+        deletedEntries = before - remaining.length;
+        if (remaining.length === 0) {
+          delete nextGroups[trackKey];
+          deletedGroups = 1;
+        } else {
+          nextGroups[trackKey] = { ...group, entries: remaining, updatedAt: Date.now() };
+        }
+      } else if (scope === 'group') {
+        if (!trackKey) {
+          return res.status(400).json({ error: 'track_key_required', message: 'شناسه نوا برای حذف الزامی است.' });
+        }
+        const group = nextGroups[trackKey];
+        if (!group) {
+          return res.status(404).json({ error: 'focus_group_not_found', message: 'گروه مورد نظر یافت نشد.' });
+        }
+        if (keepLocked) {
+          const remaining = group.entries.filter((e) => e.manualLocked);
+          deletedEntries = group.entries.length - remaining.length;
+          if (remaining.length === 0) {
+            delete nextGroups[trackKey];
+            deletedGroups = 1;
+          } else {
+            nextGroups[trackKey] = { ...group, entries: remaining, updatedAt: Date.now() };
+          }
+        } else {
+          deletedEntries = group.entries.length;
+          deletedGroups = 1;
+          delete nextGroups[trackKey];
+        }
+      } else if (scope === 'legacy') {
+        for (const [k, group] of Object.entries(nextGroups)) {
+          const remaining = group.entries.filter((e) => {
+            if (keepLocked && e.manualLocked) return true;
+            return !isLegacyLatinLyricEntry(e);
+          });
+          const removed = group.entries.length - remaining.length;
+          if (removed > 0) {
+            deletedEntries += removed;
+            if (remaining.length === 0) {
+              delete nextGroups[k];
+              deletedGroups += 1;
+            } else {
+              nextGroups[k] = { ...group, entries: remaining, updatedAt: Date.now() };
+            }
+          }
+        }
+      } else if (scope === 'all') {
+        for (const [k, group] of Object.entries(nextGroups)) {
+          if (keepLocked) {
+            const remaining = group.entries.filter((e) => e.manualLocked);
+            const removed = group.entries.length - remaining.length;
+            deletedEntries += removed;
+            if (remaining.length === 0) {
+              delete nextGroups[k];
+              deletedGroups += 1;
+            } else if (removed > 0) {
+              nextGroups[k] = { ...group, entries: remaining, updatedAt: Date.now() };
+            }
+          } else {
+            deletedEntries += group.entries.length;
+            deletedGroups += 1;
+            delete nextGroups[k];
+          }
+        }
+      } else {
+        return res.status(400).json({ error: 'invalid_delete_scope', message: 'نوع عملیات حذف نامعتبر است.' });
+      }
+
+      await saveFocusLyricSeoDoc(store, {
+        version: 1,
+        updatedAt: Date.now(),
+        groups: nextGroups,
+      });
+      invalidateSsrMetaCache();
+      invalidateSitemapCache();
+
+      const remainingGroups = Object.keys(nextGroups).length;
+      const remainingEntries = Object.values(nextGroups).reduce(
+        (sum, g) => sum + (Array.isArray(g.entries) ? g.entries.length : 0),
+        0,
+      );
+
+      res.json({
+        ok: true,
+        scope,
+        deletedGroups,
+        deletedEntries,
+        remainingGroups,
+        remainingEntries,
+      });
+    } catch (err) {
+      console.error('[admin/seo/focus-lyrics DELETE]', err);
+      res.status(500).json({ error: 'focus_lyrics_delete_failed', message: 'خطا در حذف عبارات کانونی سئو.' });
     }
   });
 }

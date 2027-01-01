@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Trash2,
   Unlock,
   X,
   Zap,
@@ -99,6 +100,15 @@ export function AdminFocusLyricsSeoTab({ adminFetch }: { adminFetch: AdminFetchF
   const [draftStatus, setDraftStatus] = useState<FocusLyricEntryRow['status']>('index_self');
   const [draftLocked, setDraftLocked] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  const [deleteConfirm, setDeleteConfirm] = useState<{
+    scope: 'entry' | 'group' | 'legacy' | 'all';
+    trackKey?: string;
+    entryId?: string;
+    label: string;
+  } | null>(null);
+  const [keepLockedOnDelete, setKeepLockedOnDelete] = useState(true);
+  const [deleting, setDeleting] = useState(false);
 
   const loadData = useCallback(
     async (targetPage = page) => {
@@ -213,6 +223,49 @@ export function AdminFocusLyricsSeoTab({ adminFetch }: { adminFetch: AdminFetchF
     }
   };
 
+  const executeDelete = async (overrideScope?: 'legacy' | 'all') => {
+    if (!deleteConfirm) return;
+    const scope = overrideScope || deleteConfirm.scope;
+    setDeleting(true);
+    try {
+      const res = await adminFetch('/api/admin/seo/focus-lyrics', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scope,
+          ...(deleteConfirm.trackKey ? { trackKey: deleteConfirm.trackKey } : {}),
+          ...(deleteConfirm.entryId ? { entryId: deleteConfirm.entryId } : {}),
+          keepLocked: scope === 'entry' ? false : keepLockedOnDelete,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(String(data?.message || 'خطا در حذف عبارات کانونی سئو'));
+        return;
+      }
+      const removedEntries = Number(data.deletedEntries || 0);
+      const removedGroups = Number(data.deletedGroups || 0);
+      if (removedEntries === 0 && removedGroups === 0) {
+        toast.info('مورد منطبقی برای حذف پیدا نشد.');
+      } else {
+        toast.success(
+          `${removedEntries.toLocaleString('fa-IR')} عبارت از ${removedGroups.toLocaleString('fa-IR')} نوا حذف شد (کش و نقشه سایت تازه‌سازی شدند).`,
+        );
+      }
+      setDeleteConfirm(null);
+      if (scope === 'all' || scope === 'legacy') {
+        setPage(1);
+        void loadData(1);
+      } else {
+        void loadData(page);
+      }
+    } catch {
+      toast.error('خطا در ارتباط با سرور هنگام حذف');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div className="space-y-5" dir="rtl">
       {/* Header & Batch Controls */}
@@ -244,6 +297,21 @@ export function AdminFocusLyricsSeoTab({ adminFetch }: { adminFetch: AdminFetchF
           >
             <Zap className="w-3.5 h-3.5 text-amber-400" />
             {generating === 'deterministic' ? 'در حال تولید...' : 'تولید بدون AI'}
+          </button>
+          <button
+            type="button"
+            disabled={generating !== null || deleting || !stats || stats.totalEntries === 0}
+            onClick={() => {
+              setKeepLockedOnDelete(true);
+              setDeleteConfirm({
+                scope: 'legacy',
+                label: 'پاک‌سازی عبارات کانونی (قدیمی یا همه)',
+              });
+            }}
+            className="px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 disabled:opacity-40 text-xs text-rose-300 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            پاک‌سازی عبارات
           </button>
           <button
             type="button"
@@ -374,6 +442,22 @@ export function AdminFocusLyricsSeoTab({ adminFetch }: { adminFetch: AdminFetchF
                     >
                       بازتولید
                     </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      title="حذف همه عبارات این نوا"
+                      onClick={() => {
+                        setKeepLockedOnDelete(false);
+                        setDeleteConfirm({
+                          scope: 'group',
+                          trackKey: g.trackKey,
+                          label: `همه عبارات نوای «${g.trackTitle}»`,
+                        });
+                      }}
+                      className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
                 <div className="divide-y divide-white/5">
@@ -411,14 +495,32 @@ export function AdminFocusLyricsSeoTab({ adminFetch }: { adminFetch: AdminFetchF
                             {e.lyricSlug}
                           </a>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(e)}
-                          className="shrink-0 self-start lg:self-center px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          ویرایش
-                        </button>
+                        <div className="shrink-0 self-start lg:self-center flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(e)}
+                            className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-zinc-200 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            ویرایش
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deleting}
+                            title="حذف این عبارت"
+                            onClick={() =>
+                              setDeleteConfirm({
+                                scope: 'entry',
+                                trackKey: e.trackKey,
+                                entryId: e.id,
+                                label: `عبارت «${e.phrase}»`,
+                              })
+                            }
+                            className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -472,13 +574,13 @@ export function AdminFocusLyricsSeoTab({ adminFetch }: { adminFetch: AdminFetchF
             </div>
 
             <label className="block space-y-1.5">
-              <span className="text-xs text-zinc-300">اسلاگ عبارت در URL</span>
+              <span className="text-xs text-zinc-300">اسلاگ عبارت در URL (پشتیبانی از فارسی، عربی، ترکی و انگلیسی)</span>
               <input
                 type="text"
-                dir="ltr"
+                dir="auto"
                 value={draftSlug}
                 onChange={(e) => setDraftSlug(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-xs text-white font-mono"
+                className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-xs text-white"
               />
             </label>
 
@@ -546,6 +648,102 @@ export function AdminFocusLyricsSeoTab({ adminFetch }: { adminFetch: AdminFetchF
               >
                 {saving ? 'در حال ذخیره...' : 'ذخیره تغییرات'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete / Cleanup Confirmation Modal */}
+      {deleteConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[var(--adm-bg-surface)] border border-rose-500/25 rounded-[var(--kh-radius-lg)] p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <Trash2 className="w-4 h-4 text-rose-400" />
+                تأیید حذف عبارات کانونی سئو
+              </h4>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteConfirm(null)}
+                className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {deleteConfirm.scope === 'legacy' || deleteConfirm.scope === 'all' ? (
+              <div className="space-y-3 text-xs text-zinc-300 leading-relaxed">
+                <p>
+                  برای اینکه عبارات با ساختار جدید{' '}
+                  <span dir="ltr" className="font-mono text-emerald-300">/s/کد/متن-فارسی</span>{' '}
+                  بازتولید شوند، می‌توانید فقط اسلاگ‌های قدیمی (لاتین/فینگلیش) یا همه عبارات را پاک کنید.
+                </p>
+                <label className="flex items-center gap-2 text-zinc-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={keepLockedOnDelete}
+                    onChange={(e) => setKeepLockedOnDelete(e.target.checked)}
+                    className="rounded border-white/20 bg-black/40"
+                  />
+                  <span>حفظ موارد قفل‌شده دستی</span>
+                </label>
+              </div>
+            ) : (
+              <div className="space-y-3 text-xs text-zinc-300 leading-relaxed">
+                <p>آیا مطمئن هستید که می‌خواهید {deleteConfirm.label} حذف شود؟</p>
+                {deleteConfirm.scope === 'group' && (
+                  <label className="flex items-center gap-2 text-zinc-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={keepLockedOnDelete}
+                      onChange={(e) => setKeepLockedOnDelete(e.target.checked)}
+                      className="rounded border-white/20 bg-black/40"
+                    />
+                    <span>حفظ عبارات قفل‌شده دستی</span>
+                  </label>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteConfirm(null)}
+                className="px-4 py-2 rounded-xl bg-white/5 text-xs text-zinc-300 cursor-pointer"
+              >
+                انصراف
+              </button>
+              {deleteConfirm.scope === 'legacy' || deleteConfirm.scope === 'all' ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => void executeDelete('legacy')}
+                    className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 disabled:opacity-50 text-amber-200 font-bold text-xs cursor-pointer"
+                  >
+                    {deleting ? 'در حال پاک‌سازی...' : 'فقط قدیمی‌ها (فینگلیش)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => void executeDelete('all')}
+                    className="px-3.5 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white font-bold text-xs cursor-pointer"
+                  >
+                    {deleting ? 'در حال پاک‌سازی...' : 'پاک‌سازی همه'}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => void executeDelete()}
+                  className="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 disabled:opacity-50 text-white font-bold text-xs cursor-pointer"
+                >
+                  {deleting ? 'در حال حذف...' : 'بله، حذف شود'}
+                </button>
+              )}
             </div>
           </div>
         </div>

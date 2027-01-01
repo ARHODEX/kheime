@@ -656,3 +656,14 @@ export function mergePreservingLockedEntries(
     updatedAt: Date.now(),
   };
 }
+
+/** True when a Persian/Arabic lyric phrase still uses an old Latin/Finglish slug. */
+export function isLegacyLatinLyricEntry(entry: Pick<FocusLyricEntry, 'phrase' | 'lyricSlug'>): boolean {
+  const phrase = String(entry?.phrase || '');
+  const slug = String(entry?.lyricSlug || '').trim();
+  if (!phrase || !slug) return false;
+  const hasArabicOrPersian = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(phrase);
+  if (!hasArabicOrPersian) return false;
+  return /^[a-z0-9-]+$/i.test(slug);
+}
+
