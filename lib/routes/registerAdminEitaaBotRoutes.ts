@@ -10,11 +10,17 @@ export type AdminEitaaBotRouteDeps = {
 };
 
 function isOwnerReq(req: any): boolean {
-  return String(req?.session?.adminRole || '').toLowerCase() === 'owner';
+  const role = req?.adminAuth?.role || req?.session?.adminRole || '';
+  return String(role).toLowerCase() === 'owner';
 }
 
 function getActor(req: any): string {
-  return String(req?.session?.adminUsername || req?.session?.user?.username || 'admin').slice(0, 64);
+  return String(
+    req?.adminAuth?.username ||
+      req?.session?.adminUsername ||
+      req?.session?.user?.username ||
+      'admin',
+  ).slice(0, 64);
 }
 
 /**

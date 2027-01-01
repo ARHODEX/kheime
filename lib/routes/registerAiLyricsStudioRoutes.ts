@@ -65,10 +65,11 @@ function requireStudioPermission(req: Request, res: Response, next: NextFunction
     adminRole?: 'owner' | 'limited';
     adminPermissions?: { panel?: { lyrics?: boolean; ai?: boolean } };
   } | undefined;
+  const role = req.adminAuth?.role || sess?.adminRole;
 
-  if (sess?.adminRole === 'limited') {
-    const canLyrics = Boolean(sess.adminPermissions?.panel?.lyrics);
-    const canAi = Boolean(sess.adminPermissions?.panel?.ai);
+  if (role === 'limited') {
+    const canLyrics = Boolean(sess?.adminPermissions?.panel?.lyrics);
+    const canAi = Boolean(sess?.adminPermissions?.panel?.ai);
     if (!canLyrics && !canAi) {
       res.status(403).json({
         error: 'forbidden_studio_permission',

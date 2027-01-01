@@ -251,6 +251,7 @@ import {
     requireOwnerSession,
     sanitizePublicProfile,
     createAttachAuthUserMiddleware,
+    getRequestAdmin,
     getRequestUser,
     getRequestAuthMethod,
     markUserDeleted,
@@ -258,6 +259,13 @@ import {
 } from './lib/utils/auth';
 import { ensureOwnEitaaKhimeCode } from './lib/services/eitaaUserService';
 import { createAdminCsrfMiddleware } from './lib/utils/adminCsrf';
+import {
+    extractAdminToken,
+    issueAdminAccessToken,
+    resolveAdminAccessToken,
+    revokeAdminAccessToken,
+    revokeAllAdminAccessTokensForUser,
+} from './lib/utils/adminAccessToken';
 import { hashFmPassword } from './lib/utils/fmPassword';
 import { extractBearerToken, issueAccessToken, revokeAccessToken, resolveAccessToken, revokeAllAccessTokens } from './lib/utils/accessToken';
 import { registerOfflineLibraryRoutes } from './lib/routes/offlineLibraryRoutes';
@@ -773,8 +781,24 @@ async function startServer() {
             'montibox.ir',
             'khime.app',
             'web.khime.app',
+            'www.khime.app',
             'localhost',
             '127.0.0.1',
+            ...[
+                process.env.APP_URL,
+                process.env.PUBLIC_URL,
+                process.env.PUBLIC_APP_URL,
+                process.env.SITE_URL,
+            ]
+                .map((u) => {
+                    try {
+                        const raw = String(u || '').trim();
+                        return raw ? new URL(raw).hostname.toLowerCase() : '';
+                    } catch {
+                        return '';
+                    }
+                })
+                .filter(Boolean),
             ...String(process.env.MONTIBOX_ALLOWED_HOSTS || '')
                 .split(',')
                 .map(host => host.trim())
@@ -1001,7 +1025,7 @@ async function startServer() {
           })
         : new FileSessionStore(path.join(store.usersDir, 'sessions'));
 
-    const sessionMiddleware = session({
+    const rawSessionMiddleware = session({
         secret: process.env.SESSION_SECRET || 'dev-only-session-secret',
         store: sessionStore,
         resave: false,
@@ -1010,6 +1034,35 @@ async function startServer() {
         proxy: true,
         cookie: sessionCookieOptions(30 * 24 * 60 * 60 * 1000, 'lax'),
     });
+    const sessionMiddleware: express.RequestHandler = (req, res, next) => {
+        rawSessionMiddleware(req, res, (err?: unknown) => {
+            if (err) return next(err);
+            const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+            const isHttps = req.secure || proto.includes('https');
+            const syncCookiePolicy = () => {
+                if (req.session?.cookie) {
+                    if (isHttps) {
+                        req.session.cookie.secure = true;
+                        req.session.cookie.sameSite = 'none';
+                        (req.session.cookie as unknown as { partitioned?: boolean }).partitioned = true;
+                    } else {
+                        req.session.cookie.secure = false;
+                        req.session.cookie.sameSite = 'lax';
+                    }
+                }
+            };
+            syncCookiePolicy();
+            if (req.session && typeof req.session.regenerate === 'function') {
+                const origRegenerate = req.session.regenerate.bind(req.session);
+                req.session.regenerate = ((cb: (regenErr?: unknown) => void) =>
+                    origRegenerate((regenErr?: unknown) => {
+                        if (!regenErr) syncCookiePolicy();
+                        cb(regenErr);
+                    })) as typeof req.session.regenerate;
+            }
+            next();
+        });
+    };
     const managerSessionMiddleware = createManagerSessionMiddleware(store);
     app.use((req, res, next) => {
         const pathOnly = (req.originalUrl || '').split('?')[0];
@@ -1067,20 +1120,46 @@ async function startServer() {
     app.use('/api/admin', adminCsrfMiddleware, async (req, res, next) => {
         const pathOnly = (req.originalUrl || '').split('?')[0];
         if (pathOnly === '/api/admin/login') return next();
+        const rawAdminToken = extractAdminToken(req);
+        if (!(req.session?.user?.username && req.session.adminRole) && rawAdminToken) {
+            try {
+                const resolvedAdmin = await resolveAdminAccessToken(store, rawAdminToken);
+                if (resolvedAdmin) {
+                    req.adminAuth = {
+                        username: resolvedAdmin.username,
+                        displayName: resolvedAdmin.displayName,
+                        role: resolvedAdmin.role,
+                        authSource: resolvedAdmin.authSource,
+                        issuedAt: resolvedAdmin.issuedAt,
+                    };
+                }
+            } catch (tokenErr) {
+                return next(tokenErr);
+            }
+        }
         requireAdminSession(req, res, () => {
             void (async () => {
                 try {
-                    const sessionUsername = normalizeAdminUsername(req.session?.user?.username);
-                    const sessionRole = req.session?.adminRole;
+                    const activeAdmin = getRequestAdmin(req);
+                    const sessionUsername = normalizeAdminUsername(activeAdmin?.username);
+                    const sessionRole = activeAdmin?.role;
+                    const authSource = activeAdmin?.authSource;
                     const envOwner = isEnvOwnerEnabled();
-                    if (req.session?.adminAuthSource === 'env') {
+                    if (authSource === 'env') {
                         if (envOwner.enabled && sessionUsername === envOwner.envUser && sessionRole === 'owner') {
                             return next();
                         }
-                        req.session.destroy(() => {
-                            res.clearCookie('connect.sid');
+                        if (rawAdminToken) {
+                            await revokeAdminAccessToken(store, rawAdminToken).catch(() => undefined);
+                        }
+                        if (req.session?.adminRole) {
+                            req.session.destroy(() => {
+                                res.clearCookie('connect.sid');
+                                res.status(403).json({ error: 'session_revoked' });
+                            });
+                        } else {
                             res.status(403).json({ error: 'session_revoked' });
-                        });
+                        }
                         return;
                     }
                     const admins = await getAdminUsers();
@@ -1090,16 +1169,23 @@ async function startServer() {
                         return next();
                     }
                     const invalidatedAfter = Number(admin?.sessionInvalidatedAfter || 0);
-                    const issuedAt = Number(req.session?.adminIssuedAt || 0);
+                    const issuedAt = Number(activeAdmin?.issuedAt || 0);
                     if (
                         !admin ||
                         admin.role !== sessionRole ||
                         (invalidatedAfter > 0 && issuedAt < invalidatedAfter)
                     ) {
-                        req.session.destroy(() => {
-                            res.clearCookie('connect.sid');
+                        if (rawAdminToken) {
+                            await revokeAdminAccessToken(store, rawAdminToken).catch(() => undefined);
+                        }
+                        if (req.session?.adminRole) {
+                            req.session.destroy(() => {
+                                res.clearCookie('connect.sid');
+                                res.status(403).json({ error: 'session_revoked' });
+                            });
+                        } else {
                             res.status(403).json({ error: 'session_revoked' });
-                        });
+                        }
                         return;
                     }
                     return next();
@@ -6073,11 +6159,11 @@ async function startServer() {
 
     // Admin API
     const isAdmin = (req: express.Request) => {
-        return !!req.session?.user && !!req.session?.adminRole;
+        return !!getRequestAdmin(req);
     };
     
     const isOwner = (req: express.Request) => {
-        return !!req.session?.user && req.session.adminRole === 'owner';
+        return getRequestAdmin(req)?.role === 'owner';
     };
 
     app.get('/api/admin/lyrics-count', async (req, res) => {
@@ -8342,6 +8428,7 @@ async function startServer() {
                 };
                 await store.saveUserRow(row);
             }
+            const issuedAt = Date.now();
             return req.session.regenerate((regenErr) => {
                 if (regenErr) {
                     console.error('[admin/login] session regenerate failed:', regenErr);
@@ -8350,13 +8437,37 @@ async function startServer() {
                 req.session.user = { username, displayName: "مدیر کل" };
                 req.session.adminRole = 'owner';
                 req.session.adminAuthSource = 'env';
-                req.session.adminIssuedAt = Date.now();
+                req.session.adminIssuedAt = issuedAt;
                 req.session.save((saveErr) => {
                     if (saveErr) {
                         console.error('[admin/login] session save failed:', saveErr);
                         return res.status(500).json({ error: 'Session initialization failed' });
                     }
-                    return res.json({ success: true, user: req.session.user, role: 'owner' });
+                    void issueAdminAccessToken(store, {
+                        username,
+                        displayName: 'مدیر کل',
+                        role: 'owner',
+                        authSource: 'env',
+                        issuedAt,
+                    })
+                        .then((issuedToken) =>
+                            res.json({
+                                success: true,
+                                user: req.session.user,
+                                role: 'owner',
+                                permissions: createFullPermissions(),
+                                adminToken: issuedToken.token,
+                                adminTokenExpiresAt: issuedToken.expiresAt,
+                            }),
+                        )
+                        .catch(() =>
+                            res.json({
+                                success: true,
+                                user: req.session.user,
+                                role: 'owner',
+                                permissions: createFullPermissions(),
+                            }),
+                        );
                 });
             });
         }
@@ -8392,6 +8503,10 @@ async function startServer() {
                 await store.saveUserRow(row);
             }
             const profile = row.profile as any;
+            const issuedAt = Date.now();
+            const permissions = adminUser.role === 'owner'
+                ? createFullPermissions()
+                : normalizeAdminPermissions(adminUser.permissions);
             req.session.regenerate((regenErr) => {
                 if (regenErr) {
                     console.error('[admin/login] session regenerate failed:', regenErr);
@@ -8400,13 +8515,37 @@ async function startServer() {
                 req.session.user = { username, displayName: profile.displayName };
                 req.session.adminRole = adminUser.role;
                 req.session.adminAuthSource = 'db';
-                req.session.adminIssuedAt = Date.now();
+                req.session.adminIssuedAt = issuedAt;
                 req.session.save((saveErr) => {
                     if (saveErr) {
                         console.error('[admin/login] session save failed:', saveErr);
                         return res.status(500).json({ error: 'Session initialization failed' });
                     }
-                    res.json({ success: true, user: req.session.user, role: adminUser.role });
+                    void issueAdminAccessToken(store, {
+                        username,
+                        displayName: String(profile.displayName || username),
+                        role: adminUser.role,
+                        authSource: 'db',
+                        issuedAt,
+                    })
+                        .then((issuedToken) =>
+                            res.json({
+                                success: true,
+                                user: req.session.user,
+                                role: adminUser.role,
+                                permissions,
+                                adminToken: issuedToken.token,
+                                adminTokenExpiresAt: issuedToken.expiresAt,
+                            }),
+                        )
+                        .catch(() =>
+                            res.json({
+                                success: true,
+                                user: req.session.user,
+                                role: adminUser.role,
+                                permissions,
+                            }),
+                        );
                 });
             });
         } else {
@@ -8518,6 +8657,7 @@ async function startServer() {
         admins.splice(adminIndex, 1);
         await saveAdminUsers(admins);
         purgeAdminFileSessions(deletedUsername);
+        await revokeAllAdminAccessTokensForUser(store, deletedUsername).catch(() => 0);
         void logActivity(req, 'admin_deleted', { username: deletedUsername });
         res.json({ success: true });
     });
@@ -8541,6 +8681,7 @@ async function startServer() {
         admins[adminIndex].sessionInvalidatedAfter = Date.now();
         await saveAdminUsers(admins);
         purgeAdminFileSessions(admins[adminIndex].username);
+        await revokeAllAdminAccessTokensForUser(store, admins[adminIndex].username).catch(() => 0);
         void logActivity(req, 'admin_password_reset', { username: admins[adminIndex].username });
         res.json({ success: true });
     });
@@ -8595,7 +8736,8 @@ async function startServer() {
     });
 
     app.get('/api/admin/security/profile', adminAuthenticate, async (req, res) => {
-        const username = String(req.session.user?.username || '');
+        const activeAdmin = getRequestAdmin(req);
+        const username = String(activeAdmin?.username || req.session.user?.username || '');
         const normalized = normalizeAdminUsername(username);
         const admins = await getAdminUsers();
         const admin = admins.find((a) => normalizeAdminUsername(a.username) === normalized);
@@ -8604,12 +8746,12 @@ async function startServer() {
                 username: admin.username,
                 role: admin.role,
                 twoFactorEnabled: !!admin.twoFactorEnabled,
-                source: req.session.adminAuthSource === 'env' ? 'env' : 'db',
+                source: activeAdmin?.authSource === 'env' ? 'env' : 'db',
             });
         }
         const envOwner = isEnvOwnerEnabled();
         if (
-            req.session.adminRole === 'owner' &&
+            activeAdmin?.role === 'owner' &&
             envOwner.enabled &&
             normalized === envOwner.envUser
         ) {
@@ -8624,7 +8766,8 @@ async function startServer() {
     });
 
     app.post('/api/admin/security/change-credentials', adminAuthenticate, async (req, res) => {
-        const currentUsername = String(req.session.user?.username || '').trim();
+        const activeAdmin = getRequestAdmin(req);
+        const currentUsername = String(activeAdmin?.username || req.session.user?.username || '').trim();
         const currentPassword = String(req.body?.currentPassword || '');
         const newUsernameRaw = String(req.body?.newUsername || '').trim();
         const newPasswordRaw = String(req.body?.newPassword || '');
@@ -8661,13 +8804,31 @@ async function startServer() {
             target.sessionInvalidatedAfter = Date.now();
         }
         await saveAdminUsers(admins);
+        let refreshedAdminToken: { token: string; expiresAt: number } | null = null;
         if (newPassword) {
-            req.session.adminIssuedAt = Date.now();
+            const nextIssuedAt = Date.now();
+            if (req.session?.adminRole) req.session.adminIssuedAt = nextIssuedAt;
             purgeAdminFileSessions(target.username, String(req.sessionID || ''));
+            await revokeAllAdminAccessTokensForUser(store, currentUsername).catch(() => 0);
+            if (extractAdminToken(req)) {
+                refreshedAdminToken = await issueAdminAccessToken(store, {
+                    username: target.username,
+                    displayName: String(target.displayName || target.username),
+                    role: target.role,
+                    authSource: 'db',
+                    issuedAt: nextIssuedAt,
+                }).catch(() => null);
+            }
         }
-        if (req.session.user) req.session.user.username = target.username;
+        if (req.session?.user) req.session.user.username = target.username;
         void logActivity(req, 'admin_change_credentials', { username: target.username });
-        res.json({ success: true, username: target.username });
+        res.json({
+            success: true,
+            username: target.username,
+            ...(refreshedAdminToken
+                ? { adminToken: refreshedAdminToken.token, adminTokenExpiresAt: refreshedAdminToken.expiresAt }
+                : {}),
+        });
     });
 
     app.post('/api/admin/security/2fa/setup', adminAuthenticate, async (req, res) => {
@@ -8729,13 +8890,14 @@ async function startServer() {
     });
 
     app.get('/api/admin/security/sessions', adminAuthenticate, async (req, res) => {
+        const activeAdmin = getRequestAdmin(req);
         if (store.mongo) {
             return res.json({
                 sessions: [
                     {
                         sid: String(req.sessionID || ''),
-                        username: String(req.session.user?.username || ''),
-                        role: String(req.session.adminRole || 'limited'),
+                        username: String(activeAdmin?.username || ''),
+                        role: String(activeAdmin?.role || 'limited'),
                         current: true,
                         lastSeenAt: Date.now(),
                         expiresAt: req.session.cookie?.expires ? Date.parse(String(req.session.cookie.expires)) : null,
@@ -8748,8 +8910,8 @@ async function startServer() {
         if (!fs.existsSync(sessionsDir)) return res.json({ sessions: [], storeMode: 'file' });
         const files = fs.readdirSync(sessionsDir).filter((f) => f.endsWith('.json'));
         const currentSid = String(req.sessionID || '');
-        const viewerUsername = String(req.session.user?.username || '');
-        const viewerRole = String(req.session.adminRole || 'limited');
+        const viewerUsername = String(activeAdmin?.username || '');
+        const viewerRole = String(activeAdmin?.role || 'limited');
         const rows: Array<{
             sid: string;
             username: string;
@@ -8784,6 +8946,7 @@ async function startServer() {
     });
 
     app.delete('/api/admin/security/sessions/:sid', adminAuthenticate, async (req, res) => {
+        const activeAdmin = getRequestAdmin(req);
         const sid = String(req.params.sid || '').trim();
         if (!sid || sid.includes('..') || sid.includes('/') || sid.includes('\\')) {
             return res.status(400).json({ error: 'invalid_sid' });
@@ -8801,10 +8964,10 @@ async function startServer() {
         if (!target.startsWith(sessionsDir + path.sep) || !fs.existsSync(target)) {
             return res.status(404).json({ error: 'session_not_found' });
         }
-        if (req.session.adminRole !== 'owner') {
+        if (activeAdmin?.role !== 'owner') {
             try {
                 const raw = JSON.parse(fs.readFileSync(target, 'utf8'));
-                if (String(raw?.user?.username || '') !== String(req.session.user?.username || '')) {
+                if (String(raw?.user?.username || '') !== String(activeAdmin?.username || '')) {
                     return res.status(403).json({ error: 'forbidden' });
                 }
             } catch {
@@ -8818,38 +8981,43 @@ async function startServer() {
     });
 
     app.post('/api/admin/security/sessions/revoke-others', adminAuthenticate, async (req, res) => {
+        const activeAdmin = getRequestAdmin(req);
+        const keepAdminToken = extractAdminToken(req);
         if (store.mongo) {
             const admins = await getAdminUsers();
-            const username = normalizeAdminUsername(req.session.user?.username);
+            const username = normalizeAdminUsername(activeAdmin?.username);
             const idx = admins.findIndex((a) => normalizeAdminUsername(a.username) === username);
             if (idx !== -1) {
                 const now = Date.now();
                 admins[idx].sessionInvalidatedAfter = now;
                 await saveAdminUsers(admins);
-                req.session.adminIssuedAt = now;
+                if (req.session?.adminRole) req.session.adminIssuedAt = now;
             }
+            await revokeAllAdminAccessTokensForUser(store, username, keepAdminToken).catch(() => 0);
             void logActivity(req, 'admin_sessions_revoke_others', { storeMode: 'mongo' });
             return res.json({ success: true, removed: 0, invalidatedBefore: Date.now() });
         }
         const sessionsDir = path.join(store.usersDir, 'sessions');
-        if (!fs.existsSync(sessionsDir)) return res.json({ success: true, removed: 0 });
         const currentSid = String(req.sessionID || '');
-        const username = String(req.session.user?.username || '');
+        const username = String(activeAdmin?.username || req.session.user?.username || '');
         let removed = 0;
-        for (const file of fs.readdirSync(sessionsDir)) {
-            if (!file.endsWith('.json')) continue;
-            const sid = decodeURIComponent(file.replace(/\.json$/, ''));
-            if (!sid || sid === currentSid) continue;
-            const full = path.join(sessionsDir, file);
-            try {
-                const raw = JSON.parse(fs.readFileSync(full, 'utf8'));
-                if (String(raw?.user?.username || '') !== username) continue;
-                fs.rmSync(full, { force: true });
-                removed += 1;
-            } catch {
-                /* ignore parse errors */
+        if (fs.existsSync(sessionsDir)) {
+            for (const file of fs.readdirSync(sessionsDir)) {
+                if (!file.endsWith('.json')) continue;
+                const sid = decodeURIComponent(file.replace(/\.json$/, ''));
+                if (!sid || sid === currentSid) continue;
+                const full = path.join(sessionsDir, file);
+                try {
+                    const raw = JSON.parse(fs.readFileSync(full, 'utf8'));
+                    if (String(raw?.user?.username || '') !== username) continue;
+                    fs.rmSync(full, { force: true });
+                    removed += 1;
+                } catch {
+                    /* ignore parse errors */
+                }
             }
         }
+        removed += await revokeAllAdminAccessTokensForUser(store, username, keepAdminToken).catch(() => 0);
         void logActivity(req, 'admin_sessions_revoke_others', { removed });
         res.json({ success: true, removed });
     });
@@ -9378,6 +9546,14 @@ async function startServer() {
                 console.warn('[auth/logout] revoke token', e);
             }
         }
+        const adminToken = extractAdminToken(req);
+        if (adminToken) {
+            try {
+                await revokeAdminAccessToken(store, adminToken);
+            } catch (e) {
+                console.warn('[auth/logout] revoke admin token', e);
+            }
+        }
         // Also revoke the refresh token if the client sent one, so it can't be used to
         // silently re-authenticate after an explicit logout.
         const refreshToken = String(req.body?.refreshToken || '').trim();
@@ -9409,6 +9585,43 @@ async function startServer() {
     app.get('/api/auth/session', async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
         const sid = req.sessionID;
+        const rawAdminToken = extractAdminToken(req);
+        if (!(req.session?.user?.username && req.session.adminRole) && rawAdminToken) {
+            const resolvedAdmin = await resolveAdminAccessToken(store, rawAdminToken).catch(() => null);
+            if (resolvedAdmin) {
+                const envOwner = isEnvOwnerEnabled();
+                const normUser = normalizeAdminUsername(resolvedAdmin.username);
+                let tokenValid = false;
+                if (resolvedAdmin.authSource === 'env') {
+                    tokenValid = Boolean(envOwner.enabled && normUser === envOwner.envUser && resolvedAdmin.role === 'owner');
+                } else {
+                    const admins = await getAdminUsers();
+                    const admin = admins.find((a) => normalizeAdminUsername(a.username) === normUser);
+                    const invalidatedAfter = Number(admin?.sessionInvalidatedAfter || 0);
+                    if (
+                        admin &&
+                        admin.role === resolvedAdmin.role &&
+                        !(invalidatedAfter > 0 && resolvedAdmin.issuedAt < invalidatedAfter)
+                    ) {
+                        tokenValid = true;
+                    } else if (!admin && envOwner.enabled && normUser === envOwner.envUser && resolvedAdmin.role === 'owner') {
+                        tokenValid = true;
+                    }
+                }
+                if (tokenValid) {
+                    req.adminAuth = {
+                        username: resolvedAdmin.username,
+                        displayName: resolvedAdmin.displayName,
+                        role: resolvedAdmin.role,
+                        authSource: resolvedAdmin.authSource,
+                        issuedAt: resolvedAdmin.issuedAt,
+                    };
+                } else {
+                    await revokeAdminAccessToken(store, rawAdminToken).catch(() => undefined);
+                }
+            }
+        }
+        const activeAdmin = getRequestAdmin(req);
         const sessionUser = getRequestUser(req);
         if (!sessionUser?.username) {
             return res.json({
@@ -9424,7 +9637,7 @@ async function startServer() {
             return sendApiError(res, 401, 'unauthorized', 'نشست نامعتبر — دوباره وارد شوید');
         }
         row = await ensureNonPhoneUsername(store, row, { storageDir });
-        if (!req.session.adminRole && (row.profile as Record<string, unknown>)?.isSuspended === true) {
+        if (!activeAdmin?.role && (row.profile as Record<string, unknown>)?.isSuspended === true) {
             if (req.session?.user) delete req.session.user;
             return res.json({
                 authenticated: false,
@@ -9448,11 +9661,11 @@ async function startServer() {
             ? await ensureOwnEitaaKhimeCode(store, row).catch(() => ({ eligible: false, claimed: false, code: null as string | null }))
             : { eligible: false, claimed: false, code: null as string | null };
         const profile = sanitizePublicProfile(rawProfile);
-        let isAdmin = !!(req.session.adminRole || row.username === 'admin');
+        let isAdmin = !!(activeAdmin?.role || row.username === 'admin');
         let adminPermissions: AdminPermissions | null = null;
-        if (req.session.adminRole === 'owner') {
+        if (activeAdmin?.role === 'owner') {
             adminPermissions = createFullPermissions();
-        } else if (req.session.adminRole === 'limited' || !isAdmin) {
+        } else if (activeAdmin?.role === 'limited' || !isAdmin) {
             const admins = await getAdminUsers();
             const foundAdmin = admins.find((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(row.username));
             if (foundAdmin) {
@@ -9466,7 +9679,7 @@ async function startServer() {
             authenticated: true,
             authMethod: getRequestAuthMethod(req) || 'session_cookie',
             sessionId: sid,
-            adminRole: req.session.adminRole || null,
+            adminRole: activeAdmin?.role || null,
             adminPermissions,
             user: {
                 id: row.id,

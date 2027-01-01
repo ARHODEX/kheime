@@ -369,8 +369,8 @@ export default function AdminPlaylistsWorkspace({
         setCreateId('');
         setCreateGenres([]);
         toast.success('پوشه کاتالوگ ساخته شد و به لیست اضافه شد');
-      } catch {
-        toast.error('ساخت پوشه در کاتالوگ ناموفق بود');
+      } catch (err) {
+        toast.error(err instanceof Error && err.message ? err.message : 'ساخت پوشه در کاتالوگ ناموفق بود');
       } finally {
         setCreatingFolder(false);
       }

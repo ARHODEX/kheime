@@ -2697,12 +2697,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       if (p) {
         applyPlaylistRoute(p);
       } else {
-        const _init = authFetchInit();
-        fetch('/api/user/playlists', {
-          ..._init,
+        fetch('/api/user/playlists', authFetchInit({
           cache: 'no-store',
-          headers: { ..._init.headers, 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
-        }).then((res) => res.json()).then((data) => {
+          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
+        })).then((res) => res.json()).then((data) => {
           const found = data.playlists?.find((p: { id?: string; name?: string }) => p.id === playlistId || p.name === playlistId);
           if (found) applyPlaylistRoute(found);
         });
@@ -3647,12 +3645,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     const owner = sessionUserRef.current;
     if (!owner) return;
     try {
-      const _plinit = authFetchInit();
-      const res = await fetch('/api/user/playlists', {
-        ..._plinit,
+      const res = await fetch('/api/user/playlists', authFetchInit({
         cache: 'no-store',
-        headers: { ..._plinit.headers, 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
-      });
+        headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
+      }));
       if (sessionUserRef.current !== owner) return;
       const data = await res.json();
       if (sessionUserRef.current !== owner) return;
@@ -4062,12 +4058,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
       const owner = String(playlist.owner || 'public');
       let targetPlaylist = playlist;
       if (user?.username && owner === user.username && playlist.id && playlist.isPublic === false) {
-        const visRes = await fetch(`/api/user/playlists/${encodeURIComponent(playlist.id)}/visibility`, {
+        const visRes = await fetch(`/api/user/playlists/${encodeURIComponent(playlist.id)}/visibility`, authFetchInit({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ isPublic: true }),
-          credentials: 'include',
-        });
+        }));
         if (visRes.ok) {
           targetPlaylist = { ...playlist, isPublic: true };
           setCurrentPlaylist((prev) => (prev && prev.id === playlist.id ? { ...prev, isPublic: true } : prev));
@@ -4257,12 +4252,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     if (!currentPlaylist || !currentPlaylist.id) return;
     const nextVisibility = !currentPlaylist.isPublic;
     try {
-      const res = await fetch(`/api/user/playlists/${encodeURIComponent(currentPlaylist.id)}/visibility`, {
+      const res = await fetch(`/api/user/playlists/${encodeURIComponent(currentPlaylist.id)}/visibility`, authFetchInit({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isPublic: nextVisibility }),
-        credentials: 'include',
-      });
+      }));
       if (res.ok) {
         toast.success(nextVisibility ? 'لیست پخش اکنون عمومی است و در دسترس همه قرار گرفت' : 'لیست پخش اکنون خصوصی است');
         setCurrentPlaylist(prev => prev ? { ...prev, isPublic: nextVisibility } : null);
@@ -4308,17 +4302,19 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     e.preventDefault();
     if (!newPlaylistName.trim()) return;
     try {
-      const res = await fetch('/api/user/playlists', {
+      const res = await fetch('/api/user/playlists', authFetchInit({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         cache: 'no-store',
         body: JSON.stringify({ name: newPlaylistName.trim(), isPublic: newPlaylistIsPublic })
-      });
+      }));
       if (res.ok) {
         loadUserPlaylists();
         setIsCreatePlaylistModalOpen(false);
         toast.success('لیست پخش ایجاد شد');
+      } else {
+        const errData = (await res.json().catch(() => null)) as { message?: string; error?: string } | null;
+        toast.error(errData?.message || errData?.error || `خطا در ایجاد لیست پخش (${res.status})`);
       }
     } catch (err) {
       console.error('Create playlist failed:', err);
@@ -4782,18 +4778,18 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     }));
 
     try {
-      const res = await fetch(`/api/user/playlists/${playlistId}/add`, {
+      const res = await fetch(`/api/user/playlists/${playlistId}/add`, authFetchInit({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         cache: 'no-store',
         body: JSON.stringify({ track })
-      });
+      }));
       if (res.ok) {
         toast.success('به لیست پخش اضافه شد');
       } else {
         // Rollback
         loadUserPlaylists();
+        toast.error('افزودن به لیست پخش ناموفق بود');
       }
     } catch (err) {
       console.error('Add to playlist failed:', err);
@@ -4805,12 +4801,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
   const persistLibraryFolders = useCallback((updater: (prev: LibraryFolder[]) => LibraryFolder[]) => {
     setLibraryFolders((prev) => {
       const next = updater(prev);
-      void fetch('/api/user/library/folders', {
+      void fetch('/api/user/library/folders', authFetchInit({
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({ folders: next }),
-      }).catch(() => undefined);
+      })).catch(() => undefined);
       return next;
     });
   }, []);
@@ -5124,13 +5119,12 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
 
   const removeFromPlaylist = async (playlistId: string, trackPath: string) => {
     try {
-      const res = await fetch(`/api/user/playlists/${playlistId}/remove`, {
+      const res = await fetch(`/api/user/playlists/${playlistId}/remove`, authFetchInit({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         cache: 'no-store',
         body: JSON.stringify({ trackPath })
-      });
+      }));
       if (res.ok) {
         loadUserPlaylists();
         if (currentPlaylist?.id === playlistId) {

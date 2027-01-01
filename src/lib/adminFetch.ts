@@ -23,9 +23,58 @@ function shouldRetryWithMethodOverride(res: Response): boolean {
   return false;
 }
 
+const ADMIN_TOKEN_STORAGE_KEY = 'khime_admin_token';
+
+export function getStoredAdminToken(): string | null {
+  try {
+    const ls = typeof localStorage !== 'undefined' ? localStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) : null;
+    if (ls && ls.trim()) return ls.trim();
+  } catch {
+    /* ignore */
+  }
+  try {
+    const ss = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(ADMIN_TOKEN_STORAGE_KEY) : null;
+    if (ss && ss.trim()) return ss.trim();
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+export function setStoredAdminToken(token: string | null | undefined): void {
+  const clean = typeof token === 'string' ? token.trim() : '';
+  if (!clean) {
+    clearStoredAdminToken();
+    return;
+  }
+  try {
+    localStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, clean);
+  } catch {
+    /* ignore */
+  }
+  try {
+    sessionStorage.setItem(ADMIN_TOKEN_STORAGE_KEY, clean);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearStoredAdminToken(): void {
+  try {
+    localStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+  try {
+    sessionStorage.removeItem(ADMIN_TOKEN_STORAGE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
  * Shared fetch wrapper for all Admin / Manager API calls.
- * - Always sends credentials, no-store cache, Bearer token (if any), and anti-CSRF headers
+ * - Always sends credentials, no-store cache, Bearer token / X-Admin-Token (if any), and anti-CSRF headers
  *   (`X-Khime-Client: web`, `X-Requested-With: XMLHttpRequest`) without clobbering caller headers.
  * - Automatically retries blocked `PUT`/`PATCH`/`DELETE` requests once over `POST` with
  *   `X-HTTP-Method-Override` so CDN/WAF proxies (e.g. WCDN) that restrict HTTP verbs do not break admin actions.
@@ -34,6 +83,10 @@ export async function adminFetch(input: string, init?: RequestInit): Promise<Res
   const headers = authHeaders(init?.headers);
   if (!headers.has('X-Khime-Client')) headers.set('X-Khime-Client', 'web');
   if (!headers.has('X-Requested-With')) headers.set('X-Requested-With', 'XMLHttpRequest');
+  const adminToken = getStoredAdminToken();
+  if (adminToken && !headers.has('X-Admin-Token')) {
+    headers.set('X-Admin-Token', adminToken);
+  }
 
   const method = String(init?.method || 'GET').toUpperCase();
   const baseInit: RequestInit = {
@@ -44,16 +97,27 @@ export async function adminFetch(input: string, init?: RequestInit): Promise<Res
     cache: 'no-store',
   };
 
-  const res = await fetch(input, baseInit);
+  let res = await fetch(input, baseInit);
 
   if (TUNNELABLE_METHODS.has(method) && isAdminOrManagerApi(input) && shouldRetryWithMethodOverride(res)) {
     const retryHeaders = new Headers(headers);
     retryHeaders.set('X-HTTP-Method-Override', method);
-    return fetch(input, {
+    res = await fetch(input, {
       ...baseInit,
       method: 'POST',
       headers: retryHeaders,
     });
+  }
+
+  if (res.status === 403 && isAdminOrManagerApi(input)) {
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('application/json')) {
+      const cloned = res.clone();
+      const body = (await cloned.json().catch(() => null)) as { error?: string } | null;
+      if (body?.error === 'session_revoked') {
+        clearStoredAdminToken();
+      }
+    }
   }
 
   return res;

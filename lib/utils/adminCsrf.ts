@@ -26,10 +26,17 @@ function buildTrustedHostSet(allowedHosts: string[]): Set<string> {
       if (hostOnly) set.add(hostOnly);
     }
   }
-  const appUrl = String(process.env.APP_URL || '').trim();
-  if (appUrl) {
-    const h = parseHostname(appUrl);
-    if (h) set.add(h);
+  for (const envUrl of [
+    process.env.APP_URL,
+    process.env.PUBLIC_URL,
+    process.env.PUBLIC_APP_URL,
+    process.env.SITE_URL,
+  ]) {
+    const trimmedUrl = String(envUrl || '').trim();
+    if (trimmedUrl) {
+      const h = parseHostname(trimmedUrl);
+      if (h) set.add(h);
+    }
   }
   return set;
 }

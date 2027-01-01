@@ -10,12 +10,38 @@ export type SessionUser = {
   profilePic?: string | null;
 };
 
+export type AdminAuthContext = {
+  username: string;
+  displayName?: string;
+  role: 'owner' | 'limited';
+  authSource: 'env' | 'db';
+  issuedAt: number;
+};
+
 declare module 'express-serve-static-core' {
   interface Request {
     /** Set when authenticated via Bearer access token (mobile / API clients). */
     authUser?: SessionUser;
     authMethod?: 'session_cookie' | 'bearer_token';
+    /** Set when authenticated via Admin Bearer token (iframe / cookie-restricted browsers). */
+    adminAuth?: AdminAuthContext;
   }
+}
+
+export function getRequestAdmin(req: Request): AdminAuthContext | null {
+  if (req.session?.user?.username && req.session.adminRole) {
+    return {
+      username: req.session.user.username,
+      displayName: req.session.user.displayName,
+      role: req.session.adminRole,
+      authSource: req.session.adminAuthSource === 'env' ? 'env' : 'db',
+      issuedAt: Number(req.session.adminIssuedAt || 0),
+    };
+  }
+  if (req.adminAuth?.username && req.adminAuth.role) {
+    return req.adminAuth;
+  }
+  return null;
 }
 
 export function getRequestUser(req: Request): SessionUser | null {
@@ -25,6 +51,12 @@ export function getRequestUser(req: Request): SessionUser | null {
   if (req.authUser?.username) {
     return req.authUser;
   }
+  if (req.adminAuth?.username) {
+    return {
+      username: req.adminAuth.username,
+      displayName: req.adminAuth.displayName,
+    };
+  }
   return null;
 }
 
@@ -32,6 +64,7 @@ export function getRequestAuthMethod(req: Request): 'session_cookie' | 'bearer_t
   if (req.authMethod) return req.authMethod;
   if (req.session?.user?.username) return 'session_cookie';
   if (req.authUser?.username) return 'bearer_token';
+  if (req.adminAuth?.username) return 'bearer_token';
   return null;
 }
 
@@ -132,7 +165,8 @@ export function requireUserSession(req: Request, res: Response, next: NextFuncti
 }
 
 export function requireAdminSession(req: Request, res: Response, next: NextFunction): void {
-  if (req.session?.user && req.session.adminRole) {
+  const admin = getRequestAdmin(req);
+  if (admin?.username && admin.role) {
     next();
     return;
   }
@@ -140,7 +174,8 @@ export function requireAdminSession(req: Request, res: Response, next: NextFunct
 }
 
 export function requireOwnerSession(req: Request, res: Response, next: NextFunction): void {
-  if (req.session?.user && req.session.adminRole === 'owner') {
+  const admin = getRequestAdmin(req);
+  if (admin?.username && admin.role === 'owner') {
     next();
     return;
   }

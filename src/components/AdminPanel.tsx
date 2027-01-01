@@ -1,6 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { clearKhimeCaches } from '../lib/cacheReset';
-import { adminFetch } from '../lib/adminFetch';
+import {
+  ADMIN_CSRF_HEADERS,
+  adminFetch,
+  clearStoredAdminToken,
+  getStoredAdminToken,
+  readAdminErrorMessage,
+  setStoredAdminToken,
+} from '../lib/adminFetch';
 import {
   Users,
   Search,
@@ -227,6 +234,9 @@ function AdminUsersTab({ activeTab, isOwner }: { activeTab: string; isOwner: boo
       });
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
+        if (typeof data?.adminToken === 'string' && data.adminToken) {
+          setStoredAdminToken(data.adminToken);
+        }
         toast.success('اطلاعات ورود با موفقیت به‌روز شد');
         setNewOwnerCredentials({ currentPassword: '', username: data?.username || '', password: '' });
         void loadSecurityProfile();
@@ -818,7 +828,11 @@ export default function AdminPanel() {
         return res.json();
       })
       .then((data) => {
-        if (cancelled || !data?.authenticated || !data?.adminRole) return;
+        if (cancelled) return;
+        if (!data?.authenticated || !data?.adminRole) {
+          clearStoredAdminToken();
+          return;
+        }
         setIsLoggedIn(true);
         setAdminRole(data.adminRole === 'owner' ? 'owner' : 'limited');
         setAdminPermissions(data.adminPermissions || null);
@@ -1276,8 +1290,15 @@ export default function AdminPanel() {
         }),
       });
       if (!res.ok) {
-        const errBody = await res.json().catch(() => null);
-        throw new Error(String(errBody?.error || errBody?.message || res.status));
+        const msg = await readAdminErrorMessage(res.clone(), 'ذخیره نشد');
+        const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+        if (res.status === 403 && (errBody?.error === 'forbidden' || errBody?.error === 'session_revoked')) {
+          clearStoredAdminToken();
+          setIsLoggedIn(false);
+          setAdminRole(null);
+          setAdminPermissions(null);
+        }
+        throw new Error(msg);
       }
       const data = await res.json();
       setSuggestionsNonce(Number(data.config?.cacheBustNonce) || 0);
@@ -1285,7 +1306,7 @@ export default function AdminPanel() {
       await loadSuggestionsAdmin();
     } catch (err) {
       console.error('[admin/suggestions-save]', err);
-      toast.error(err instanceof Error && err.message !== 'bad' ? `ذخیره نشد: ${err.message}` : 'ذخیره نشد');
+      toast.error(err instanceof Error && err.message && err.message !== 'bad' ? err.message : 'ذخیره نشد');
     } finally {
       setSuggestionsSaving(false);
     }
@@ -1301,6 +1322,11 @@ export default function AdminPanel() {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/admin/suggestions-config/playlist-cover?id=${encodeURIComponent(id)}`);
     xhr.withCredentials = true;
+    for (const [hdrKey, hdrVal] of Object.entries(ADMIN_CSRF_HEADERS)) {
+      xhr.setRequestHeader(hdrKey, hdrVal);
+    }
+    const adminToken = getStoredAdminToken();
+    if (adminToken) xhr.setRequestHeader('X-Admin-Token', adminToken);
     const token = getStoredAccessToken();
     if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.responseType = 'json';
@@ -1388,11 +1414,14 @@ export default function AdminPanel() {
           customDailyPlaylists: [],
         }),
       });
-      if (!res.ok) throw new Error('bad');
+      if (!res.ok) {
+        const msg = await readAdminErrorMessage(res.clone(), 'بازنشانی نشد');
+        throw new Error(msg);
+      }
       toast.success('بازگشت به لیست‌های پخش روزانه خودکار');
       await loadSuggestionsAdmin();
-    } catch {
-      toast.error('بازنشانی نشد');
+    } catch (err) {
+      toast.error(err instanceof Error && err.message && err.message !== 'bad' ? err.message : 'بازنشانی نشد');
     }
   };
 
@@ -1681,6 +1710,9 @@ export default function AdminPanel() {
       });
       if (res.ok) {
         const data = await res.json();
+        if (typeof data?.adminToken === 'string' && data.adminToken) {
+          setStoredAdminToken(data.adminToken);
+        }
         setIsLoggedIn(true);
         setAdminRole(data.role);
         setAdminPermissions(data.permissions || null);
@@ -1699,7 +1731,11 @@ export default function AdminPanel() {
     setIsLoggedIn(false);
     setAdminRole(null);
     setAdminPermissions(null);
-    void adminFetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    void adminFetch('/api/auth/logout', { method: 'POST' })
+      .catch(() => undefined)
+      .finally(() => {
+        clearStoredAdminToken();
+      });
     void clearKhimeCaches();
   };
 

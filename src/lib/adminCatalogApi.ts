@@ -194,7 +194,7 @@ export async function createCatalogFolder(kind: 'playlist' | 'album', name: stri
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ kind, name }),
   });
-  if (!res.ok) throw new Error('folder_failed');
+  if (!res.ok) throw new Error(await readAdminErrorMessage(res, 'ساخت پوشه در کاتالوگ ناموفق بود'));
   return res.json();
 }
 
