@@ -55,6 +55,11 @@ import {
 } from './geminiAudioEngine';
 import { isOpenAiModel } from '../openAiClient';
 import {
+  isRateLimitError,
+  parseRetryAfterMs,
+  recordGeminiRateLimitHit,
+} from './geminiRateLimiter';
+import {
   appendRagVersionSnapshot,
   createEmptyTrackRagMemory,
   loadRagIndexMap,
@@ -1160,7 +1165,8 @@ async function executeJobPipeline(
     geminiOpts: Parameters<typeof extractLyricsChunkWithGemini>[0],
     maxRetries: number,
   ) => {
-    const retryCap = Math.max(0, Math.min(5, Math.round(maxRetries)));
+    const baseRetryCap = Math.max(0, Math.min(5, Math.round(maxRetries)));
+    const isTestFastMode = retryBaseDelayMs < 200;
     let attempt = 0;
 
     while (true) {
@@ -1180,7 +1186,21 @@ async function executeJobPipeline(
         });
 
         const cls = classifyGeminiRetryability(err);
+        const rateLimited = isRateLimitError(err);
+        const effectiveCap = rateLimited ? Math.max(baseRetryCap, 4) : baseRetryCap;
         const msg = err instanceof Error ? err.message : String(err);
+
+        let plannedDelayMs = 0;
+        if (cls.retryable && attempt < effectiveCap) {
+          if (rateLimited && !isTestFastMode) {
+            const suggested = parseRetryAfterMs(err);
+            const adaptive = recordGeminiRateLimitHit(err, Math.max(4500, retryBaseDelayMs * 3));
+            plannedDelayMs = Math.max(suggested || 0, adaptive);
+          } else {
+            const jitter = Math.floor(Math.random() * Math.min(250, retryBaseDelayMs));
+            plannedDelayMs = retryBaseDelayMs * Math.pow(2, attempt) + jitter;
+          }
+        }
 
         await updateJob((j) => {
           accumulateTraceTelemetry(j, {
@@ -1196,26 +1216,30 @@ async function executeJobPipeline(
             retryCount: attempt,
             error: msg.slice(0, 220),
           });
-          if (cls.retryable && attempt < retryCap) {
+          if (cls.retryable && attempt < effectiveCap) {
+            const waitLabel =
+              plannedDelayMs >= 1000
+                ? `${Math.ceil(plannedDelayMs / 1000)} ثانیه`
+                : `${plannedDelayMs}ms`;
             j.logs.push(
               makeLog(
                 'EXTRACTING_LYRICS',
                 'warn',
-                `خطای موقت در قطعه #${geminiOpts.chunk.chunkIndex + 1} (${msg.slice(0, 90)}) — تلاش مجدد ${attempt + 1}/${retryCap}...`,
+                rateLimited
+                  ? `محدودیت نرخ (429) در قطعه #${geminiOpts.chunk.chunkIndex + 1} — انتظار هوشمند ${waitLabel} و تلاش مجدد ${attempt + 1}/${effectiveCap}...`
+                  : `خطای موقت در قطعه #${geminiOpts.chunk.chunkIndex + 1} (${msg.slice(0, 90)}) — تلاش مجدد ${attempt + 1}/${effectiveCap}...`,
                 geminiOpts.chunk.chunkIndex,
               ),
             );
           }
         });
 
-        if (!cls.retryable || attempt >= retryCap) {
+        if (!cls.retryable || attempt >= effectiveCap) {
           throw err;
         }
 
         attempt += 1;
-        const jitter = Math.floor(Math.random() * Math.min(250, retryBaseDelayMs));
-        const delayMs = retryBaseDelayMs * Math.pow(2, attempt - 1) + jitter;
-        await sleepWithAbort(delayMs, controller.signal);
+        await sleepWithAbort(plannedDelayMs, controller.signal);
       }
     }
   };

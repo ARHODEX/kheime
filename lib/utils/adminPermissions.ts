@@ -171,6 +171,7 @@ export function tabToPanelPermission(tabId: string): AdminPanelPermissionKey | n
     case 'seo':
     case 'donate':
     case 'integrations':
+    case 'vpn':
     case 'readiness':
       return 'settings';
     default:

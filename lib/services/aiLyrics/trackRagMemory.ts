@@ -325,6 +325,35 @@ export function buildTrackRagPromptContext(
     }
   }
 
+  // Recurring refrain / chorus lines observed earlier in THIS track for spelling & tashkeel consistency
+  const refrainCounts = new Map<string, { text: string; count: number; lang?: string }>();
+  for (const s of memory.draftSegments || []) {
+    if (s.status === 'instrumental' || s.status === 'uncertain') continue;
+    const cleaned = String(s.text || '').trim();
+    if (cleaned.length < 6 || cleaned.length > 140) continue;
+    const norm = cleaned.replace(/[\u064B-\u065F\u0670\u200c\s]+/g, ' ').trim().toLowerCase();
+    const prev = refrainCounts.get(norm);
+    if (prev) {
+      prev.count += 1;
+      // Prefer version with richer Arabic tashkeel or approved/corrected status
+      if (s.status === 'approved' || s.status === 'manually_corrected' || cleaned.length > prev.text.length) {
+        prev.text = cleaned;
+      }
+    } else {
+      refrainCounts.set(norm, { text: cleaned, count: 1, lang: s.language });
+    }
+  }
+  const recurringRefrains = [...refrainCounts.values()]
+    .filter((x) => x.count >= 2)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6);
+  if (recurringRefrains.length > 0) {
+    lines.push('Recurring chorus/refrain lines already heard in this track (keep exact spelling, ZWNJ & Arabic tashkeel consistent ONLY if actually sung again here):');
+    for (const r of recurringRefrains) {
+      lines.push(`- (×${r.count}${r.lang ? `, ${r.lang}` : ''}): ${r.text}`);
+    }
+  }
+
   // Existing approved/corrected lines inside this exact window
   const lockedInsideWindow = (memory.draftSegments || []).filter(
     (s) =>
@@ -339,7 +368,13 @@ export function buildTrackRagPromptContext(
     }
   }
 
+  // Verified track glossary (unique corrected terms from this track's manual corrections)
+  const glossaryTerms = [...new Set((memory.manualCorrections || []).map((c) => c.correctedText.trim()).filter((t) => t.length >= 3 && t.length <= 60))].slice(-8);
+  if (glossaryTerms.length > 0) {
+    lines.push(`Track-verified phrasing glossary: ${glossaryTerms.map((t) => `"${t}"`).join(' · ')}`);
+  }
+
   if (lines.length <= 1) return '';
-  lines.push('IMPORTANT: Audio is always the primary ground truth. Use context only to resolve unclear pronunciation or preserve operator corrections.');
+  lines.push('IMPORTANT: Audio is always the primary ground truth. Use context only to resolve unclear pronunciation, preserve Arabic tashkeel on prayers/duas, or preserve operator corrections.');
   return lines.join('\n');
 }

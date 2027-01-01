@@ -7,6 +7,7 @@ import {
   normalizeThinkingLevelForModel,
   recordGeminiTranslationUsage,
 } from './geminiSettings';
+import { executeGeminiInteractionWithFallback } from './geminiTextExecutor';
 import {
   bumpCatalogVersion,
   loadMetadataOverrides,
@@ -559,19 +560,21 @@ export async function buildBilingualOverview(
   };
 }
 
-const BILINGUAL_AUDIT_SYSTEM_INSTRUCTION = `You are a strict bilingual (Persian <-> English) metadata quality auditor for Khime, a Persian Shia/Islamic audio archive (maddahi, noheh, spiritual chants, albums, artists, playlists, and app UI labels).
-You do NOT translate poetry or lyrics — ONLY short titles, collection/playlist names, album names, artist names, and UI labels.
+const BILINGUAL_AUDIT_SYSTEM_INSTRUCTION = `You are a strict multilingual (Persian / Arabic / Turkish / Azerbaijani <-> English) metadata quality auditor for Khime, a Persian Shia/Islamic audio archive (maddahi, noheh, duas/prayers, spiritual chants, albums, artists, playlists, and app UI labels).
+You do NOT translate full poetry or lyrics — ONLY short titles, collection/playlist names, album names, artist names, genres, and UI labels.
 
 Critical rules:
-1. Default assumption for Latin text: MOST Latin text in this catalog is Finglish / romanized Persian, Arabic, Turkish, or Azerbaijani (Azeri) written in English letters — NOT real English words.
-   - If currentFa is empty and currentEn is Finglish/romanized, convert it accurately to natural Persian script (using standard ی/ک and ZWNJ) in suggestedFa, and provide a clean natural English/transliterated equivalent in suggestedEn (verdict: "finglish" or "missing_fa").
+1. Default assumption for Latin text: MOST Latin text in this catalog is Finglish / romanized Persian, Arabic, Turkish, or Azerbaijani (Azeri) — NOT genuine English.
+   - If currentFa is empty and currentEn is Finglish/romanized FA/AR/TR/AZ, restore it accurately in Persian script (standard ی/ک and ZWNJ, NO Arabic tashkeel on Persian) in suggestedFa, and provide a clean natural English/transliterated equivalent in suggestedEn (verdict: "finglish" or "missing_fa").
+   - Distinguish Azerbaijani (ə/q/x: mən, sən, qədər, ürək, ağlaram, qardaş, Hüseyn) from Turkish (e/k/h: ben, sen, kadar, yürek, ağlarım) — restore original words faithfully in Persian script (ş→ش، ç→چ، ğ→غ/گ، ı→ی، ö/ü→و/ؤ، ə→ا/ه، x→خ، q→ق، c→ج).
+   - If currentEn is unmistakably an Arabic prayer/dua title (e.g., "Allahumma Rabban Noor", "Ya Arhamar Rahimin"), restore it with FULL accurate Arabic tashkeel (َ ِ ُ ْ ّ ً ٍ ٌ ٰ) in suggestedFa.
 2. Checking existing English titles (FAKE / MISMATCH detection):
    - Compare currentFa and currentEn carefully!
-   - Mark isExistingEnFake: true and verdict: "fake_or_mismatch" if currentEn looks auto-generated from an unrelated filename, a Telegram channel tag/handle, random numbers/codes, garbage/noise tokens ("Track 01", "Audio", "mp3", "new_voice"), wrong artist name, or clearly does NOT correspond to currentFa.
-   - If currentEn is clearly authentic and matches currentFa accurately (whether faithful translation or clean standard romanization for proper names/reciters), keep verdict: "ok" and isExistingEnFake: false.
+   - Mark isExistingEnFake: true and verdict: "fake_or_mismatch" if currentEn looks auto-generated from an unrelated filename, a Telegram channel tag/handle, random numbers/codes, garbage/noise tokens ("Track 01", "Audio", "mp3", "new_voice"), wrong artist name, or clearly does NOT match currentFa.
+   - If currentEn is authentic and matches currentFa accurately (whether faithful translation or clean standard romanization for proper names/reciters), keep verdict: "ok" and isExistingEnFake: false.
 3. Missing English title:
-   - Provide an accurate, concise, dignified English title/name in suggestedEn (translate descriptive titles naturally; cleanly romanize sacred/proper names like "Karbala", "Ashura", "Imam Hussain", or reciter names like "Mahmoud Karimi"). Verdict: "missing_en".
-4. Always keep the Persian script clean (ی/ک, zero-width non-joiner where natural). Never invent fake facts.
+   - Provide an accurate, concise, dignified English title/name in suggestedEn (translate descriptive titles idiomatically; cleanly romanize sacred/proper names like "Karbala", "Ashura", "Imam Hussain", "Zainab", "Abolfazl", or reciter names like "Mahmoud Karimi"). Verdict: "missing_en".
+4. Always keep Persian script clean (ی/ک, natural ZWNJ, zero harakat on Persian). Never invent fake facts.
 5. For scope "genres": provide crisp, standard bilingual labels (e.g. نوحه <-> Noheh / Lamentation, شور <-> Shour / Rhythmic Chant, مناجات <-> Monajat / Supplication).
 6. If currentFa is empty and currentEn is pure English (NOT Finglish), translate it into natural, dignified Persian in suggestedFa while keeping currentEn (cleaned if needed) in suggestedEn (verdict: "missing_fa").
 7. Give a very short Persian explanation in "reason" (under 15 words).
@@ -717,25 +720,19 @@ export async function runBilingualAiScan(opts: {
     verifyExistingEn: verifyExistingEnglish && Boolean(c.currentEn),
   }));
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      timeout: timeoutMs,
-      headers: { 'User-Agent': 'aistudio-build' },
-    },
-  });
-
   const started = Date.now();
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   try {
-    const interactionPromise = ai.interactions.create({
-      model,
-      system_instruction: BILINGUAL_AUDIT_SYSTEM_INSTRUCTION,
+    const execRes = await executeGeminiInteractionWithFallback({
+      apiKey,
+      requestedModel: model,
+      requestedThinking: thinkingLevel,
+      timeoutMs,
+      systemInstruction: BILINGUAL_AUDIT_SYSTEM_INSTRUCTION,
       input: JSON.stringify({ scope, items: payload }),
-      generation_config: { thinking_level: thinkingLevel },
-      store: false,
-      response_format: {
+      taskKind: 'bilingual_audit',
+      responseFormat: {
         type: 'text',
         mime_type: 'application/json',
         schema: {
@@ -765,14 +762,10 @@ export async function runBilingualAiScan(opts: {
         },
       },
     });
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs + 2_000);
-      if (typeof (timer as NodeJS.Timeout).unref === 'function') (timer as NodeJS.Timeout).unref();
-    });
-
-    const interaction = await Promise.race([interactionPromise, timeoutPromise]);
-    const durationMs = Date.now() - started;
+    const interaction = execRes.interaction;
+    const effectiveModel = execRes.modelUsed;
+    const effectiveThinking = execRes.thinkingLevelUsed;
+    const durationMs = execRes.durationMs;
     const rawText = String((interaction as { output_text?: string | null })?.output_text || '').trim();
     if (!rawText) throw new Error('پاسخ خالی از مدل دریافت شد.');
 
@@ -792,10 +785,12 @@ export async function runBilingualAiScan(opts: {
     }
 
     recordGeminiTranslationUsage({
-      model,
-      thinkingLevel,
+      model: effectiveModel,
+      thinkingLevel: effectiveThinking,
       sourceTitle: `[bilingual-audit:${scope}] ${batch.length} items`,
-      resultTitle: `${resultRows.length} audited`,
+      resultTitle: execRes.fallbackFrom
+        ? `${resultRows.length} audited (fallback:${execRes.fallbackFrom})`
+        : `${resultRows.length} audited`,
       status: 'ok',
       durationMs,
     });
@@ -857,7 +852,7 @@ export async function runBilingualAiScan(opts: {
         suggestedEn,
         status: 'pending',
         scannedAt: now,
-        model,
+        model: effectiveModel,
         sourceHash,
       };
       newItems.push(item);
@@ -874,7 +869,7 @@ export async function runBilingualAiScan(opts: {
 
     auditDoc.lastScanAt = now;
     auditDoc.lastScanScope = scope;
-    auditDoc.lastScanModel = model;
+    auditDoc.lastScanModel = effectiveModel;
     await saveBilingualAuditDoc(store, auditDoc);
 
     return {
@@ -885,7 +880,7 @@ export async function runBilingualAiScan(opts: {
       verifiedOkCount,
       skippedAlreadyVerified,
       remainingUnscanned,
-      model,
+      model: effectiveModel,
       durationMs,
       items: newItems,
     };

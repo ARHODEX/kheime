@@ -969,9 +969,13 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
             <span className="text-sky-300">
               مدل OpenAI انتخاب شده است (در نظر داشته باشید سرور فعلی OmniAI ورودی صوتی مستقیم را برای <span className="kh-ltr font-mono">gpt-6.3-astra</span> نمی‌پذیرد).
             </span>
+          ) : studioModelPref === 'gemini-3.5-flash-lite' ? (
+            <span className="text-emerald-300">
+              <span className="kh-ltr font-mono">gemini-3.5-flash-lite</span> فعال است — همراه با تفکر عمیق (<span className="kh-ltr font-mono">high</span>)، پروتکل تخصصی فارسی/عربی/ترکی/آذری و کنترل هوشمند نرخ درخواست (ضد ۴۲۹).
+            </span>
           ) : (
             <span className="text-[var(--kh-text-muted)]">
-              شامل مدل تخصصی استخراج صوتی (<span className="kh-ltr font-mono">gemini-3.5-transcribe</span>) و تمام مدل‌های فعال پنل هوش مصنوعی.
+              شامل <span className="kh-ltr font-mono">gemini-3.5-flash-lite</span> (تفکر بالا + ضد ریت‌لیمیت)، <span className="kh-ltr font-mono">gemini-3.5-transcribe</span> و تمام مدل‌های فعال پنل هوش مصنوعی.
             </span>
           )}
         </div>
@@ -986,11 +990,12 @@ export function AdminAiLyricsStudio({ onCatalogChanged }: { onCatalogChanged?: (
             }}
             className={`${adminSelectClass} !py-1 !text-xs`}
           >
-            <option value="auto">خودکار امن (Gemini Helium)</option>
+            <option value="auto">خودکار (پیروی از تنظیم عمومی)</option>
             {audioModelOptions.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.label}
-                {m.badge ? ` (${m.badge})` : ''}
+                {m.id === 'gemini-3.5-flash-lite'
+                  ? `${m.label} — تفکر بالا + ضد ریت‌لیمیت`
+                  : `${m.label}${m.badge ? ` (${m.badge})` : ''}`}
               </option>
             ))}
           </select>

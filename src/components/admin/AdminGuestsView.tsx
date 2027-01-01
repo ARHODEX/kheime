@@ -13,7 +13,11 @@ type GuestsSummary = {
   totalPlays: number;
   totalListenHours: number;
   convertedCount: number;
+  recoveredCount?: number;
+  highConfidenceCount?: number;
   platformCounts: Record<string, number>;
+  deviceCounts?: Record<string, number>;
+  topCountries?: Array<{ name: string; count: number }>;
   topGenres: Array<{ name: string; score: number }>;
 };
 
@@ -151,7 +155,7 @@ export function AdminGuestsView({
         </div>
 
         {summary ? (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
             <div className="rounded-lg border border-indigo-300/15 bg-black/25 px-3 py-2.5">
               <p className="text-[11px] text-indigo-200/70">کل مهمان‌ها</p>
               <p className="mt-1 text-xl font-bold text-white kh-num">{fmtNum(summary.totalGuests)}</p>
@@ -176,15 +180,41 @@ export function AdminGuestsView({
               <p className="text-[11px] text-indigo-200/70">تبدیل به عضو</p>
               <p className="mt-1 text-xl font-bold text-amber-300 kh-num">{fmtNum(summary.convertedCount)}</p>
             </div>
+            <div className="rounded-lg border border-indigo-300/15 bg-black/25 px-3 py-2.5">
+              <p className="text-[11px] text-indigo-200/70">بازیابی‌شده (کش)</p>
+              <p className="mt-1 text-xl font-bold text-sky-300 kh-num">{fmtNum(summary.recoveredCount || 0)}</p>
+            </div>
+            <div className="rounded-lg border border-indigo-300/15 bg-black/25 px-3 py-2.5">
+              <p className="text-[11px] text-indigo-200/70">هویت دقیق</p>
+              <p className="mt-1 text-xl font-bold text-emerald-200 kh-num">{fmtNum(summary.highConfidenceCount || 0)}</p>
+            </div>
           </div>
         ) : null}
 
-        {summary?.topGenres?.length ? (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-indigo-100/80">
-            <span className="font-semibold text-indigo-200">سبک‌های پرتقاضای مهمان‌ها:</span>
-            <span>{summary.topGenres.slice(0, 6).map((g) => g.name).join(' · ')}</span>
-          </div>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-indigo-100/80">
+          {summary?.topGenres?.length ? (
+            <span>
+              <strong className="text-indigo-200">سبک‌های پرتقاضا:</strong>{' '}
+              {summary.topGenres.slice(0, 6).map((g) => g.name).join(' · ')}
+            </span>
+          ) : null}
+          {summary?.deviceCounts && Object.keys(summary.deviceCounts).length ? (
+            <span>
+              <strong className="text-indigo-200">سیستم‌عامل‌ها:</strong>{' '}
+              {(Object.entries(summary.deviceCounts) as Array<[string, number]>)
+                .sort((a, b) => Number(b[1]) - Number(a[1]))
+                .slice(0, 4)
+                .map(([os, cnt]) => `${os} (${fmtNum(cnt)})`)
+                .join(' · ')}
+            </span>
+          ) : null}
+          {summary?.topCountries?.length ? (
+            <span>
+              <strong className="text-indigo-200">کشورها:</strong>{' '}
+              {summary.topCountries.slice(0, 4).map((c) => `${c.name} (${fmtNum(c.count)})`).join(' · ')}
+            </span>
+          ) : null}
+        </div>
       </div>
 
       {/* Filters */}
@@ -219,7 +249,7 @@ export function AdminGuestsView({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="شناسه مهمان، سبک، مداح یا جستجو…"
+            placeholder="شناسه، مدل گوشی، OS، شهر/کشور، سبک یا جستجو…"
             className="w-full rounded-lg border border-white/10 bg-[var(--adm-bg-input)] py-1.5 pr-8 pl-3 text-xs text-white placeholder:text-slate-500 outline-none focus:border-indigo-400/60"
           />
         </div>
@@ -242,8 +272,9 @@ export function AdminGuestsView({
           <table className="w-full text-right text-xs">
             <thead className="border-b border-indigo-400/15 bg-black/25 text-[11px] text-indigo-200/75">
               <tr>
-                <th className="py-3 px-4 font-semibold">شناسه مهمان / وضعیت</th>
-                <th className="py-3 px-3 font-semibold">پلتفرم</th>
+                <th className="py-3 px-4 font-semibold">هویت مهمان / پایداری</th>
+                <th className="py-3 px-3 font-semibold">گوشی، سیستم‌عامل و پلتفرم</th>
+                <th className="py-3 px-3 font-semibold">موقعیت / شبکه</th>
                 <th className="py-3 px-3 font-semibold">فعالیت شنیداری</th>
                 <th className="py-3 px-3 font-semibold">علایق و جستجوها</th>
                 <th className="py-3 px-3 font-semibold">آخرین فعالیت</th>
@@ -259,23 +290,50 @@ export function AdminGuestsView({
                 >
                   <td className="py-3 px-4">
                     <div className="space-y-0.5">
-                      <p className="font-mono text-[11px] font-semibold text-indigo-100 kh-ltr truncate max-w-[12rem]">
+                      <p className="font-mono text-[11px] font-semibold text-indigo-100 kh-ltr truncate max-w-[11rem]">
                         {g.id}
                       </p>
-                      {g.linkedUsername ? (
-                        <p className="inline-flex items-center gap-1 text-[10px] text-emerald-300">
-                          <UserRoundCheck size={11} /> تبدیل‌شده به @{g.linkedUsername}
-                        </p>
-                      ) : (
-                        <p className="text-[10px] text-slate-400">{g.segments?.slice(0, 2).join(' · ')}</p>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {g.linkedUsername ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-300">
+                            <UserRoundCheck size={11} /> @{g.linkedUsername}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">{g.segments?.slice(0, 1).join('')}</span>
+                        )}
+                        {(g.recoveryCount || 0) > 0 ? (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-semibold text-sky-200 kh-num">
+                            بازیابی ({fmtNum(g.recoveryCount)})
+                          </span>
+                        ) : null}
+                        {typeof g.completenessScore === 'number' ? (
+                          <span className="text-indigo-200/70 kh-num">{fmtNum(g.completenessScore)}٪</span>
+                        ) : null}
+                      </div>
                     </div>
                   </td>
-                  <td className="py-3 px-3 whitespace-nowrap text-slate-200">
-                    <span className="inline-flex items-center gap-1">
-                      <Smartphone size={12} className="text-indigo-300" />
-                      {PLATFORM_LABEL[g.platform] || g.platform}
-                    </span>
+                  <td className="py-3 px-3">
+                    <div className="space-y-0.5 max-w-[15rem]">
+                      <p className="inline-flex items-center gap-1 font-semibold text-slate-100 truncate">
+                        <Smartphone size={12} className="shrink-0 text-indigo-300" />
+                        {g.deviceInfo?.deviceModel || g.deviceLabel || PLATFORM_LABEL[g.platform] || g.platform}
+                      </p>
+                      <p className="text-[10px] text-slate-400 truncate">
+                        {g.deviceInfo
+                          ? `${g.deviceInfo.osName} ${g.deviceInfo.osVersion || ''} · ${g.deviceInfo.browserName}`
+                          : PLATFORM_LABEL[g.platform] || g.platform}
+                        {` · ${PLATFORM_LABEL[g.platform] || g.platform}`}
+                      </p>
+                    </div>
+                  </td>
+                  <td className="py-3 px-3">
+                    <div className="space-y-0.5 max-w-[11rem]">
+                      <p className="truncate text-[11px] text-slate-200">{g.locationLabel || 'نامشخص'}</p>
+                      <p className="truncate text-[10px] text-slate-400 kh-num">
+                        {g.network?.effectiveType ? g.network.effectiveType.toUpperCase() : 'شبکه نامشخص'}
+                        {g.screen ? ` · ${g.screen.width}×${g.screen.height}` : ''}
+                      </p>
+                    </div>
                   </td>
                   <td className="py-3 px-3 whitespace-nowrap kh-num">
                     <p className="font-semibold text-slate-100">
@@ -286,7 +344,7 @@ export function AdminGuestsView({
                     </p>
                   </td>
                   <td className="py-3 px-3">
-                    <div className="space-y-0.5 max-w-[18rem]">
+                    <div className="space-y-0.5 max-w-[16rem]">
                       <p className="truncate text-[11px] text-slate-200">
                         {g.topGenres?.length
                           ? g.topGenres.slice(0, 3).map((x) => x.name).join(' · ')

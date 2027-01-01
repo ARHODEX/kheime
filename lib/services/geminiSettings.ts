@@ -165,7 +165,7 @@ function readEnvDefaultModel(): string {
   if (raw && !DEPRECATED_MODELS.has(raw.toLowerCase()) && /^[a-z0-9][a-z0-9._-]{2,80}$/i.test(raw)) {
     return raw;
   }
-  return 'gemini-helium';
+  return 'gemini-3.5-flash-lite';
 }
 
 function readEnvDefaultTimeoutMs(): number {
@@ -178,7 +178,7 @@ export function getDefaultGeminiConfig(): GeminiAiConfig {
   return {
     enabled: true,
     model: readEnvDefaultModel(),
-    thinkingLevel: 'low',
+    thinkingLevel: 'high',
     timeoutMs: readEnvDefaultTimeoutMs(),
     cacheEnabled: true,
     cacheTtlHours: 6,

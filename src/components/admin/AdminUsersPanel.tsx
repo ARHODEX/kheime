@@ -915,15 +915,24 @@ export const AdminUsersPanel: React.FC<Props> = ({
                                 <UserRound size={16} />
                               </div>
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <p className="truncate font-bold text-indigo-100">کاربر مهمان</p>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p className="truncate font-bold text-indigo-100">
+                                    {g.deviceInfo?.deviceModel && g.deviceInfo.deviceModel !== 'نامشخص'
+                                      ? `مهمان (${g.deviceInfo.deviceModel})`
+                                      : 'کاربر مهمان'}
+                                  </p>
                                   {g.linkedUsername ? (
                                     <span className="text-[10px] font-medium text-emerald-300">
                                       · متصل به @{g.linkedUsername}
                                     </span>
                                   ) : null}
+                                  {(g.recoveryCount || 0) > 0 ? (
+                                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 kh-num">
+                                      بازیابی ({faNum(g.recoveryCount || 0)})
+                                    </span>
+                                  ) : null}
                                 </div>
-                                <p className="mt-0.5 truncate font-mono text-[11px] text-indigo-200/70 max-w-[12rem]" dir="ltr">
+                                <p className="mt-0.5 truncate font-mono text-[11px] text-indigo-200/70 max-w-[13rem]" dir="ltr">
                                   {g.id}
                                 </p>
                               </div>
@@ -931,8 +940,11 @@ export const AdminUsersPanel: React.FC<Props> = ({
                           </td>
                           <td className="px-4 py-3" data-label="احراز هویت">
                             <div className="space-y-0.5">
-                              <p className="text-[11px] font-semibold text-indigo-200">مهمان بدون حساب · {platLabel}</p>
-                              <p className="text-[10px] text-slate-400 truncate max-w-[12rem]">
+                              <p className="text-[11px] font-semibold text-indigo-200">
+                                مهمان بدون حساب · {platLabel}
+                                {typeof g.completenessScore === 'number' ? ` · ${faNum(g.completenessScore)}٪` : ''}
+                              </p>
+                              <p className="text-[10px] text-slate-400 truncate max-w-[13rem]">
                                 {g.topGenres?.length
                                   ? g.topGenres.slice(0, 2).map((x) => x.name).join(' · ')
                                   : g.segments?.slice(0, 2).join(' · ') || 'در حال کشف'}
@@ -953,7 +965,14 @@ export const AdminUsersPanel: React.FC<Props> = ({
                           <td className="px-4 py-3" data-label="آخرین حضور">
                             <div className="space-y-0.5">
                               <p className="text-[11px] text-slate-200">{formatRelativeTime(g.lastSeenAt)}</p>
-                              <p className="text-[10px] text-indigo-200/70">{platLabel}</p>
+                              <p className="text-[10px] text-indigo-200/80 truncate max-w-[13rem]">
+                                {g.deviceInfo
+                                  ? `${g.deviceInfo.osName} ${g.deviceInfo.osVersion || ''} · ${g.deviceInfo.browserName}`
+                                  : platLabel}
+                              </p>
+                              {g.locationLabel && g.locationLabel !== 'نامشخص' ? (
+                                <p className="text-[10px] text-slate-400 truncate max-w-[13rem]">{g.locationLabel}</p>
+                              ) : null}
                             </div>
                           </td>
                           <td className="px-4 py-3 text-[11px] text-slate-400 tabular-nums" data-label="عضویت">

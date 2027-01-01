@@ -32,6 +32,12 @@ import {
   getOpenAiApiKey,
   callOpenAiChatCompletion,
 } from '../openAiClient';
+import {
+  isRateLimitError,
+  recordGeminiRateLimitHit,
+  recordGeminiRateLimitSuccess,
+  scheduleGeminiSlot,
+} from './geminiRateLimiter';
 
 let cachedAudioGeminiClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
 let cachedTranscribeClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
@@ -161,6 +167,30 @@ export function isWeakLiteAudioModel(model: string): boolean {
   const low = String(model || '').trim().toLowerCase();
   if (!low) return true;
   return low.includes('flash-lite') || low.includes('-lite');
+}
+
+export function isFlashLitePrecisionModel(model: string): boolean {
+  const low = String(model || '').trim().toLowerCase();
+  return low.includes('flash-lite');
+}
+
+/**
+ * Dedicated precision protocol layered onto Flash Lite models (e.g. `gemini-3.5-flash-lite`)
+ * to prevent rushing, hallucination, broken Persian ZWNJ morphology, missing Arabic tashkeel,
+ * or Azerbaijani/Turkish script confusion.
+ */
+export function buildFlashLitePrecisionOverlay(requestedLanguage?: TrackLanguageSelection): string {
+  const lang = requestedLanguage && requestedLanguage !== 'auto' ? requestedLanguage : 'auto';
+  return [
+    '',
+    'FLASH-LITE HIGH-ACCURACY SELF-VERIFICATION PROTOCOL (DO NOT RUSH — USE FULL INTERNAL REASONING):',
+    'Before emitting JSON, mentally perform these 5 checks on EVERY single line:',
+    '1. [LANGUAGE LOCK]: Classify the exact audible language of each phrase independently (`fa` / `ar` / `tr` / `az` / `mixed`). NEVER translate Arabic, Turkish, or Azerbaijani into Persian.',
+    '2. [PERSIAN ORTHOGRAPHY — `fa`]: Use Persian letters `ی` and `ک` ONLY. Apply standard ZWNJ half-space (`می‌آیم`, `می‌شود`, `می‌روم`, `نمی‌دانم`, `خانه‌ها`, `دل‌های`, `عاشقانهٔ`). NEVER place Arabic harakat/tashkeel (َ ِ ُ ّ ْ) on Persian words. If unsure of a syllable in noisy audio, lower confidence and provide `alternativeTexts` rather than guessing.',
+    '3. [ARABIC FULL TASHKEEL — `ar` & ARABIC DUAS IN `mixed`]: Use Arabic letters `ي ك ة ى أ إ ؤ ئ ء`. Place COMPLETE spoken tashkeel from the actual audio: fatha (َ), kasra (ِ), damma (ُ), sukun (ْ), shadda (ّ), tanwin (ً ٍ ٌ), dagger alif (ٰ), and combined shadda+vowel (`َّ` `ِّ` `ُّ` `ّٰ`). Canonical check: `اللَّهُمَّ رَبَّ النُّورِ الْعَظِيمِ`, `بِسْمِ اللَّهِ الرَّحْمٰنِ الرَّحِيمِ`, `السَّلَامُ عَلَيْكَ يَا أَبَا عَبْدِ اللَّهِ`. Never drop shadda or swap fathah/kasrah/dammah.',
+    '4. [AZERBAIJANI vs TURKISH CONTRAST]: Azerbaijani (`az`) uses `ə q x` (`mən, sən, deyil, üçün, qədər, ürək, ağlaram, Hüseyn`); Turkish (`tr`) uses `e k h` (`ben, sen, değil, için, kadar, yürek, ağlarım`). Listen for /æ/ (`ə`) and uvular /q/ /x/ to separate `az` from `tr` — never mix their spellings in one word.',
+    `5. [ANTI-HALLUCINATION & TIMING]: Verify every line has audible singing/speech at the reported start/end second (0.0s = start of clip). Mark instrumental pauses honestly; never invent verses during silence, crowd noise, or chest-beating (sinezani). Active lock: "${lang}".`,
+  ].join('\n');
 }
 
 export async function loadStudioAudioSettings(
@@ -525,9 +555,10 @@ function parsePlainTranscribeOutputToSegments(
 
 /**
  * Resolves effective Gemini runtime config for AI Lyrics Studio.
- * IMPORTANT: Never silently uses weak `*-lite` models (such as `gemini-3.5-flash-lite`)
- * for multimodal Persian/Arabic audio transcription — auto-upgrades to `gemini-helium`
- * (or respects explicit Studio override `gemini-helium` / `gemini-4-hydrogen`).
+ * Respects `gemini-3.5-flash-lite` whenever explicitly selected, set as Studio preference,
+ * or configured globally — upgrading its thinking level to `high` automatically for
+ * maximum Persian/Arabic/Azerbaijani/Turkish transcription accuracy while avoiding Helium RPM limits.
+ * Only text-only OpenAI models are auto-upgraded away in `auto` mode.
  */
 export async function resolveStudioGeminiRuntime(opts?: {
   store?: MontiboxDataStore;
@@ -558,8 +589,8 @@ export async function resolveStudioGeminiRuntime(opts?: {
     isAllowedStudioAudioModel(studioSettings.preferredModel)
   ) {
     chosenModel = studioSettings.preferredModel;
-  } else if (isWeakLiteAudioModel(configuredGlobalModel) || isOpenAiModel(configuredGlobalModel)) {
-    // Auto-upgrade away from weak flash-lite or text-only OpenAI models (e.g. gpt-6.3-astra) for native audio transcription
+  } else if (isOpenAiModel(configuredGlobalModel)) {
+    // Auto-upgrade away from text-only OpenAI models for native audio transcription
     chosenModel = 'gemini-helium';
     autoUpgradedFrom = configuredGlobalModel;
   } else {
@@ -569,15 +600,19 @@ export async function resolveStudioGeminiRuntime(opts?: {
   const isOpenAi = isOpenAiModel(chosenModel);
   const apiKey = isOpenAi ? getOpenAiApiKey() : String(process.env.GEMINI_API_KEY || '').trim();
 
-  const desiredThinking: GeminiThinkingLevel =
-    opts?.overrideThinkingLevel ||
-    studioSettings.thinkingLevel ||
-    (config.thinkingLevel && config.thinkingLevel !== 'minimal' ? config.thinkingLevel : 'medium');
-  const rawThinking = desiredThinking === 'minimal' ? 'medium' : desiredThinking;
+  // Force HIGH thinking on Flash Lite in AI Lyrics Studio so it never rushes on minimal/low.
+  const isFlashLite = isFlashLitePrecisionModel(chosenModel);
+  const desiredThinking: GeminiThinkingLevel = isFlashLite
+    ? 'high'
+    : opts?.overrideThinkingLevel ||
+      studioSettings.thinkingLevel ||
+      (config.thinkingLevel && config.thinkingLevel !== 'minimal' ? config.thinkingLevel : 'high');
+  const rawThinking = desiredThinking === 'minimal' ? 'high' : desiredThinking;
   const thinkingLevel = normalizeThinkingLevelForModel(chosenModel, rawThinking);
 
-  // Audio processing chunks need at least 60-90s HTTP budget while staying bounded
-  const timeoutMs = Math.max(45_000, Math.min(120_000, Math.round(config.timeoutMs || 75_000)));
+  // Give Flash Lite high-thinking & audio chunks generous bounded HTTP budget
+  const baseTimeout = Math.round(config.timeoutMs || (isFlashLite ? 90_000 : 75_000));
+  const timeoutMs = Math.max(45_000, Math.min(120_000, baseTimeout));
   return {
     apiKey,
     config,
@@ -748,7 +783,9 @@ export async function extractLyricsChunkWithGemini(opts: {
     opts.signal.addEventListener('abort', onParentAbort, { once: true });
   }
 
-  const systemInstruction = buildMultilingualSystemInstruction(effectiveLang);
+  const systemInstruction = isFlashLitePrecisionModel(runtime.model)
+    ? `${buildMultilingualSystemInstruction(effectiveLang)}\n${buildFlashLitePrecisionOverlay(effectiveLang)}`
+    : buildMultilingualSystemInstruction(effectiveLang);
 
   try {
     let rawOut = '';
@@ -810,6 +847,7 @@ export async function extractLyricsChunkWithGemini(opts: {
       tokenUsage = completion.usage;
       parsed = parseGeminiSegmentsPayload(rawOut, effectiveLang);
     } else if (runtime.model === 'gemini-3.5-transcribe') {
+      await scheduleGeminiSlot({ signal: callAbort.signal });
       const audioAi = getDedicatedTranscribeClient(runtime.apiKey, runtime.timeoutMs);
       const transcribePrompt = [
         systemInstruction,
@@ -888,39 +926,41 @@ export async function extractLyricsChunkWithGemini(opts: {
         parsed = parsePlainTranscribeOutputToSegments(rawOut, chunkDurationSec, effectiveLang);
       }
     } else {
+      await scheduleGeminiSlot({ signal: callAbort.signal });
       const ai = getSharedGeminiClient(runtime.apiKey, runtime.timeoutMs);
 
-      const requestPromise = ai.interactions.create(
-        {
-          model: runtime.model,
-          input: [
-            {
-              type: 'audio',
-              mime_type: opts.chunk.mimeType,
-              data: audioBase64,
+      const buildAudioCall = (targetModel: string, targetThinking: GeminiThinkingLevel, sysInst: string) =>
+        ai.interactions.create(
+          {
+            model: targetModel,
+            input: [
+              {
+                type: 'audio',
+                mime_type: opts.chunk.mimeType,
+                data: audioBase64,
+              },
+              {
+                type: 'text',
+                text: textPrompt,
+              },
+            ],
+            system_instruction: sysInst,
+            generation_config: {
+              thinking_level: targetThinking,
             },
-            {
+            response_format: {
               type: 'text',
-              text: textPrompt,
+              mime_type: 'application/json',
+              schema: SEGMENT_EXTRACTION_SCHEMA as unknown as Record<string, unknown>,
             },
-          ],
-          system_instruction: systemInstruction,
-          generation_config: {
-            thinking_level: runtime.thinkingLevel,
+            store: false,
           },
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: SEGMENT_EXTRACTION_SCHEMA as unknown as Record<string, unknown>,
+          {
+            timeout: runtime.timeoutMs,
+            signal: callAbort.signal,
+            fetchOptions: { signal: callAbort.signal },
           },
-          store: false,
-        },
-        {
-          timeout: runtime.timeoutMs,
-          signal: callAbort.signal,
-          fetchOptions: { signal: callAbort.signal },
-        },
-      );
+        );
 
       const timeoutOrAbortPromise = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -951,7 +991,35 @@ export async function extractLyricsChunkWithGemini(opts: {
         );
       });
 
-      const interaction = await Promise.race([requestPromise, timeoutOrAbortPromise]);
+      let interaction: unknown;
+      try {
+        interaction = await Promise.race([
+          buildAudioCall(runtime.model, runtime.thinkingLevel, systemInstruction),
+          timeoutOrAbortPromise,
+        ]);
+      } catch (primaryErr) {
+        if (
+          !isFlashLitePrecisionModel(runtime.model) &&
+          isRateLimitError(primaryErr) &&
+          !callAbort.signal.aborted
+        ) {
+          console.warn(
+            `[geminiAudioEngine] ${runtime.model} hit 429 on chunk #${opts.chunk.chunkIndex + 1} — falling back to gemini-3.5-flash-lite (high thinking + multilingual overlay)`,
+          );
+          recordGeminiRateLimitHit(primaryErr);
+          const fallbackModel = 'gemini-3.5-flash-lite';
+          const fallbackSysInst = `${buildMultilingualSystemInstruction(effectiveLang)}\n${buildFlashLitePrecisionOverlay(effectiveLang)}`;
+          runtime.model = fallbackModel;
+          runtime.thinkingLevel = 'high';
+          await scheduleGeminiSlot({ signal: callAbort.signal });
+          interaction = await Promise.race([
+            buildAudioCall(fallbackModel, 'high', fallbackSysInst),
+            timeoutOrAbortPromise,
+          ]);
+        } else {
+          throw primaryErr;
+        }
+      }
       durationMs = Date.now() - started;
       rawOut = String((interaction as { output_text?: string | null })?.output_text || '');
       tokenUsage = extractUsageTokensFromInteraction(interaction);
@@ -1038,6 +1106,10 @@ export async function extractLyricsChunkWithGemini(opts: {
       };
     });
 
+    if (!isOpenAiModel(runtime.model)) {
+      recordGeminiRateLimitSuccess();
+    }
+
     const estimatedCostUsd = estimateGeminiAudioCallCostUsd(chunkDurationSec, runtime.model);
     recordGeminiTranslationUsage({
       model: runtime.model,
@@ -1072,6 +1144,10 @@ export async function extractLyricsChunkWithGemini(opts: {
     const msg = err instanceof Error ? err.message : String(err);
     const isCancel = msg === 'CANCELLED' || msg === 'PAUSED' || Boolean(opts.signal?.aborted);
     const isTimeout = /timeout|timed out|deadline|مهلت انتظار/i.test(msg);
+
+    if (!isCancel && !isOpenAiModel(runtime.model) && isRateLimitError(err)) {
+      recordGeminiRateLimitHit(err);
+    }
 
     if (!isCancel) {
       recordGeminiTranslationUsage({
@@ -1109,6 +1185,7 @@ export async function transcribeAudioChunkWithDedicatedModel(opts: {
   const started = Date.now();
   const model = 'gemini-3.5-transcribe';
   try {
+    await scheduleGeminiSlot({ signal: opts.signal });
     const audioBuffer = await fsp.readFile(opts.chunk.filePath);
     const audioAi = getDedicatedTranscribeClient(runtime.apiKey, Math.min(runtime.timeoutMs, 60_000));
     const langHint =

@@ -63,6 +63,7 @@ export type AdminTabId =
   | 'khimeban'
   | 'ai-settings'
   | 'integrations'
+  | 'vpn'
   | 'admins';
 
 export interface AdminNavTab {
@@ -370,6 +371,14 @@ export const ADMIN_WORKSPACES: AdminWorkspace[] = [
         description: 'کدهای سرچ کنسول، آنالیتیکس، کلیدهای پوش، ایمیل، درگاه حمایت و دامنه بکاپ',
         icon: Key,
         keywords: 'api keys tokens search console google analytics vapid fcm smtp پیکربندی کلید توکن',
+      },
+      {
+        id: 'vpn',
+        label: 'VPN و پراکسی خروجی',
+        shortLabel: 'VPN',
+        description: 'مدیریت امن کانفیگ‌های VLESS / VMess / Trojan / Shadowsocks، تست پینگ واقعی TCP و مسیردهی خروجی سرور',
+        icon: Shield,
+        keywords: 'vpn xray vless vmess trojan shadowsocks proxy ping فیلترشکن پراکسی پینگ',
       },
       {
         id: 'donate',

@@ -137,6 +137,7 @@ import { registerSocketHandlers } from './lib/realtime/socketHandlers';
 import { registerTelpatRoutes } from './lib/routes/registerTelpatRoutes';
 import { registerMahfelApiRoutes } from './lib/routes/registerMahfelApiRoutes';
 import { registerAdminIntegrationsRoutes } from './lib/routes/registerAdminIntegrationsRoutes';
+import { registerAdminVpnRoutes } from './lib/routes/registerAdminVpnRoutes';
 import { registerAdminAiRoutes } from './lib/routes/registerAdminAiRoutes';
 import { registerAdminBilingualRoutes } from './lib/routes/registerAdminBilingualRoutes';
 import { applyBilingualAuditItems } from './lib/services/bilingualAuditService';
@@ -7196,6 +7197,16 @@ async function startServer() {
         store,
         adminAuthenticate,
         ownerAuthenticate,
+        logActivity: (req, action, details) => {
+            void logActivity(req, action, details);
+        },
+    });
+
+    registerAdminVpnRoutes(app, {
+        store,
+        adminAuthenticate,
+        ownerAuthenticate,
+        dataDir: path.join(storageDir, '.runtime'),
         logActivity: (req, action, details) => {
             void logActivity(req, action, details);
         },

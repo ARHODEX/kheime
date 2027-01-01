@@ -6,6 +6,7 @@ import {
   normalizeThinkingLevelForModel,
   recordGeminiTranslationUsage,
 } from './geminiSettings';
+import { executeGeminiInteractionWithFallback } from './geminiTextExecutor';
 import { collectServerTelemetrySnapshot } from './serverTelemetryService';
 import {
   CALENDAR_SCHEDULE_DOC_ID,
@@ -823,35 +824,26 @@ export class KhimebanService {
     const thinkingLevel = normalizeThinkingLevelForModel(model, 'low');
     const timeoutMs = Math.max(10_000, Math.min(60_000, state.config.timeoutMs || 28_000));
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        timeout: timeoutMs,
-        headers: { 'User-Agent': 'aistudio-build' },
-      },
-    });
-
     const started = Date.now();
-    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const interactionPromise = ai.interactions.create({
-        model,
-        system_instruction: KHIMEBAN_SYSTEM_INSTRUCTION,
+      const execRes = await executeGeminiInteractionWithFallback({
+        apiKey,
+        requestedModel: model,
+        requestedThinking: thinkingLevel,
+        timeoutMs,
+        systemInstruction: KHIMEBAN_SYSTEM_INSTRUCTION,
         input: JSON.stringify(inputObj),
-        generation_config: { thinking_level: thinkingLevel },
-        store: false,
-        response_format: {
+        taskKind: 'assistant',
+        responseFormat: {
           type: 'text',
           mime_type: 'application/json',
           schema,
         },
       });
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`timeout_${timeoutMs}ms`)), timeoutMs + 1500);
-        if (typeof (timer as NodeJS.Timeout).unref === 'function') (timer as NodeJS.Timeout).unref();
-      });
-      const interaction = await Promise.race([interactionPromise, timeoutPromise]);
-      const durationMs = Date.now() - started;
+      const interaction = execRes.interaction;
+      const effectiveModel = execRes.modelUsed;
+      const effectiveThinking = execRes.thinkingLevelUsed;
+      const durationMs = execRes.durationMs;
       const rawText = String((interaction as { output_text?: string | null })?.output_text || '').trim();
       if (!rawText) throw new Error('empty_ai_output');
 
@@ -873,10 +865,10 @@ export class KhimebanService {
       await this.saveState(state);
 
       recordGeminiTranslationUsage({
-        model,
-        thinkingLevel,
+        model: effectiveModel,
+        thinkingLevel: effectiveThinking,
         sourceTitle: `[khimeban:${tag}]`,
-        resultTitle: 'ok',
+        resultTitle: execRes.fallbackFrom ? `ok (fallback:${execRes.fallbackFrom})` : 'ok',
         status: 'ok',
         durationMs,
       });
@@ -902,8 +894,6 @@ export class KhimebanService {
         error: msg.slice(0, 200),
       });
       throw err;
-    } finally {
-      if (timer) clearTimeout(timer);
     }
   }
 

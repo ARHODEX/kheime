@@ -77,6 +77,7 @@ import { AdminEitaaBotPanel } from './admin/AdminEitaaBotPanel';
 import { AdminKhimebanPanel } from './admin/AdminKhimebanPanel';
 import { AdminGeminiAiPanel } from './admin/AdminGeminiAiPanel';
 import { AdminIntegrationsPanel } from './admin/AdminIntegrationsPanel';
+import { AdminVpnPanel } from './admin/AdminVpnPanel';
 import { AdminDeepLinksSection } from './admin/AdminDeepLinksSection';
 import { AdminSiteLinksSection } from './admin/AdminSiteLinksSection';
 import { AdminAdminsSecurityPanel } from './admin/AdminAdminsSecurityPanel';
@@ -561,6 +562,7 @@ const ADMIN_TAB_TITLE: Record<string, string> = {
   admins: 'نقش‌های مدیر',
   referrals: 'کد معرفی',
   integrations: 'پیکربندی و کلیدهای API',
+  vpn: 'VPN و پراکسی خروجی',
   telpat: 'محفل (هم‌شنوی زنده)',
 };
 
@@ -582,6 +584,7 @@ export default function AdminPanel() {
     | 'activity'
     | 'ai-settings'
     | 'integrations'
+    | 'vpn'
     | 'monitoring'
     | 'backup'
     | 'user-reports'
@@ -2982,6 +2985,8 @@ export default function AdminPanel() {
             <AdminGeminiAiPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
           ) : activeTab === 'integrations' ? (
             <AdminIntegrationsPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
+          ) : activeTab === 'vpn' ? (
+            <AdminVpnPanel adminFetch={adminFetch} isOwner={adminRole === 'owner'} />
           ) : activeTab === 'seo' ? (
             <AdminSeoPanel adminFetch={adminFetch} />
           ) : activeTab === 'lyrics' ? (

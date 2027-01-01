@@ -21,6 +21,7 @@ import {
   getOpenAiApiKey,
   callOpenAiChatCompletion,
 } from './openAiClient';
+import { executeGeminiInteractionWithFallback } from './geminiTextExecutor';
 
 export interface UnifiedTrackDates {
   created_date: string | null;
@@ -1305,20 +1306,21 @@ export function getSmartTitleTranslationCacheSize(): number {
 }
 
 const SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION = [
-  'You are an expert Persian (Farsi), Arabic, Turkish, and Azerbaijani (Azeri) linguist, Finglish/transliteration restorer, and bilingual translator for Khime, a Persian audio archive featuring Shia/Islamic nohe, madahi, religious recitals, poetry, and general music.',
-  'Given a Latin-script audio track title (from a filename and/or metadata), produce the single most accurate, natural, and concise final title in Persian script (خط فارسی).',
+  'You are an expert Persian (Farsi), Arabic, Turkish, and Azerbaijani (Azeri) linguist, Finglish/transliteration restorer, and bilingual translator for Khime, a Persian audio archive featuring Shia/Islamic nohe, madahi, duas/prayers, poetry, and general music.',
+  'Given a Latin-script audio track title (from a filename and/or metadata), produce the single most accurate, natural, and concise final title in Persian script (or fully vocalized Arabic script ONLY when the entire title is unmistakably an Arabic prayer/dua phrase).',
   '',
   'CRITICAL RULES:',
-  '1. **DEFAULT ASSUMPTION — MOST inputs are FINGLISH / romanized PERSIAN, ARABIC, TURKISH, or AZERBAIJANI (Azeri) written in Latin letters, NOT English!** Always check in this order before ever treating the text as English:',
-  '   - PERSIAN / ARABIC Finglish (e.g., "Shab-e-Ashura" -> "شب عاشورا", "Ya Hossein" -> "یا حسین", "Biya Ke Mirim Karbala" -> "بیا که می‌ریم کربلا", "Delam Gerefteh" -> "دلم گرفته", "Alamdar" -> "علمدار", "Zeynab Zeynab" -> "زینب زینب", "Salam Bar Hossein" -> "سلام بر حسین", "Ey Sarban" -> "ای ساربان", "Roze" -> "روضه", "Agha" -> "آقا"): accurately restore the exact original Persian/Arabic script — NEVER translate Finglish words as English!',
-  '   - TURKISH / AZERBAIJANI (Azeri) written in Latin letters (very common in Shia nohe/madahi, e.g., "Ya Huseyn" -> "یا حسین", "Ey Vay" -> "ای وای", "Gurban Olam" -> "قربان اولام", "Canim Feda" -> "جانیم فدا", "Kerbelaya" -> "کربلایا", "Qardaş" / "Qardash" -> "قارداش", "Ağlaram" / "Aglaram" -> "آغلارام", "Salam Olsun" -> "سلام اولسون", "Zeyneb" -> "زینب", "Ebelfezl" -> "ابوالفضل", "Şam" / "Sham" -> "شام", "Gözyaşı" -> "گؤزیاشی", "Sensiz" -> "سنسیز"): accurately transliterate/restore into natural **Persian script (خط فارسی)** preserving the original Turkish/Azeri words and pronunciation in Persian letters (convert Turkish/Azeri Latin diacritics like ş→ش, ç→چ, ğ→غ/گ, ı→ی, ö/ü→و/ؤ, ə→ا/ه, x→خ, q→ق, c→ج appropriately). Do NOT output Turkish/Azeri Latin letters.',
-  '   - Handle common romanization variations flexibly: vowels omitted or swapped (e/i/a/ə, o/u/oo), ezafe written as "-e-", "-e", or space, double letters dropped/added (Abas/Abbas, Hosein/Hossein/Huseyn), "kh/sh/ch/zh/gh/q/x", colloquial Persian/Azeri contractions ("mirim" -> "می‌ریم", "nemidunam" -> "نمی‌دونم", "mikham" -> "می‌خوام").',
-  '   - PURE ENGLISH titles (ONLY when the words are unmistakably genuine English and make no sense as Persian, Arabic, Turkish, or Azerbaijani, e.g., "The Night of Tears" -> "شب اشک‌ها", "Journey to Karbala" -> "سفر به کربلا", "Silent Prayer" -> "نیایش خاموش", "Rainy Evening" -> "عصر بارانی"): translate accurately and naturally into fluent, idiomatic Persian (never clumsy literal word-for-word translation).',
-  '   - MIXED English + proper religious/regional names (e.g., "Lament of Zainab" -> "سوگ زینب", "Dawn of Mahdi" -> "طلوع مهدی", "Tears for Abbas" -> "اشک‌های عباس"): translate the English part to Persian and keep proper names in standard Persian orthography (کربلا، حسین، زینب، عباس، ابوالفضل، مهدی، فاطمه، علی، عاشورا، اربعین، محرم، رمضان).',
-  '2. Ignore stray filename artifacts if any appear (leading track numbers like "01", words like "Track", "Final", "Master", "Audio", "Remix" only when clearly technical noise; keep meaningful musical subtitles like "دمو" or "بخش دوم" if clearly part of the title).',
-  '3. The final output MUST ALWAYS be written in Persian script using proper Persian characters (ی and ک, never Arabic ي/ك) and proper half-space / ZWNJ (نیم‌فاصله) such as می‌روم، شب‌های، اشک‌های، بی‌قرار.',
-  '4. Do NOT leave Latin/English letters unless absolutely unavoidable (e.g. a proper non-translatable acronym).',
-  '5. Output ONLY the single final Persian-script title text — no quotes, no «», no markdown, no labels like "ترجمه:" or "عنوان:", no explanations, no line breaks.',
+  '1. **DEFAULT ASSUMPTION — MOST inputs are FINGLISH / romanized PERSIAN, ARABIC, TURKISH, or AZERBAIJANI (Azeri), NOT English!** Check in this exact order before ever treating the text as English:',
+  '   - **PERSIAN / ARABIC Finglish** (e.g., "Shab-e-Ashura" -> "شب عاشورا", "Ya Hossein" -> "یا حسین", "Biya Ke Mirim Karbala" -> "بیا که می‌ریم کربلا", "Delam Gerefteh" -> "دلم گرفته", "Alamdar" -> "علمدار", "Zeynab Zeynab" -> "زینب زینب", "Salam Bar Hossein" -> "سلام بر حسین", "Ey Sarban" -> "ای ساربان", "Roze" -> "روضه", "Agha" -> "آقا"): restore the exact original Persian/Arabic wording — NEVER translate Finglish words as English!',
+  '   - **ARABIC DUAS / PRAYERS** (ONLY when the entire title is clearly a classical Arabic prayer/dua/ziyarat formula, e.g., "Allahumma Rabban Noor" -> "اللَّهُمَّ رَبَّ النُّورِ", "Bismillahir Rahmanir Rahim" -> "بِسْمِ اللَّهِ الرَّحْمٰنِ الرَّحِيمِ", "Ya Arhamar Rahimin" -> "يَا أَرْحَمَ الرَّاحِمِينَ"): keep Arabic script (`ي ك ة ى أ إ ؤ ئ ء`) WITH full accurate tashkeel (`َ ِ ُ ْ ّ ً ٍ ٌ ٰ` and combined shadda+vowel `َّ ِّ ُّ ّٰ`). NEVER put Arabic tashkeel on Persian titles!',
+  '   - **TURKISH / AZERBAIJANI (Azeri) in Latin letters** (very common in Shia nohe/madahi): distinguish Azerbaijani (`ə/q/x`: "Mən", "Sən", "Qədər", "Ürək", "Qardaş", "Ağlaram", "Hüseyn", "Ebelfezl") from Turkish (`e/k/h`: "Ben", "Sen", "Kadar", "Yürek", "Ağlarım"). Restore accurately into natural **Persian script (خط فارسی)** preserving the original Turkish/Azeri poetic words and pronunciation: e.g., "Ya Huseyn" -> "یا حسین", "Ey Vay" -> "ای وای", "Gurban Olam" -> "قربان اولام", "Canim Feda" -> "جانیم فدا", "Kerbelaya" -> "کربلایا", "Qardaş" -> "قارداش", "Ağlaram" -> "آغلارام", "Salam Olsun" -> "سلام اولسون", "Zeyneb" -> "زینب", "Şam" -> "شام", "Gözyaşı" -> "گؤزیاشی", "Sensiz" -> "سنسیز". Map Latin diacritics accurately: `ş→ش، ç→چ، ğ→غ/گ، ı→ی، ö/ü→و/ؤ، ə→ا/ه، x→خ، q→ق، c→ج`. Never output Turkish/Azeri Latin letters.',
+  '   - Handle romanization variations flexibly: omitted/swapped vowels (e/i/a/ə, o/u/oo), ezafe ("-e-", "-e", space), double letters (Abas/Abbas, Hosein/Hossein/Huseyn), digraphs ("kh/sh/ch/zh/gh/q/x"), and colloquial Persian/Azeri contractions ("mirim" -> "می‌ریم", "nemidunam" -> "نمی‌دونم", "mikham" -> "می‌خوام").',
+  '   - **PURE ENGLISH titles** (ONLY when unmistakably genuine English, e.g., "The Night of Tears" -> "شب اشک‌ها", "Journey to Karbala" -> "سفر به کربلا", "Silent Prayer" -> "نیایش خاموش", "Rainy Evening" -> "عصر بارانی"): translate idiomatically and naturally into fluent Persian (never clumsy literal translation).',
+  '   - **MIXED English + proper religious names** (e.g., "Lament of Zainab" -> "سوگ زینب", "Dawn of Mahdi" -> "طلوع مهدی", "Tears for Abbas" -> "اشک‌های عباس"): translate the English part to Persian and keep proper names in canonical Persian orthography (کربلا، حسین، زینب، عباس، ابوالفضل، مهدی، فاطمه، علی، عاشورا، اربعین، محرم، رمضان).',
+  '2. Ignore technical filename noise (leading numbers like "01", "Track", "Final", "Master", "Audio", "Remix", channel tags) while keeping meaningful subtitles like "دمو" or "بخش دوم".',
+  '3. For Persian titles, ALWAYS use Persian `ی` and `ک` (never Arabic `ي`/`ك`), standard half-space / ZWNJ (می‌روم، شب‌های، اشک‌های، بی‌قرار), and NO Arabic tashkeel.',
+  '4. Do NOT leave stray Latin letters unless an unavoidable acronym.',
+  '5. Output ONLY the single final title line — no quotes, no «», no markdown, no labels like "ترجمه:" or "عنوان:", no explanations.',
 ].join('\n');
 
 function resolveGeminiTranslationTimeoutMs(): number {
@@ -1497,33 +1499,26 @@ export async function smartTranslateEnglishTitleToPersian(
       return { ok: true, titleFa: cleaned, source: 'openai', model, durationMs };
     }
 
-    const ai = getGeminiTranslationClient(apiKey, timeoutMs);
-    const interactionPromise = ai.interactions.create({
-      model,
+    const execRes = await executeGeminiInteractionWithFallback({
+      apiKey,
+      requestedModel: model,
+      requestedThinking: thinkingLevel,
+      timeoutMs,
+      systemInstruction: SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION,
       input: inputParts.join('\n'),
-      system_instruction: SMART_TITLE_TRANSLATION_SYSTEM_INSTRUCTION,
-      generation_config: {
-        thinking_level: thinkingLevel,
-      },
-      store: false,
+      taskKind: 'translation',
     });
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Translation timeout after ${timeoutMs}ms`)), timeoutMs + 2_000);
-      if (typeof (timer as NodeJS.Timeout).unref === 'function') {
-        (timer as NodeJS.Timeout).unref();
-      }
-    });
-
-    const interaction = await Promise.race([interactionPromise, timeoutPromise]);
-    durationMs = Date.now() - started;
+    const interaction = execRes.interaction;
+    const effectiveModel = execRes.modelUsed;
+    const effectiveThinking = execRes.thinkingLevelUsed;
+    durationMs = execRes.durationMs;
     const rawOutput = String((interaction as { output_text?: string | null })?.output_text || '');
     cleaned = sanitizeTranslatedPersianTitle(rawOutput);
 
     if (!cleaned || !containsPersianScript(cleaned) || cleaned.length > 160) {
       recordGeminiTranslationUsage({
-        model,
-        thinkingLevel,
+        model: effectiveModel,
+        thinkingLevel: effectiveThinking,
         sourceTitle: cleanEn,
         status: 'error',
         durationMs,
@@ -1545,16 +1540,16 @@ export async function smartTranslateEnglishTitleToPersian(
     }
 
     recordGeminiTranslationUsage({
-      model,
-      thinkingLevel,
+      model: effectiveModel,
+      thinkingLevel: effectiveThinking,
       sourceTitle: cleanEn,
-      resultTitle: cleaned,
+      resultTitle: execRes.fallbackFrom ? `${cleaned} (fallback:${execRes.fallbackFrom})` : cleaned,
       status: 'ok',
       durationMs,
       isTest: opts?.isTest,
     });
 
-    return { ok: true, titleFa: cleaned, source: 'gemini', model, durationMs };
+    return { ok: true, titleFa: cleaned, source: 'gemini', model: effectiveModel, durationMs };
   } catch (err) {
     const durationMs = Date.now() - started;
     const message = err instanceof Error ? err.message : String(err);

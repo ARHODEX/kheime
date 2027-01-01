@@ -906,14 +906,17 @@ async function runTests() {
     const prevGlobalModel = process.env.GEMINI_TRANSLATE_MODEL;
     process.env.GEMINI_TRANSLATE_MODEL = 'gemini-3.5-flash-lite';
     try {
-      const upgraded = await resolveStudioGeminiRuntime({ store });
+      const resolvedFlash = await resolveStudioGeminiRuntime({ store });
       assert.strictEqual(
-        isWeakLiteAudioModel(upgraded.model),
-        false,
-        'Audio studio must auto-upgrade away from gemini-3.5-flash-lite',
+        resolvedFlash.model,
+        'gemini-3.5-flash-lite',
+        'Audio studio should honor gemini-3.5-flash-lite to avoid helium free-tier 429 stalls',
       );
-      assert.strictEqual(upgraded.model, 'gemini-helium');
-      assert.ok(upgraded.thinkingLevel !== 'minimal', 'Audio transcription must not run at minimal thinking level');
+      assert.strictEqual(
+        resolvedFlash.thinkingLevel,
+        'high',
+        'Audio studio must force high thinking level on gemini-3.5-flash-lite',
+      );
 
       await saveStudioAudioSettings(store, { preferredModel: 'gemini-4-hydrogen', thinkingLevel: 'high' }, 'admin_qa');
       const customRuntime = await resolveStudioGeminiRuntime({ store });

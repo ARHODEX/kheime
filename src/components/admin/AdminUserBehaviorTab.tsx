@@ -2,13 +2,17 @@ import React, { useEffect, useState } from 'react';
 import {
   BadgeCheck,
   Compass,
+  Globe,
   Headphones,
   ListMusic,
   Loader2,
   Music2,
   Search,
+  ShieldCheck,
+  Smartphone,
   Sparkles,
   Users,
+  Wifi,
 } from 'lucide-react';
 import { UserAvatar } from '../../features/khime/components/UserAvatar';
 
@@ -32,6 +36,56 @@ export type BehaviorSummary = {
   recentSearches: Array<{ query: string; count: number; lastAt: number }>;
   segments: string[];
   userAgentSample: string | null;
+  deviceInfo?: {
+    deviceModel: string;
+    deviceFamily: string;
+    osName: string;
+    osVersion: string;
+    browserName: string;
+    browserVersion: string;
+    isMobile: boolean;
+    isTablet: boolean;
+    isWebView: boolean;
+  } | null;
+  deviceLabel?: string;
+  screen?: {
+    width: number;
+    height: number;
+    viewportWidth?: number;
+    viewportHeight?: number;
+    pixelRatio: number;
+    colorDepth?: number;
+  } | null;
+  timezone?: string | null;
+  language?: string | null;
+  languages?: string[];
+  network?: {
+    effectiveType?: string;
+    downlinkMbps?: number;
+    rttMs?: number;
+    saveData?: boolean;
+  } | null;
+  geo?: {
+    country?: string;
+    region?: string;
+    city?: string;
+    source?: string;
+  } | null;
+  locationLabel?: string;
+  referrer?: string | null;
+  entryPath?: string | null;
+  pwaInstalled?: boolean;
+  hardwareConcurrency?: number | null;
+  deviceMemory?: number | null;
+  touchPoints?: number | null;
+  colorScheme?: 'dark' | 'light' | 'no-preference' | null;
+  deviceSignatureShort?: string | null;
+  recoveryCount?: number;
+  lastRecoveredAt?: number | null;
+  recoveredFromCount?: number;
+  storageLayersSeen?: string[];
+  identityConfidence?: 'high' | 'medium' | 'low';
+  completenessScore?: number;
 };
 
 export type PersonalizedRecommendations = {
@@ -101,6 +155,119 @@ export function BehaviorMetricsCards({
 
   return (
     <div className="space-y-4">
+      {/* Real Device, Network, Geo & Persistence Identity Card */}
+      {behavior ? (
+        <div className="rounded-xl border border-indigo-400/20 bg-indigo-950/20 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="flex items-center gap-2 text-xs font-bold text-indigo-100">
+              <Smartphone size={14} className="text-indigo-300" />
+              مشخصات واقعی دستگاه، موقعیت و پایداری هویت
+            </h4>
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              {behavior.identityConfidence ? (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold ${
+                    behavior.identityConfidence === 'high'
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : behavior.identityConfidence === 'medium'
+                        ? 'bg-amber-500/15 text-amber-200'
+                        : 'bg-white/10 text-slate-300'
+                  }`}
+                >
+                  <ShieldCheck size={12} />
+                  دقت شناسایی:{' '}
+                  {behavior.identityConfidence === 'high'
+                    ? 'بالا'
+                    : behavior.identityConfidence === 'medium'
+                      ? 'متوسط'
+                      : 'مقدماتی'}
+                </span>
+              ) : null}
+              {typeof behavior.completenessScore === 'number' ? (
+                <span className="rounded-md bg-white/[0.06] px-2 py-0.5 text-slate-200 kh-num">
+                  تکمیل پروفایل: {fmtNum(behavior.completenessScore)}٪
+                </span>
+              ) : null}
+              {(behavior.recoveryCount || 0) > 0 ? (
+                <span className="rounded-md bg-teal-500/15 px-2 py-0.5 font-semibold text-teal-200 kh-num">
+                  {fmtNum(behavior.recoveryCount)} بار بازیابی پس از پاکسازی کش
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+            <div className="rounded-lg border border-white/[0.06] bg-black/25 px-3 py-2 space-y-0.5">
+              <p className="text-[10px] text-slate-400">گوشی / دستگاه و سیستم‌عامل</p>
+              <p className="font-semibold text-white truncate">
+                {behavior.deviceInfo?.deviceModel || behavior.deviceLabel || 'نامشخص'}
+              </p>
+              <p className="text-[10px] text-slate-300 truncate">
+                {behavior.deviceInfo
+                  ? `${behavior.deviceInfo.osName} ${behavior.deviceInfo.osVersion || ''} · ${behavior.deviceInfo.browserName} ${behavior.deviceInfo.browserVersion || ''}`.trim()
+                  : behavior.platform}
+                {behavior.deviceInfo?.isWebView ? ' (WebView)' : ''}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-white/[0.06] bg-black/25 px-3 py-2 space-y-0.5">
+              <p className="flex items-center gap-1 text-[10px] text-slate-400">
+                <Globe size={11} /> موقعیت، زبان و منطقه زمانی
+              </p>
+              <p className="font-semibold text-white truncate">{behavior.locationLabel || 'نامشخص'}</p>
+              <p className="text-[10px] text-slate-300 truncate kh-ltr text-right">
+                {[behavior.timezone, behavior.language].filter(Boolean).join(' · ') || '—'}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-white/[0.06] bg-black/25 px-3 py-2 space-y-0.5">
+              <p className="flex items-center gap-1 text-[10px] text-slate-400">
+                <Wifi size={11} /> شبکه و نمایشگر
+              </p>
+              <p className="font-semibold text-white truncate kh-num">
+                {behavior.network?.effectiveType
+                  ? `اینترنت ${behavior.network.effectiveType.toUpperCase()}${behavior.network.downlinkMbps ? ` · ${behavior.network.downlinkMbps} Mbps` : ''}`
+                  : 'وضعیت شبکه نامشخص'}
+              </p>
+              <p className="text-[10px] text-slate-300 truncate kh-num">
+                {behavior.screen
+                  ? `${behavior.screen.width}×${behavior.screen.height} (@${behavior.screen.pixelRatio}x)`
+                  : 'رزولوشن ثبت نشده'}
+                {behavior.hardwareConcurrency ? ` · ${fmtNum(behavior.hardwareConcurrency)} هسته` : ''}
+                {behavior.deviceMemory ? ` · ${fmtNum(behavior.deviceMemory)}GB RAM` : ''}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-white/[0.06] bg-black/25 px-3 py-2 space-y-0.5">
+              <p className="text-[10px] text-slate-400">منبع ورود و مسیر اولیه</p>
+              <p className="font-medium text-slate-100 truncate kh-ltr text-right">
+                {behavior.referrer || 'ورود مستقیم'}
+              </p>
+              <p className="text-[10px] text-slate-400 truncate kh-ltr text-right">
+                {behavior.entryPath || '/'}
+                {behavior.pwaInstalled ? ' · نصب‌شده PWA' : ''}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-white/[0.06] bg-black/25 px-3 py-2 space-y-0.5 sm:col-span-2">
+              <p className="text-[10px] text-slate-400">لایه‌های ماندگاری هویت و امضای دستگاه (بدون ذخیره IP خام)</p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-200">
+                <span className="font-mono text-indigo-200 kh-ltr">
+                  امضا: {behavior.deviceSignatureShort || '—'}
+                </span>
+                <span>
+                  لایه‌ها: {behavior.storageLayersSeen?.length ? behavior.storageLayersSeen.join(' + ') : 'ثبت نشده'}
+                </span>
+                <span className="text-slate-400">
+                  پلتفرم‌ها: {behavior.platformsSeen?.length ? behavior.platformsSeen.join('، ') : behavior.platform}
+                </span>
+                {behavior.colorScheme ? <span className="text-slate-400">تم: {behavior.colorScheme}</span> : null}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {/* Followed Artists (only for registered users) */}
       {followingArtists ? (
         <div className="rounded-xl border border-white/[0.07] bg-black/20 p-4">
