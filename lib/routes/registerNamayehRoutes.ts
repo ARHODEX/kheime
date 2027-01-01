@@ -8,6 +8,12 @@ import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { paginateArray, parseListQuery } from '../utils/apiPagination';
 import { containInsideStorage } from '../utils/storagePath';
 import { applyImageCdnCacheHeaders } from '../utils/cdnImageCache';
+import {
+  applyProtectedAudioHeaders,
+  capUnauthenticatedRangeEnd,
+  createAudioStreamRateLimiter,
+  validateAudioStreamRequest,
+} from '../utils/audioStreamGuard';
 import { trackActiveMediaStream } from '../services/serverTelemetryService';
 import {
   loadArtistIndex,
@@ -343,8 +349,19 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     res.json({ item: serializeItem(item) });
   });
 
-  app.get('/api/namayeh/media/:id', optionalUserSession, async (req, res) => {
+  const namayehMediaLimiter = createAudioStreamRateLimiter();
+
+  app.get('/api/namayeh/media/:id', optionalUserSession, namayehMediaLimiter, async (req, res) => {
     const id = String(req.params.id || '').trim();
+    const isAuthenticated = Boolean((req as Request & { session?: { user?: { username?: string } } }).session?.user?.username);
+    const guard = validateAudioStreamRequest(req, {
+      ref: `namayeh:${id}`,
+      isAuthenticated,
+      strictShare: false,
+    });
+    if (!guard.allowed) {
+      return res.status(guard.status).send(guard.status === 429 ? 'Too Many Requests' : 'Forbidden');
+    }
     const doc = await loadNamayehCatalog(store);
     const item = doc.items.find((i) => i.id === id);
     if (!item) return res.status(404).json({ error: 'not_found' });
@@ -366,6 +383,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     }
     const fileSize = stat.size;
     res.setHeader('Accept-Ranges', 'bytes');
+    applyProtectedAudioHeaders(res);
     res.type(type);
     const onStreamError = () => {
       if (!res.headersSent) res.status(500).end();
@@ -388,7 +406,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
         end = fileSize - 1;
       } else {
         start = parseInt(m[1], 10);
-        end = m[2] ? Math.min(parseInt(m[2], 10), fileSize - 1) : fileSize - 1;
+        const requestedEnd = m[2] ? Math.min(parseInt(m[2], 10), fileSize - 1) : fileSize - 1;
+        end = capUnauthenticatedRangeEnd(start, requestedEnd, fileSize, isAuthenticated);
       }
       if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= fileSize) {
         res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);

@@ -433,7 +433,11 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
         const contentType = streamAudioMime(fullPath);
         const range = req.headers.range;
         res.setHeader('Accept-Ranges', 'bytes');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
+        if (inferMediaKind(fullPath) === 'audio') {
+            applyProtectedAudioHeaders(res);
+        } else {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+        }
         // Quietly swallow client-abort errors (ECONNRESET / premature close). Under high
         // concurrency players abort half-read streams constantly; an unhandled stream 'error'
         // would otherwise crash the request and spam the logs.

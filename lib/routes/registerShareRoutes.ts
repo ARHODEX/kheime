@@ -15,8 +15,10 @@ import { buildTrackSeoSlug, matchTrackBySlugOrRef, safeSeoHandle } from '../../s
 import { resolveSiteOrigin, loadSeoSettings } from '../services/seoService';
 import {
   applyProtectedAudioHeaders,
+  canMintStreamToken,
+  capUnauthenticatedRangeEnd,
   createAudioStreamRateLimiter,
-  isBotOrScraperUserAgent,
+  createShareResolveRateLimiter,
   issuePlaybackCookie,
   signStreamToken,
   validateAudioStreamRequest,
@@ -97,11 +99,17 @@ const streamAudioMime = (filePath: string): string => {
   return 'application/octet-stream';
 };
 
-const serveRangeAudioStream = (req: Request, res: Response, fullPath: string): void => {
+const serveRangeAudioStream = (
+  req: Request,
+  res: Response,
+  fullPath: string,
+  opts?: { isAuthenticated?: boolean },
+): void => {
   const stat = fs.statSync(fullPath);
   const fileSize = stat.size;
   const contentType = streamAudioMime(fullPath);
   const range = req.headers.range;
+  const isAuthenticated = Boolean(opts?.isAuthenticated);
   res.setHeader('Accept-Ranges', 'bytes');
   applyProtectedAudioHeaders(res);
 
@@ -129,7 +137,8 @@ const serveRangeAudioStream = (req: Request, res: Response, fullPath: string): v
       end = fileSize - 1;
     } else {
       start = parseInt(m[1], 10);
-      end = m[2] ? Math.min(parseInt(m[2], 10), fileSize - 1) : fileSize - 1;
+      const requestedEnd = m[2] ? Math.min(parseInt(m[2], 10), fileSize - 1) : fileSize - 1;
+      end = capUnauthenticatedRangeEnd(start, requestedEnd, fileSize, isAuthenticated);
     }
     if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= fileSize) {
       res.status(416).setHeader('Content-Range', `bytes */${fileSize}`);
@@ -225,11 +234,25 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   ]);
 
   const shareStreamLimiter = createAudioStreamRateLimiter();
+  const shareResolveLimiter = createShareResolveRateLimiter();
+
+  const isReqAuthed = (req: Request): boolean => {
+    const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
+    return Boolean(authUser?.username || req.session?.adminRole);
+  };
 
   const buildSignedStreamUrl = (req: Request, origin: string, safeRef: string): string | undefined => {
-    if (!safeRef || isBotOrScraperUserAgent(req.headers['user-agent'])) return undefined;
-    const tok = signStreamToken(safeRef);
+    if (!safeRef) return undefined;
+    if (!canMintStreamToken(req, isReqAuthed(req))) return undefined;
+    const tok = signStreamToken(safeRef, undefined, req);
     return `${origin}/api/share/stream/${encodeURIComponent(safeRef)}?st=${encodeURIComponent(tok)}`;
+  };
+
+  const sanitizeTrackForShare = (req: Request, rawTrack: any) => {
+    if (!rawTrack || typeof rawTrack !== 'object') return rawTrack;
+    if (canMintStreamToken(req, isReqAuthed(req))) return rawTrack;
+    const { path: _omitPath, streamUrl: _omitStream, ...safe } = rawTrack as Record<string, unknown>;
+    return safe;
   };
 
   const enrichTracksForShare = (req: Request, tracks: any[], origin: string) =>
@@ -238,8 +261,9 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const slug = t?.slug || buildTrackSeoSlug(t);
       const safeRef = tid || slug;
       const signedStream = safeRef ? buildSignedStreamUrl(req, origin, safeRef) : undefined;
+      const cleanTrack = sanitizeTrackForShare(req, t);
       return {
-        ...t,
+        ...cleanTrack,
         ...(tid ? { trackId: tid } : {}),
         slug,
         ...(safeRef
@@ -754,13 +778,14 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const ref = strField(req.params.ref, 600);
       if (!ref) return sendApiError(res, 400, 'bad_request', 'Track reference required');
 
-      const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
+      const isAuthed = isReqAuthed(req);
       const guard = validateAudioStreamRequest(req, {
         ref,
-        isAuthenticated: Boolean(authUser?.username),
+        isAuthenticated: isAuthed,
+        strictShare: true,
       });
       if (!guard.allowed) {
-        return res.status(guard.status).send('Forbidden');
+        return res.status(guard.status).send(guard.status === 429 ? 'Too Many Requests' : 'Forbidden');
       }
 
       const resolved = await resolveTrackByAnyRef(ref);
@@ -776,7 +801,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
         return sendApiError(res, 404, 'not_found', 'File not found');
       }
-      serveRangeAudioStream(req, res, fullPath);
+      serveRangeAudioStream(req, res, fullPath, { isAuthenticated: isAuthed });
     } catch (err) {
       console.error('[GET /api/share/stream/:ref]', err);
       if (!res.headersSent) {
@@ -2035,6 +2060,13 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const signedStream = buildSignedStreamUrl(req, origin, trackId || record.code);
       if (signedStream) issuePlaybackCookie(req, res);
       const safeLinks = signedStream ? { ...links, streamUrl: signedStream } : links;
+      const cleanTrackObj = sanitizeTrackForShare(req, basePayload.track);
+      const cleanRelated = Array.isArray(basePayload.relatedTracks)
+        ? basePayload.relatedTracks.map((t: any) => sanitizeTrackForShare(req, t))
+        : undefined;
+      const cleanLatest = Array.isArray(basePayload.latestTracks)
+        ? basePayload.latestTracks.map((t: any) => sanitizeTrackForShare(req, t))
+        : undefined;
       return {
         success: true,
         kind: 'track' as const,
@@ -2045,8 +2077,10 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         links: safeLinks,
         shareText,
         ...basePayload,
+        ...(cleanRelated ? { relatedTracks: cleanRelated } : {}),
+        ...(cleanLatest ? { latestTracks: cleanLatest } : {}),
         track: {
-          ...basePayload.track,
+          ...cleanTrackObj,
           ...(trackId ? { trackId } : {}),
           ...(hydrated?.mediaAssetId ? { mediaAssetId: hydrated.mediaAssetId } : {}),
           slug: basePayload.slug,
@@ -2322,7 +2356,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   // 6. GET /api/share/track/:ref — Dedicated Track Share Resolver
   //    Accepts shareCode, trackId (trk_...), mediaAssetId (med_...), or SEO slug
   // =========================================================================
-  app.get('/api/share/track/:ref', async (req, res) => {
+  app.get('/api/share/track/:ref', shareResolveLimiter, async (req, res) => {
     try {
       const ref = strField(req.params.ref, 600);
       if (!ref) return sendApiError(res, 400, 'bad_request', 'Track reference required');
@@ -2343,6 +2377,13 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const signedStream = buildSignedStreamUrl(req, origin, trackId || record.code);
       if (signedStream) issuePlaybackCookie(req, res);
       const safeLinks = signedStream ? { ...links, streamUrl: signedStream } : links;
+      const cleanTrackObj = sanitizeTrackForShare(req, basePayload.track);
+      const cleanRelated = Array.isArray(basePayload.relatedTracks)
+        ? basePayload.relatedTracks.map((t: any) => sanitizeTrackForShare(req, t))
+        : undefined;
+      const cleanLatest = Array.isArray(basePayload.latestTracks)
+        ? basePayload.latestTracks.map((t: any) => sanitizeTrackForShare(req, t))
+        : undefined;
 
       return sendApiOk(res, {
         success: true,
@@ -2354,8 +2395,10 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         links: safeLinks,
         shareText,
         ...basePayload,
+        ...(cleanRelated ? { relatedTracks: cleanRelated } : {}),
+        ...(cleanLatest ? { latestTracks: cleanLatest } : {}),
         track: {
-          ...basePayload.track,
+          ...cleanTrackObj,
           ...(trackId ? { trackId } : {}),
           ...(mediaAssetId ? { mediaAssetId } : {}),
           slug: basePayload.slug,
@@ -2373,7 +2416,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   // 6b. GET /api/share/playlist/:ref — Dedicated Playlist Share Resolver
   //     Accepts shareCode, pl-xxxx short code, folder name, curatorId, or owner:id
   // =========================================================================
-  app.get('/api/share/playlist/:ref', async (req, res) => {
+  app.get('/api/share/playlist/:ref', shareResolveLimiter, async (req, res) => {
     try {
       const ref = strField(req.params.ref, 400);
       if (!ref) return sendApiError(res, 400, 'bad_request', 'شناسه پلی‌لیست الزامی است.');
@@ -2392,7 +2435,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   // =========================================================================
   // 7. GET /api/share/resolve — Unified Query Resolver (backward-compatible + enhanced)
   // =========================================================================
-  app.get('/api/share/resolve', async (req, res) => {
+  app.get('/api/share/resolve', shareResolveLimiter, async (req, res) => {
     try {
       let kind = strField(req.query.kind, 40).toLowerCase();
       const ref = strField(req.query.ref, 600);
@@ -2431,6 +2474,13 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         const signedStream = buildSignedStreamUrl(req, origin, trackId || record.code);
         if (signedStream) issuePlaybackCookie(req, res);
         const safeLinks = signedStream ? { ...links, streamUrl: signedStream } : links;
+        const cleanTrackObj = sanitizeTrackForShare(req, payload.track);
+        const cleanRelated = Array.isArray(payload.relatedTracks)
+          ? payload.relatedTracks.map((t: any) => sanitizeTrackForShare(req, t))
+          : undefined;
+        const cleanLatest = Array.isArray(payload.latestTracks)
+          ? payload.latestTracks.map((t: any) => sanitizeTrackForShare(req, t))
+          : undefined;
         return res.json({
           success: true,
           kind: 'track',
@@ -2441,8 +2491,10 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           links: safeLinks,
           shareText,
           ...payload,
+          ...(cleanRelated ? { relatedTracks: cleanRelated } : {}),
+          ...(cleanLatest ? { latestTracks: cleanLatest } : {}),
           track: {
-            ...payload.track,
+            ...cleanTrackObj,
             ...(trackId ? { trackId } : {}),
             ...(mediaAssetId ? { mediaAssetId } : {}),
             slug: payload.slug,
@@ -2616,7 +2668,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   //    Accepts shareCode (K7M4P9X2), trackId (trk_...), mediaAssetId (med_...),
   //    or SEO slug. Increments share click counter on shareCode lookups.
   // =========================================================================
-  app.get('/api/share/:ref', async (req, res) => {
+  app.get('/api/share/:ref', shareResolveLimiter, async (req, res) => {
     try {
       const ref = strField(req.params.ref, 600);
       if (!ref) {
@@ -2655,6 +2707,13 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         const signedStream = buildSignedStreamUrl(req, origin, trackId || record.code);
         if (signedStream) issuePlaybackCookie(req, res);
         const safeLinks = signedStream ? { ...links, streamUrl: signedStream } : links;
+        const cleanTrackObj = sanitizeTrackForShare(req, basePayload.track);
+        const cleanRelated = Array.isArray(basePayload.relatedTracks)
+          ? basePayload.relatedTracks.map((t: any) => sanitizeTrackForShare(req, t))
+          : undefined;
+        const cleanLatest = Array.isArray(basePayload.latestTracks)
+          ? basePayload.latestTracks.map((t: any) => sanitizeTrackForShare(req, t))
+          : undefined;
         return sendApiOk(res, {
           success: true,
           kind: 'track',
@@ -2665,8 +2724,10 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
           links: safeLinks,
           shareText,
           ...basePayload,
+          ...(cleanRelated ? { relatedTracks: cleanRelated } : {}),
+          ...(cleanLatest ? { latestTracks: cleanLatest } : {}),
           track: {
-            ...basePayload.track,
+            ...cleanTrackObj,
             ...(trackId ? { trackId } : {}),
             ...(mediaAssetId ? { mediaAssetId } : {}),
             slug: basePayload.slug,
@@ -2695,7 +2756,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   //     - Web browsers & social bots pass through to Vite/dist SSR HTML (with OG
   //       & Android App Links meta tags injected by seoService)
   // =========================================================================
-  app.get('/s/:ref', async (req, res, next) => {
+  app.get('/s/:ref', shareResolveLimiter, async (req, res, next) => {
     const accept = String(req.headers.accept || '').toLowerCase();
     const wantsJson =
       req.query.format === 'json' ||
@@ -2728,6 +2789,13 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const signedStream = buildSignedStreamUrl(req, origin, trackId || record.code);
       if (signedStream) issuePlaybackCookie(req, res);
       const safeLinks = signedStream ? { ...links, streamUrl: signedStream } : links;
+      const cleanTrackObj = sanitizeTrackForShare(req, basePayload.track);
+      const cleanRelated = Array.isArray(basePayload.relatedTracks)
+        ? basePayload.relatedTracks.map((t: any) => sanitizeTrackForShare(req, t))
+        : undefined;
+      const cleanLatest = Array.isArray(basePayload.latestTracks)
+        ? basePayload.latestTracks.map((t: any) => sanitizeTrackForShare(req, t))
+        : undefined;
       return sendApiOk(res, {
         success: true,
         kind: 'track',
@@ -2738,8 +2806,10 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         links: safeLinks,
         shareText,
         ...basePayload,
+        ...(cleanRelated ? { relatedTracks: cleanRelated } : {}),
+        ...(cleanLatest ? { latestTracks: cleanLatest } : {}),
         track: {
-          ...basePayload.track,
+          ...cleanTrackObj,
           ...(trackId ? { trackId } : {}),
           ...(mediaAssetId ? { mediaAssetId } : {}),
           slug: basePayload.slug,

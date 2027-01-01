@@ -33,9 +33,9 @@ const guardStats: AntiScraperStats = {
   recentSamples: [],
 };
 
-// Known CLI / Python / scraping / media-ripping user-agent signatures (never matches real browsers or Khime apps)
+// Known CLI / Python / scraping / headless / media-ripping user-agent signatures (never matches real browsers or Khime apps)
 const BLOCKED_SCRAPER_UA_RE =
-  /(?:^|[\s/;,(-])(python-requests|python-urllib|python-httpx|pycurl|aiohttp|httpx\/|scrapy|urllib3|curl\/|wget\/|yt-dlp|youtube-dl|aria2|axel\/|libwww-perl|lwp-trivial|go-http-client|httpie\/|postmanruntime|insomnia\/|colly|mechanize|zgrab|masscan|nmap|nikto|sqlmap|dirbuster|gobuster|ffuf|feroxbuster|httrack|webcopier|teleport|offline explorer|jdownloader|idman|internet download manager)(?:[\s/;,)_-]|$)/i;
+  /(?:^|[\s/;,(-])(python-requests|python-urllib|python-httpx|python\/|pycurl|aiohttp|httpx\/|scrapy|urllib3|curl\/|libcurl|wget\/|yt-dlp|youtube-dl|ffmpeg|ffprobe|aria2|axel\/|libwww-perl|lwp-trivial|go-http-client|httpie\/|postmanruntime|insomnia\/|colly|mechanize|zgrab|masscan|nmap|nikto|sqlmap|dirbuster|gobuster|ffuf|feroxbuster|httrack|webcopier|teleport|offline explorer|jdownloader|idman|internet download manager|headlesschrome|puppeteer|playwright|selenium|phantomjs|slimerjs|node-fetch|undici|axios\/|jsdom|cheerio|deno\/|bun\/|ruby\/|php\/)(?:[\s/;,)_-]|$)/i;
 
 // Legitimate native mobile app / WebView / browser signals
 const LEGIT_APP_OR_BROWSER_RE =
@@ -71,6 +71,7 @@ const STATIC_EXT_RE = /\.(?:js|mjs|css|map|png|jpg|jpeg|webp|gif|svg|ico|woff|wo
 const PROTECTED_SCRAPE_PREFIXES = [
   '/api/stream',
   '/api/share/stream',
+  '/api/namayeh/media',
   '/api/download',
   '/api/tracks',
   '/api/browse',
@@ -80,7 +81,7 @@ const PROTECTED_SCRAPE_PREFIXES = [
   '/api/share/',
 ];
 
-const AUDIO_STREAM_PREFIXES = ['/api/stream', '/api/share/stream', '/api/download'];
+const AUDIO_STREAM_PREFIXES = ['/api/stream', '/api/share/stream', '/api/namayeh/media', '/api/download'];
 
 // Lightweight sliding-window burst guard per IP for automated scraping (very generous for real users)
 const burstWindows = new Map<string, { count: number; resetAt: number }>();
@@ -98,6 +99,10 @@ function recordBlock(reason: string, reqPath: string, ua: string): void {
   if (guardStats.recentSamples.length > 30) {
     guardStats.recentSamples.length = 30;
   }
+}
+
+export function recordAntiScraperBlock(reason: string, reqPath: string, ua: string): void {
+  recordBlock(reason, reqPath, ua || '(empty)');
 }
 
 export function getAntiScraperConfig(): AntiScraperConfig {
@@ -187,10 +192,10 @@ export function createAntiScraperGuardMiddleware(options?: {
       return;
     }
 
-    // Detect non-browser/non-app raw HTTP clients on audio streams (only when no auth/session/khime header)
+    // Detect non-browser/non-app raw HTTP clients on media streams (X-Khime-Client alone cannot bypass UA check)
     if (isAudioStream && ua) {
-      const hasClientHeader = Boolean(req.headers['x-khime-client'] || req.headers.authorization || session?.user?.username);
-      if (!hasClientHeader && !LEGIT_APP_OR_BROWSER_RE.test(ua)) {
+      const hasTrustedAuth = Boolean(req.headers.authorization || session?.user?.username);
+      if (!hasTrustedAuth && !LEGIT_APP_OR_BROWSER_RE.test(ua)) {
         recordBlock('unknown_stream_client', reqPath, ua);
         res.status(403).json({ error: 'client_not_allowed', message: 'پخش فقط از طریق وب‌اپ یا اپلیکیشن خیمه مجاز است.' });
         return;

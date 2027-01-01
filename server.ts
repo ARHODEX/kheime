@@ -152,8 +152,8 @@ import {
     isCdnCacheableImagePath,
 } from './lib/utils/cdnImageCache';
 import {
+    canMintStreamToken,
     hasValidPlaybackCookie,
-    isBotOrScraperUserAgent,
     issuePlaybackCookie,
     signStreamToken,
 } from './lib/utils/audioStreamGuard';
@@ -4299,7 +4299,7 @@ async function startServer() {
             const slice = matched.slice(offset, offset + limit);
             const settings = await loadSeoSettings(store).catch(() => null);
             const origin = resolveSiteOrigin(req, settings);
-            const botUa = isBotOrScraperUserAgent(req.headers['user-agent']);
+            const allowStreamMint = canMintStreamToken(req, Boolean((req as any).session?.user?.username));
 
             const tracks = await Promise.all(
                 slice.map(async ({ track, lyricsKind }) => {
@@ -4326,7 +4326,7 @@ async function startServer() {
                         genres: Array.isArray(hydrated.genres) ? hydrated.genres : [],
                         hasCover: Boolean(hydrated.hasCover),
                         coverUrl: hydrated.hasCover ? `${origin}/api/share/cover/${encodedRef}` : null,
-                        ...(!botUa ? { streamUrl: `${origin}/api/share/stream/${encodedRef}?st=${encodeURIComponent(signStreamToken(safeRef))}` } : {}),
+                        ...(allowStreamMint ? { streamUrl: `${origin}/api/share/stream/${encodedRef}?st=${encodeURIComponent(signStreamToken(safeRef, undefined, req))}` } : {}),
                         hasLyrics: true,
                         lyricsKind,
                         isSynced: lyricsKind === 'synced',
@@ -5386,8 +5386,28 @@ async function startServer() {
             if (!matched) return res.status(404).json({ error: 'track_not_found' });
             const hydrated = await ensureTrackIdentity(matched);
             const payload = await buildPublicTrackPayload(hydrated);
-            res.setHeader('Cache-Control', 'public, max-age=120');
-            res.json(payload);
+            const allowStream = canMintStreamToken(req, Boolean((req as any).session?.user?.username));
+            const stripPath = (t: any) => {
+                if (!t || typeof t !== 'object') return t;
+                const { path: _omit, streamUrl: _omitS, ...rest } = t as Record<string, unknown>;
+                return rest;
+            };
+            res.setHeader('Vary', 'Origin, Sec-Fetch-Site, Cookie');
+            res.setHeader('Cache-Control', allowStream ? 'private, max-age=60' : 'no-store');
+            res.json(
+                allowStream
+                    ? payload
+                    : {
+                          ...payload,
+                          track: stripPath(payload.track),
+                          relatedTracks: Array.isArray(payload.relatedTracks)
+                              ? payload.relatedTracks.map(stripPath)
+                              : undefined,
+                          latestTracks: Array.isArray(payload.latestTracks)
+                              ? payload.latestTracks.map(stripPath)
+                              : undefined,
+                      },
+            );
         } catch (err) {
             console.error('[track/by-slug]', err);
             res.status(500).json({ error: 'track_resolve_failed' });
