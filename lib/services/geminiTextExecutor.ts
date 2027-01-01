@@ -14,6 +14,110 @@ export const GEMINI_FREE_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 
 export type GeminiTextTaskKind = 'translation' | 'bilingual_audit' | 'assistant';
 
+/**
+ * Safely extracts text from a @google/genai Interactions API response,
+ * supporting both `interaction.output_text` and nested `steps[].content[]` text blocks.
+ */
+export function extractInteractionText(interaction: unknown): string {
+  if (!interaction || typeof interaction !== 'object') return '';
+  const rec = interaction as {
+    output_text?: string | null;
+    text?: string | null;
+    steps?: Array<{
+      role?: string;
+      type?: string;
+      content?: string | Array<{ type?: string; text?: string | null }>;
+      output?: Array<{ type?: string; text?: string | null }>;
+    }>;
+    outputs?: Array<{ type?: string; text?: string | null }>;
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string | null }> } }>;
+  };
+
+  if (typeof rec.output_text === 'string' && rec.output_text.trim()) {
+    return rec.output_text.trim();
+  }
+  if (typeof rec.text === 'string' && rec.text.trim()) {
+    return rec.text.trim();
+  }
+
+  const collected: string[] = [];
+  if (Array.isArray(rec.outputs)) {
+    for (const out of rec.outputs) {
+      if (out && typeof out.text === 'string' && out.text.trim()) {
+        collected.push(out.text.trim());
+      }
+    }
+  }
+  if (collected.length > 0) return collected.join('\n').trim();
+
+  if (Array.isArray(rec.steps)) {
+    for (const step of rec.steps) {
+      if (!step) continue;
+      if (step.role && step.role !== 'model' && step.type !== 'model_output') continue;
+      if (typeof step.content === 'string' && step.content.trim()) {
+        collected.push(step.content.trim());
+      } else if (Array.isArray(step.content)) {
+        for (const blk of step.content) {
+          if (blk && (blk.type === 'text' || !blk.type) && typeof blk.text === 'string' && blk.text.trim()) {
+            collected.push(blk.text.trim());
+          }
+        }
+      }
+      if (Array.isArray(step.output)) {
+        for (const blk of step.output) {
+          if (blk && typeof blk.text === 'string' && blk.text.trim()) {
+            collected.push(blk.text.trim());
+          }
+        }
+      }
+    }
+  }
+  if (collected.length > 0) return collected.join('\n').trim();
+
+  if (Array.isArray(rec.candidates)) {
+    for (const c of rec.candidates) {
+      const parts = c?.content?.parts;
+      if (!Array.isArray(parts)) continue;
+      for (const p of parts) {
+        if (p && typeof p.text === 'string' && p.text.trim()) {
+          collected.push(p.text.trim());
+        }
+      }
+    }
+  }
+  return collected.join('\n').trim();
+}
+
+/**
+ * Strips optional markdown code fences and parses the first JSON object/array from model output.
+ */
+export function extractInteractionJson<T = Record<string, unknown>>(interactionOrText: unknown): T {
+  const raw = typeof interactionOrText === 'string'
+    ? interactionOrText.trim()
+    : extractInteractionText(interactionOrText);
+  if (!raw) {
+    throw new Error('پاسخ خالی از مدل هوش مصنوعی دریافت شد.');
+  }
+
+  const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : raw;
+  try {
+    return JSON.parse(candidate) as T;
+  } catch {
+    const objStart = candidate.indexOf('{');
+    const objEnd = candidate.lastIndexOf('}');
+    if (objStart >= 0 && objEnd > objStart) {
+      return JSON.parse(candidate.slice(objStart, objEnd + 1)) as T;
+    }
+    const arrStart = candidate.indexOf('[');
+    const arrEnd = candidate.lastIndexOf(']');
+    if (arrStart >= 0 && arrEnd > arrStart) {
+      return JSON.parse(candidate.slice(arrStart, arrEnd + 1)) as T;
+    }
+    throw new Error('ساختار JSON دریافتی از مدل نامعتبر است.');
+  }
+}
+
 let heliumCooldownUntilMs = 0;
 let heliumConsecutive429s = 0;
 

@@ -20,13 +20,17 @@ import { resolveUserRowByIdentifier, safePublicUsername } from './usernameServic
 import { resolvePlaylistShortLink } from './playlistShortLinks';
 import { getIntegrationsConfig } from './platformIntegrations';
 import {
+  ensureTrackShareCode,
   getAndroidPackageName,
+  getTrackShareCodeSync,
   isShareCodeFormat,
   loadUniversalShareMap,
+  warmUniversalShareCache,
   type UniversalShareRecord,
 } from './universalShare';
 import {
   ensureCompleteVersionLabel,
+  extractPlainLyricsFromEntry,
   loadFocusLyricSeoDoc,
   lookupFocusLyricSync,
 } from './focusLyricSeo';
@@ -428,6 +432,11 @@ export async function resolveSsrSeoMeta(
     if (matched) {
       const slug = buildTrackSeoSlug(matched);
       const safeRef = trackPublicRef(matched);
+      await warmUniversalShareCache(deps.store).catch(() => null);
+      const resolvedShareCode =
+        sharedCodeRecord?.code ||
+        getTrackShareCodeSync(matched) ||
+        (await ensureTrackShareCode(deps.store, { ...matched, slug }).catch(() => safeRef));
       const trackName = String(matched.title || matched.name || 'نوا').replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
       const rawArtistNames = [
         ...(Array.isArray(matched.artists)
@@ -437,19 +446,20 @@ export async function resolveSsrSeoMeta(
       ].filter(Boolean);
       const uniqueArtistNames = [...new Set(rawArtistNames)];
       const artistName = uniqueArtistNames.length ? uniqueArtistNames.join('، ') : String(matched.artist || 'مداح').trim();
-      const canonicalUrl = `${origin}/track/${encodeURIComponent(slug)}`;
-      const ogRef = sharedCodeRecord?.code || safeRef;
+      // Unified canonical URL across the entire Khime platform: /s/<shareCode>
+      const canonicalUrl = `${origin}/s/${encodeURIComponent(resolvedShareCode)}`;
+      const ogRef = resolvedShareCode || safeRef;
       const coverUrl = ogRef
         ? `${origin}/api/share/og/${encodeURIComponent(ogRef)}.png?v=4`
         : matched.hasCover
           ? `${origin}/api/share/cover/${encodeURIComponent(safeRef)}`
           : defaultOg;
 
-      const lyricsDoc = await deps.loadLyricsDoc().catch(() => ({ entries: {} as Record<string, { text?: string }> }));
+      const lyricsDoc = await deps.loadLyricsDoc().catch(() => ({ entries: {} as Record<string, unknown> }));
       const lyricsEntry =
         lyricsDoc.entries?.[String(matched.path)] ||
         (matched.id ? lyricsDoc.entries?.[String(matched.id)] : undefined);
-      const lyricsText = String(lyricsEntry?.text || '').trim();
+      const lyricsText = extractPlainLyricsFromEntry(lyricsEntry).lyricsText.trim();
       const snippet = buildLyricsSnippet(lyricsText, 140);
 
       const resolvedCredits: Array<{ name: string; url?: string }> = [];
@@ -468,7 +478,9 @@ export async function resolveSsrSeoMeta(
       // Ensure O(1) Focus Lyric SEO lookup index is warmed
       await loadFocusLyricSeoDoc(deps.store).catch(() => null);
       const focusHit = lyricSubSlug
-        ? lookupFocusLyricSync(slug, lyricSubSlug) || (safeRef ? lookupFocusLyricSync(safeRef, lyricSubSlug) : null)
+        ? lookupFocusLyricSync(resolvedShareCode, lyricSubSlug) ||
+          lookupFocusLyricSync(slug, lyricSubSlug) ||
+          (safeRef ? lookupFocusLyricSync(safeRef, lyricSubSlug) : null)
         : null;
 
       const customDesc = typeof matched.seoDescription === 'string' ? matched.seoDescription.trim() : '';
@@ -487,15 +499,15 @@ export async function resolveSsrSeoMeta(
           siteName,
           snippet: snippet ? `بخشی از متن: ${snippet}` : '',
         });
-      let effectiveCanonical = isLyricsRoute ? `${origin}/lyrics/${encodeURIComponent(ref)}` : canonicalUrl;
+      let effectiveCanonical = canonicalUrl;
       let effectiveRobots = 'index, follow, max-image-preview:large';
 
-      // Smart anti-duplicate-content canonical logic for deep lyric URLs (/track/:slug/:lyricSlug, /s/:code/:lyricSlug)
+      // Smart anti-duplicate-content canonical logic for deep lyric URLs (/s/<shareCode>/<فارسی-لیریکس>)
       if (lyricSubSlug) {
         if (focusHit && focusHit.entry.status === 'index_self') {
           title = ensureCompleteVersionLabel(focusHit.entry.seoTitle);
           description = focusHit.entry.seoDescription;
-          effectiveCanonical = `${origin}/track/${encodeURIComponent(slug)}/${encodeURIComponent(focusHit.entry.lyricSlug)}`;
+          effectiveCanonical = `${origin}/s/${encodeURIComponent(resolvedShareCode)}/${encodeURIComponent(focusHit.entry.lyricSlug)}`;
           effectiveRobots = 'index, follow, max-image-preview:large';
         } else if (focusHit && focusHit.entry.status === 'noindex') {
           title = ensureCompleteVersionLabel(focusHit.entry.seoTitle);
@@ -503,7 +515,7 @@ export async function resolveSsrSeoMeta(
           effectiveCanonical = canonicalUrl;
           effectiveRobots = 'noindex, follow';
         } else {
-          // Non-curated or canonical_parent lyric phrase: serve 200 OK with parent canonical to prevent duplicate penalty!
+          // Non-curated or canonical_parent lyric phrase: serve 200 OK with parent /s/<code> canonical to avoid duplicate penalty!
           effectiveCanonical = canonicalUrl;
           effectiveRobots = 'index, follow, max-image-preview:large';
         }
@@ -541,7 +553,7 @@ export async function resolveSsrSeoMeta(
               lyrics: {
                 '@type': 'CreativeWork',
                 text: lyricsText,
-                url: `${origin}/lyrics/${encodeURIComponent(slug)}`,
+                url: canonicalUrl,
               },
             }
           : {}),

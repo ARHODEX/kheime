@@ -110,9 +110,41 @@ export function buildCanonicalTargetKey(input: {
 
 export type UniversalShareMap = Record<string, UniversalShareRecord>;
 
+// Fast in-memory index so SEO, sitemaps, and SSR can resolve /s/<code> in O(1)
+let shareCache: {
+  map: UniversalShareMap;
+  byTargetKey: Map<string, UniversalShareRecord>;
+  byTrackPath: Map<string, UniversalShareRecord>;
+  byTrackId: Map<string, UniversalShareRecord>;
+  loadedAt: number;
+} | null = null;
+const SHARE_CACHE_TTL_MS = 60_000;
+
+function indexShareMap(map: UniversalShareMap) {
+  const byTargetKey = new Map<string, UniversalShareRecord>();
+  const byTrackPath = new Map<string, UniversalShareRecord>();
+  const byTrackId = new Map<string, UniversalShareRecord>();
+  for (const rec of Object.values(map)) {
+    if (!rec?.code) continue;
+    if (rec.targetKey) byTargetKey.set(rec.targetKey, rec);
+    if (rec.kind === 'track') {
+      if (rec.trackPath) byTrackPath.set(rec.trackPath, rec);
+      if (rec.trackId) byTrackId.set(rec.trackId, rec);
+    }
+  }
+  shareCache = { map, byTargetKey, byTrackPath, byTrackId, loadedAt: Date.now() };
+  return shareCache;
+}
+
+export function invalidateUniversalShareCache(): void {
+  shareCache = null;
+}
+
 export async function loadUniversalShareMap(store: MontiboxDataStore): Promise<UniversalShareMap> {
   const doc = await store.loadAppDocument<UniversalShareMap>(SHARE_DOC_ID).catch(() => null);
-  return doc && typeof doc === 'object' ? doc : {};
+  const map = doc && typeof doc === 'object' ? doc : {};
+  indexShareMap(map);
+  return map;
 }
 
 export async function saveUniversalShareMap(
@@ -131,6 +163,100 @@ export async function saveUniversalShareMap(
     }
   }
   await store.saveAppDocument(SHARE_DOC_ID, map);
+  indexShareMap(map);
+}
+
+/** Deterministic fallback short code (used only if store write hasn't flushed yet). */
+export function deterministicShareCodeForTrack(trackKey: string): string {
+  const hash = crypto.createHash('sha256').update(String(trackKey || '')).digest();
+  let code = '';
+  for (let i = 0; i < 8; i += 1) {
+    code += SHARE_CODE_ALPHABET[hash[i] % SHARE_CODE_ALPHABET.length];
+  }
+  return code;
+}
+
+export async function warmUniversalShareCache(store: MontiboxDataStore): Promise<UniversalShareMap> {
+  if (shareCache && Date.now() - shareCache.loadedAt < SHARE_CACHE_TTL_MS) {
+    return shareCache.map;
+  }
+  return loadUniversalShareMap(store);
+}
+
+/** O(1) lookup for a track's short share code from warm cache (never exposes .mp3/path). */
+export function getTrackShareCodeSync(track: { path?: string; trackId?: string }): string | null {
+  if (!shareCache) return null;
+  const tid = String(track.trackId || '').trim();
+  const tp = String(track.path || '').trim();
+  const found =
+    (tid && shareCache.byTrackId.get(tid)) ||
+    (tid && shareCache.byTargetKey.get(`track:${tid}`)) ||
+    (tp && shareCache.byTrackPath.get(tp)) ||
+    (tp && shareCache.byTargetKey.get(`track:${tp}`));
+  return found?.code || null;
+}
+
+export function getShareRecordByCodeSync(code: string): UniversalShareRecord | null {
+  if (!shareCache) return null;
+  const clean = String(code || '').trim().toUpperCase();
+  return shareCache.map[clean] || shareCache.map[String(code || '').trim()] || null;
+}
+
+/** Ensures a persistent `/s/<code>` share record exists for the given track and returns its code. */
+export async function ensureTrackShareCode(
+  store: MontiboxDataStore,
+  track: {
+    path?: string;
+    trackId?: string;
+    mediaAssetId?: string;
+    slug?: string;
+    title?: string;
+    name?: string;
+    artist?: string;
+    hasCover?: boolean;
+    duration?: number;
+  },
+  existingMap?: UniversalShareMap,
+): Promise<string> {
+  const map = existingMap || (await warmUniversalShareCache(store));
+  const tid = String(track.trackId || '').trim();
+  const tp = String(track.path || '').trim();
+  const keyPrimary = buildCanonicalTargetKey({ kind: 'track', trackId: tid || undefined, trackPath: tp || undefined });
+  const keyByPath = tp ? buildCanonicalTargetKey({ kind: 'track', trackPath: tp }) : '';
+
+  const hit =
+    (tid && shareCache?.byTrackId.get(tid)) ||
+    (tp && shareCache?.byTrackPath.get(tp)) ||
+    findShareByTargetKey(map, keyPrimary) ||
+    (keyByPath ? findShareByTargetKey(map, keyByPath) : null);
+
+  if (hit?.code) return hit.code;
+
+  let code = deterministicShareCodeForTrack(tid || tp);
+  while (map[code] && map[code].targetKey !== keyPrimary) {
+    code = generateUniversalShareCode(8);
+  }
+  const title = String(track.title || track.name || '').replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '').trim();
+  map[code] = {
+    code,
+    targetKey: keyPrimary,
+    kind: 'track',
+    ...(tid ? { trackId: tid } : {}),
+    ...(track.mediaAssetId ? { mediaAssetId: String(track.mediaAssetId) } : {}),
+    ...(tp ? { trackPath: tp } : {}),
+    ...(track.slug ? { slug: String(track.slug) } : {}),
+    ...(title ? { title } : {}),
+    ...(track.artist ? { subtitle: String(track.artist).trim() } : {}),
+    ...(typeof track.hasCover === 'boolean' ? { hasCover: track.hasCover } : {}),
+    ...(typeof track.duration === 'number' && Number.isFinite(track.duration) ? { duration: track.duration } : {}),
+    createdAt: Date.now(),
+    sourcePlatform: 'api',
+  };
+  indexShareMap(map);
+  if (!existingMap) {
+    await saveUniversalShareMap(store, map);
+  }
+  return code;
 }
 
 export function findShareByTargetKey(
@@ -179,12 +305,11 @@ export function buildUniversalShareLinks(params: {
   let coverUrl: string | undefined;
 
   if (rec.kind === 'track') {
-    const safeTrackRef = rec.trackId || rec.code;
-    canonicalPath = rec.slug
-      ? `/track/${encodeURIComponent(rec.slug)}${querySuffix}`
-      : `/s/${encodeURIComponent(safeTrackRef)}${querySuffix}`;
+    const safeTrackRef = rec.code || rec.trackId || '';
+    // Unified canonical URL across the entire platform: /s/<shareCode>
+    canonicalPath = `/s/${encodeURIComponent(rec.code)}${querySuffix}`;
     if (rec.trackId) {
-      trackIdUrl = `${origin}/s/${encodeURIComponent(rec.trackId)}${querySuffix}`;
+      trackIdUrl = `${origin}/s/${encodeURIComponent(rec.code)}${querySuffix}`;
       entityDeepLink = `khime://track/${encodeURIComponent(rec.trackId)}${querySuffix}`;
     } else {
       entityDeepLink = `khime://share/${encodeURIComponent(rec.code)}${querySuffix}`;

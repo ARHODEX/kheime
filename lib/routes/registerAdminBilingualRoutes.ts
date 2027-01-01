@@ -90,7 +90,7 @@ export function registerAdminBilingualRoutes(app: Express, deps: AdminBilingualR
       const scope: BilingualScope = VALID_SCOPES.has(scopeRaw) ? scopeRaw : 'tracks';
       const filterRaw = String(body.filter || 'unscanned') as ScanFilter;
       const filter: ScanFilter = VALID_FILTERS.has(filterRaw) ? filterRaw : 'unscanned';
-      const limit = Math.max(1, Math.min(15, Number(body.limit) || 10));
+      const limit = Math.max(1, Math.min(200, Number(body.limit) || 25));
       const verifyExistingEnglish = body.verifyExistingEnglish !== false;
       const forceRescan = Boolean(body.forceRescan);
 

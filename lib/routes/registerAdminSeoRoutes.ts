@@ -26,6 +26,7 @@ import {
 } from '../services/generateLyricsPage';
 import {
   ensureCompleteVersionLabel,
+  extractPlainLyricsFromEntry,
   generateFocusLyricsWithFallback,
   loadFocusLyricSeoDoc,
   mergePreservingLockedEntries,
@@ -33,6 +34,12 @@ import {
   type FocusLyricIndexStatus,
   type FocusLyricSeoDoc,
 } from '../services/focusLyricSeo';
+import {
+  ensureTrackShareCode,
+  getTrackShareCodeSync,
+  saveUniversalShareMap,
+  warmUniversalShareCache,
+} from '../services/universalShare';
 import { invalidateSitemapCache } from './registerSitemapRoutes';
 
 export interface AdminSeoRoutesDeps {
@@ -169,11 +176,14 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
             : [];
           const artist = artists.length ? artists.join('، ') : String(t.artist || '').trim();
           const e = entries[trackPath] || (t.id ? entries[String(t.id)] : undefined);
-          const hasLyrics = Boolean(e?.text && String(e.text).trim());
+          const hasLyrics = Boolean(extractPlainLyricsFromEntry(e).lyricsText.trim());
           const effectiveSlug = buildTrackSeoSlug(t);
           const lyricsSlug = buildLyricsSeoSlug(t);
+          const shareCode = getTrackShareCodeSync(t) || '';
+          const urlCode = shareCode || String(t.trackId || effectiveSlug);
           return {
             path: trackPath,
+            shareCode: shareCode || null,
             title,
             artist,
             artists,
@@ -184,8 +194,8 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
             effectiveSlug,
             lyricsSlug,
             seoDescription: typeof t.seoDescription === 'string' ? t.seoDescription : '',
-            trackUrl: `${origin}/track/${encodeURIComponent(effectiveSlug)}`,
-            lyricsUrl: hasLyrics ? `${origin}/lyrics/${encodeURIComponent(lyricsSlug)}` : null,
+            trackUrl: `${origin}/s/${encodeURIComponent(urlCode)}`,
+            lyricsUrl: hasLyrics ? `${origin}/s/${encodeURIComponent(urlCode)}` : null,
           };
         })
         .filter((row) => {
@@ -310,13 +320,15 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
       invalidateSitemapCache();
 
       const effectiveSlug = buildTrackSeoSlug(updatedTrack);
+      const shareCode = await ensureTrackShareCode(store, { ...updatedTrack, slug: effectiveSlug });
       res.json({
         ok: true,
         path: trackPath,
+        shareCode,
         customSlug: cleanSlug,
         effectiveSlug,
         seoDescription: updatedTrack.seoDescription || '',
-        trackUrl: `${origin}/track/${encodeURIComponent(effectiveSlug)}`,
+        trackUrl: `${origin}/s/${encodeURIComponent(shareCode)}`,
       });
     } catch (err) {
       console.error('[admin/seo/track PATCH]', err);
@@ -383,14 +395,30 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
 
       const total = filteredGroups.length;
       const start = (page - 1) * limit;
-      const items = filteredGroups.slice(start, start + limit).map((g) => ({
-        ...g,
-        trackUrl: `${origin}/track/${encodeURIComponent(g.trackSlug)}`,
-        entries: g.entries.map((e) => ({
-          ...e,
-          url: `${origin}/track/${encodeURIComponent(g.trackSlug)}/${encodeURIComponent(e.lyricSlug)}`,
-        })),
-      }));
+      await warmUniversalShareCache(store);
+      const tracksByKey = new Map<string, any>();
+      for (const t of getMusicIndex() || []) {
+        if (t?.trackId) tracksByKey.set(String(t.trackId), t);
+        if (t?.path) tracksByKey.set(String(t.path), t);
+      }
+
+      const items = filteredGroups.slice(start, start + limit).map((g) => {
+        const matchedTrack = tracksByKey.get(g.trackKey) || (g.trackId ? tracksByKey.get(g.trackId) : undefined);
+        const code =
+          g.shareCode ||
+          (matchedTrack ? getTrackShareCodeSync(matchedTrack) : null) ||
+          g.trackId ||
+          g.trackSlug;
+        return {
+          ...g,
+          shareCode: code,
+          trackUrl: `${origin}/s/${encodeURIComponent(code)}`,
+          entries: g.entries.map((e) => ({
+            ...e,
+            url: `${origin}/s/${encodeURIComponent(code)}/${encodeURIComponent(e.lyricSlug)}`,
+          })),
+        };
+      });
 
       res.json({
         stats: {
@@ -436,52 +464,104 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
 
       const currentDoc = await loadFocusLyricSeoDoc(store);
       const nextGroups: FocusLyricSeoDoc['groups'] = { ...(currentDoc.groups || {}) };
+      const shareMap = await warmUniversalShareCache(store);
+      let shareMapDirty = false;
+      const forceRegenerate = Boolean(req.body?.force || rawTrackPath);
+
+      const tracksWithLyrics = tracks.filter((t) => {
+        const p = String(t.path || '');
+        const e = entries[p] || (t.id ? entries[String(t.id)] : undefined);
+        return extractPlainLyricsFromEntry(e).lyricsText.trim().length >= 30;
+      });
 
       const candidates = rawTrackPath
         ? tracks.filter(
-            (t) => String(t.path || '') === rawTrackPath || String(t.trackId || '') === rawTrackPath,
+            (t) =>
+              String(t.path || '') === rawTrackPath ||
+              String(t.trackId || '') === rawTrackPath ||
+              getTrackShareCodeSync(t) === rawTrackPath,
           )
-        : tracks
+        : tracksWithLyrics
             .filter((t) => {
-              const p = String(t.path || '');
-              const e = entries[p] || (t.id ? entries[String(t.id)] : undefined);
-              return Boolean(e?.text && String(e.text).trim().length >= 30);
+              if (forceRegenerate) return true;
+              const key = String(t.trackId || t.path || '').trim();
+              const existing = nextGroups[key] || nextGroups[String(t.path || '')];
+              if (!existing || !existing.entries?.length) return true;
+              // If previous generation used deterministic fallback and user clicked AI mode, let AI upgrade it!
+              if (mode !== 'deterministic' && existing.entries.every((en) => en.source === 'deterministic')) {
+                return true;
+              }
+              return false;
             })
             .slice(0, batchLimit);
 
+      const skippedExistingCount = rawTrackPath
+        ? 0
+        : Math.max(0, tracksWithLyrics.length - candidates.length);
+
       if (candidates.length === 0) {
-        return res.status(404).json({
-          error: 'no_tracks_with_lyrics',
-          message: 'نوای دارای متن معتبر برای تولید عبارات کانونی سئو یافت نشد.',
+        return res.status(rawTrackPath ? 404 : 200).json({
+          ok: !rawTrackPath,
+          generatedGroups: 0,
+          aiGeneratedCount: 0,
+          fallbackUsedCount: 0,
+          skippedExistingCount,
+          totalWithLyrics: tracksWithLyrics.length,
+          mode,
+          notes: [
+            rawTrackPath
+              ? 'نوای دارای متن معتبر برای تولید عبارات کانونی سئو یافت نشد.'
+              : tracksWithLyrics.length === 0
+                ? 'هیچ نوای دارای متن (لیریکس) در کاتالوگ پیدا نشد.'
+                : 'همه نواهای دارای متن قبلاً پردازش شده‌اند؛ برای بازتولید از دکمه بازتولید هر نوا استفاده کنید.',
+          ],
+          message:
+            rawTrackPath
+              ? 'نوای دارای متن معتبر برای تولید عبارات کانونی سئو یافت نشد.'
+              : 'مورد جدیدی برای پردازش باقی نمانده است.',
         });
       }
 
       let generatedGroups = 0;
+      let aiGeneratedCount = 0;
       let fallbackUsedCount = 0;
       const notes: string[] = [];
 
       for (const track of candidates) {
         const p = String(track.path || '');
         const e = entries[p] || (track.id ? entries[String(track.id)] : undefined);
-        const lyricsText = String(e?.text || '').trim();
+        const extracted = extractPlainLyricsFromEntry(e);
+        const lyricsText = extracted.lyricsText.trim();
         if (!lyricsText) continue;
+
+        const existingCode = getTrackShareCodeSync(track);
+        const shareCode = await ensureTrackShareCode(store, track, shareMap);
+        if (!existingCode && shareCode) shareMapDirty = true;
 
         const out = await generateFocusLyricsWithFallback({
           store,
-          track,
+          track: { ...track, shareCode },
           lyricsText,
-          syncedLines: Array.isArray(e?.syncedLines) ? e.syncedLines : undefined,
+          syncedLines: extracted.syncedLines,
           siteName: settings.siteName,
           mode,
         });
 
         const key = out.group.trackKey || p;
-        nextGroups[key] = mergePreservingLockedEntries(nextGroups[key], out.group);
+        nextGroups[key] = mergePreservingLockedEntries(nextGroups[key], {
+          ...out.group,
+          shareCode,
+        });
         generatedGroups += 1;
         if (out.usedFallback) fallbackUsedCount += 1;
+        else if (mode !== 'deterministic') aiGeneratedCount += 1;
         if (out.errorNote && notes.length < 3 && !notes.includes(out.errorNote)) {
           notes.push(out.errorNote);
         }
+      }
+
+      if (shareMapDirty) {
+        await saveUniversalShareMap(store, shareMap);
       }
 
       await saveFocusLyricSeoDoc(store, {
@@ -495,13 +575,17 @@ export function registerAdminSeoRoutes(app: Express, deps: AdminSeoRoutesDeps) {
       res.json({
         ok: true,
         generatedGroups,
+        aiGeneratedCount,
         fallbackUsedCount,
+        skippedExistingCount,
+        totalWithLyrics: tracksWithLyrics.length,
         mode,
         notes,
       });
     } catch (err) {
       console.error('[admin/seo/focus-lyrics/generate POST]', err);
-      res.status(500).json({ error: 'focus_lyrics_generate_failed' });
+      const msg = err instanceof Error ? err.message : 'focus_lyrics_generate_failed';
+      res.status(500).json({ error: 'focus_lyrics_generate_failed', message: msg });
     }
   });
 

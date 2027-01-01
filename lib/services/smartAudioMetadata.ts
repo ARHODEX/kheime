@@ -21,7 +21,10 @@ import {
   getOpenAiApiKey,
   callOpenAiChatCompletion,
 } from './openAiClient';
-import { executeGeminiInteractionWithFallback } from './geminiTextExecutor';
+import {
+  executeGeminiInteractionWithFallback,
+  extractInteractionText,
+} from './geminiTextExecutor';
 
 export interface UnifiedTrackDates {
   created_date: string | null;
@@ -1512,10 +1515,13 @@ export async function smartTranslateEnglishTitleToPersian(
     const effectiveModel = execRes.modelUsed;
     const effectiveThinking = execRes.thinkingLevelUsed;
     durationMs = execRes.durationMs;
-    const rawOutput = String((interaction as { output_text?: string | null })?.output_text || '');
+    const rawOutput = extractInteractionText(interaction);
     cleaned = sanitizeTranslatedPersianTitle(rawOutput);
 
     if (!cleaned || !containsPersianScript(cleaned) || cleaned.length > 160) {
+      const errDetail = !rawOutput
+        ? 'پاسخ خالی از مدل دریافت شد.'
+        : 'پاسخ معتبری به زبان فارسی از مدل دریافت نشد.';
       recordGeminiTranslationUsage({
         model: effectiveModel,
         thinkingLevel: effectiveThinking,
@@ -1523,9 +1529,9 @@ export async function smartTranslateEnglishTitleToPersian(
         status: 'error',
         durationMs,
         isTest: opts?.isTest,
-        error: 'پاسخ معتبری به زبان فارسی از مدل دریافت نشد.',
+        error: errDetail,
       });
-      return { ok: false, reason: 'invalid_output' };
+      return { ok: false, reason: 'invalid_output', error: errDetail };
     }
 
     if (config.cacheEnabled && !opts?.bypassCache) {

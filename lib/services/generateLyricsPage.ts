@@ -12,6 +12,7 @@ import {
 } from './artistIndex';
 import { loadSeoSettings, resolveSiteOrigin } from './seoService';
 import { invalidateSitemapCache } from '../routes/registerSitemapRoutes';
+import { ensureTrackShareCode, getTrackShareCodeSync } from './universalShare';
 
 const publicLyricsDir = path.join(process.cwd(), 'public', 'lyrics');
 
@@ -110,7 +111,20 @@ export async function renderLyricsHtmlForTrack(
     }
   }
 
-  const trackRef = typeof track.trackId === 'string' && track.trackId.trim() ? track.trackId.trim() : trackSlug;
+  const shareCode =
+    getTrackShareCodeSync({
+      path: trackPath,
+      trackId: typeof track.trackId === 'string' ? track.trackId : undefined,
+    }) ||
+    (await ensureTrackShareCode(store, {
+      path: trackPath,
+      trackId: typeof track.trackId === 'string' ? track.trackId : undefined,
+      slug: trackSlug,
+      title: trackName,
+      artist: artistName,
+      hasCover: Boolean(track.hasCover),
+    }).catch(() => ''));
+  const trackRef = shareCode || (typeof track.trackId === 'string' && track.trackId.trim() ? track.trackId.trim() : trackSlug);
   const html = buildLyricsHtml({
     trackName,
     artistName,
@@ -119,6 +133,7 @@ export async function renderLyricsHtmlForTrack(
     coverUrl,
     slug,
     trackSlug,
+    shareCode: shareCode || undefined,
     text: lyricsText,
     siteOrigin,
     siteName,

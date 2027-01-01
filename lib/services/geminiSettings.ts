@@ -54,6 +54,23 @@ const REMOVED_OPENAI_MODELS = new Set([
   'codex-mini-latest',
 ]);
 
+const REMOVED_PAID_GEMINI_MODELS = new Set([
+  'gemini-4-neon',
+  'gemini-4-argon',
+  'gemini-4-carbon',
+  'gemini-3.1-flash-lite-image',
+  'gemini-nano-banana-3',
+  'gemini-3-pro-image',
+  'gemini-omni-1.2-flash',
+  'genie-4',
+  'lyria-4',
+  'lyria-3.5',
+  'lyria-3-clip-preview',
+  'antigravity-preview-09-2026',
+  'deep-research-preview-04-2026',
+  'deep-research-max-preview-04-2026',
+]);
+
 const DEPRECATED_MODELS = new Set([
   'gemini-1.5-flash',
   'gemini-1.5-pro',
@@ -62,6 +79,7 @@ const DEPRECATED_MODELS = new Set([
   'gemini-2.0-pro',
   'gemini-2.0-flash-thinking',
   'lyria-realtime-exp',
+  ...REMOVED_PAID_GEMINI_MODELS,
   ...REMOVED_OPENAI_MODELS,
 ]);
 
@@ -214,7 +232,7 @@ export function validateGeminiModelId(raw: unknown): string {
     throw new Error('شناسه مدل نامعتبر است. فقط حروف انگلیسی، اعداد، خط تیره و نقطه مجاز است.');
   }
   if (DEPRECATED_MODELS.has(model.toLowerCase())) {
-    throw new Error(`مدل «${model}» منسوخ شده و پشتیبانی نمی‌شود. لطفاً از مدل‌های جدید مثل gemini-helium استفاده کنید.`);
+    throw new Error(`مدل «${model}» غیرفعال یا منسوخ است. لطفاً از مدل‌های رایگان مثل gemini-3.5-flash-lite، gemini-helium یا gemini-4-hydrogen استفاده کنید.`);
   }
   return model;
 }
@@ -225,11 +243,7 @@ export function normalizeThinkingLevelForModel(
 ): GeminiThinkingLevel {
   const safeLevel: GeminiThinkingLevel = VALID_THINKING_LEVELS.includes(level) ? level : 'low';
   const lowModel = model.toLowerCase();
-  const disallowsMinimal =
-    lowModel === 'gemini-4-hydrogen' ||
-    lowModel === 'gemini-4-neon' ||
-    lowModel === 'gemini-4-argon' ||
-    lowModel === 'gemini-4-carbon';
+  const disallowsMinimal = lowModel === 'gemini-4-hydrogen';
   if (disallowsMinimal && safeLevel === 'minimal') {
     return 'low';
   }
@@ -240,18 +254,18 @@ export function getUnsupportedTextModelMessage(model: string): string | null {
   if (isTextTaskCompatibleModel(model)) return null;
   const meta = getGeminiCatalogItem(model);
   const catLabel = meta?.category ? AI_MODEL_CATEGORY_LABELS_FA[meta.category] : 'مدالیته تخصصی';
-  return `مدل «${model}» مخصوص ${catLabel} است و برای ترجمه و تحلیل متنی به‌کار نمی‌رود؛ برای این کار از مدل‌های متنی مثل gemini-helium، gemini-4-hydrogen، gemini-4-neon، gemini-4-argon یا gemini-4-carbon استفاده کنید.`;
+  return `مدل «${model}» مخصوص ${catLabel} است و برای ترجمه و تحلیل متنی به‌کار نمی‌رود؛ برای این کار از مدل‌های متنی رایگان مثل gemini-3.5-flash-lite، gemini-helium یا gemini-4-hydrogen استفاده کنید.`;
 }
 
 export function resolveTextCapableGeminiModel(model: string): {
   model: string;
   upgradedFrom?: string;
 } {
-  const clean = String(model || '').trim() || 'gemini-helium';
+  const clean = String(model || '').trim() || 'gemini-3.5-flash-lite';
   if (isTextTaskCompatibleModel(clean)) {
     return { model: clean };
   }
-  return { model: 'gemini-helium', upgradedFrom: clean };
+  return { model: 'gemini-3.5-flash-lite', upgradedFrom: clean };
 }
 
 function normalizeConfig(partial?: Partial<GeminiAiConfig>): GeminiAiConfig {

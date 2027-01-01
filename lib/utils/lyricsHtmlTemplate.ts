@@ -8,6 +8,7 @@ export interface LyricsHtmlTemplateData {
   coverUrl: string;
   slug: string;
   trackSlug: string;
+  shareCode?: string;
   text: string;
   siteOrigin?: string;
   siteName?: string;
@@ -21,6 +22,7 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
   const siteName = String(data.siteName || 'خیمه').trim() || 'خیمه';
   const cleanSlug = String(data.slug || '').replace(/\.html$/i, '').trim();
   const trackSlug = String(data.trackSlug || cleanSlug).replace(/\.html$/i, '').trim();
+  const shareCode = String(data.shareCode || trackSlug).trim();
 
   const coverRelative = data.coverUrl ? String(data.coverUrl).trim() : '/default-cover.png';
   const coverAbsolute = coverRelative.startsWith('http')
@@ -37,9 +39,9 @@ export function buildLyricsHtml(data: LyricsHtmlTemplateData): string {
       : `${siteOrigin}${data.storyCardUrl.startsWith('/') ? data.storyCardUrl : `/${data.storyCardUrl}`}`
     : undefined;
 
-  const canonicalUrl = `${siteOrigin}/lyrics/${encodeURIComponent(cleanSlug)}`;
-  const listenHref = `/track/${encodeURIComponent(trackSlug)}?autoplay=1&source=lyrics`;
-  const listenAbsolute = `${siteOrigin}/track/${encodeURIComponent(trackSlug)}`;
+  const canonicalUrl = `${siteOrigin}/s/${encodeURIComponent(shareCode)}`;
+  const listenHref = `/s/${encodeURIComponent(shareCode)}?autoplay=1&source=lyrics`;
+  const listenAbsolute = canonicalUrl;
   const credits =
     Array.isArray(data.artistCredits) && data.artistCredits.length > 0
       ? data.artistCredits

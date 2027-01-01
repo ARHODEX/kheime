@@ -34,6 +34,8 @@ interface FocusLyricEntryRow {
 
 interface FocusLyricGroupRow {
   trackKey: string;
+  trackId?: string;
+  shareCode?: string;
   trackSlug: string;
   trackTitle: string;
   artistName: string;
@@ -147,15 +149,21 @@ export function AdminFocusLyricsSeoTab({ adminFetch }: { adminFetch: AdminFetchF
         toast.error(String(data?.message || 'خطا در تولید عبارات کانونی سئو'));
         return;
       }
-      const fallbackMsg =
-        Number(data.fallbackUsedCount || 0) > 0
-          ? ` (${Number(data.fallbackUsedCount)} مورد با موتور بدون AI)`
-          : '';
-      toast.success(
-        `${Number(data.generatedGroups || 0).toLocaleString('fa-IR')} نوا پردازش و نقشه سایت به‌روزرسانی شد${fallbackMsg}`,
-      );
-      if (Array.isArray(data.notes) && data.notes.length > 0) {
-        toast.info(String(data.notes[0]));
+      const aiCount = Number(data.aiGeneratedCount || 0);
+      const genCount = Number(data.generatedGroups || 0);
+      const fbCount = Number(data.fallbackUsedCount || 0);
+      const skipCount = Number(data.skippedExistingCount || 0);
+      if (genCount === 0) {
+        toast.info(String(data?.notes?.[0] || data?.message || 'مورد جدیدی برای پردازش باقی نمانده است.'));
+      } else {
+        const parts = [`${genCount.toLocaleString('fa-IR')} نوا پردازش شد`];
+        if (aiCount > 0) parts.push(`${aiCount.toLocaleString('fa-IR')} با Flash Lite`);
+        if (fbCount > 0) parts.push(`${fbCount.toLocaleString('fa-IR')} با موتور بدون AI`);
+        if (skipCount > 0) parts.push(`${skipCount.toLocaleString('fa-IR')} قبلاً پردازش‌شده`);
+        toast.success(parts.join(' · '));
+        if (Array.isArray(data.notes) && data.notes.length > 0) {
+          toast.info(String(data.notes[0]));
+        }
       }
       void loadData(1);
       setPage(1);
@@ -350,13 +358,13 @@ export function AdminFocusLyricsSeoTab({ adminFetch }: { adminFetch: AdminFetchF
                   </div>
                   <div className="flex items-center gap-2">
                     <a
-                      href={`/track/${encodeURIComponent(g.trackSlug)}`}
+                      href={`/s/${encodeURIComponent(g.shareCode || g.trackId || g.trackSlug)}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       dir="ltr"
                       className="text-[11px] font-mono text-emerald-400 hover:underline"
                     >
-                      /track/{g.trackSlug}
+                      /s/{g.shareCode || g.trackId || g.trackSlug}
                     </a>
                     <button
                       type="button"
@@ -393,13 +401,14 @@ export function AdminFocusLyricsSeoTab({ adminFetch }: { adminFetch: AdminFetchF
                           </div>
                           <div className="text-[11px] text-zinc-400 truncate">{e.seoTitle}</div>
                           <a
-                            href={`/track/${encodeURIComponent(g.trackSlug)}/${encodeURIComponent(e.lyricSlug)}`}
+                            href={`/s/${encodeURIComponent(g.shareCode || g.trackId || g.trackSlug)}/${encodeURIComponent(e.lyricSlug)}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            dir="ltr"
-                            className="inline-block text-[10px] font-mono text-zinc-500 hover:text-emerald-300"
+                            dir="rtl"
+                            className="inline-block text-[11px] font-medium text-zinc-400 hover:text-emerald-300"
                           >
-                            /track/{g.trackSlug}/{e.lyricSlug}
+                            <span dir="ltr" className="font-mono">/s/{g.shareCode || g.trackId || g.trackSlug}/</span>
+                            {e.lyricSlug}
                           </a>
                         </div>
                         <button

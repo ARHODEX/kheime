@@ -128,7 +128,8 @@ export function AdminBilingualAiPanel({ adminFetch, isOwner }: Props) {
 
   const [scanScope, setScanScope] = useState<BilingualScope>('tracks');
   const [scanFilter, setScanFilter] = useState<ScanFilter>('unscanned');
-  const [scanLimit, setScanLimit] = useState(10);
+  const [scanLimit, setScanLimit] = useState(25);
+  const [forceRescan, setForceRescan] = useState(false);
   const [scanning, setScanning] = useState(false);
 
   const [viewScopeFilter, setViewScopeFilter] = useState<'all' | BilingualScope>('all');
@@ -200,6 +201,7 @@ export function AdminBilingualAiPanel({ adminFetch, isOwner }: Props) {
           scope: scanScope,
           filter: scanFilter,
           limit: scanLimit,
+          forceRescan,
           verifyExistingEnglish: configDraft?.verifyExistingEnglish ?? true,
         }),
       });
@@ -514,27 +516,41 @@ export function AdminBilingualAiPanel({ adminFetch, isOwner }: Props) {
                 onChange={(e) => setScanLimit(Number(e.target.value))}
                 className={`${inputCls} mt-1`}
               >
-                <option value={5}>۵ مورد (سریع)</option>
-                <option value={10}>۱۰ مورد (پیشنهادی)</option>
-                <option value={15}>۱۵ مورد</option>
+                <option value={10}>۱۰ مورد (سریع)</option>
+                <option value={25}>۲۵ مورد (پیشنهادی)</option>
+                <option value={50}>۵۰ مورد</option>
+                <option value={100}>۱۰۰ مورد</option>
+                <option value={200}>۲۰۰ مورد (حداکثر)</option>
               </select>
             </label>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={configDraft?.verifyExistingEnglish ?? true}
-                onChange={(e) =>
-                  setConfigDraft((prev) =>
-                    prev ? { ...prev, verifyExistingEnglish: e.target.checked } : prev,
-                  )
-                }
-                className="rounded accent-teal-500"
-              />
-              تشخیص عنوان‌های انگلیسی فیک، تگ تلگرام یا نامطابق با عنوان فارسی
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={configDraft?.verifyExistingEnglish ?? true}
+                  onChange={(e) =>
+                    setConfigDraft((prev) =>
+                      prev ? { ...prev, verifyExistingEnglish: e.target.checked } : prev,
+                    )
+                  }
+                  className="rounded accent-teal-500"
+                />
+                تشخیص عنوان‌های انگلیسی فیک، تگ تلگرام یا نامطابق با عنوان فارسی
+              </label>
+
+              <label className="inline-flex items-center gap-2 text-xs text-amber-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={forceRescan}
+                  onChange={(e) => setForceRescan(e.target.checked)}
+                  className="rounded accent-amber-500"
+                />
+                اسکن مجدد اجباری (شامل موارد تأییدشده یا داخل صف)
+              </label>
+            </div>
 
             <button
               type="button"

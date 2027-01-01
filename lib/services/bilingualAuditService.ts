@@ -7,7 +7,10 @@ import {
   normalizeThinkingLevelForModel,
   recordGeminiTranslationUsage,
 } from './geminiSettings';
-import { executeGeminiInteractionWithFallback } from './geminiTextExecutor';
+import {
+  executeGeminiInteractionWithFallback,
+  extractInteractionJson,
+} from './geminiTextExecutor';
 import {
   bumpCatalogVersion,
   loadMetadataOverrides,
@@ -613,6 +616,8 @@ export async function runBilingualAiScan(opts: {
   fakeFound: number;
   verifiedOkCount: number;
   skippedAlreadyVerified: number;
+  alreadyPending?: number;
+  totalMatching?: number;
   remainingUnscanned: number;
   model: string;
   durationMs: number;
@@ -620,7 +625,8 @@ export async function runBilingualAiScan(opts: {
   message?: string;
 }> {
   const { store, musicIndex, scope, filter, verifyExistingEnglish, forceRescan = false } = opts;
-  const limit = Math.max(1, Math.min(15, Math.floor(opts.limit || 10)));
+  const limit = Math.max(1, Math.min(200, Math.floor(opts.limit || 25)));
+  const CHUNK_SIZE = 15;
 
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
@@ -632,8 +638,8 @@ export async function runBilingualAiScan(opts: {
     throw new Error('سرویس هوش مصنوعی (Gemini) در تنظیمات غیرفعال است.');
   }
 
-  const model = geminiCfg.model || 'gemini-helium';
-  const thinkingLevel = normalizeThinkingLevelForModel(model, geminiCfg.thinkingLevel || 'low');
+  const model = geminiCfg.model || 'gemini-3.5-flash-lite';
+  const thinkingLevel = normalizeThinkingLevelForModel(model, geminiCfg.thinkingLevel || 'high');
   const timeoutMs = Math.max(20_000, Math.min(120_000, Math.round(geminiCfg.timeoutMs || 60_000)));
 
   const [candidates, auditDoc] = await Promise.all([
@@ -664,7 +670,10 @@ export async function runBilingualAiScan(opts: {
   }
 
   let skippedAlreadyVerified = 0;
-  const eligible = forceRescan && filter === 'all'
+  let alreadyPending = 0;
+  const totalMatching = pool.length;
+
+  const eligible = forceRescan
     ? pool
     : pool.filter((c) => {
         const ck = compositeCandidateKey(scope, c.targetKey);
@@ -679,12 +688,14 @@ export async function runBilingualAiScan(opts: {
           skippedAlreadyVerified += 1;
           return false;
         }
-        if (sameExisting && (existing.verdict === 'ok' || existing.status === 'applied' || existing.status === 'rejected' || filter === 'unscanned')) {
+        if (sameExisting && (existing.verdict === 'ok' || existing.status === 'applied' || existing.status === 'rejected')) {
           skippedAlreadyVerified += 1;
           return false;
         }
-        if (sameExisting && existing.status === 'pending' && filter !== 'all') {
-          skippedAlreadyVerified += 1;
+        if (sameExisting && existing.status === 'pending') {
+          alreadyPending += 1;
+          // In `unscanned` filter skip items already in review queue; in targeted filters (missing_en/missing_fa/has_en_check) also skip only when already pending and tell the user clearly!
+          if (filter === 'unscanned') return false;
           return false;
         }
         return true;
@@ -694,6 +705,14 @@ export async function runBilingualAiScan(opts: {
   const remainingUnscanned = Math.max(0, eligible.length - batch.length);
 
   if (batch.length === 0) {
+    let message = 'موردی با این فیلتر برای اسکن پیدا نشد.';
+    if (alreadyPending > 0 && skippedAlreadyVerified > 0) {
+      message = `${alreadyPending.toLocaleString('fa-IR')} مورد هم‌اکنون در صف بررسی پایین صفحه هستند و ${skippedAlreadyVerified.toLocaleString('fa-IR')} مورد قبلاً تأیید شده‌اند. برای اسکن دوباره، گزینه «اسکن مجدد اجباری» را فعال کنید.`;
+    } else if (alreadyPending > 0) {
+      message = `${alreadyPending.toLocaleString('fa-IR')} مورد مطابق این فیلتر هم‌اکنون در صف بررسی پایین صفحه قرار دارند. برای اسکن دوباره، گزینه «اسکن مجدد اجباری» را فعال کنید.`;
+    } else if (skippedAlreadyVerified > 0) {
+      message = `تمام ${skippedAlreadyVerified.toLocaleString('fa-IR')} مورد این فیلتر قبلاً بررسی و تأیید شده‌اند. برای بررسی دوباره، گزینه «اسکن مجدد اجباری» را فعال کنید.`;
+    }
     return {
       ok: true,
       scannedCount: 0,
@@ -701,29 +720,33 @@ export async function runBilingualAiScan(opts: {
       fakeFound: 0,
       verifiedOkCount: 0,
       skippedAlreadyVerified,
+      alreadyPending,
+      totalMatching,
       remainingUnscanned: 0,
       model,
       durationMs: 0,
       items: [],
-      message:
-        skippedAlreadyVerified > 0
-          ? `تمام ${skippedAlreadyVerified.toLocaleString('fa-IR')} مورد این بخش قبلاً بررسی و تأیید شده‌اند (یا در صف بررسی هستند). مورد جدیدی باقی نمانده است.`
-          : 'موردی با این فیلتر برای اسکن پیدا نشد.',
+      message,
     };
   }
 
-  const payload = batch.map((c, idx) => ({
-    id: String(idx),
-    context: c.context || '',
-    currentFa: c.currentFa,
-    currentEn: c.currentEn,
-    verifyExistingEn: verifyExistingEnglish && Boolean(c.currentEn),
-  }));
-
   const started = Date.now();
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let effectiveModelUsed = model;
+  const newItems: BilingualAuditItem[] = [];
+  let fakeFound = 0;
+  let verifiedOkCount = 0;
+  let scannedSoFar = 0;
 
   try {
+    for (let offset = 0; offset < batch.length; offset += CHUNK_SIZE) {
+      const subBatch = batch.slice(offset, offset + CHUNK_SIZE);
+      const payload = subBatch.map((c, idx) => ({
+        id: String(idx),
+        context: c.context || '',
+        currentFa: c.currentFa,
+        currentEn: c.currentEn,
+        verifyExistingEn: verifyExistingEnglish && Boolean(c.currentEn),
+      }));
     const execRes = await executeGeminiInteractionWithFallback({
       apiKey,
       requestedModel: model,
@@ -762,126 +785,117 @@ export async function runBilingualAiScan(opts: {
         },
       },
     });
-    const interaction = execRes.interaction;
-    const effectiveModel = execRes.modelUsed;
-    const effectiveThinking = execRes.thinkingLevelUsed;
-    const durationMs = execRes.durationMs;
-    const rawText = String((interaction as { output_text?: string | null })?.output_text || '').trim();
-    if (!rawText) throw new Error('پاسخ خالی از مدل دریافت شد.');
+      const interaction = execRes.interaction;
+      const effectiveModel = execRes.modelUsed;
+      effectiveModelUsed = effectiveModel;
+      const effectiveThinking = execRes.thinkingLevelUsed;
+      const chunkDurationMs = execRes.durationMs;
+      const parsed = extractInteractionJson<{ results?: Array<Record<string, unknown>> }>(interaction);
 
-    let parsed: { results?: Array<Record<string, unknown>> };
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      const m = rawText.match(/\{[\s\S]*\}/);
-      if (!m) throw new Error('ساختار JSON دریافتی از مدل نامعتبر است.');
-      parsed = JSON.parse(m[0]);
-    }
-
-    const resultRows = Array.isArray(parsed.results) ? parsed.results : [];
-    const byId = new Map<string, Record<string, unknown>>();
-    for (const r of resultRows) {
-      if (r && r.id != null) byId.set(String(r.id), r);
-    }
-
-    recordGeminiTranslationUsage({
-      model: effectiveModel,
-      thinkingLevel: effectiveThinking,
-      sourceTitle: `[bilingual-audit:${scope}] ${batch.length} items`,
-      resultTitle: execRes.fallbackFrom
-        ? `${resultRows.length} audited (fallback:${execRes.fallbackFrom})`
-        : `${resultRows.length} audited`,
-      status: 'ok',
-      durationMs,
-    });
-
-    const validVerdicts = new Set<BilingualVerdict>([
-      'ok', 'fake_or_mismatch', 'finglish', 'missing_en', 'missing_fa', 'needs_review',
-    ]);
-
-    const now = Date.now();
-    const newItems: BilingualAuditItem[] = [];
-    let fakeFound = 0;
-    let verifiedOkCount = 0;
-
-    batch.forEach((cand, idx) => {
-      const r = byId.get(String(idx));
-      if (!r) return;
-      const rawVerdict = String(r.verdict || 'needs_review') as BilingualVerdict;
-      const verdict: BilingualVerdict = validVerdicts.has(rawVerdict) ? rawVerdict : 'needs_review';
-      const isFake = Boolean(r.isExistingEnFake) || verdict === 'fake_or_mismatch';
-      if (isFake) fakeFound += 1;
-
-      const suggestedFa = String(r.suggestedFa ?? cand.currentFa ?? '').replace(/ي/g, 'ی').replace(/ك/g, 'ک').trim();
-      const suggestedEn = String(r.suggestedEn ?? cand.currentEn ?? '').trim();
-      const confidence = Math.max(0, Math.min(100, Math.round(Number(r.confidence) || 75)));
-      const reason = String(r.reason || '').trim().slice(0, 200);
-      const sourceHash = computeCandidateHash(cand);
-      const ck = compositeCandidateKey(scope, cand.targetKey);
-
-      const faChanged = Boolean(suggestedFa && suggestedFa !== cand.currentFa.trim());
-      const enChanged = Boolean(suggestedEn && suggestedEn !== cand.currentEn.trim());
-
-      // Do not clutter review queue with already-valid/unchanged items
-      if ((verdict === 'ok' && !isFake) || (!isFake && !faChanged && !enChanged)) {
-        verifiedHashes[ck] = sourceHash;
-        verifiedOkCount += 1;
-        // Remove stale ok/pending entry for this exact item if any
-        const staleIdx = auditDoc.items.findIndex(
-          (x) => x.scope === scope && x.targetKey === cand.targetKey && x.status === 'pending',
-        );
-        if (staleIdx >= 0) {
-          auditDoc.items.splice(staleIdx, 1);
-        }
-        return;
+      const resultRows = Array.isArray(parsed.results) ? parsed.results : [];
+      const byId = new Map<string, Record<string, unknown>>();
+      for (const r of resultRows) {
+        if (r && r.id != null) byId.set(String(r.id), r);
       }
 
-      const idHash = crypto.createHash('sha1').update(`${scope}:${cand.targetKey}`).digest('hex').slice(0, 14);
-      const item: BilingualAuditItem = {
-        id: `${scope}_${idHash}`,
-        scope,
-        targetKey: cand.targetKey,
-        context: cand.context,
-        currentFa: cand.currentFa,
-        currentEn: cand.currentEn,
-        verdict,
-        isExistingEnFake: isFake,
-        confidence,
-        reason,
-        suggestedFa,
-        suggestedEn,
-        status: 'pending',
-        scannedAt: now,
+      recordGeminiTranslationUsage({
         model: effectiveModel,
-        sourceHash,
-      };
-      newItems.push(item);
+        thinkingLevel: effectiveThinking,
+        sourceTitle: `[bilingual-audit:${scope}] ${subBatch.length} items`,
+        resultTitle: execRes.fallbackFrom
+          ? `${resultRows.length} audited (fallback:${execRes.fallbackFrom})`
+          : `${resultRows.length} audited`,
+        status: 'ok',
+        durationMs: chunkDurationMs,
+      });
 
-      const existingIdx = auditDoc.items.findIndex(
-        (x) => x.id === item.id || (x.scope === scope && x.targetKey === cand.targetKey),
-      );
-      if (existingIdx >= 0) {
-        auditDoc.items[existingIdx] = item;
-      } else {
-        auditDoc.items.unshift(item);
-      }
-    });
+      const validVerdicts = new Set<BilingualVerdict>([
+        'ok', 'fake_or_mismatch', 'finglish', 'missing_en', 'missing_fa', 'needs_review',
+      ]);
 
-    auditDoc.lastScanAt = now;
-    auditDoc.lastScanScope = scope;
-    auditDoc.lastScanModel = effectiveModel;
-    await saveBilingualAuditDoc(store, auditDoc);
+      const now = Date.now();
+      subBatch.forEach((cand, idx) => {
+        const r = byId.get(String(idx));
+        if (!r) return;
+        const rawVerdict = String(r.verdict || 'needs_review') as BilingualVerdict;
+        const verdict: BilingualVerdict = validVerdicts.has(rawVerdict) ? rawVerdict : 'needs_review';
+        const isFake = Boolean(r.isExistingEnFake) || verdict === 'fake_or_mismatch';
+        if (isFake) fakeFound += 1;
+
+        const suggestedFa = String(r.suggestedFa ?? cand.currentFa ?? '').replace(/ي/g, 'ی').replace(/ك/g, 'ک').trim();
+        const suggestedEn = String(r.suggestedEn ?? cand.currentEn ?? '').trim();
+        const confidence = Math.max(0, Math.min(100, Math.round(Number(r.confidence) || 75)));
+        const reason = String(r.reason || '').trim().slice(0, 200);
+        const sourceHash = computeCandidateHash(cand);
+        const ck = compositeCandidateKey(scope, cand.targetKey);
+
+        const faChanged = Boolean(suggestedFa && suggestedFa !== cand.currentFa.trim());
+        const enChanged = Boolean(suggestedEn && suggestedEn !== cand.currentEn.trim());
+
+        // Do not clutter review queue with already-valid/unchanged items
+        if ((verdict === 'ok' && !isFake) || (!isFake && !faChanged && !enChanged)) {
+          verifiedHashes[ck] = sourceHash;
+          verifiedOkCount += 1;
+          const staleIdx = auditDoc.items.findIndex(
+            (x) => x.scope === scope && x.targetKey === cand.targetKey && x.status === 'pending',
+          );
+          if (staleIdx >= 0) {
+            auditDoc.items.splice(staleIdx, 1);
+          }
+          return;
+        }
+
+        const idHash = crypto.createHash('sha1').update(`${scope}:${cand.targetKey}`).digest('hex').slice(0, 14);
+        const item: BilingualAuditItem = {
+          id: `${scope}_${idHash}`,
+          scope,
+          targetKey: cand.targetKey,
+          context: cand.context,
+          currentFa: cand.currentFa,
+          currentEn: cand.currentEn,
+          verdict,
+          isExistingEnFake: isFake,
+          confidence,
+          reason,
+          suggestedFa,
+          suggestedEn,
+          status: 'pending',
+          scannedAt: now,
+          model: effectiveModel,
+          sourceHash,
+        };
+        newItems.push(item);
+
+        const existingIdx = auditDoc.items.findIndex(
+          (x) => x.id === item.id || (x.scope === scope && x.targetKey === cand.targetKey),
+        );
+        if (existingIdx >= 0) {
+          auditDoc.items[existingIdx] = item;
+        } else {
+          auditDoc.items.unshift(item);
+        }
+      });
+
+      scannedSoFar += subBatch.length;
+      auditDoc.lastScanAt = now;
+      auditDoc.lastScanScope = scope;
+      auditDoc.lastScanModel = effectiveModel;
+      // Save progress after every chunk so partial progress is never lost on error!
+      await saveBilingualAuditDoc(store, auditDoc);
+    }
 
     return {
       ok: true,
-      scannedCount: batch.length,
+      scannedCount: scannedSoFar,
       addedOrUpdated: newItems.length,
       fakeFound,
       verifiedOkCount,
       skippedAlreadyVerified,
+      alreadyPending,
+      totalMatching,
       remainingUnscanned,
-      model: effectiveModel,
-      durationMs,
+      model: effectiveModelUsed,
+      durationMs: Date.now() - started,
       items: newItems,
     };
   } catch (err) {
@@ -889,16 +903,19 @@ export async function runBilingualAiScan(opts: {
     const msg = err instanceof Error ? err.message : String(err);
     const isTimeout = /timeout|timed out|abort/i.test(msg);
     recordGeminiTranslationUsage({
-      model,
+      model: effectiveModelUsed,
       thinkingLevel,
-      sourceTitle: `[bilingual-audit:${scope}] ${batch.length} items`,
+      sourceTitle: `[bilingual-audit:${scope}] ${batch.length} items (done=${scannedSoFar})`,
       status: isTimeout ? 'timeout' : 'error',
       durationMs,
       error: msg.slice(0, 200),
     });
-    throw new Error(isTimeout ? `مهلت انتظار (${Math.round(timeoutMs / 1000)} ثانیه) به پایان رسید.` : msg);
-  } finally {
-    if (timer) clearTimeout(timer);
+    const partialNote = scannedSoFar > 0 ? ` (${scannedSoFar.toLocaleString('fa-IR')} مورد قبل از خطا ذخیره شد)` : '';
+    throw new Error(
+      isTimeout
+        ? `مهلت انتظار (${Math.round(timeoutMs / 1000)} ثانیه) به پایان رسید${partialNote}.`
+        : `${msg}${partialNote}`,
+    );
   }
 }
 

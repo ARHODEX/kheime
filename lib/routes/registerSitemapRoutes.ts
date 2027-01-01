@@ -8,6 +8,11 @@ import { escapeHtml, loadSeoSettings, resolveSiteOrigin } from '../services/seoS
 import { isArtistUser, isProfilePublic } from '../services/namayehStore';
 import { safePublicUsername } from '../services/usernameService';
 import { loadFocusLyricSeoDoc } from '../services/focusLyricSeo';
+import {
+  deterministicShareCodeForTrack,
+  getTrackShareCodeSync,
+  warmUniversalShareCache,
+} from '../services/universalShare';
 
 export interface SitemapRoutesDeps {
   store: MontiboxDataStore;
@@ -246,14 +251,25 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
         sendCachedXml(req, res, cached);
         return;
       }
+      await warmUniversalShareCache(store);
+      const tracksByKey = new Map<string, SeoTrackLike & Record<string, unknown>>();
+      for (const t of getMusicIndex() || []) {
+        if (t?.trackId) tracksByKey.set(String(t.trackId), t);
+        if (t?.path) tracksByKey.set(String(t.path), t);
+      }
       const focusDoc = await loadFocusLyricSeoDoc(store);
-      const allIndexable: Array<{ trackSlug: string; lyricSlug: string; title: string; ogRef: string; lastmod: string }> = [];
+      const allIndexable: Array<{ shareCode: string; lyricSlug: string; title: string; ogRef: string; lastmod: string }> = [];
       for (const group of Object.values(focusDoc.groups || {})) {
-        const ogRef = encodeURIComponent(group.trackId || group.trackSlug);
+        const matchedTrack = tracksByKey.get(group.trackKey) || (group.trackId ? tracksByKey.get(group.trackId) : undefined);
+        const shareCode =
+          group.shareCode ||
+          (matchedTrack ? getTrackShareCodeSync(matchedTrack) : null) ||
+          deterministicShareCodeForTrack(group.trackId || group.trackKey || group.trackSlug);
+        const ogRef = encodeURIComponent(shareCode);
         for (const entry of group.entries || []) {
           if (entry.status !== 'index_self') continue;
           allIndexable.push({
-            trackSlug: group.trackSlug,
+            shareCode,
             lyricSlug: entry.lyricSlug,
             title: entry.phrase,
             ogRef,
@@ -266,7 +282,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
       const urlsXml = slice
         .map(
           (item) => `  <url>
-    <loc>${escapeHtml(origin)}/track/${escapeHtml(encodeURIComponent(item.trackSlug))}/${escapeHtml(encodeURIComponent(item.lyricSlug))}</loc>
+    <loc>${escapeHtml(origin)}/s/${escapeHtml(encodeURIComponent(item.shareCode))}/${escapeHtml(encodeURIComponent(item.lyricSlug))}</loc>
     <lastmod>${item.lastmod}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.82</priority>
@@ -302,20 +318,23 @@ export function registerSitemapRoutes(app: Express, deps: SitemapRoutesDeps) {
         return;
       }
 
+      await warmUniversalShareCache(store);
       const tracks = (getMusicIndex() || []).slice(0, 25000);
       const seen = new Set<string>();
       const items: string[] = [];
 
       for (const t of tracks) {
         if (!t?.path) continue;
-        const slug = buildTrackSeoSlug(t);
-        if (!slug || seen.has(slug)) continue;
-        seen.add(slug);
+        const shareCode =
+          getTrackShareCodeSync(t) ||
+          deterministicShareCodeForTrack(String(t.trackId || t.path));
+        if (!shareCode || seen.has(shareCode)) continue;
+        seen.add(shareCode);
         const mod = typeof t.createdDate === 'number' ? formatW3cDate(t.createdDate) : formatW3cDate(Date.now());
-        const ogRef = encodeURIComponent(typeof t.trackId === 'string' && t.trackId ? t.trackId : slug);
-        const trackTitle = String(t.title || t.name || slug).replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
+        const ogRef = encodeURIComponent(shareCode);
+        const trackTitle = String(t.title || t.name || buildTrackSeoSlug(t)).replace(/\.(mp3|wav|ogg|m4a|flac|aac|opus)$/i, '');
         items.push(`  <url>
-    <loc>${escapeHtml(origin)}/track/${escapeHtml(encodeURIComponent(slug))}</loc>
+    <loc>${escapeHtml(origin)}/s/${escapeHtml(encodeURIComponent(shareCode))}</loc>
     <lastmod>${mod}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>

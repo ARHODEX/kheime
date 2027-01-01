@@ -61,6 +61,7 @@ export function AdminNonPersianTitlesPanel({ isOwner }: { isOwner: boolean }) {
   const [savingPath, setSavingPath] = useState<string | null>(null);
   const [batchSuggesting, setBatchSuggesting] = useState(false);
   const [batchSaving, setBatchSaving] = useState(false);
+  const [batchSize, setBatchSize] = useState<number>(20);
   const [hasScanned, setHasScanned] = useState(false);
 
   const runScan = useCallback(async (targetLang: LangFilter = lang, targetQuery: string = query) => {
@@ -86,7 +87,10 @@ export function AdminNonPersianTitlesPanel({ isOwner }: { isOwner: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const suggestOne = async (row: NonPersianTrackRow, silent = false): Promise<string | null> => {
+  const suggestOne = async (
+    row: NonPersianTrackRow,
+    silent = false,
+  ): Promise<{ titleFa: string | null; error?: string }> => {
     setSuggestingPath(row.path);
     try {
       const res = await adminFetch('/api/admin/ai/non-persian-titles/suggest', {
@@ -101,15 +105,17 @@ export function AdminNonPersianTitlesPanel({ isOwner }: { isOwner: boolean }) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok || !data.titleFa) {
-        if (!silent) toast.error(data.message || 'پیشنهاد هوش مصنوعی دریافت نشد.');
-        return null;
+        const msg = String(data?.message || data?.error || `پیشنهاد هوش مصنوعی دریافت نشد (کد ${res.status}).`);
+        if (!silent) toast.error(msg);
+        return { titleFa: null, error: msg };
       }
       setDrafts((prev) => ({ ...prev, [row.path]: String(data.titleFa) }));
       if (!silent) toast.success('پیشنهاد فارسی آماده شد.');
-      return String(data.titleFa);
-    } catch {
-      if (!silent) toast.error('ارتباط با سرویس ترجمه برقرار نشد.');
-      return null;
+      return { titleFa: String(data.titleFa) };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ارتباط با سرویس ترجمه برقرار نشد.';
+      if (!silent) toast.error(msg);
+      return { titleFa: null, error: msg };
     } finally {
       setSuggestingPath(null);
     }
@@ -117,20 +123,31 @@ export function AdminNonPersianTitlesPanel({ isOwner }: { isOwner: boolean }) {
 
   const suggestBatch = async () => {
     if (!isOwner || items.length === 0 || batchSuggesting) return;
-    const targets = items.filter((it) => !String(drafts[it.path] || '').trim()).slice(0, 8);
+    const targets = items.filter((it) => !String(drafts[it.path] || '').trim()).slice(0, batchSize);
     if (targets.length === 0) {
       toast.info('برای همه موارد نمایش‌داده‌شده پیش‌نویس آماده است.');
       return;
     }
     setBatchSuggesting(true);
     let ok = 0;
+    let firstError = '';
     try {
       for (const row of targets) {
         const res = await suggestOne(row, true);
-        if (res) ok++;
+        if (res.titleFa) {
+          ok++;
+        } else if (!firstError && res.error) {
+          firstError = res.error;
+        }
       }
-      if (ok > 0) toast.success(`${ok.toLocaleString('fa-IR')} عنوان فارسی پیشنهاد داده شد.`);
-      else toast.error('پیشنهادی دریافت نشد؛ وضعیت هوش مصنوعی را بررسی کنید.');
+      if (ok > 0) {
+        toast.success(`${ok.toLocaleString('fa-IR')} عنوان فارسی پیشنهاد داده شد.`);
+        if (firstError && ok < targets.length) {
+          toast.info(`برخی موارد ناموفق بودند: ${firstError}`);
+        }
+      } else {
+        toast.error(firstError || 'پیشنهادی دریافت نشد؛ وضعیت هوش مصنوعی را بررسی کنید.');
+      }
     } finally {
       setBatchSuggesting(false);
     }
@@ -237,15 +254,28 @@ export function AdminNonPersianTitlesPanel({ isOwner }: { isOwner: boolean }) {
           </button>
 
           {isOwner && items.length > 0 ? (
-            <button
-              type="button"
-              disabled={batchSuggesting}
-              onClick={() => void suggestBatch()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/35 text-xs font-bold text-teal-200 disabled:opacity-50 cursor-pointer"
-            >
-              {batchSuggesting ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-              پیشنهاد گروهی (۸ مورد)
-            </button>
+            <div className="inline-flex items-center gap-1.5">
+              <select
+                value={batchSize}
+                onChange={(e) => setBatchSize(Number(e.target.value))}
+                disabled={batchSuggesting}
+                aria-label="تعداد پیشنهاد گروهی"
+                className="bg-black/30 border border-white/10 rounded-xl px-2 py-2 text-xs text-slate-200 outline-none"
+              >
+                <option value={8}>۸</option>
+                <option value={20}>۲۰</option>
+                <option value={50}>۵۰</option>
+              </select>
+              <button
+                type="button"
+                disabled={batchSuggesting}
+                onClick={() => void suggestBatch()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/35 text-xs font-bold text-teal-200 disabled:opacity-50 cursor-pointer"
+              >
+                {batchSuggesting ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                پیشنهاد گروهی ({batchSize.toLocaleString('fa-IR')} مورد)
+              </button>
+            </div>
           ) : null}
 
           {isOwner && readyDraftCount > 0 ? (

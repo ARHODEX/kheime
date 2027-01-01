@@ -122,6 +122,38 @@ export function slugifySeoSegment(input: string, maxLen = 56): string {
 }
 
 /**
+ * Unicode-safe lyric phrase slug builder for SEO URLs like
+ * `/s/ABCD1234/تمام-دنیا-رو-باید-فراموش-کرد`.
+ * Preserves original script (Persian, Arabic, Turkish, Azerbaijani, English) —
+ * NEVER transliterates Persian lyrics into Finglish.
+ */
+export function slugifyLyricPhraseUnicode(input: string, maxLen = 84): string {
+  const cleaned = String(input || '')
+    .normalize('NFC')
+    .replace(/\[\d{1,2}:\d{2}(?:[.,]\d{1,3})?\]/g, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
+    // Keep ZWNJ (\u200C) inside Persian words, drop unsafe punctuation/symbols
+    .replace(/["'«»“”`؟?!.,،؛:()[\]{}\\/|@#$%^&*+=~<>_]/g, ' ')
+    .replace(/[^\p{L}\p{N}\p{M}\u200C\s-]+/gu, ' ')
+    .replace(/\s+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .trim();
+
+  if (!cleaned) return '';
+  if (cleaned.length <= maxLen) return cleaned;
+
+  // Prefer breaking cleanly on a hyphen word boundary
+  const slice = cleaned.slice(0, maxLen);
+  const lastHyphen = slice.lastIndexOf('-');
+  const out = (lastHyphen >= Math.floor(maxLen * 0.5) ? slice.slice(0, lastHyphen) : slice).replace(/-+$/g, '');
+  return out || slice;
+}
+
+/**
  * Deterministic 6-char base36 hash of track path — identical in browser and Node.
  */
 export function trackPathHash(trackPath: string): string {

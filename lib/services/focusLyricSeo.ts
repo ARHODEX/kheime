@@ -2,11 +2,16 @@ import crypto from 'node:crypto';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import {
   buildTrackSeoSlug,
+  slugifyLyricPhraseUnicode,
   slugifySeoSegment,
   type SeoTrackLike,
 } from '../../src/shared/seoSlug';
 import { polishPersianOrthography } from '../../src/shared/persianOrthography';
-import { executeGeminiInteractionWithFallback } from './geminiTextExecutor';
+import {
+  executeGeminiInteractionWithFallback,
+  extractInteractionJson,
+} from './geminiTextExecutor';
+import { getTrackShareCodeSync } from './universalShare';
 
 export type FocusLyricIndexStatus = 'index_self' | 'canonical_parent' | 'noindex';
 export type FocusLyricSource = 'flash_lite' | 'deterministic' | 'manual';
@@ -31,6 +36,7 @@ export interface FocusLyricEntry {
 export interface TrackFocusLyricGroup {
   trackKey: string;
   trackId?: string;
+  shareCode?: string;
   trackSlug: string;
   trackTitle: string;
   artistName: string;
@@ -69,7 +75,16 @@ export function invalidateFocusLyricSeoCache(): void {
 }
 
 function normalizeLookupKey(raw: string): string {
-  return String(raw || '')
+  let decoded = String(raw || '');
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // keep raw
+  }
+  return decoded
+    .normalize('NFC')
+    .replace(/ي/g, 'ی')
+    .replace(/ك/g, 'ک')
     .trim()
     .toLowerCase()
     .replace(/^\/+|\/+$/g, '');
@@ -80,14 +95,24 @@ function buildLookupMaps(doc: FocusLyricSeoDoc) {
   const byLyricSlugOnly = new Map<string, FocusLyricLookupHit>();
 
   for (const group of Object.values(doc.groups || {})) {
-    const tSlug = normalizeLookupKey(group.trackSlug);
+    const tKeys = [
+      normalizeLookupKey(group.trackSlug),
+      group.trackId ? normalizeLookupKey(group.trackId) : '',
+      group.shareCode ? normalizeLookupKey(group.shareCode) : '',
+    ].filter(Boolean);
     for (const entry of group.entries || []) {
       const lSlug = normalizeLookupKey(entry.lyricSlug);
-      if (!lSlug) continue;
+      const lUnicode = normalizeLookupKey(slugifyLyricPhraseUnicode(entry.phrase, 84));
+      const lLatin = normalizeLookupKey(slugifySeoSegment(entry.phrase, 48));
+      const lyricVariants = [...new Set([lSlug, lUnicode, lLatin].filter(Boolean))];
+      if (lyricVariants.length === 0) continue;
       const hit: FocusLyricLookupHit = { group, entry };
-      if (tSlug) byCompositeSlug.set(`${tSlug}::${lSlug}`, hit);
-      if (group.trackId) byCompositeSlug.set(`${normalizeLookupKey(group.trackId)}::${lSlug}`, hit);
-      if (!byLyricSlugOnly.has(lSlug)) {
+      for (const tk of tKeys) {
+        for (const lv of lyricVariants) {
+          byCompositeSlug.set(`${tk}::${lv}`, hit);
+        }
+      }
+      if (lSlug && !byLyricSlugOnly.has(lSlug)) {
         byLyricSlugOnly.set(lSlug, hit);
       }
     }
@@ -181,11 +206,51 @@ export function cleanLyricPhrase(raw: string): string {
     .trim();
 }
 
+/** Extracts usable plain lyrics text from any stored lyrics entry shape (`text`, `rawLrc`, or `syncedLines`). */
+export function extractPlainLyricsFromEntry(entry: unknown): {
+  lyricsText: string;
+  syncedLines?: Array<{ time?: number; text?: string }>;
+} {
+  if (!entry || typeof entry !== 'object') return { lyricsText: '' };
+  const rec = entry as {
+    text?: unknown;
+    plainText?: unknown;
+    rawLrc?: unknown;
+    lrc?: unknown;
+    syncedLines?: Array<{ time?: number; text?: string }>;
+  };
+  const syncedLines = Array.isArray(rec.syncedLines) ? rec.syncedLines : undefined;
+  const directText = String(rec.text || rec.plainText || '').trim();
+  if (directText) {
+    return { lyricsText: directText, syncedLines };
+  }
+  if (syncedLines && syncedLines.length > 0) {
+    const joined = syncedLines
+      .map((l) => String(l?.text || '').trim())
+      .filter(Boolean)
+      .join('\n');
+    if (joined) return { lyricsText: joined, syncedLines };
+  }
+  const rawLrc = String(rec.rawLrc || rec.lrc || '').trim();
+  if (rawLrc) {
+    const cleaned = rawLrc
+      .split(/\r?\n/)
+      .map((l) => l.replace(/\[\d{1,2}:\d{2}(?:[.,]\d{1,3})?\]/g, '').trim())
+      .filter((l) => l && !/^\[(?:ar|ti|al|by|offset|re|ve):/i.test(l))
+      .join('\n');
+    return { lyricsText: cleaned, syncedLines };
+  }
+  return { lyricsText: '', syncedLines };
+}
+
 function buildSafePhraseSlug(phrase: string, index: number): string {
-  const base = slugifySeoSegment(phrase, 48);
-  if (base && base.length >= 4) return base;
+  // Preserve original Persian/Arabic/Turkish/Azerbaijani/English script in URLs (NO Finglish!)
+  const unicodeSlug = slugifyLyricPhraseUnicode(phrase, 84);
+  if (unicodeSlug && unicodeSlug.length >= 4) return unicodeSlug;
+  const fallback = slugifySeoSegment(phrase, 48);
+  if (fallback && fallback.length >= 4) return fallback;
   const hash = crypto.createHash('sha1').update(phrase).digest('hex').slice(0, 6);
-  return `verse-${index + 1}-${hash}`;
+  return `بیت-${index + 1}-${hash}`;
 }
 
 function normalizeForDedup(line: string): string {
@@ -380,9 +445,15 @@ export function extractDeterministicFocusLyrics(params: {
     });
   }
 
+  const shareCode =
+    (typeof track.shareCode === 'string' && track.shareCode.trim()) ||
+    getTrackShareCodeSync({ path: track.path, trackId: track.trackId }) ||
+    undefined;
+
   return {
     trackKey,
     trackId: typeof track.trackId === 'string' ? track.trackId : undefined,
+    ...(shareCode ? { shareCode } : {}),
     trackSlug,
     trackTitle,
     artistName,
@@ -456,7 +527,7 @@ export async function generateFocusLyricsWithFallback(params: {
       apiKey,
       requestedModel: 'gemini-3.5-flash-lite',
       requestedThinking: 'high',
-      timeoutMs: 25_000,
+      timeoutMs: 45_000,
       systemInstruction: FOCUS_LYRIC_SEO_SYSTEM_INSTRUCTION,
       input: promptPayload,
       taskKind: 'assistant',
@@ -486,8 +557,7 @@ export async function generateFocusLyricsWithFallback(params: {
       },
     });
 
-    const rawText = String((exec.interaction as { output_text?: string | null })?.output_text || '').trim();
-    const parsed = JSON.parse(rawText) as { entries?: Array<Record<string, unknown>> };
+    const parsed = extractInteractionJson<{ entries?: Array<Record<string, unknown>> }>(exec.interaction);
     const aiRows = Array.isArray(parsed.entries) ? parsed.entries : [];
     if (aiRows.length === 0) {
       return { group: baseline, usedFallback: true, errorNote: 'خروجی خالی از مدل — جایگزین قاعده‌محور اعمال شد.' };

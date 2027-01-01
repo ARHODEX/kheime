@@ -38,6 +38,10 @@ import {
   recordGeminiRateLimitSuccess,
   scheduleGeminiSlot,
 } from './geminiRateLimiter';
+import {
+  executeGeminiInteractionWithFallback,
+  extractInteractionText,
+} from '../geminiTextExecutor';
 
 let cachedAudioGeminiClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
 let cachedTranscribeClient: { apiKey: string; timeoutMs: number; client: GoogleGenAI } | null = null;
@@ -510,10 +514,90 @@ function parsePlainTranscribeOutputToSegments(
   language?: SegmentLanguageCode;
   segments: GeminiRawSegmentOut[];
 } {
-  const lines = String(rawText || '')
-    .split(/\r?\n/)
-    .map((line) => line.replace(/^\[[^\]]+\]\s*/, '').trim())
+  return splitTranscriptDeterministicallyToTimedLines(rawText, chunkDurationSec, [], requestedLanguage);
+}
+
+/**
+ * Returns true when Stage 1 `gemini-3.5-transcribe` output looks un-synced
+ * (e.g. a 3-minute song dumped into 3 giant paragraphs or missing line timestamps).
+ */
+export function shouldRunFlashLiteAlignment(
+  rawText: string,
+  parsed: { segments: GeminiRawSegmentOut[] },
+  chunkDurationSec: number,
+): boolean {
+  if (!parsed.segments || parsed.segments.length === 0) return false;
+  const trimmed = String(rawText || '').trim();
+  const wasPlainText = !/^\s*(\{|```json)/i.test(trimmed);
+  if (wasPlainText) return true;
+
+  const avgLineLen =
+    parsed.segments.reduce((sum, s) => sum + String(s.text || '').length, 0) / parsed.segments.length;
+  const hasGiantLine = parsed.segments.some((s) => String(s.text || '').length > 88);
+  const tooFewForDuration = chunkDurationSec >= 20 && parsed.segments.length < Math.max(4, Math.floor(chunkDurationSec / 14));
+  return hasGiantLine || avgLineLen > 72 || tooFewForDuration;
+}
+
+/**
+ * Deterministic clause/sentence splitter weighted by character length and acoustic vocal windows.
+ * Guarantees `gemini-3.5-transcribe` NEVER dumps 3 huge un-synced paragraphs even if Flash Lite is down.
+ */
+export function splitTranscriptDeterministicallyToTimedLines(
+  rawText: string,
+  chunkDurationSec: number,
+  acousticWindows: Array<{ startSec: number; endSec: number }> = [],
+  requestedLanguage?: TrackLanguageSelection,
+): {
+  hasVocals: boolean;
+  language?: SegmentLanguageCode;
+  segments: GeminiRawSegmentOut[];
+} {
+  const cleanedRaw = String(rawText || '')
+    .replace(/```(?:json)?[\s\S]*?```/gi, (m) => m.replace(/```(?:json)?|```/gi, ''))
+    .replace(/^\[[^\]]+\]\s*/gm, '')
+    .trim();
+
+  if (!cleanedRaw) {
+    return {
+      hasVocals: false,
+      language: requestedLanguage && requestedLanguage !== 'auto' ? requestedLanguage : undefined,
+      segments: [],
+    };
+  }
+
+  // First break on newlines, then break long paragraphs into natural verse/clause lines
+  const rawLines = cleanedRaw
+    .split(/\r?\n+/)
+    .map((line) => line.replace(/^[-•*]\s*/, '').trim())
     .filter((line) => line.length > 0 && !/^\[?(موسیقی|بی‌کلام|instrumental|silence)\]?$/i.test(line));
+
+  const lines: string[] = [];
+  for (const line of rawLines) {
+    if (line.length <= 68) {
+      lines.push(line);
+      continue;
+    }
+    // Split on Persian/Arabic/Latin punctuation boundaries first
+    const byPunct = line
+      .split(/(?<=[.!?؟؛،,;:\n])\s+/)
+      .map((part) => part.replace(/^[\s،,.;؛]+|[\s،,.;؛]+$/g, '').trim())
+      .filter(Boolean);
+
+    const queue = byPunct.length > 1 ? byPunct : [line];
+    for (const part of queue) {
+      if (part.length <= 68) {
+        lines.push(part);
+        continue;
+      }
+      // Break remaining very long clauses evenly into poetic ~6-9 word phrases
+      const words = part.split(/\s+/).filter(Boolean);
+      const targetWords = Math.max(5, Math.min(9, Math.ceil(words.length / Math.ceil(words.length / 7))));
+      for (let i = 0; i < words.length; i += targetWords) {
+        const chunk = words.slice(i, i + targetWords).join(' ').trim();
+        if (chunk) lines.push(chunk);
+      }
+    }
+  }
 
   if (lines.length === 0) {
     return {
@@ -525,22 +609,53 @@ function parsePlainTranscribeOutputToSegments(
 
   const effectiveHint =
     requestedLanguage && requestedLanguage !== 'auto' ? requestedLanguage : undefined;
-  const count = lines.length;
-  const sliceSec = Math.max(0.8, chunkDurationSec / count);
+  const safeDur = Math.max(2, Number(chunkDurationSec) || 30);
 
+  // Use real vocal acoustic windows when present, else span full chunk duration minus small margins
+  const usableWindows = acousticWindows
+    .filter((w) => Number.isFinite(w.startSec) && Number.isFinite(w.endSec) && w.endSec > w.startSec + 0.5)
+    .sort((a, b) => a.startSec - b.startSec);
+
+  const totalVocalSpan = usableWindows.reduce((s, w) => s + (w.endSec - w.startSec), 0);
+  const startBase = usableWindows.length > 0 ? usableWindows[0].startSec : Math.min(0.4, safeDur * 0.02);
+  const endLimit = usableWindows.length > 0 ? usableWindows[usableWindows.length - 1].endSec : safeDur;
+  const effectiveSpan = Math.max(1.2, totalVocalSpan > 2 ? totalVocalSpan : endLimit - startBase);
+
+  const weights = lines.map((l) => Math.max(4, l.replace(/\s+/g, '').length));
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || 1;
+
+  // Helper: map a vocal-offset [0..effectiveSpan] onto actual chunk timeline across gaps
+  const mapVocalOffset = (offset: number): number => {
+    if (usableWindows.length === 0 || totalVocalSpan <= 2) {
+      return Math.min(safeDur, Math.max(0, startBase + offset));
+    }
+    let rem = Math.max(0, offset);
+    for (const w of usableWindows) {
+      const len = w.endSec - w.startSec;
+      if (rem <= len) return Math.min(safeDur, w.startSec + rem);
+      rem -= len;
+    }
+    return Math.min(safeDur, usableWindows[usableWindows.length - 1].endSec);
+  };
+
+  let cursor = 0;
   const segments: GeminiRawSegmentOut[] = lines.map((rawLine, idx) => {
     const det = identifySegmentLanguage(rawLine, effectiveHint);
     const resolvedLang = det.language;
     const text = preserveOrthographyForLanguage(rawLine, resolvedLang);
-    const approxStartSec = Number((idx * sliceSec).toFixed(2));
-    const approxEndSec = Number(Math.min(chunkDurationSec, (idx + 1) * sliceSec).toFixed(2));
+    const durSlice = (weights[idx] / totalWeight) * effectiveSpan;
+    const approxStartSec = Number(mapVocalOffset(cursor).toFixed(2));
+    cursor += durSlice;
+    const approxEndSec = Number(
+      Math.min(safeDur, Math.max(approxStartSec + 0.45, mapVocalOffset(cursor))).toFixed(2),
+    );
     return {
       text,
       ...(resolvedLang ? { language: resolvedLang } : {}),
       ...(det.confidence !== undefined ? { languageConfidence: det.confidence } : {}),
       approxStartSec,
-      approxEndSec: Math.max(approxStartSec + 0.4, approxEndSec),
-      confidence: 0.84,
+      approxEndSec,
+      confidence: 0.78,
       status: 'recognized',
     };
   });
@@ -551,6 +666,81 @@ function parsePlainTranscribeOutputToSegments(
     language: effectiveHint || firstLang,
     segments,
   };
+}
+
+/**
+ * Stage 2 intelligent alignment: takes verbatim `gemini-3.5-transcribe` text +
+ * acoustic vocal windows + chunk duration and uses `gemini-3.5-flash-lite` (high thinking)
+ * to split long paragraphs into timed verse/sentence lines with accurate timestamps.
+ */
+async function alignTranscriptWithFlashLite(opts: {
+  apiKey: string;
+  rawTranscript: string;
+  chunkDurationSec: number;
+  acousticWindows: Array<{ startSec: number; endSec: number }>;
+  localAcousticHints: string[];
+  effectiveLang: TrackLanguageSelection;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<{
+  hasVocals: boolean;
+  language?: SegmentLanguageCode;
+  segments: GeminiRawSegmentOut[];
+  modelUsed: string;
+} | null> {
+  const alignSysPrompt = [
+    'You are a precision lyric & speech timestamp aligner for Persian/Arabic/Turkish/Azerbaijani religious audio (madahi/nohe/dua).',
+    'You receive a verbatim transcript produced by `gemini-3.5-transcribe`, which often merges a 1–3 minute clip into just 2–4 giant un-synced paragraphs.',
+    'YOUR JOB:',
+    '1. Split the verbatim transcript into clean, natural poetic verses / spoken lines (typically 4–10 words / 20–68 characters per line).',
+    '2. Preserve EVERY WORD accurately in the exact original script (NEVER translate, NEVER drop words, NEVER summarize, NEVER add words not in the transcript).',
+    '3. Keep Persian `ی`/`ک` and ZWNJ (`می‌روم`, `شب‌های`) with NO Arabic tashkeel on Persian words. Keep FULL Arabic tashkeel strictly on Arabic dua/prayer lines.',
+    '4. Assign realistic, strictly non-overlapping, monotonically increasing chunk-local timestamps (`approxStartSec`, `approxEndSec` in seconds from `0.0` to `chunkDurationSec`) aligned tightly to the provided vocal acoustic windows and skipping silence/instrumental gaps.',
+    '5. Output strictly valid JSON matching the requested schema.',
+  ].join('\n');
+
+  const userPayload = JSON.stringify({
+    chunkDurationSec: Number(opts.chunkDurationSec.toFixed(2)),
+    languageLock: opts.effectiveLang,
+    vocalAcousticWindows: opts.acousticWindows.map((w) => ({
+      startSec: Number(w.startSec.toFixed(2)),
+      endSec: Number(w.endSec.toFixed(2)),
+    })),
+    acousticNotes: opts.localAcousticHints,
+    verbatimTranscript: opts.rawTranscript,
+  });
+
+  try {
+    const exec = await executeGeminiInteractionWithFallback({
+      apiKey: opts.apiKey,
+      requestedModel: 'gemini-3.5-flash-lite',
+      requestedThinking: 'high',
+      timeoutMs: Math.min(opts.timeoutMs, 45_000),
+      systemInstruction: alignSysPrompt,
+      input: userPayload,
+      taskKind: 'assistant',
+      signal: opts.signal,
+      responseFormat: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: SEGMENT_EXTRACTION_SCHEMA as unknown as Record<string, unknown>,
+      },
+    });
+    const alignedRaw = extractInteractionText(exec.interaction);
+    if (!alignedRaw) return null;
+    const parsed = parseGeminiSegmentsPayload(alignedRaw, opts.effectiveLang);
+    if (!parsed.segments || parsed.segments.length < 2) return null;
+    return {
+      ...parsed,
+      modelUsed: exec.modelUsed,
+    };
+  } catch (err) {
+    console.warn(
+      '[geminiAudioEngine] Stage 2 Flash Lite alignment fallback triggered:',
+      err instanceof Error ? err.message : String(err),
+    );
+    return null;
+  }
 }
 
 /**
@@ -911,19 +1101,54 @@ export async function extractLyricsChunkWithGemini(opts: {
 
       const interaction = await Promise.race([requestPromise, timeoutOrAbortPromise]);
       durationMs = Date.now() - started;
-      rawOut = String((interaction as { output_text?: string | null })?.output_text || '').trim();
+      rawOut = extractInteractionText(interaction);
       tokenUsage = extractUsageTokensFromInteraction(interaction);
       if (!rawOut) {
         throw new Error('پاسخ خالی از مدل Gemini 3.5 Transcribe دریافت شد.');
       }
+
+      // Compute chunk-local vocal windows from acousticSummary for Stage 2 alignment
+      const chunkStartSec = opts.chunk.startMs / 1000;
+      const chunkEndSec = opts.chunk.endMs / 1000;
+      const acousticWindows = (opts.acousticSummary?.regions || [])
+        .filter((r) => r.kind === 'vocal' || r.kind === 'quiet_vocal')
+        .map((r) => ({
+          startSec: Math.max(0, r.startMs / 1000 - chunkStartSec),
+          endSec: Math.min(chunkDurationSec, r.endMs / 1000 - chunkStartSec),
+        }))
+        .filter((w) => w.endSec > w.startSec + 0.4 && w.startSec < chunkEndSec - chunkStartSec);
+
       if (/^\s*(\{|```json)/i.test(rawOut)) {
         try {
           parsed = parseGeminiSegmentsPayload(rawOut, effectiveLang);
         } catch {
-          parsed = parsePlainTranscribeOutputToSegments(rawOut, chunkDurationSec, effectiveLang);
+          parsed = splitTranscriptDeterministicallyToTimedLines(rawOut, chunkDurationSec, acousticWindows, effectiveLang);
         }
       } else {
-        parsed = parsePlainTranscribeOutputToSegments(rawOut, chunkDurationSec, effectiveLang);
+        parsed = splitTranscriptDeterministicallyToTimedLines(rawOut, chunkDurationSec, acousticWindows, effectiveLang);
+      }
+
+      // Automatic Stage 2: refine un-synced transcribe output into accurate timed verse lines via gemini-3.5-flash-lite
+      if (shouldRunFlashLiteAlignment(rawOut, parsed, chunkDurationSec) && !callAbort.signal.aborted) {
+        const aligned = await alignTranscriptWithFlashLite({
+          apiKey: runtime.apiKey,
+          rawTranscript: rawOut,
+          chunkDurationSec,
+          acousticWindows,
+          localAcousticHints,
+          effectiveLang,
+          timeoutMs: runtime.timeoutMs,
+          signal: callAbort.signal,
+        });
+        if (aligned && aligned.segments.length >= 2) {
+          parsed = {
+            hasVocals: aligned.hasVocals,
+            language: aligned.language,
+            segments: aligned.segments,
+          };
+          runtime.model = `gemini-3.5-transcribe+${aligned.modelUsed}`;
+          durationMs = Date.now() - started;
+        }
       }
     } else {
       await scheduleGeminiSlot({ signal: callAbort.signal });

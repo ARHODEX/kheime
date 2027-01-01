@@ -41,6 +41,7 @@ interface SeoSettings {
 
 interface SeoOverviewItem {
   path: string;
+  shareCode?: string | null;
   title: string;
   artist: string;
   artists?: string[];
@@ -487,7 +488,7 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
                 onChange={(e) => setSettings({ ...settings, indexTracksInSitemap: e.target.checked })}
                 className="accent-emerald-500"
               />
-              ثبت صفحات پخش نوا (/track/...) در Sitemap
+              ثبت صفحات پخش نوا (/s/...) در Sitemap
             </label>
             <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
               <input
@@ -585,12 +586,12 @@ export function AdminSeoPanel({ adminFetch }: { adminFetch: AdminFetchFn }) {
                     </td>
                     <td className="py-2.5 px-3 text-left" dir="ltr">
                       <a
-                        href={`/track/${encodeURIComponent(row.effectiveSlug)}`}
+                        href={row.trackUrl || `/s/${encodeURIComponent(row.shareCode || row.effectiveSlug)}`}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="text-emerald-400 hover:underline font-mono text-[11px]"
                       >
-                        /track/{row.effectiveSlug}
+                        /s/{row.shareCode || row.effectiveSlug}
                       </a>
                       {row.customSlug && (
                         <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">

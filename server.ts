@@ -224,7 +224,13 @@ import {
     initAppDeepLinksCache,
 } from './lib/services/appDeepLinks';
 import { buildNewReleasesPlaylistPayload } from './src/shared/newReleasesPlaylist';
-import { isShareCodeFormat, loadUniversalShareMap } from './lib/services/universalShare';
+import {
+    ensureTrackShareCode,
+    getTrackShareCodeSync,
+    isShareCodeFormat,
+    loadUniversalShareMap,
+    warmUniversalShareCache,
+} from './lib/services/universalShare';
 import { loadSuggestionsConfig, resolveDailyPlaylistTracks } from './lib/services/suggestionsHelper';
 import {
     loadHomeExploreCuration,
@@ -10628,8 +10634,45 @@ async function startServer() {
     if (!fs.existsSync(publicLyricsDir)) {
         try { fs.mkdirSync(publicLyricsDir, { recursive: true }); } catch { /* ignore */ }
     }
+    // Unified URL architecture: 301 redirect legacy /track/*, /music/*, and /share/track/* to /s/<shareCode>[/<lyricPhrase>]
+    app.get(['/track/:slug', '/track/:slug/:lyric', '/music/:slug', '/music/:slug/:lyric', '/share/track/:slug'], async (req, res, next) => {
+        try {
+            const rawSlug = String(req.params.slug || '').trim();
+            const rawLyric = String(req.params.lyric || '').trim();
+            const matched = matchTrackBySlugOrRef(musicIndex, rawSlug);
+            if (!matched) return next();
+            await warmUniversalShareCache(store).catch(() => null);
+            const code =
+                getTrackShareCodeSync(matched) ||
+                (await ensureTrackShareCode(store, matched).catch(() => String(matched.trackId || rawSlug)));
+            const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+            const target = rawLyric
+                ? `/s/${encodeURIComponent(code)}/${encodeURIComponent(rawLyric)}${qs}`
+                : `/s/${encodeURIComponent(code)}${qs}`;
+            return res.redirect(301, target);
+        } catch {
+            return next();
+        }
+    });
+
     app.get('/lyrics/:slug.html', (req, res) => {
         res.redirect(301, `/lyrics/${encodeURIComponent(req.params.slug)}`);
+    });
+    app.get('/lyrics/:slug/:lyric', async (req, res, next) => {
+        try {
+            const rawSlug = String(req.params.slug || '').replace(/-lyrics$/i, '').trim();
+            const rawLyric = String(req.params.lyric || '').trim();
+            const matched = matchTrackBySlugOrRef(musicIndex, rawSlug);
+            if (!matched) return next();
+            await warmUniversalShareCache(store).catch(() => null);
+            const code =
+                getTrackShareCodeSync(matched) ||
+                (await ensureTrackShareCode(store, matched).catch(() => String(matched.trackId || rawSlug)));
+            const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+            return res.redirect(301, `/s/${encodeURIComponent(code)}/${encodeURIComponent(rawLyric)}${qs}`);
+        } catch {
+            return next();
+        }
     });
     app.get('/lyrics/:slug', async (req, res) => {
         try {

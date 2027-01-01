@@ -2156,7 +2156,9 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     // Universal Short Share Link (/s/:ref)
     // -------------------------------------------------------------------------
     if (path.startsWith('/s/')) {
-      const rawRef = decodeURIComponent(path.slice('/s/'.length).split('/')[0] || '').trim();
+      const restSegs = path.slice('/s/'.length).split('/').filter(Boolean);
+      const rawRef = decodeURIComponent(restSegs[0] || '').trim();
+      const lyricSubPart = restSegs[1] ? decodeURIComponent(restSegs[1]).trim() : '';
       if (rawRef) {
         fetch(`/api/share/${encodeURIComponent(rawRef)}`)
           .then((r) => (r.ok ? r.json() : null))
@@ -2167,8 +2169,11 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               return;
             }
             if (data.kind === 'track' && data.track) {
+              const canonicalCode = String(data.code || data.track.trackId || rawRef);
               const canonicalSlug = String(data.slug || buildTrackSeoSlug(data.track) || rawRef);
-              const canonicalPath = `/track/${encodeURIComponent(canonicalSlug)}`;
+              const canonicalPath = lyricSubPart
+                ? `/s/${encodeURIComponent(canonicalCode)}/${encodeURIComponent(lyricSubPart)}`
+                : `/s/${encodeURIComponent(canonicalCode)}`;
               setSharedTrack({
                 track: data.track,
                 slug: canonicalSlug,
@@ -2184,10 +2189,17 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               });
               setView('track');
               setCurrentTrack((prev) => prev?.path === data.track.path ? prev : (data.track as Track));
-              navigate(`${canonicalPath}${location.search}`, {
-                replace: true,
-                state: { autoPlayTrack: data.track },
-              });
+              if (path !== canonicalPath) {
+                navigate(`${canonicalPath}${location.search}`, {
+                  replace: true,
+                  state: { autoPlayTrack: data.track },
+                });
+              } else {
+                const wantAuto = new URLSearchParams(location.search).get('autoplay') === '1';
+                if (wantAuto) {
+                  void playTrackRef.current(data.track as Track, []);
+                }
+              }
               return;
             }
             if (data.kind === 'playlist' || data.kind === 'album') {
@@ -2278,9 +2290,10 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
           .then((data) => {
             if (data?.track) {
               const canonicalSlug = String(data.slug || buildTrackSeoSlug(data.track) || rawRef);
+              const canonicalCode = String(data.shareCode || data.code || data.track.trackId || canonicalSlug);
               const canonicalPath = lyricSubPart
-                ? `/track/${encodeURIComponent(canonicalSlug)}/${encodeURIComponent(lyricSubPart)}`
-                : `/track/${encodeURIComponent(canonicalSlug)}`;
+                ? `/s/${encodeURIComponent(canonicalCode)}/${encodeURIComponent(lyricSubPart)}`
+                : `/s/${encodeURIComponent(canonicalCode)}`;
               setSharedTrack({
                 track: data.track,
                 slug: canonicalSlug,
@@ -4009,9 +4022,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     if (kind === 'track') {
       const t = payload as Track;
-      const safeRef = trackPublicRef(t);
-      if (t.trackId) return `${origin}/s/${encodeURIComponent(t.trackId)}`;
-      return `${origin}/track/${encodeURIComponent(safeRef)}`;
+      const safeRef = (t as any).shareCode || t.trackId || trackPublicRef(t);
+      return `${origin}/s/${encodeURIComponent(safeRef)}`;
     }
     const p = payload as Playlist;
     const scope = (p as any).owner === 'public-album' ? 'album' : 'public';
@@ -9919,7 +9931,8 @@ export default function Khime({ isAdminRoute = false }: { isAdminRoute?: boolean
               onOpenArtistByName={(name) => goToArtistIfKnown(name, null)}
               onOpenRelatedTrack={(rt) => {
                 void playTrack(rt, sharedTrack.relatedTracks);
-                navigate(`/track/${encodeURIComponent(rt.slug || buildTrackSeoSlug(rt))}`);
+                const ref = (rt as any).shareCode || rt.trackId || rt.slug || buildTrackSeoSlug(rt);
+                navigate(`/s/${encodeURIComponent(ref)}`);
               }}
               onOpenGenre={(genreName) => {
                 returnViewRef.current = 'track';
