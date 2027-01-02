@@ -337,13 +337,12 @@ export async function toggleTrackInPlaylist(
   action: 'add' | 'remove',
 ) {
   const res = await adminFetch('/api/admin/suggestions-config/playlist-track', {
-    method: 'PATCH',
+    method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ playlistId, trackPath, action }),
   });
   if (!res.ok) {
-    const body = await res.json().catch(() => ({})) as { error?: string };
-    throw new Error(body.error || `toggle_failed:${res.status}`);
+    throw new Error(await readAdminErrorMessage(res, 'به‌روزرسانی لیست‌پخش ناموفق بود'));
   }
   return res.json() as Promise<{ success: boolean; playlistId: string; trackCount: number }>;
 }

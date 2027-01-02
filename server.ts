@@ -6383,8 +6383,8 @@ async function startServer() {
         }
     });
 
-    app.put('/api/admin/suggestions-config', async (req, res) => {
-        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+    const handleSaveSuggestionsConfig = async (req: express.Request, res: express.Response) => {
+        if (!isAdmin(req)) return res.status(403).json({ error: 'forbidden' });
         const body = (req.body || {}) as SuggestionsConfigDoc;
         try {
             const rawCfg = (await store.loadAppDocument<SuggestionsConfigDoc>('suggestions_config')) || {};
@@ -6445,10 +6445,14 @@ async function startServer() {
             void logActivity(req, 'Suggestions config', 'Admin updated daily suggestions configuration');
             res.json({ ok: true, config: await loadSuggestionsConfig() });
         } catch (e) {
-            console.error('[admin/suggestions-config PUT]', e);
+            console.error('[admin/suggestions-config save]', e);
             res.status(500).json({ error: 'Failed to save suggestions config' });
         }
-    });
+    };
+
+    app.put('/api/admin/suggestions-config', handleSaveSuggestionsConfig);
+    app.post('/api/admin/suggestions-config', handleSaveSuggestionsConfig);
+    app.post('/api/admin/suggestions-config/save', handleSaveSuggestionsConfig);
 
     app.post('/api/admin/suggestions-config/refresh', async (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
@@ -6523,11 +6527,10 @@ async function startServer() {
     };
 
     app.post('/api/admin/suggestions-config/playlist-cover', upload.single('cover'), handlePlaylistCoverUpload);
-    app.post('/api/admin/suggestions-config/playlist-cover/:id', upload.single('cover'), handlePlaylistCoverUpload);
 
     const handlePlaylistCoverDelete = async (req: express.Request, res: express.Response) => {
-        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
-        const curatorId = String(req.query.id || req.params.id || '').trim();
+        if (!isAdmin(req)) return res.status(403).json({ error: 'forbidden' });
+        const curatorId = String(req.query.id || req.params.id || req.body?.id || '').trim();
         if (!curatorId) return res.status(400).json({ error: 'Missing id' });
         try {
             const raw = (await store.loadAppDocument<SuggestionsConfigDoc>('suggestions_config')) || {};
@@ -6558,9 +6561,11 @@ async function startServer() {
 
     app.delete('/api/admin/suggestions-config/playlist-cover', handlePlaylistCoverDelete);
     app.delete('/api/admin/suggestions-config/playlist-cover/:id', handlePlaylistCoverDelete);
+    app.post('/api/admin/suggestions-config/playlist-cover/delete', handlePlaylistCoverDelete);
+    app.post('/api/admin/suggestions-config/playlist-cover/:id', upload.single('cover'), handlePlaylistCoverUpload);
 
-    app.patch('/api/admin/suggestions-config/playlist-track', async (req, res) => {
-        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+    const handlePlaylistTrackMutation = async (req: express.Request, res: express.Response) => {
+        if (!isAdmin(req)) return res.status(403).json({ error: 'forbidden' });
         const playlistId = String(req.body?.playlistId || '').trim();
         const trackPath = String(req.body?.trackPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
         const action = String(req.body?.action || '') as 'add' | 'remove';
@@ -6610,11 +6615,13 @@ async function startServer() {
             console.error('[playlist-track]', e);
             res.status(500).json({ error: 'toggle_failed' });
         }
-    });
+    };
+    app.patch('/api/admin/suggestions-config/playlist-track', handlePlaylistTrackMutation);
+    app.post('/api/admin/suggestions-config/playlist-track', handlePlaylistTrackMutation);
 
     // Set the track ordering mode for a curated playlist: 'manual' | 'newest' | 'oldest'.
-    app.patch('/api/admin/suggestions-config/playlist-sort', async (req, res) => {
-        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+    const handlePlaylistSortMutation = async (req: express.Request, res: express.Response) => {
+        if (!isAdmin(req)) return res.status(403).json({ error: 'forbidden' });
         const playlistId = String(req.body?.playlistId || '').trim();
         const sortMode = String(req.body?.sortMode || '') as 'manual' | 'newest' | 'oldest' | 'title';
         if (!playlistId || !['manual', 'newest', 'oldest', 'title'].includes(sortMode)) {
@@ -6641,13 +6648,15 @@ async function startServer() {
             console.error('[playlist-sort]', e);
             res.status(500).json({ error: 'sort_failed' });
         }
-    });
+    };
+    app.patch('/api/admin/suggestions-config/playlist-sort', handlePlaylistSortMutation);
+    app.post('/api/admin/suggestions-config/playlist-sort', handlePlaylistSortMutation);
 
     // Replace the manual track order for a curated playlist. `paths` must be a permutation of
     // the playlist's existing tracks (any unknown paths are ignored, any missing are appended
     // so no track is silently dropped). Also forces sortMode to 'manual'.
-    app.patch('/api/admin/suggestions-config/playlist-reorder', async (req, res) => {
-        if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });
+    const handlePlaylistReorderMutation = async (req: express.Request, res: express.Response) => {
+        if (!isAdmin(req)) return res.status(403).json({ error: 'forbidden' });
         const playlistId = String(req.body?.playlistId || '').trim();
         const incoming = Array.isArray(req.body?.paths) ? req.body.paths : null;
         if (!playlistId || !incoming) {
@@ -6681,7 +6690,9 @@ async function startServer() {
             console.error('[playlist-reorder]', e);
             res.status(500).json({ error: 'reorder_failed' });
         }
-    });
+    };
+    app.patch('/api/admin/suggestions-config/playlist-reorder', handlePlaylistReorderMutation);
+    app.post('/api/admin/suggestions-config/playlist-reorder', handlePlaylistReorderMutation);
 
     app.get('/api/admin/system-stats', async (req, res) => {
         if (!isAdmin(req)) return res.status(403).json({ error: 'Forbidden' });

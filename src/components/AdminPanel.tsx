@@ -1276,8 +1276,8 @@ export default function AdminPanel() {
             showOnHome: row.showOnHome,
             visible: row.visible !== false,
           }));
-      const res = await adminFetch('/api/admin/suggestions-config', {
-        method: 'PUT',
+      const res = await adminFetch('/api/admin/suggestions-config/save', {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           cacheBustNonce: suggestionsNonce,
@@ -1292,7 +1292,8 @@ export default function AdminPanel() {
       if (!res.ok) {
         const msg = await readAdminErrorMessage(res.clone(), 'ذخیره نشد');
         const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-        if (res.status === 403 && (errBody?.error === 'forbidden' || errBody?.error === 'session_revoked')) {
+        const errCode = String(errBody?.error || '').toLowerCase();
+        if (res.status === 403 && (errCode === 'forbidden' || errCode === 'session_revoked')) {
           clearStoredAdminToken();
           setIsLoggedIn(false);
           setAdminRole(null);
@@ -1369,8 +1370,10 @@ export default function AdminPanel() {
     const id = row?.id?.trim();
     if (!id) return;
     try {
-      const res = await adminFetch(`/api/admin/suggestions-config/playlist-cover?id=${encodeURIComponent(id)}`, {
-        method: 'DELETE',
+      const res = await adminFetch(`/api/admin/suggestions-config/playlist-cover/delete?id=${encodeURIComponent(id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
       });
       if (!res.ok) throw new Error('delete_failed');
       setDailyPlaylistRows((rows) =>
@@ -1401,8 +1404,8 @@ export default function AdminPanel() {
   const clearCustomPlaylistsAndSave = async () => {
     if (!confirm('بازگشت به لیست‌های خودکار؟ لیست سفارشی فعلی پاک می‌شود.')) return;
     try {
-      const res = await adminFetch('/api/admin/suggestions-config', {
-        method: 'PUT',
+      const res = await adminFetch('/api/admin/suggestions-config/save', {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           cacheBustNonce: suggestionsNonce,
