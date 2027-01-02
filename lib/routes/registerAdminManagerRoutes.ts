@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import type { Express, Request, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { sendApiError } from '../utils/http';
+import { getRequestAdmin } from '../utils/auth';
 import { loadArtistIndex } from '../services/artistIndex';
 import { invalidateCachedManagerValid, type ManagerPermissions, type ManagerProfile } from '../utils/managerAuth';
 import { isArtistUser, isVerifiedArtist } from '../services/namayehStore';
@@ -166,7 +167,7 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
     };
 
     const passwordHash = await bcrypt.hash(String(password), BCRYPT_ROUNDS);
-    const adminUsername = (req.session?.user?.username as string | undefined) || 'admin';
+    const adminUsername = getRequestAdmin(req)?.username || 'unknown';
 
     const managerProfile: ManagerProfile = {
       artistUsername: canonicalArtistUsername,
@@ -240,7 +241,7 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
     profile.managerProfile = mp;
     row.profile = profile;
 
-    const adminUsername = (req.session?.user?.username as string | undefined) || 'admin';
+    const adminUsername = getRequestAdmin(req)?.username || 'unknown';
 
     // Username rename — the username is the document key, so we save under the new key
     // first (no data loss) and only then delete the old row.
@@ -298,7 +299,7 @@ export function registerAdminManagerRoutes(app: Express, deps: AdminManagerRoute
     await store.deleteUser(username);
     invalidateCachedManagerValid(username);
 
-    const adminUsername = (req.session?.user?.username as string | undefined) || 'admin';
+    const adminUsername = getRequestAdmin(req)?.username || 'unknown';
     await store.appendActivity({
       type: 'admin_action',
       action: 'revoke_manager',

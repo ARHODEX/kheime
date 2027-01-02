@@ -5,6 +5,7 @@ import type { Express, Request, Response } from 'express';
 import { parseFile } from 'music-metadata';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { containInsideStorage } from '../utils/storagePath';
+import { getRequestAdmin } from '../utils/auth';
 import {
   ensureOptimizedTrackSidecarFromAudio,
   writeOptimizedTrackSidecar,
@@ -779,11 +780,7 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
       const shouldNotify = Boolean(
         rawNotify && (rawNotify.push === true || rawNotify.eitaaChannel === true || rawNotify.eitaaUsers === true),
       );
-      const actor = String(
-        (req.session as { adminUsername?: string; user?: { username?: string } } | undefined)?.adminUsername ||
-          req.session?.user?.username ||
-          'admin',
-      ).slice(0, 64);
+      const actor = String(getRequestAdmin(req)?.username || 'unknown').slice(0, 64);
 
       const releaseNotification = shouldNotify && publishedTracks.length > 0
         ? await notifyCatalogReleaseAllChannels({
@@ -840,11 +837,7 @@ export function registerCatalogAdminRoutes(app: Express, deps: CatalogAdminRoute
       if (selected.length === 0) {
         return res.status(404).json({ error: 'هیچ نوایی برای اطلاع‌رسانی یافت نشد.' });
       }
-      const actor = String(
-        (req.session as { adminUsername?: string; user?: { username?: string } } | undefined)?.adminUsername ||
-          req.session?.user?.username ||
-          'admin',
-      ).slice(0, 64);
+      const actor = String(getRequestAdmin(req)?.username || 'unknown').slice(0, 64);
       const releaseNotification = await notifyCatalogReleaseAllChannels({
         store,
         getMusicIndex: () => getMusicIndex() as unknown as TrackMeta[],

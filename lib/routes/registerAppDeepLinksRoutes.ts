@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { getRequestAdmin } from '../utils/auth';
 import {
   DeepLinksValidationError,
   buildAasaPayload,
@@ -35,10 +36,7 @@ export function registerAppDeepLinksRoutes(app: Express, deps: Deps) {
 
   app.put('/api/admin/app-deep-links', adminAuthenticate, async (req, res) => {
     try {
-      const actor =
-        (req.session as any)?.adminUsername ||
-        req.session?.user?.username ||
-        'admin';
+      const actor = getRequestAdmin(req)?.username || 'unknown';
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
       const config = await saveAppDeepLinksConfig(store, body, String(actor), rootDir);
       if (logActivity) {

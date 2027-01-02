@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { getRequestUser } from '../utils/auth';
 import { getPlaylistPlayCount, tryIncrementPlaylistPlayCount } from '../services/playlistPlayStats';
 import { getTrackPlayCounts, trackStatsKey } from '../services/trackPlayStats';
 
@@ -27,7 +28,7 @@ export function registerPlaylistPlayRoutes(app: Express, deps: PlaylistPlayRoute
   app.post('/api/playlists/play-count', authenticate, async (req, res) => {
     const owner = String(req.body?.owner || '').trim();
     const playlistId = String(req.body?.playlistId || req.body?.id || '').trim();
-    const username = req.session.user?.username;
+    const username = getRequestUser(req)?.username;
     if (!username) return res.status(401).json({ error: 'login_required' });
     if (!owner || !playlistId) return res.status(400).json({ error: 'owner_and_id_required' });
     try {

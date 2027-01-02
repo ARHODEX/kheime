@@ -77,8 +77,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
     const FILE_MANAGER_SESSION_MS = 12 * 60 * 60 * 1000;
     const isFileManagerUnlocked = (req: express.Request) => {
-        const username = req.session?.user?.username;
-        if (username === 'admin') return true;
+        if (getRequestAdmin(req)) return true;
         const t = req.session?.fileManagerUnlockedAt;
         return typeof t === 'number' && Date.now() - t < FILE_MANAGER_SESSION_MS;
     };
@@ -258,7 +257,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
     app.post('/api/delete', async (req, res) => {
         const { dir, name, password } = req.body;
-        const isAdmin = Boolean(getRequestAdmin(req) || req.session?.user?.username === 'admin');
+        const isAdmin = Boolean(getRequestAdmin(req));
 
         if (!isAdmin && !isFileManagerUnlocked(req) && !(await checkFmPasswordAndMigrate(password))) {
             return res.status(403).json({ success: false, message: 'Invalid password' });
@@ -321,7 +320,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
     app.post('/api/copy', async (req, res) => {
         const { dir, names, target, password } = req.body;
-        const isAdmin = Boolean(getRequestAdmin(req) || req.session?.user?.username === 'admin');
+        const isAdmin = Boolean(getRequestAdmin(req));
 
         if (!isAdmin && !isFileManagerUnlocked(req) && !(await checkFmPasswordAndMigrate(password))) {
             return res.status(403).json({ success: false, message: 'Invalid password' });
@@ -366,7 +365,7 @@ export function registerFileManagerRoutes(app: express.Express, deps: FileManage
 
     app.post('/api/move', async (req, res) => {
         const { dir, names, target, password } = req.body;
-        const isAdmin = Boolean(getRequestAdmin(req) || req.session?.user?.username === 'admin');
+        const isAdmin = Boolean(getRequestAdmin(req));
 
         if (!isAdmin && !isFileManagerUnlocked(req) && !(await checkFmPasswordAndMigrate(password))) {
             return res.status(403).json({ success: false, message: 'Invalid password' });

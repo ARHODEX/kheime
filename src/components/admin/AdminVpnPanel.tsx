@@ -13,6 +13,8 @@ import {
   Wifi,
 } from 'lucide-react';
 
+import { readAdminErrorMessage } from '../../lib/adminFetch';
+
 type VpnPingResult = {
   ok: boolean;
   testedAt: number;
@@ -76,6 +78,49 @@ function fmtMs(v?: number): string {
   return typeof v === 'number' ? `${v.toLocaleString('fa-IR')} ms` : '—';
 }
 
+async function parseVpnJsonResponse<T extends { error?: string; message?: string }>(
+  res: Response,
+  fallbackError: string,
+): Promise<T> {
+  const contentType = String(res.headers.get('content-type') || '').toLowerCase();
+  const rawText = await res.text();
+  const trimmed = rawText.trim();
+
+  if (trimmed && (contentType.includes('application/json') || trimmed.startsWith('{') || trimmed.startsWith('['))) {
+    let parsed: T | null = null;
+    try {
+      parsed = JSON.parse(trimmed) as T;
+    } catch {
+      parsed = null;
+    }
+    if (parsed !== null) {
+      if (!res.ok) {
+        throw new Error(parsed.error || parsed.message || `${fallbackError} (HTTP ${res.status})`);
+      }
+      return parsed;
+    }
+  }
+
+  if (!res.ok) {
+    if (res.status === 404) {
+      throw new Error('مسیر سرویس VPN روی سرور فعال نیست یا سرور هنوز پس از بروزرسانی ری‌استارت نشده است (HTTP 404).');
+    }
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new Error(`سرور یا پراکسی میانی هنگام اتصال Xray پاسخ معتبری برنگرداند (HTTP ${res.status}).`);
+    }
+    // Reuse shared admin error helper logic via synthetic response if status is 401/403/405/etc.
+    const msg = await readAdminErrorMessage(
+      new Response(rawText, { status: res.status, headers: res.headers }),
+      fallbackError,
+    );
+    throw new Error(msg);
+  }
+
+  throw new Error(
+    `${fallbackError} (پاسخ غیرمنتظره از سرور${trimmed.startsWith('<') ? ' — صفحه HTML به جای JSON دریافت شد' : ''})`,
+  );
+}
+
 export function AdminVpnPanel({
   adminFetch,
   isOwner,
@@ -103,8 +148,13 @@ export function AdminVpnPanel({
     setLoading(true);
     try {
       const res = await adminFetch('/api/admin/vpn/status');
-      if (!res.ok) throw new Error('دریافت وضعیت VPN ناموفق بود.');
-      const data = await res.json();
+      const data = await parseVpnJsonResponse<{
+        status?: VpnStatus | null;
+        profiles?: VpnProfile[];
+        routing?: Partial<VpnRoutingSettings>;
+        error?: string;
+        message?: string;
+      }>(res, 'دریافت وضعیت VPN ناموفق بود.');
       setStatus(data.status || null);
       setProfiles(Array.isArray(data.profiles) ? data.profiles : []);
       if (data.routing) {
@@ -137,8 +187,10 @@ export function AdminVpnPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ config: configInput.trim(), name: nameInput.trim() || undefined }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'کانفیگ معتبر نیست.');
+      const data = await parseVpnJsonResponse<{ preview?: VpnProfile | null; error?: string; message?: string }>(
+        res,
+        'کانفیگ معتبر نیست.',
+      );
       setPreview(data.preview || null);
       setNotice({ kind: 'ok', text: 'ساختار کانفیگ بررسی شد و امن است.' });
     } catch (err) {
@@ -158,8 +210,10 @@ export function AdminVpnPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ config: configInput.trim(), name: nameInput.trim() || undefined }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'ذخیره کانفیگ ناموفق بود.');
+      const data = await parseVpnJsonResponse<{ profile?: VpnProfile; error?: string; message?: string }>(
+        res,
+        'ذخیره کانفیگ ناموفق بود.',
+      );
       setConfigInput('');
       setNameInput('');
       setPreview(null);
@@ -177,8 +231,10 @@ export function AdminVpnPanel({
     setBusyId(`ping:${id}`);
     try {
       const res = await adminFetch(`/api/admin/vpn/profiles/${encodeURIComponent(id)}/ping`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'تست پینگ ناموفق بود.');
+      const data = await parseVpnJsonResponse<{ ping?: VpnPingResult; error?: string; message?: string }>(
+        res,
+        'تست پینگ ناموفق بود.',
+      );
       setProfiles((prev) => prev.map((p) => (p.id === id ? { ...p, lastPing: data.ping } : p)));
       if (data.ping?.ok) {
         setNotice({
@@ -204,8 +260,10 @@ export function AdminVpnPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ profileId: id }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'اتصال ناموفق بود.');
+      const data = await parseVpnJsonResponse<{ status?: VpnStatus | null; error?: string; message?: string }>(
+        res,
+        'اتصال Xray ناموفق بود.',
+      );
       setStatus(data.status || null);
       setNotice({ kind: 'ok', text: 'تانل Xray با موفقیت راه‌اندازی شد.' });
     } catch (err) {
@@ -220,8 +278,10 @@ export function AdminVpnPanel({
     setBusyId('disconnect');
     try {
       const res = await adminFetch('/api/admin/vpn/disconnect', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'قطع اتصال ناموفق بود.');
+      const data = await parseVpnJsonResponse<{ status?: VpnStatus | null; error?: string; message?: string }>(
+        res,
+        'قطع اتصال ناموفق بود.',
+      );
       setStatus(data.status || null);
       setNotice({ kind: 'ok', text: 'اتصال پراکسی متوقف شد.' });
     } catch (err) {
@@ -236,8 +296,7 @@ export function AdminVpnPanel({
     setBusyId(`del:${id}`);
     try {
       const res = await adminFetch(`/api/admin/vpn/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'حذف ناموفق بود.');
+      await parseVpnJsonResponse<{ ok?: boolean; error?: string; message?: string }>(res, 'حذف ناموفق بود.');
       await load();
     } catch (err) {
       setNotice({ kind: 'err', text: err instanceof Error ? err.message : 'خطا در حذف' });
@@ -255,8 +314,10 @@ export function AdminVpnPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(routing),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'ذخیره تنظیمات ناموفق بود.');
+      await parseVpnJsonResponse<{ ok?: boolean; routing?: VpnRoutingSettings; error?: string; message?: string }>(
+        res,
+        'ذخیره تنظیمات ناموفق بود.',
+      );
       setNotice({ kind: 'ok', text: 'تنظیمات مسیردهی خروجی ذخیره شد.' });
       await load();
     } catch (err) {

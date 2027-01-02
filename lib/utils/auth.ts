@@ -51,12 +51,6 @@ export function getRequestUser(req: Request): SessionUser | null {
   if (req.authUser?.username) {
     return req.authUser;
   }
-  if (req.adminAuth?.username) {
-    return {
-      username: req.adminAuth.username,
-      displayName: req.adminAuth.displayName,
-    };
-  }
   return null;
 }
 
@@ -64,7 +58,6 @@ export function getRequestAuthMethod(req: Request): 'session_cookie' | 'bearer_t
   if (req.authMethod) return req.authMethod;
   if (req.session?.user?.username) return 'session_cookie';
   if (req.authUser?.username) return 'bearer_token';
-  if (req.adminAuth?.username) return 'bearer_token';
   return null;
 }
 
@@ -109,7 +102,7 @@ export function createAttachAuthUserMiddleware(store: MontiboxDataStore) {
   return async (req: Request, _res: Response, next: NextFunction) => {
     try {
       // Admin/owner sessions aren't backed by a deletable user row — leave them alone.
-      const isAdminSession = !!req.session?.adminRole || req.session?.user?.username === 'admin';
+      const isAdminSession = !!req.session?.adminRole;
 
       if (req.session?.user?.username) {
         const uname = req.session.user.username;

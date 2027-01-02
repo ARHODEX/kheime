@@ -789,10 +789,59 @@ export async function connectVpnProfile(
   });
   xrayChild = child;
 
+  let stderrTail = '';
   child.stderr?.on('data', (chunk) => {
-    const line = String(chunk || '').trim().slice(0, 200);
-    if (line) xrayLastError = line;
+    const line = String(chunk || '').trim();
+    if (line) {
+      stderrTail = `${stderrTail ? `${stderrTail}\n` : ''}${line}`.slice(-400);
+      xrayLastError = line.slice(0, 200);
+    }
   });
+
+  const startupFailure = await new Promise<string | null>((resolve) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      child.off('error', onEarlyError);
+      child.off('exit', onEarlyExit);
+    };
+    const finish = (reason: string | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(reason);
+    };
+    const onEarlyError = (spawnErr: unknown) => {
+      if (xrayChild === child) xrayChild = null;
+      cachedXrayProbe = null;
+      const msg = spawnErr instanceof Error ? spawnErr.message : String(spawnErr);
+      xrayLastError = `خطا در اجرای هسته Xray: ${msg}`;
+      finish(xrayLastError);
+    };
+    const onEarlyExit = (code: number | null) => {
+      if (xrayChild === child) xrayChild = null;
+      const detail = stderrTail ? ` (${stderrTail.split('\n')[0]})` : '';
+      const msg =
+        code && code !== 0
+          ? `فرایند Xray با کد ${code} متوقف شد${detail}.`
+          : `فرایند Xray بلافاصله بسته شد${detail}.`;
+      xrayLastError = msg;
+      finish(msg);
+    };
+
+    timer = setTimeout(() => finish(null), 300);
+    child.once('error', onEarlyError);
+    child.once('exit', onEarlyExit);
+  });
+
+  if (startupFailure) {
+    throw new Error(startupFailure);
+  }
+
   child.once('exit', (code) => {
     if (xrayChild === child) {
       xrayChild = null;

@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { getRequestUser } from '../utils/auth';
 import { loadArtistFollows } from '../services/artistFollows';
 import { loadHomeExploreCuration, resolveCatalogArtistDisplay, trackMatchesCatalogArtist } from '../services/homeExploreCuration';
 import { publicStageName, isVerifiedArtist } from '../services/namayehStore';
@@ -98,7 +99,7 @@ export function registerUserLibraryRoutes(app: Express, deps: Deps) {
 
   app.get('/api/user/library/folders', authenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
-    const username = req.session.user?.username;
+    const username = getRequestUser(req)?.username;
     if (!username) return res.status(401).json({ error: 'Unauthorized' });
     try {
       const row = await store.getUserRow(username);
@@ -112,7 +113,7 @@ export function registerUserLibraryRoutes(app: Express, deps: Deps) {
 
   app.put('/api/user/library/folders', authenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
-    const username = req.session.user?.username;
+    const username = getRequestUser(req)?.username;
     if (!username) return res.status(401).json({ error: 'Unauthorized' });
     try {
       const row = await store.getUserRow(username);
@@ -129,7 +130,7 @@ export function registerUserLibraryRoutes(app: Express, deps: Deps) {
 
   app.get('/api/user/library/following-artists', authenticate, async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
-    const username = req.session.user?.username;
+    const username = getRequestUser(req)?.username;
     if (!username) return res.status(401).json({ error: 'Unauthorized' });
     try {
       const userRow = await store.getUserRow(username);

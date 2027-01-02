@@ -7,6 +7,7 @@ import { trustedRateLimitKeyGenerator } from '../security/clientIp';
 import { parseFile } from 'music-metadata';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
 import { sendApiError, sendApiOk } from '../utils/http';
+import { getRequestAdmin, getRequestUser } from '../utils/auth';
 import { containInsideStorage } from '../utils/storagePath';
 import { isAllowedPublicFile } from '../utils/publicMedia';
 import { applyImageCdnCacheHeaders } from '../utils/cdnImageCache';
@@ -238,8 +239,8 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
   const shareResolveLimiter = createShareResolveRateLimiter();
 
   const isReqAuthed = (req: Request): boolean => {
-    const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
-    return Boolean(authUser?.username || req.session?.adminRole);
+    const authUser = getAuthUser ? getAuthUser(req) : getRequestUser(req);
+    return Boolean(authUser?.username || getRequestAdmin(req));
   };
 
   const buildSignedStreamUrl = (req: Request, origin: string, safeRef: string): string | undefined => {
@@ -464,9 +465,9 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const settings = await loadSeoSettings(store).catch(() => null);
       const origin = resolveSiteOrigin(req, settings);
       const siteName = settings?.siteName || 'خیمه';
-      const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
-      const actor = authUser?.username || req.session?.user?.username || undefined;
-      const isAdmin = Boolean(req.session?.adminRole);
+      const authUser = getAuthUser ? getAuthUser(req) : getRequestUser(req);
+      const actor = authUser?.username || undefined;
+      const isAdmin = Boolean(getRequestAdmin(req));
 
       const map = await loadUniversalShareMap(store);
       let record: UniversalShareRecord | null = null;
@@ -698,7 +699,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         }
         const catalog = await loadNamayehCatalog(store).catch(() => ({ items: [] as any[] }));
         const item = (catalog.items || []).find((v: any) => String(v?.id || '') === nid);
-        if (!item || (item.status && item.status !== 'published' && !req.session?.adminRole)) {
+        if (!item || (item.status && item.status !== 'published' && !getRequestAdmin(req))) {
           return sendApiError(res, 404, 'not_found', 'نمایه مورد نظر یافت نشد.');
         }
         const targetKey = buildCanonicalTargetKey({ kind: 'namayeh', namayehId: String(item.id) });
@@ -1502,8 +1503,8 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       const settings = await loadSeoSettings(store).catch(() => null);
       const origin = resolveSiteOrigin(req, settings);
       const siteName = settings?.siteName || 'خیمه';
-      const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
-      const actor = authUser?.username || req.session?.user?.username || undefined;
+      const authUser = getAuthUser ? getAuthUser(req) : getRequestUser(req);
+      const actor = authUser?.username || undefined;
       const sourcePlatform = normalizeSharePlatform(body.platform || req.get('X-Khime-Client'));
       const map = await loadUniversalShareMap(store);
 
@@ -1535,7 +1536,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
             playlistId: pidInput,
             name: rawPlaylistName || pidInput,
             viewerUsername: actor,
-            isAdmin: Boolean(req.session?.adminRole),
+            isAdmin: Boolean(getRequestAdmin(req)),
           });
           if (resolvedPl.status === 'forbidden') {
             return sendApiError(res, 403, 'forbidden', 'این پلی‌لیست خصوصی است و فقط مالک آن می‌تواند کارت اشتراک بسازد.');
@@ -1638,7 +1639,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         if (nid) {
           const catalog = await loadNamayehCatalog(store).catch(() => ({ items: [] as any[] }));
           const item = (catalog.items || []).find((v: any) => String(v?.id || '') === nid);
-          if (item && (!item.status || item.status === 'published' || req.session?.adminRole)) {
+          if (item && (!item.status || item.status === 'published' || getRequestAdmin(req))) {
             const targetKey = buildCanonicalTargetKey({ kind: 'namayeh', namayehId: String(item.id) });
             record = findShareByTargetKey(map, targetKey);
             if (!record) {
@@ -2091,15 +2092,15 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     }
 
     if (record.kind === 'playlist') {
-      const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
-      const viewer = authUser?.username || req.session?.user?.username;
+      const authUser = getAuthUser ? getAuthUser(req) : getRequestUser(req);
+      const viewer = authUser?.username;
       const resolvedPl = await resolvePlaylistForShare({
         scope: record.playlistScope || 'public',
         owner: record.playlistOwner || 'public',
         playlistId: record.playlistId || record.playlistName,
         name: record.playlistName || record.title,
         viewerUsername: viewer,
-        isAdmin: Boolean(req.session?.adminRole),
+        isAdmin: Boolean(getRequestAdmin(req)),
         allowPrivateUnlisted: Boolean(record.createdBy),
       });
       if (resolvedPl.status !== 'ok') {
@@ -2275,14 +2276,14 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
       }
     }
 
-    const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
+    const authUser = getAuthUser ? getAuthUser(req) : getRequestUser(req);
     const resolvedPl = await resolvePlaylistForShare({
       scope,
       owner,
       playlistId: pid,
       name: pid,
       viewerUsername: authUser?.username,
-      isAdmin: Boolean(req.session?.adminRole),
+      isAdmin: Boolean(getRequestAdmin(req)),
     });
     if (resolvedPl.status !== 'ok') return null;
 
@@ -2620,7 +2621,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
     if (body.scope === 'album' || owner === 'public-album') scope = 'album';
     else if (owner && !SYSTEM_PLAYLIST_OWNERS.has(owner)) scope = 'user';
 
-    const authUser = getAuthUser ? getAuthUser(req) : req.session?.user;
+    const authUser = getAuthUser ? getAuthUser(req) : getRequestUser(req);
     if (scope === 'user') {
       const resolvedPl = await resolvePlaylistForShare({
         scope: 'user',
@@ -2628,7 +2629,7 @@ export function registerShareRoutes(app: Express, deps: ShareRoutesDeps): void {
         playlistId: String(body.id || name),
         name,
         viewerUsername: authUser?.username,
-        isAdmin: Boolean(req.session?.adminRole),
+        isAdmin: Boolean(getRequestAdmin(req)),
       }).catch(() => ({ status: 'not_found' as const }));
       if (resolvedPl.status === 'forbidden') {
         return res.status(authUser?.username ? 403 : 401).json({ error: 'Authentication required for private playlist share' });

@@ -152,16 +152,15 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   });
 
   const requireArtist = async (req: Request, res: Response, next: () => void) => {
-    const reqUser = getRequestUser(req);
-    const rawUsername = reqUser?.username || req.session.user?.username;
+    const rawUsername = getRequestUser(req)?.username;
     if (!rawUsername) return res.status(401).json({ error: 'login_required' });
     const row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(401).json({ error: 'login_required' });
-    if (req.session.user && req.session.user.username !== row.username) {
+    if (req.session?.user && req.session.user.username !== row.username) {
       req.session.user.username = row.username;
     }
     const profile = row.profile as Record<string, unknown>;
-    const isAdmin = Boolean(getRequestAdmin(req) || row.username === 'admin');
+    const isAdmin = Boolean(getRequestAdmin(req));
     if (!canUseArtistStudio(profile, isAdmin)) {
       return res.status(403).json({ error: 'artist_required' });
     }
@@ -241,7 +240,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
   app.post('/api/namayeh/items/:id/view', authenticate, async (req, res) => {
     const id = String(req.params.id || '').trim();
-    const username = req.session.user?.username || 'guest';
+    const username = getRequestUser(req)?.username || 'guest';
     if (!id) return res.status(400).json({ error: 'id_required' });
     const doc = await loadNamayehCatalog(store);
     if (!doc.items.some((i) => i.id === id)) return res.status(404).json({ error: 'not_found' });
@@ -259,7 +258,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
   app.post('/api/namayeh/items/:id/save', authenticate, async (req, res) => {
     const id = String(req.params.id || '').trim();
-    const username = req.session.user?.username;
+    const username = getRequestUser(req)?.username;
     if (!username) return res.status(401).json({ error: 'login_required' });
     if (!id) return res.status(400).json({ error: 'id_required' });
     const doc = await loadNamayehCatalog(store);
@@ -278,7 +277,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
   app.post('/api/namayeh/items/:id/report', authenticate, async (req, res) => {
     const id = String(req.params.id || '').trim();
-    const username = req.session.user?.username;
+    const username = getRequestUser(req)?.username;
     if (!username) return res.status(401).json({ error: 'login_required' });
     if (!id) return res.status(400).json({ error: 'id_required' });
     const doc = await loadNamayehCatalog(store);
@@ -295,7 +294,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
 
   app.post('/api/namayeh/items/:id/like', authenticate, async (req, res) => {
     const id = String(req.params.id || '').trim();
-    const username = req.session.user?.username;
+    const username = getRequestUser(req)?.username;
     if (!username) return res.status(401).json({ error: 'login_required' });
     if (!id) return res.status(400).json({ error: 'id_required' });
     const doc = await loadNamayehCatalog(store);
@@ -317,7 +316,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   app.get('/api/namayeh/feed', optionalUserSession, async (req, res) => {
     const query = parseListQuery(req, { defaultLimit: 8, maxLimit: 20 });
     const q = query.q.toLowerCase();
-    const username = req.session.user?.username;
+    const username = getRequestUser(req)?.username;
 
     const doc = await loadNamayehCatalog(store);
     let items = [...doc.items].sort((a, b) => b.createdAt - a.createdAt);
@@ -709,7 +708,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
     if (!username) return res.status(401).json({ error: 'login_required' });
     const row = await store.getUserRow(username);
     const profile = (row?.profile || {}) as Record<string, unknown>;
-    const isAdmin = Boolean(getRequestAdmin(req) || username === 'admin');
+    const isAdmin = Boolean(getRequestAdmin(req));
 
     let pool: Record<string, unknown>[];
     if (isArtistUser(profile) && row) {
@@ -1194,7 +1193,7 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   app.get('/api/artists/:username/analytics', async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     const viewer = getRequestUser(req);
-    const isAdmin = Boolean(req.session?.adminRole || viewer?.username === 'admin');
+    const isAdmin = Boolean(getRequestAdmin(req));
     if (!viewer && !isAdmin) {
       return res.status(401).json({ error: 'unauthorized' });
     }
@@ -1354,7 +1353,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       limits: { fileSize: 8 * 1024 * 1024 },
     }).single('banner'),
     async (req, res) => {
-      const rawUsername = getRequestUser(req)?.username || req.session.user!.username;
+      const rawUsername = getRequestUser(req)?.username;
+      if (!rawUsername) return res.status(401).json({ error: 'login_required' });
       const row = await resolveUserRowByIdentifier(store, rawUsername);
       if (!row) return res.status(404).json({ error: 'not_found' });
       const username = row.username;
@@ -1386,7 +1386,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
   );
 
   app.patch('/api/artist/profile', authenticate, requireArtist, async (req, res) => {
-    const rawUsername = getRequestUser(req)?.username || req.session.user!.username;
+    const rawUsername = getRequestUser(req)?.username;
+    if (!rawUsername) return res.status(401).json({ error: 'login_required' });
     let row = await resolveUserRowByIdentifier(store, rawUsername);
     if (!row) return res.status(404).json({ error: 'not_found' });
     let username = row.username;
@@ -1438,7 +1439,8 @@ export function registerNamayehRoutes(app: Express, deps: NamayehRouteDeps) {
       limits: { fileSize: MAX_NAMAYEH_BYTES },
     }).single('file'),
     async (req, res) => {
-      const rawUsername = getRequestUser(req)?.username || req.session.user!.username;
+      const rawUsername = getRequestUser(req)?.username;
+      if (!rawUsername) return res.status(401).json({ error: 'login_required' });
       const row = await resolveUserRowByIdentifier(store, rawUsername);
       const username = row?.username || rawUsername;
       const file = req.file;

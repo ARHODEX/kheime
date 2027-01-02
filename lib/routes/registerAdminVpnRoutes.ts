@@ -1,5 +1,6 @@
-import type { Express, Request, RequestHandler } from 'express';
+import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore';
+import { getRequestAdmin } from '../utils/auth';
 import {
   addVpnProfile,
   connectVpnProfile,
@@ -15,7 +16,7 @@ import {
 
 function actorName(req: Request): string {
   const r = req as Request & { authUser?: { username?: string }; session?: { user?: { username?: string } } };
-  return r.authUser?.username || r.session?.user?.username || 'owner';
+  return getRequestAdmin(req)?.username || r.authUser?.username || r.session?.user?.username || 'owner';
 }
 
 export function registerAdminVpnRoutes(
@@ -138,5 +139,20 @@ export function registerAdminVpnRoutes(
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'ذخیره تنظیمات پراکسی ناموفق بود.' });
     }
+  });
+
+  // Always return JSON (never Express HTML) for malformed JSON / timeouts / unexpected errors under /api/admin/vpn/*
+  app.use('/api/admin/vpn', (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const errObj = err as { status?: number; statusCode?: number; code?: string; message?: string };
+    const status = Number(errObj?.status || errObj?.statusCode) || 500;
+    const message =
+      errObj?.code === 'ETIMEDOUT' || status === 503
+        ? 'زمان پاسخ‌گویی درخواست اتصال Xray به پایان رسید.'
+        : errObj?.message || 'خطای غیرمنتظره در سرویس VPN';
+    res.status(status >= 400 && status < 600 ? status : 500).json({ ok: false, error: message });
   });
 }

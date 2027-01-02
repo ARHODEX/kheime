@@ -2,6 +2,7 @@ import type express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import type { MontiboxDataStore } from '../persistence/montiboxDataStore.ts';
 import { trustedRateLimitKeyGenerator } from '../security/clientIp.ts';
+import { getRequestAdmin, getRequestUser } from '../utils/auth.ts';
 import {
   buildRichNotification,
   executeNotificationDelivery,
@@ -51,10 +52,7 @@ type Deps = {
 };
 
 function requestUsername(req: express.Request): string | null {
-  const sessionUser = (req.session as { user?: { username?: string } } | undefined)?.user;
-  if (sessionUser?.username) return sessionUser.username;
-  const authUser = (req as express.Request & { authUser?: { username?: string } }).authUser;
-  return authUser?.username || null;
+  return getRequestUser(req)?.username || null;
 }
 
 const adminTestPushLimiter = rateLimit({
@@ -221,7 +219,7 @@ export function registerNotificationRoutes(app: express.Express, deps: Deps): {
     if (!validModes.has(mode)) {
       return res.status(400).json({ ok: false, error: 'حالت تست انتخاب‌شده معتبر نیست.' });
     }
-    const adminUser = (req.session as { adminUser?: { username?: string } } | undefined)?.adminUser?.username || 'admin';
+    const adminUser = getRequestAdmin(req)?.username || 'unknown';
     const result = await sendAdminTestPush(ctx, {
       mode,
       username: typeof req.body?.username === 'string' ? req.body.username : undefined,
@@ -303,7 +301,7 @@ export function registerNotificationRoutes(app: express.Express, deps: Deps): {
       return res.json({ success: true, dryRun: true, preview });
     }
 
-    const adminUser = (req.session as { adminUser?: { username?: string } } | undefined)?.adminUser?.username || 'admin';
+    const adminUser = getRequestAdmin(req)?.username || 'unknown';
     const note = buildRichNotification({ ...body, title, body: messageBody, createdBy: adminUser });
     store.notifications.unshift(note);
     await store.saveNotifications();

@@ -911,7 +911,7 @@ async function startServer() {
         const ip = ipInfo.ip;
         const log = {
             timestamp: Date.now(),
-            username: req.session.user?.username || 'Guest',
+            username: getRequestAdmin(req)?.username || getRequestUser(req)?.username || 'Guest',
             ip,
             userAgent: req.headers['user-agent'],
             action,
@@ -1606,14 +1606,14 @@ async function startServer() {
     });
 
     app.post('/api/admin/track-identity/rollback', adminAuthenticate, async (req, res) => {
-        const actor = `admin:${req.session.user?.username || 'unknown'}`;
+        const actor = `admin:${getRequestAdmin(req)?.username || 'unknown'}`;
         trackIdentityBook.rollback(actor);
         if (trackIdentityWritable) await saveTrackIdentityBook(store, trackIdentityBook);
         res.json({ readMode: trackIdentityBook.readMode, healthConfirmed: trackIdentityBook.healthConfirmed, deleted: 0 });
     });
 
     app.post('/api/admin/track-identity/confirm-health', adminAuthenticate, async (req, res) => {
-        const actor = `admin:${req.session.user?.username || 'unknown'}`;
+        const actor = `admin:${getRequestAdmin(req)?.username || 'unknown'}`;
         trackIdentityBook.confirmHealth(actor);
         if (trackIdentityWritable) await saveTrackIdentityBook(store, trackIdentityBook);
         res.json({
@@ -2371,7 +2371,7 @@ async function startServer() {
             String(ap.bannerUrl || profile.bannerUrl || '').trim() || null;
         const resolvedBio = String(ap.bio || profile.bio || '').trim();
 
-        const viewer = req.session.user?.username ?? null;
+        const viewer = getRequestUser(req)?.username ?? null;
         const follow = await followState(store, resolvedDisplayName, viewer);
 
         res.json({
@@ -2404,7 +2404,7 @@ async function startServer() {
         const { artist } = req.params;
         const account = await resolveArtistUsername(store, artist);
         if (!account) return res.status(404).json({ error: 'artist_profile_required' });
-        const username = req.session.user?.username;
+        const username = getRequestUser(req)?.username;
         if (!username) return res.status(401).json({ error: 'Unauthorized' });
         const curation = await loadHomeExploreCuration(store);
         const displayName =
@@ -4736,7 +4736,7 @@ async function startServer() {
         const durationSec = Number(req.body?.duration ?? indexedTrack?.duration);
         const durOk = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : undefined;
 
-        const isLyricsSyncExempt = username === 'admin';
+        const isLyricsSyncExempt = Boolean(getRequestAdmin(req));
         const uKey = `${username}:${lyricsSyncUtcDay()}`;
         const usageBefore = await loadLyricsSyncUsage();
         const usedBefore = usageBefore.counts[uKey] || 0;
@@ -6268,7 +6268,7 @@ async function startServer() {
         const trackName = String(req.body?.trackName || '').trim();
         const artistName = String(req.body?.artistName || '').trim();
         if (!trackName) return res.status(400).json({ error: 'trackName is required' });
-        const adminUser = req.session.user?.username || 'admin';
+        const adminUser = getRequestAdmin(req)?.username || 'unknown';
         try {
             const settings = await loadLyricsSettingsDoc();
             if (!settings.lyricsFetcherEnabled) {
@@ -7059,7 +7059,7 @@ async function startServer() {
     registerAdminArtistRoutes(app, {
         store,
         adminAuthenticate,
-        adminUsername: (req) => getRequestAdmin(req)?.username || req.session.user?.username || 'admin',
+        adminUsername: (req) => getRequestAdmin(req)?.username || 'unknown',
         platformAdminUsernames: async () => (await getAdminUsers()).map((a) => a.username),
         storageDir,
         usersMusicsDirName: 'Users-Musics',
@@ -7270,7 +7270,7 @@ async function startServer() {
         mutateLyricsDoc: ((mutator: any) => mutateSharedLyricsDoc(store, mutator)) as any,
         invalidateLyricsDocCache,
         onLyricsMetaChanged: updateSingleLyricsMeta,
-        adminUsername: (req) => getRequestAdmin(req)?.username || req.session.user?.username || 'admin',
+        adminUsername: (req) => getRequestAdmin(req)?.username || 'unknown',
         uploadsDir,
     });
 
@@ -7282,7 +7282,7 @@ async function startServer() {
         onLyricsMetaChanged: updateSingleLyricsMeta,
         generateLyricsPage,
         invalidateSitemapCache,
-        adminUsername: (req) => getRequestAdmin(req)?.username || req.session.user?.username || 'admin',
+        adminUsername: (req) => getRequestAdmin(req)?.username || 'unknown',
         getAdminPermissions: async (username) => {
             const admins = await getAdminUsers();
             const found = admins.find((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(username));
@@ -7296,7 +7296,7 @@ async function startServer() {
         store,
         adminAuthenticate,
         getMusicIndex: () => musicIndex,
-        adminUsername: (req) => getRequestAdmin(req)?.username || req.session.user?.username || 'admin',
+        adminUsername: (req) => getRequestAdmin(req)?.username || 'unknown',
     });
 
     void recoverAiLyricsJobs(store)
@@ -8353,7 +8353,7 @@ async function startServer() {
                 if (!getArtistVerification(profile)) {
                     profile.artistVerification = {
                         verifiedAt: Date.now(),
-                        verifiedBy: req.session.user?.username || 'admin',
+                        verifiedBy: getRequestAdmin(req)?.username || 'unknown',
                     };
                 }
             }
@@ -8783,7 +8783,7 @@ async function startServer() {
 
     app.get('/api/admin/security/profile', adminAuthenticate, async (req, res) => {
         const activeAdmin = getRequestAdmin(req);
-        const username = String(activeAdmin?.username || req.session.user?.username || '');
+        const username = String(activeAdmin?.username || '');
         const normalized = normalizeAdminUsername(username);
         const admins = await getAdminUsers();
         const admin = admins.find((a) => normalizeAdminUsername(a.username) === normalized);
@@ -8813,7 +8813,7 @@ async function startServer() {
 
     app.post('/api/admin/security/change-credentials', adminAuthenticate, async (req, res) => {
         const activeAdmin = getRequestAdmin(req);
-        const currentUsername = String(activeAdmin?.username || req.session.user?.username || '').trim();
+        const currentUsername = String(activeAdmin?.username || '').trim();
         const currentPassword = String(req.body?.currentPassword || '');
         const newUsernameRaw = String(req.body?.newUsername || '').trim();
         const newPasswordRaw = String(req.body?.newPassword || '');
@@ -8877,12 +8877,37 @@ async function startServer() {
         });
     });
 
+    const ADMIN_PENDING_2FA_DOC_ID = 'admin_pending_2fa';
+    const PENDING_2FA_TTL_MS = 10 * 60_000;
+    const loadPending2FAMap = async (): Promise<Record<string, { secret: string; issuedAt: number }>> => {
+        const raw = await store.loadAppDocument<Record<string, { secret?: string; issuedAt?: number }>>(ADMIN_PENDING_2FA_DOC_ID).catch(() => null);
+        const now = Date.now();
+        const out: Record<string, { secret: string; issuedAt: number }> = {};
+        if (raw && typeof raw === 'object') {
+            for (const [k, v] of Object.entries(raw)) {
+                if (!v || typeof v !== 'object') continue;
+                const rec = v as { secret?: unknown; issuedAt?: unknown };
+                if (typeof rec.secret === 'string' && typeof rec.issuedAt === 'number' && now - rec.issuedAt <= PENDING_2FA_TTL_MS) {
+                    out[k] = { secret: rec.secret, issuedAt: rec.issuedAt };
+                }
+            }
+        }
+        return out;
+    };
+
     app.post('/api/admin/security/2fa/setup', adminAuthenticate, async (req, res) => {
-        const username = String(req.session.user?.username || '').trim();
+        const username = String(getRequestAdmin(req)?.username || '').trim();
         if (!username) return res.status(401).json({ error: 'Unauthorized' });
+        const normKey = normalizeAdminUsername(username);
         const secret = toBase32(crypto.randomBytes(20));
-        req.session.adminPending2FASecret = secret;
-        req.session.adminPending2FAIssuedAt = Date.now();
+        const issuedAt = Date.now();
+        const pendingMap = await loadPending2FAMap();
+        pendingMap[normKey] = { secret, issuedAt };
+        await store.saveAppDocument(ADMIN_PENDING_2FA_DOC_ID, pendingMap);
+        if (req.session) {
+            req.session.adminPending2FASecret = secret;
+            req.session.adminPending2FAIssuedAt = issuedAt;
+        }
         const issuer = encodeURIComponent('Khime Admin');
         const label = encodeURIComponent(`admin:${username}`);
         const otpauthUri = `otpauth://totp/${label}?secret=${secret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
@@ -8890,30 +8915,38 @@ async function startServer() {
     });
 
     app.post('/api/admin/security/2fa/enable', adminAuthenticate, async (req, res) => {
-        const username = String(req.session.user?.username || '').trim();
+        const username = String(getRequestAdmin(req)?.username || '').trim();
         const code = String(req.body?.code || '').trim();
-        const secret = String(req.session.adminPending2FASecret || '').trim();
-        const issuedAt = Number(req.session.adminPending2FAIssuedAt || 0);
         if (!username) return res.status(401).json({ error: 'Unauthorized' });
-        if (!secret || !issuedAt || Date.now() - issuedAt > 10 * 60_000) {
+        const normKey = normalizeAdminUsername(username);
+        const pendingMap = await loadPending2FAMap();
+        const pendingDoc = pendingMap[normKey];
+        const sessionMatchesUser = normalizeAdminUsername(req.session?.user?.username) === normKey;
+        const secret = String(pendingDoc?.secret || (sessionMatchesUser ? req.session?.adminPending2FASecret : '') || '').trim();
+        const issuedAt = Number(pendingDoc?.issuedAt || (sessionMatchesUser ? req.session?.adminPending2FAIssuedAt : 0) || 0);
+        if (!secret || !issuedAt || Date.now() - issuedAt > PENDING_2FA_TTL_MS) {
             return res.status(400).json({ error: '2FA setup expired, generate a new secret' });
         }
         if (!verifyTotpCode(secret, code)) return res.status(400).json({ error: 'Invalid verification code' });
 
         const admins = await getAdminUsers();
-        const idx = admins.findIndex((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(username));
+        const idx = admins.findIndex((a) => normalizeAdminUsername(a.username) === normKey);
         if (idx === -1) return res.status(404).json({ error: 'Admin not found' });
         admins[idx].twoFactorEnabled = true;
         admins[idx].twoFactorSecret = secret;
         await saveAdminUsers(admins);
-        delete req.session.adminPending2FASecret;
-        delete req.session.adminPending2FAIssuedAt;
+        delete pendingMap[normKey];
+        await store.saveAppDocument(ADMIN_PENDING_2FA_DOC_ID, pendingMap).catch(() => undefined);
+        if (req.session) {
+            delete req.session.adminPending2FASecret;
+            delete req.session.adminPending2FAIssuedAt;
+        }
         void logActivity(req, 'admin_2fa_enabled', { username });
         res.json({ success: true, twoFactorEnabled: true });
     });
 
     app.post('/api/admin/security/2fa/disable', adminAuthenticate, async (req, res) => {
-        const username = String(req.session.user?.username || '').trim();
+        const username = String(getRequestAdmin(req)?.username || '').trim();
         const currentPassword = String(req.body?.currentPassword || '');
         const code = String(req.body?.code || '').trim();
         if (!username) return res.status(401).json({ error: 'Unauthorized' });
@@ -9045,7 +9078,7 @@ async function startServer() {
         }
         const sessionsDir = path.join(store.usersDir, 'sessions');
         const currentSid = String(req.sessionID || '');
-        const username = String(activeAdmin?.username || req.session.user?.username || '');
+        const username = String(activeAdmin?.username || '');
         let removed = 0;
         if (fs.existsSync(sessionsDir)) {
             for (const file of fs.readdirSync(sessionsDir)) {
@@ -9669,6 +9702,33 @@ async function startServer() {
         }
         const activeAdmin = getRequestAdmin(req);
         const sessionUser = getRequestUser(req);
+        if (!sessionUser?.username && activeAdmin?.username) {
+            let adminPermissions: AdminPermissions | null = null;
+            if (activeAdmin.role === 'owner') {
+                adminPermissions = createFullPermissions();
+            } else {
+                const admins = await getAdminUsers();
+                const foundAdmin = admins.find((a) => normalizeAdminUsername(a.username) === normalizeAdminUsername(activeAdmin.username));
+                if (foundAdmin) {
+                    adminPermissions = foundAdmin.role === 'owner'
+                        ? createFullPermissions()
+                        : normalizeAdminPermissions(foundAdmin.permissions);
+                }
+            }
+            return res.json({
+                authenticated: true,
+                authMethod: 'admin_token',
+                sessionId: sid,
+                adminRole: activeAdmin.role,
+                adminPermissions,
+                user: {
+                    username: activeAdmin.username,
+                    displayName: activeAdmin.displayName || activeAdmin.username,
+                    isAdmin: true,
+                    canUseArtistStudio: true,
+                },
+            });
+        }
         if (!sessionUser?.username) {
             return res.json({
                 authenticated: false,
@@ -9707,7 +9767,7 @@ async function startServer() {
             ? await ensureOwnEitaaKhimeCode(store, row).catch(() => ({ eligible: false, claimed: false, code: null as string | null }))
             : { eligible: false, claimed: false, code: null as string | null };
         const profile = sanitizePublicProfile(rawProfile);
-        let isAdmin = !!(activeAdmin?.role || row.username === 'admin');
+        let isAdmin = Boolean(activeAdmin?.role);
         let adminPermissions: AdminPermissions | null = null;
         if (activeAdmin?.role === 'owner') {
             adminPermissions = createFullPermissions();
@@ -9767,7 +9827,7 @@ async function startServer() {
                 ? await ensureOwnEitaaKhimeCode(store, row).catch(() => ({ eligible: false, claimed: false, code: null as string | null }))
                 : { eligible: false, claimed: false, code: null as string | null };
             const profile = sanitizePublicProfile(rawProfile);
-            let isAdmin = Boolean(getRequestAdmin(req) || row.username === 'admin');
+            let isAdmin = Boolean(getRequestAdmin(req));
             if (!isAdmin) {
                 const admins = await getAdminUsers();
                 isAdmin = admins.some((a) => a.username === row.username);
@@ -9790,7 +9850,8 @@ async function startServer() {
     app.get('/api/user/username/check', authenticate, async (req, res) => {
         res.setHeader('Cache-Control', 'private, no-store');
         const raw = String(req.query.username || '').trim();
-        const sessionUsername = getRequestUser(req)?.username || req.session.user!.username;
+        const sessionUsername = getRequestUser(req)?.username;
+        if (!sessionUsername) return res.status(401).json({ error: 'unauthorized' });
         const row = await resolveUserRowByIdentifier(store, sessionUsername);
         const currentUsername = row?.username || sessionUsername;
         const resCheck = await isUsernameAvailable(store, raw, { currentUsername });
@@ -9809,7 +9870,8 @@ async function startServer() {
     });
 
     app.patch('/api/user/username', authenticate, async (req, res) => {
-        const sessionUsername = getRequestUser(req)?.username || req.session.user!.username;
+        const sessionUsername = getRequestUser(req)?.username;
+        if (!sessionUsername) return res.status(401).json({ error: 'unauthorized' });
         const row = await resolveUserRowByIdentifier(store, sessionUsername);
         if (!row) return res.status(404).json({ error: 'user_not_found', message: 'حساب کاربری یافت نشد.' });
 
@@ -9848,7 +9910,8 @@ async function startServer() {
         });
     }, async (req, res) => {
         const { displayName, bio, publicProfileEnabled, username: requestedUsername } = req.body;
-        const sessionUsername = getRequestUser(req)?.username || req.session.user!.username;
+        const sessionUsername = getRequestUser(req)?.username;
+        if (!sessionUsername) return res.status(401).json({ error: 'unauthorized' });
         let row = await resolveUserRowByIdentifier(store, sessionUsername);
         if (!row) return res.status(404).json({ error: 'User not found' });
         let username = row.username;
@@ -9942,7 +10005,8 @@ async function startServer() {
         }),
         limits: { fileSize: 8 * 1024 * 1024 },
     }).single('banner'), async (req, res) => {
-        const sessionUsername = getRequestUser(req)?.username || req.session.user!.username;
+        const sessionUsername = getRequestUser(req)?.username;
+        if (!sessionUsername) return res.status(401).json({ error: 'unauthorized' });
         const resolved = await resolveUserRowByIdentifier(store, sessionUsername);
         const username = resolved?.username || sessionUsername;
         const file = req.file;
@@ -10373,7 +10437,7 @@ async function startServer() {
                     const displayName = String(profile.displayName || username);
                     const publicEnabled = isProfilePublic(profile, row.username);
                     const viewer = getRequestUser(req)?.username || null;
-                    const viewerIsAdmin = Boolean(getRequestAdmin(req) || viewer === 'admin');
+                    const viewerIsAdmin = Boolean(getRequestAdmin(req));
                     if (!publicEnabled && !viewerIsAdmin && viewer !== row.username) {
                         return null;
                     }
@@ -10420,7 +10484,7 @@ async function startServer() {
         const profile = row.profile as any;
         const publicHandle = safePublicUsername(profile, username);
         const viewer = getRequestUser(req)?.username || null;
-        const viewerIsAdmin = Boolean(getRequestAdmin(req) || viewer === 'admin');
+        const viewerIsAdmin = Boolean(getRequestAdmin(req));
         const publicEnabled = isProfilePublic(profile, username);
         if (!publicEnabled && !viewerIsAdmin && viewer !== username) {
             // Hide existence
@@ -10447,7 +10511,7 @@ async function startServer() {
         const profile = row.profile as any;
         const publicHandle = safePublicUsername(profile, username);
         const viewer = getRequestUser(req)?.username || null;
-        const viewerIsAdmin = Boolean(getRequestAdmin(req) || viewer === 'admin');
+        const viewerIsAdmin = Boolean(getRequestAdmin(req));
         const publicEnabled = isProfilePublic(profile, username);
         if (!publicEnabled && !viewerIsAdmin && viewer !== username) {
             return res.status(404).json({ error: 'User not found' });
@@ -10479,7 +10543,7 @@ async function startServer() {
         const profile = row.profile as Record<string, unknown>;
         const publicHandle = safePublicUsername(profile, username);
         const viewer = getRequestUser(req)?.username || null;
-        const viewerIsAdmin = Boolean(getRequestAdmin(req) || viewer === 'admin');
+        const viewerIsAdmin = Boolean(getRequestAdmin(req));
         const isOwner = viewer === username;
         const playlists = Array.isArray(row.playlists) ? (row.playlists as Record<string, unknown>[]) : [];
         const playlist = playlists.find(
@@ -10784,7 +10848,7 @@ async function startServer() {
         const playlist = String(req.query.playlist || '').trim();
         if (!playlist) return res.status(400).json({ error: 'Playlist name required' });
 
-        const username = (req as any).session?.user?.username as string | undefined;
+        const username = getRequestUser(req)?.username;
         let personalize: { username: string; preferredGenres: string[] } | undefined;
         if (username) {
             const row = await store.getUserRow(username);
@@ -10849,7 +10913,7 @@ async function startServer() {
         const fmUnlockedAt = req.session?.fileManagerUnlockedAt;
         const isFmUnlocked =
             typeof fmUnlockedAt === 'number' && Date.now() - fmUnlockedAt < 12 * 60 * 60 * 1000;
-        if (!req.session?.user?.username && !req.session?.adminRole && !isFmUnlocked) {
+        if (!getRequestUser(req)?.username && !getRequestAdmin(req) && !isFmUnlocked) {
             return res.status(401).json({ error: 'unauthorized' });
         }
         try {
